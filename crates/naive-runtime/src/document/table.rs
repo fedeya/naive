@@ -198,6 +198,7 @@ impl TableBlock {
                     text: row.text,
                     spans,
                     indent: 0,
+                    background_start: 0,
                     preview: false,
                     row_index: None,
                 });
@@ -212,6 +213,7 @@ impl TableBlock {
                     text: String::new(),
                     spans: vec![],
                     indent: 0,
+                    background_start: 0,
                     preview: false,
                     row_index: None,
                 });

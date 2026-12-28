@@ -500,6 +500,12 @@ pub fn object(
         '"' | '\'' => quoted(s, i, key),
         _ => None,
     }?;
+    if [left, left + 1, right, right + 1]
+        .into_iter()
+        .any(|p| s.floor_boundary(p) != p)
+    {
+        return None;
+    }
     Some(if around {
         (left, right + 1)
     } else {

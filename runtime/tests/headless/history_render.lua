@@ -69,6 +69,7 @@ check(
   cell("-old").bg ~= cell("+new").bg and cell("-old").bg == cell("-before").bg and cell("+new").bg == cell("+after").bg,
   "diff backgrounds"
 )
+check(cell("▎").bg ~= cell("-before").bg and cell("▎").bg == cell("inner").bg, "quote outside code background")
 check(cell("let report").bg ~= cell("Result").bg, "report code")
 check(cell("▸ Pending").fg ~= cell("▾ Empty").fg, "status icon")
 check(not screen:find("▸ ·", 1, true), "duplicate marker")

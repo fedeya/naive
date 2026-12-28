@@ -11,7 +11,8 @@
 ---@alias Naive.KeyPreview fun(ctx: Naive.KeyContext): Naive.FloatView?
 
 ---@class Naive.Span
----@field text string
+---@field text string Logical text for search and copy.
+---@field display? string Visible UTF-8 replacement without controls. Requires nonempty text and occupies one document stop.
 ---@field style? Naive.Style
 ---@field bold? boolean
 ---@field italic? boolean
@@ -24,8 +25,8 @@
 ---@field suffix? Naive.Span|Naive.Span[] Visible after the final wrap when returned by document decoration.
 ---@field prefix? string Structural prefix on a logical Markdown line.
 ---@field prefix_spans? Naive.Span[] Styled parts of the structural prefix.
----@field continuation_span? Naive.Span Styled prefix after a soft break.
----@field continuation? string Equal-width prefix after a soft break.
+---@field continuation_span? Naive.Span Pass as document continuation for a hanging indent or a paired gutter.
+---@field continuation? string Hanging indent after a soft break. Matches prefix width when paired.
 ---@field rule? boolean A horizontal line sized by the reader.
 ---@field images? string[] Image source URLs reported by ui.html.
 ---@field image_alts? string[] Corresponding labels in logical HTML lines.

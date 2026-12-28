@@ -476,6 +476,9 @@ local function diagnostic(err)
 end
 
 local function prepend(line, first, rest)
+  if not line.prefix and line.continuation then
+    line.hang, line.continuation = line.continuation, nil
+  end
   local prefix = line.prefix or {}
   table.insert(prefix, 1, first)
   line.prefix = prefix

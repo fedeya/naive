@@ -108,11 +108,13 @@ impl Document {
             .filter(move |m| within.contains(&m.start))
             .chain(pattern.within(text, from..to).filter_map(move |start| {
                 let end = start + pattern.length(&text[start..])?;
-                (line.boundary(base + start)
+                let first = self.floor_boundary(base + start);
+                (first >= base + from
+                    && line.boundary(base + start)
                     && line.boundary(base + end)
                     && !(start..end).any(|at| self.separator(&line, base + at))
                     && (start..end).any(|at| self.visible(base, base + at)))
-                .then_some(base + start..base + end)
+                .then(|| first..self.after(base + end - 1))
             }))
     }
 

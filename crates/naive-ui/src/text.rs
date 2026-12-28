@@ -357,6 +357,36 @@ impl TextRow {
         Some((&self.text[..skip], rest))
     }
 
+    pub fn decorative_prefix(&self) -> bool {
+        self.background.is_some() || self.rule
+    }
+
+    /// Split a styled piece of a Markdown inset into source and optional display.
+    pub fn markers(mut part: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
+        std::iter::from_fn(move || {
+            if part.is_empty() {
+                return None;
+            }
+            let marker = |c| match c {
+                '•' | '◦' | '▪' => Some("-"),
+                '☑' => Some("- [x]"),
+                '☐' => Some("- [ ]"),
+                '▎' => Some(">"),
+                _ => None,
+            };
+            let first = part.chars().next()?;
+            let source = marker(first);
+            let len = if source.is_some() {
+                first.len_utf8()
+            } else {
+                part.find(|c| marker(c).is_some()).unwrap_or(part.len())
+            };
+            let (shown, rest) = part.split_at(len);
+            part = rest;
+            Some((source.unwrap_or(shown), source.map(|_| shown)))
+        })
+    }
+
     pub fn spans(&self) -> impl Iterator<Item = (&str, TextStyle)> {
         let rest = (self.text.len(), TextStyle::default());
         let mut start = 0;
