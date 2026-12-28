@@ -3115,3 +3115,117 @@ fn document_drags_require_current_source_bytes_even_before_repaint() {
         .exec()
         .unwrap();
 }
+
+#[test]
+fn layout_focus_follows_the_requested_group_between_draft_and_terminal() {
+    use naive_client::{TerminalPlacement, TerminalSpec};
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        right = "draft"
+        ui.root(function(ctx)
+          local conversation = ctx.session.conversation
+          local pane = ui.windows { key = right,
+            resource = right == "pty" and ctx.terminals[1].resource or conversation,
+            render = function(win)
+              if right ~= "draft" then return win:view() end
+              return ui.column { win:view(), require("naive.components.composer")(ctx) }
+            end }
+          return ui.split { key = "pair", ui.windows { key="left", resource=conversation }, pane }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    app.show_terminal(
+        TerminalSpec {
+            host: None,
+            cwd: "/work".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Reuse,
+    )
+    .unwrap();
+    let left = rt.compose(&mut app, 101, 25)[0].id;
+    let switch = |rt: &mut Runtime, app: &mut App, key: &str| {
+        rt.run_action(
+            app,
+            "naive.eval",
+            "run",
+            &format!("right='{key}'; naive.windows.focus_group(right)"),
+        )
+        .unwrap();
+        let panes = rt.compose(app, 101, 25);
+        assert_eq!(panes[0].id, left);
+        let id = panes[1].id;
+        assert_eq!(app.notice(), None);
+        assert_eq!(app.panels.owner(app.panel()), id);
+        id
+    };
+    let draft = switch(&mut rt, &mut app, "draft");
+    run(&mut rt, &mut app, Command::Insert);
+    assert_eq!(app.mode(), Mode::Insert);
+    let pty = switch(&mut rt, &mut app, "pty");
+    assert_eq!(app.mode(), Mode::Terminal);
+    let fresh = switch(&mut rt, &mut app, "fresh");
+    assert_ne!(fresh, draft);
+    assert_eq!(app.mode(), Mode::Normal);
+    assert_eq!(switch(&mut rt, &mut app, "draft"), draft);
+    assert_eq!(
+        (app.panel(), app.mode()),
+        (app.panels.prompt(), Mode::Insert)
+    );
+    assert_eq!(switch(&mut rt, &mut app, "pty"), pty);
+    assert_eq!(app.mode(), Mode::Terminal);
+    rt.run_action(
+        &mut app,
+        "naive.eval",
+        "run",
+        "right='fresh'; naive.windows.focus_group('absent')",
+    )
+    .unwrap();
+    rt.compose(&mut app, 101, 25);
+    assert_eq!(app.panel(), left);
+}
+
+#[test]
+fn layout_resize_retains_ratios_and_releases_only_the_requested_split() {
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.split { key="sidebar", size=30, ui.text("Files"),
+            ui.split {key="pair", ui.windows {key="a", resource=ctx.session.conversation},
+              ui.windows {key="b", resource=ctx.session.conversation} } }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    let widths = |rt: &mut Runtime, app: &mut App, width| {
+        let panes = rt.compose(app, width, 24);
+        [
+            panes[0].bounds.width,
+            panes[1].bounds.width,
+            panes[2].bounds.width,
+        ]
+    };
+    assert_eq!(widths(&mut rt, &mut app, 132), [30, 50, 50]);
+    for (code, expected) in [
+        ("naive.windows.focus_group('b')", [30, 50, 50]),
+        ("naive.windows.resize(10)", [30, 40, 60]),
+        ("naive.windows.resize_cells('left', 5)", [30, 35, 65]),
+        ("naive.windows.release_split('pair')", [30, 50, 50]),
+    ] {
+        rt.run_action(&mut app, "naive.eval", "run", code).unwrap();
+        assert_eq!(
+            widths(&mut rt, &mut app, 232),
+            [30, 2 * expected[1], 2 * expected[2]]
+        );
+        assert_eq!(widths(&mut rt, &mut app, 132), expected);
+    }
+}

@@ -3248,3 +3248,67 @@ fn every_way_to_the_first_turn_asks_for_older_ones() {
         assert!(screen.render(120).1[1].contains("› Older 001"));
     }
 }
+
+#[test]
+fn layout_overlay_routes_clicks_and_wheel_only_to_the_top_layer_below_dialogs() {
+    let mut screen = Screen::new();
+    screen.lua(
+        r#"
+        local ui=naive.ui
+        local function list(key)
+          return ui.text((key.."\n"):rep(60), {key=key, scroll=true})
+        end
+        ui.root(function()
+          return ui.overlay {list("base"),ui.overlay {list("middle"),list("front")}}
+        end)
+    "#,
+    );
+    let (hits, lines) = screen.render(100);
+    assert!(
+        lines[0].contains("base") && lines[1].contains("middle") && lines[2].contains("front"),
+        "{lines:?}"
+    );
+    let event = |column, row, kind| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let click = MouseEventKind::Down(MouseButton::Left);
+    let wheel = MouseEventKind::ScrollDown;
+    let front = hits.panel_at((20, 3).into()).unwrap();
+    assert_eq!(
+        screen.app.panels.get(front).unwrap().local_key(),
+        Some("front")
+    );
+    assert_eq!(
+        input::command(
+            &screen.app,
+            &hits,
+            &mut PendingKeys::default(),
+            &event(20, 3, click)
+        ),
+        Some(Command::FocusPanel(front))
+    );
+    assert!(
+        matches!(hits.wheel(&event(20,3,wheel)).unwrap().first(),Some(Command::ScrollPanel{panel,..}) if *panel==front)
+    );
+    for kind in [click, wheel] {
+        assert!(
+            input::command(
+                &screen.app,
+                &hits,
+                &mut PendingKeys::default(),
+                &event(17, 3, kind)
+            )
+            .is_none()
+        );
+    }
+    screen.lua(r#"naive.ui.select({"One","Two"},{prompt="Choose"},function() end)"#);
+    let (modal, lines) = screen.render(100);
+    assert!(modal.dialog.is_some() && lines.join("").contains("Choose"));
+    assert!(modal.panel_at((20, 3).into()).is_none());
+    assert!(modal.wheel(&event(20, 3, wheel)).is_none());
+}

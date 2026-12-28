@@ -2037,6 +2037,14 @@ impl Runtime {
             app.release_window(&key).map_err(mlua::Error::runtime)?;
             self.scene.refresh();
         }
+        if let Some(key) = pending.get::<Option<String>>("release_split")? {
+            app.release_split(&format!("@divider:{key}"));
+            self.scene.refresh();
+        }
+        if let Some(key) = pending.get::<Option<String>>("focus_group")? {
+            app.focus_group(key);
+            self.scene.refresh();
+        }
         if let Some(name) = pending.get::<Option<String>>("panel")?
             && let Some(command) = app.navigate(direction(&name)?)
         {

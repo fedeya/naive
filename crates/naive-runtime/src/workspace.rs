@@ -4,8 +4,9 @@ use std::collections::{HashMap, HashSet};
 use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserData, Value};
 
 use naive_client::{
-    AgentEvent, App, Change, Command, History, InputAction, Item, ItemId, ItemStatus, LiveTerminal,
-    Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status, Turn,
+    AgentEvent, App, Change, Command, History, InputAction, Item, ItemId, ItemStatus, LayoutSlot,
+    LiveTerminal, Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status,
+    Turn,
 };
 use naive_ui::{
     Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, View, Workspace,
@@ -279,7 +280,7 @@ impl Scene {
         let tree = parse_node(app, root, &mut seen, 0)?;
         let mut layout: Vec<_> = layout_nodes(app, tree, width, height, self.cursor)?
             .into_iter()
-            .map(|(node, bounds)| (node, bounds, None))
+            .map(|(node, bounds)| (node, bounds, None, LayoutSlot::default()))
             .collect();
         layout.reverse();
         let mut surfaces: HashMap<_, _> = app
@@ -298,8 +299,13 @@ impl Scene {
         let mut terminals = HashSet::new();
         let mut separators = Vec::new();
         let mut focused_area = None;
+        let viewport = Bounds {
+            width,
+            height,
+            ..Bounds::default()
+        };
         let focused = app.panels.owner(app.panel());
-        while let Some((leaf, bounds, owner)) = layout.pop() {
+        while let Some((leaf, bounds, owner, slot)) = layout.pop() {
             if bounds.width == 0
                 || bounds.height == 0
                 || bounds.x.saturating_add(bounds.width) > width
@@ -312,10 +318,31 @@ impl Scene {
             let mut dims = None;
             let mut input = None;
             let (id, actions) = match leaf {
+                Leaf::Overlay(children) => {
+                    let [base, front] = *children;
+                    layout.push((Leaf::Raised(Box::new(front)), bounds, None, slot));
+                    for (child, rect) in
+                        layout_in(app, base, bounds, self.cursor)?.into_iter().rev()
+                    {
+                        layout.push((child, rect, None, slot));
+                    }
+                    continue;
+                }
+                Leaf::Raised(front) => {
+                    let area = bounds.overlay();
+                    let slot = app.layout_overlay(slot, area, bounds);
+                    for (child, rect) in
+                        layout_in(app, *front, area, self.cursor)?.into_iter().rev()
+                    {
+                        layout.push((child, rect, None, slot));
+                    }
+                    continue;
+                }
                 Leaf::Split {
                     key,
                     horizontal,
                     initial,
+                    ratio,
                     minimum,
                     children,
                 } => {
@@ -329,18 +356,22 @@ impl Scene {
                         return Err(Error::runtime("Repeated divider key"));
                     }
                     let (id, [first, divider, second]) = app
-                        .layout_split(key, bounds, horizontal, initial.resolve(length), minimum)
+                        .layout_split(
+                            key,
+                            bounds,
+                            horizontal,
+                            (initial.resolve(length.saturating_sub(1)), ratio),
+                            slot,
+                            minimum,
+                        )
                         .map_err(Error::runtime)?;
-                    separators.push((id, divider));
+                    separators.push((id, divider, slot));
                     for (node, area) in (*children).into_iter().zip([first, second]).rev() {
-                        for (child, mut rect) in
-                            layout_nodes(app, node, area.width, area.height, self.cursor)?
-                                .into_iter()
-                                .rev()
+                        let child_slot = slot.child(id, area == second);
+                        for (child, rect) in
+                            layout_in(app, node, area, self.cursor)?.into_iter().rev()
                         {
-                            rect.x += area.x;
-                            rect.y += area.y;
-                            layout.push((child, rect, None));
+                            layout.push((child, rect, None, child_slot));
                         }
                     }
                     continue;
@@ -368,13 +399,16 @@ impl Scene {
                             return Err(Error::runtime("Repeated separator key"));
                         }
                         let id = app.panels.text(&key, String::new(), None, false);
-                        separators.push((id, area));
+                        separators.push((id, area, slot));
                     }
                     let windows = group.windows;
+                    let mut slots = Vec::with_capacity(windows.len());
                     let visible = lua.create_table()?;
                     for &(id, area) in &windows {
+                        let window_slot = app.layout_window(slot, id, area, viewport);
+                        slots.push(window_slot);
                         if id == focused {
-                            focused_area = Some(area);
+                            focused_area = Some((area, window_slot.layer()));
                         }
                         let win = window_snapshot(lua, app, id, app.panels.window(id).unwrap())?;
                         win.set("projection", projection.as_ref())?;
@@ -386,7 +420,9 @@ impl Scene {
                     let views = ui
                         .get::<Function>("_render_windows")?
                         .call::<Table>((render, visible, &ctx))?;
-                    for (index, (id, area)) in windows.into_iter().enumerate().rev() {
+                    for (index, ((id, area), slot)) in
+                        windows.into_iter().zip(slots).enumerate().rev()
+                    {
                         let actual = app.panels.window(id).unwrap().resource;
                         if let ResourceId::Terminal(key) = actual
                             && !terminals.insert(key)
@@ -399,12 +435,13 @@ impl Scene {
                             children
                                 .into_iter()
                                 .rev()
-                                .map(|(leaf, rect)| (leaf, rect, Some(id))),
+                                .map(|(leaf, rect)| (leaf, rect, Some(id), slot)),
                         );
                     }
                     continue;
                 }
                 Leaf::Mounted(id) => {
+                    app.layout_panel(id, slot);
                     app.panels.window_document(id, None);
                     sources.push(Source {
                         text: None,
@@ -510,6 +547,7 @@ impl Scene {
                     (id, Some(spec.actions))
                 }
             };
+            app.layout_panel(id, slot);
             if let Some(window) = owner.filter(|w| *w != id) {
                 app.panels.attach(id, window);
             }
@@ -523,28 +561,43 @@ impl Scene {
                 input,
             });
         }
-        if !separators.is_empty() {
+        if !separators.is_empty() || !app.layout_overlays().is_empty() {
             self.split_focus = Some(focused);
+        }
+        if !separators.is_empty() {
             for source in &sources {
-                app.layout_panel(source.id, source.bounds);
                 if source.id == focused {
-                    focused_area.get_or_insert(source.bounds);
+                    focused_area.get_or_insert_with(|| {
+                        (
+                            source.bounds,
+                            app.layout_overlays()
+                                .iter()
+                                .position(|layer| layer.panels.contains(&source.id)),
+                        )
+                    });
                 }
             }
-            let areas: Vec<_> = separators.iter().map(|(_, area)| *area).collect();
-            let lines = separator_lines(lua, &ui, &areas, focused_area.as_ref())?;
-            for (i, (id, bounds)) in separators.into_iter().enumerate() {
-                sources.push(Source {
-                    id,
-                    text: Some(TextSource::Content(TextSpec::new(Value::Table(
-                        lines.raw_get(i + 1)?,
-                    )))),
-                    dim_with: None,
-                    bounds,
-                    document: None,
-                    actions: None,
-                    input: None,
-                });
+            separators.sort_by_key(|(_, _, slot)| slot.layer());
+            for group in separators.chunk_by(|a, b| a.2.layer() == b.2.layer()) {
+                let areas: Vec<_> = group.iter().map(|(_, area, _)| *area).collect();
+                let focus = focused_area
+                    .filter(|(_, layer)| *layer == group[0].2.layer())
+                    .map(|(area, _)| area);
+                let lines = separator_lines(lua, &ui, &areas, focus.as_ref())?;
+                for (i, &(id, bounds, slot)) in group.iter().enumerate() {
+                    app.layout_panel(id, slot);
+                    sources.push(Source {
+                        id,
+                        text: Some(TextSource::Content(TextSpec::new(Value::Table(
+                            lines.raw_get(i + 1)?,
+                        )))),
+                        dim_with: None,
+                        bounds,
+                        document: None,
+                        actions: None,
+                        input: None,
+                    });
+                }
             }
         }
         if !sources.iter().any(|s| app.panels.focusable(s.id)) {
@@ -2093,10 +2146,13 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 }
 
 enum Leaf {
+    Overlay(Box<[Node<Leaf>; 2]>),
+    Raised(Box<Node<Leaf>>),
     Split {
         key: String,
         horizontal: bool,
         initial: Extent,
+        ratio: bool,
         minimum: [u16; 2],
         children: Box<[Node<Leaf>; 2]>,
     },
@@ -2205,6 +2261,20 @@ fn layout_window(
     Ok(children)
 }
 
+fn layout_in(
+    app: &App,
+    tree: Node<Leaf>,
+    area: Bounds,
+    cursor: DraftCursor,
+) -> Result<Vec<(Leaf, Bounds)>> {
+    let mut children = layout_nodes(app, tree, area.width, area.height, cursor)?;
+    for (_, rect) in &mut children {
+        rect.x += area.x;
+        rect.y += area.y;
+    }
+    Ok(children)
+}
+
 fn layout_nodes(
     app: &App,
     tree: Node<Leaf>,
@@ -2272,6 +2342,15 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                 View::Column(children)
             }
         }
+        "overlay" => {
+            if node.raw_len() != 2 {
+                return Err(Error::runtime("ui.overlay needs two children"));
+            }
+            View::Leaf(Leaf::Overlay(Box::new([
+                parse_node(app, node.raw_get(1)?, seen, depth + 1)?,
+                parse_node(app, node.raw_get(2)?, seen, depth + 1)?,
+            ])))
+        }
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
         "document" | "text" | "input" | "windows" | "split" => {
             let key = match node.get::<Option<String>>("key")? {
@@ -2296,10 +2375,18 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                         Some("down") => false,
                         _ => return Err(Error::runtime("Expected right or down")),
                     };
+                    let initial = node_extent(&node, "size")?.unwrap_or(Extent::Fraction(0.5));
+                    let ratio = match node.get::<Option<String>>("sizing")?.as_deref() {
+                        None => matches!(initial, Extent::Fraction(_)),
+                        Some("ratio") => true,
+                        Some("cells") => false,
+                        _ => return Err(Error::runtime("Expected ratio or cells")),
+                    };
                     Leaf::Split {
                         key,
                         horizontal,
-                        initial: node_extent(&node, "size")?.unwrap_or(Extent::Fraction(0.5)),
+                        initial,
+                        ratio,
                         minimum: [
                             node.get::<Option<u16>>("min_first")?.unwrap_or(1),
                             node.get::<Option<u16>>("min_second")?.unwrap_or(1),
