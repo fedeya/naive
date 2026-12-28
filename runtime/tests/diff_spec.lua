@@ -4,7 +4,7 @@ t.it("opens the diff on the right with Git's configured pager", function(app)
   local opts
   naive.terminals.open = function(args) opts = args end
   app:open("/work/project")
-  app:feed(" gd")
+  app:feed("gd")
   t.eq("right", opts.split)
   local script = opts.command[3]
   assert(script:find('exec git diff "$@"', 1, true))

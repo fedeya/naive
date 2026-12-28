@@ -288,9 +288,9 @@ With a name, the first three create the directory for your user only. Without on
 
 ## Key preview
 
-Pause after a partial normal-mode mapping or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `Space` shows `w  + Windows` and typing `w` reveals the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
+Pause after a partial normal-mode mapping (including control-chord prefixes such as `Ctrl-w`) or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `g` shows `a  + Agent` and typing `a` reveals the agent commands, while `Ctrl-w` shows the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
 
-The resolver applies the configured leader, remaps and deletions before Lua receives matches. Give callbacks a `desc` and name shared prefixes in `naive.g.which_key_groups`. Group labels apply to one map at a time. For example, name `<prefix>g` and `<leader>g` separately.
+The resolver applies the configured leader, remaps and deletions before Lua receives matches. Give callbacks a `desc` and name shared prefixes in `naive.g.which_key_groups`. Group labels apply to one map at a time. For example, name `<prefix>w` and `<C-w>` separately.
 
 ```lua
 naive.g.which_key_delay = 200 -- milliseconds, defaults to 300. Use 0 for immediate feedback.
@@ -300,7 +300,7 @@ map("n", "<leader>gp", require("naive.pickers").projects, { desc = "Project" })
 map("n", "<leader>gr", require("naive.pickers").requests, { desc = "Request" })
 ```
 
-Use `require("naive.defaults").setup { which_key = false }` to turn off the preview. Supply a function to replace it or wrap the default. The following config hides previews for single-choice prefixes.
+Use `require("naive.defaults").setup { which_key = false }` to turn off the preview, or `{ leader = false }` to clear all bundled `<leader>` mappings while keeping your own. Supply a function to replace or wrap the default preview. The following config hides previews for single-choice prefixes.
 
 ```lua
 local preview = require("naive.components.which_key")
@@ -395,7 +395,7 @@ To experiment on synthetic data, use [preview lua](preview.md#run-lua-in-the-pre
 
 ### Lua commands
 
-Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "<leader>d", { default = true })` keeps `:settle` working.
+Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "gs", { default = true })` keeps `:settle` working.
 
 ```lua
 local function edit_config()
@@ -937,7 +937,7 @@ end)
 - The `yank` event runs as a later action, after the register changes. Use the fields of the event, since another yank can replace the register first. `register` is nil for the unnamed one. `partial` is true if a folded preview hid part of the text. `buffer` is the document, and is absent in a draft.
 - Emit the event yourself after `set` if a custom action should count as a yank. It takes the same fields.
 
-A document is read-only, so `p` and `P` do nothing there by default. They leave the draft and the registers alone and discard the rest of a mapping such as `yypj`. Use `<leader>yp` or `<leader>yP` to send the unnamed register to the draft from any pane. **This changed before the first release.** Earlier builds pasted into the draft.
+A document is read-only, so `p` and `P` do nothing there by default. They leave the draft and the registers alone and discard the rest of a mapping such as `yypj`. Use `gp` or `gP` to send the unnamed register to the draft from any pane. **This changed before the first release.** Earlier builds pasted into the draft.
 
 Both keys dispatch a `put` event for plugins that want an action. This listener brings back pasting into the draft. Map `p` with `{ buffer = buf }` to change a single document instead.
 
@@ -1695,7 +1695,7 @@ For a complete history cache, also set `offsets[turn.run][2]` to `{prompt = turn
 
 `ui.document_state(key).explicit` distinguishes an explicit cursor move from passive scrolling or following. A key action can request that the next `prepare` include an item and call `ctx.reader:jump(item_id)` to land on its first line. For a paged history or log, `search_pages(from, backward, selection)` can return an iterator yielding `items, wrapped, select_page` in search order. Start with the page containing `from`, then visit the other pages, including the starting page again after wrapping. Each page contains complete items with their parents. The reader searches logical text inside folds and calls `select_page(document)` for the winning page. Load the destination there and include the entire range from the origin when `selection` is true. Return nil from `search_pages` when the whole source is mounted.
 
-**Streaming Markdown.** A live report or a conversation can feed UTF-8 chunks to a worker from actions. Keep one stream per growing message. Reserve a unique item ID prefix in the buffer. The worker resolves references across blocks and prepares changed items at the requested width. Call `stream:resize(columns)` from an action before mounting at the new width. Keep polling as for an append. While the worker prepares the new rows, that width uses the previous layout clipped to the viewport. Repeating the current width queues no work. Pass additional widths as an array to `stream:resize(columns, { 44, 60 })` to prepare those readers on the same worker. Set `defer_layout = true` to keep prepared rows even at unrecognized widths while the worker catches up. The optional second and third arguments to `stream:append(delta, actions, offset)` replace action ranges from a zero-based byte offset, with one-based inclusive ranges relative to that suffix. Use `disable_links = true` to disable automatic Markdown targets in streams and snapshots. Stream options `parent` and `gap` nest blocks and space the first block. Each prepared item exposes `code` and the exclusive source offset `end_byte` for styling and interleaving media. For short snapshots, `naive.buffers.markdown_blocks(text, opts)` builds the same patch synchronously. Paragraph spacing, list markers and quote bars are display decorations. They stay out of the logical text and yanks. Tables retain cell maps and message-relative `source_byte`.
+**Streaming Markdown.** A live report or a conversation can feed UTF-8 chunks to a worker from actions. Keep one stream per growing message. Reserve a unique item ID prefix in the buffer. The worker resolves references across blocks and prepares changed items at the requested width. Call `stream:resize(columns)` from an action before mounting at the new width. Keep polling as for an append. While the worker prepares the new rows, that width uses the previous layout clipped to the viewport. Repeating the current width queues no work. Pass additional widths as an array to `stream:resize(columns, { 44, 60 })` to prepare those readers on the same worker. Set `defer_layout = true` to keep prepared rows even at unrecognized widths while the worker catches up. The optional second and third arguments to `stream:append(delta, actions, offset)` replace action ranges from a zero-based byte offset, with one-based inclusive ranges relative to that suffix. Use `disable_links = true` to disable automatic Markdown targets in streams and snapshots. Stream options `parent` and `gap` nest blocks and space the first block. Each prepared item exposes `code` and the exclusive source offset `end_byte` for styling and interleaving media. For short snapshots, `naive.buffers.markdown_blocks(text, opts)` builds the same patch synchronously. Lists, tasks and quotes keep their indentation and normalized Markdown markers in logical text and yanks. Paragraph spacing and soft wrap indentation stay out of the source. Tables retain cell maps and message-relative `source_byte`.
 
 ```lua
 local stream = naive.buffers.markdown { prefix = "answer:", width = 80 }
@@ -1756,8 +1756,18 @@ tests:replace {
 - On a source line, `background = "diff.added"` paints every wrapped row, `padding = true` reserves one cell on either side when space allows and `wrap_words = false` overrides word wrapping for code. A span with `action = "src/main.rs", underline = true` underlines its clickable cells. Media can have a prefix and continuation up to its starting column.
 - For a summary or centered label shared across splits, set `item.by_width[columns]` to another item with the same ID and parent. Use the inner widths supplied to `prepare`. Readers use the base item for other widths. Supply resolved items and keep line IDs stable across widths.
 - `naive.syntax.search(text)` groups adjacent path and line number hits, highlights their source and preserves unmatched lines.
-- `wrap_words` lets the shared grapheme index prefer spaces without losing their bytes. For prose in Epic, Review comments or Inbox details, `ui.markdown(text, nil, { logical = true })` returns styled source lines without wrapping or code margins. This mode ignores width. Logical Markdown also accepts `opts.actions` with one-based inclusive byte ranges, returning spans with the corresponding actions. Use `line.prefix_spans` and `line.continuation_span` to retain marker colors across soft breaks. The Markdown parser supplies the strings `prefix` and `continuation` for quotes and lists, and marks horizontal rules with `rule = true`. Tables use labeled records at every width to keep cell order stable.
-- A document line can supply a `prefix` span or an array of them, an equal-width `continuation` span or array (spaces by default) and, for an empty line, a one-cell `fill` span repeated to the reader's width. Epic keeps the styled Markdown prefixes and uses `ui.span("─", "muted")` for rule fills. Only source text goes into the register.
+- `wrap_words` lets the shared grapheme index prefer spaces without losing their bytes. For prose in Epic, Review comments or Inbox details, `ui.markdown(text, nil, { logical = true })` returns styled source lines without wrapping or code margins. This mode ignores width. Logical Markdown also accepts `opts.actions` with one-based inclusive byte ranges, returning spans with the corresponding actions. Pass the spans through unchanged, with `prefix = line.prefix_spans` and `continuation = line.continuation_span`. List markers and quote bars are inline spans. Code insets and horizontal rule margins remain decorative. The parser marks horizontal rules with `rule = true`. Tables use labeled records at every width to keep cell order stable.
+- A span’s `text` is the source for `reader:line(n).text`, search, selection, yanks and `export_lines`. Set `display` to draw a different string with the same style in a document or `ui.text`. Each replacement is one cursor stop. Clicking any of its cells or matching part of its source addresses the whole span. Supply nonempty source and a positive-width UTF-8 display string without control characters. A replacement wider than an entire row draws as `�`.
+- A document line can supply a `prefix` before the first row and a `continuation` before each wrapped row. Either accepts a span or array of spans. Their widths are independent. Without a `continuation`, wrapped rows get spaces as wide as the `prefix`. Use `continuation` alone for a hanging indent, or pair `" │ "` with `" │   "` for a list inside a tool guide. Decorations are clipped to leave at least one text cell and stay out of searches, selections and copies. A one-cell `fill` repeats across an empty line.
+
+```lua
+buffer:replace({ { id = "check", wrap_words = true, lines = {
+  { id = "task", continuation = { text = "  " }, spans = {
+    { text = "- [x]", display = "☑", style = "success" },
+    { text = " Verify the release build" },
+  } },
+} } })
+```
 - Use `ui.document_row(win:key("body"), target)` to anchor a float to a document item or [position](#text-mappings), for example a reply or a review comment. It returns the zero-based screen coordinates `x` and `y` of the first row of an item or the row of a position and the document’s `width` in cells. It returns nil when that row is offscreen, folded away or absent from the presented layout. Capture the qualified key in the window renderer and look up the row in the float renderer so wrapping and resizing move the float with its item.
 - Set `activate_on_click = true` on `ui.document` to invoke a normal `<CR>` function mapped with `target = "item"` when clicking a row in normal mode. Add `focus_on_click = false` to leave the focus and the cursor where they are, for example in a list beside the work it opens. The callback receives the clicked item and the byte at the start of that row. A click also supplies the panel column as `ctx.column`. A click on a `gap` or padding row never invokes it. Unless `focus_on_click` is false, the cursor moves to the nearest row with content, and to the item that the blank row belongs to when two are equally near. Use `ctx.reader:fold(id, not ctx.reader:folded(id))` to toggle a group.
 
@@ -1880,7 +1890,7 @@ Lua owns projections, default keys, actions and clipboard policy. Inbox and Revi
 - Search ignores case unless the text has an uppercase letter. It wraps around the ends and says so. Enter with an empty field repeats the last search. Without a match the cursor stays in place.
 - It covers what the reader shows. A mount with `search_folds`, such as a conversation, also covers the contents of closed folds, except for operators such as `yn`. Matches include wrapped lines, table cells and image labels, and leave out borders, gutters and link addresses that Naive adds. A match has to fit in one logical line and one table cell.
 - Every reader keeps its own last search and highlighted matches, even when two readers share a buffer. Any other cursor movement clears the highlights and `n` brings them back. Esc in Normal mode clears them too, without moving the cursor or the focus. The highlight groups are `search` and `search.current`. `search.bar` colors the row where you type.
-- In a document `n` never answers a request. Use `<leader>an` there. The list of a pending request maps `n` to declining it, as its row says. Outside documents `n` still declines.
+- `n` repeats the last search and never answers a request. Use `gan` to decline from any panel, or press `n` inside the focused request action list.
 
 [`naive.search`](../runtime/lua/naive/search.lua) is a plugin over the following calls. Replace a key globally with `naive.keymap.set`, or bind `require("naive.search").forward`, `backward`, `next` or `previous` elsewhere.
 
@@ -1895,6 +1905,7 @@ end, { desc = "Next error" })
 ```
 
 - `ctx.document:find(query, opts?)` returns the position of a literal match, also when it is offscreen, or nil. The result adds an exclusive `end_byte` and `wrapped`. An image label matches at byte zero with an equal `end_byte`. Table cells that the layout leaves out, such as the header of a table shown as a list, have no matches. Pass `from`, `backward`, `count`, `wrap = false` or `case` (`"smart"`, `"ignore"` or `"match"`). Matches start and end at grapheme boundaries. An empty or multiline query raises an error.
+- `ctx.document:link(pos?)` returns the action destination at `pos` (defaulting to `ctx.cursor`) for spans, media lines and Markdown tables, or nil. `ctx.document:line(pos?)` returns the logical line text at `pos`. `ctx.reader:open_link(pos?)` runs the document's `on_link` handler for that destination and returns whether one ran. The bundled `gx` mapping uses these calls before falling back to plain link detection on the line.
 - `ctx.reader:highlight(query, opts?)` marks every match on screen as rows change. Pass nil to clear them. `style` names a highlight group and the match at the cursor uses the same name with `.current`. They clear when the cursor moves, also when scrolling the wheel carries it along. Set `keep = true` to leave them on. Selected text keeps the colors of the selection.
 - `ctx.reader:move(pos, opts?)` accepts `extend = true` to keep the current selection and `center = true` to center a row that was offscreen.
 - `ctx.reader:save()` returns the cursor, selection, scroll position, follow state, folds and highlights of that reader. `ctx.reader:restore(saved)` puts them back, resolving lines by ID if the document changed, and returns the saved cursor. If its line is gone, it returns the start of the next line that remains with `gap = "before"`, or the last line with `gap = "after"`. Pass that position as `from` to search from the place of the missing line. It returns nil only if the document is empty. A `move` or `highlight` later in the same action applies on top, and `extend` then keeps the restored selection. A saved view only fits the reader that made it.
@@ -2128,7 +2139,7 @@ The [default component](../runtime/lua/naive/components/requests.lua) shows the 
 
 Approvals use the same card as questions. Click an inline action to respond immediately. When the request or its choices do not fit, click **Review** or press `<leader>r` to see the full request. Commands display as literal text. Each approval has one entry in the pending picker, including when the agent offers a session-wide permission.
 
-The approval dialog starts with no selection. Choose an action with `j` or `k`, the arrows, a number or a click. Press `Enter` or click **Confirm** to respond. `Esc` and `Ctrl-c` leave the request pending and clear the selection. Outside the dialog, `<leader>ay` and `<leader>an` still respond directly to the first request.
+The approval dialog starts with no selection. Choose an action with `j` or `k`, the arrows, a number or a click. Press `Enter` or click **Confirm** to respond. `Esc` and `Ctrl-c` leave the request pending and clear the selection. Outside the dialog, `gay` and `gan` still respond directly to the first request.
 
 The chat shows the current question and a row of clickable answers. Click a choice to answer that page, or click the question or press `<leader>r` to open the questionnaire. If several independent requests are pending, first select a request. The dialog keeps the full question, numbered options and optional text field together.
 
@@ -2295,9 +2306,9 @@ Try `naive --config examples/theme.lua` to see a [compact layout](../examples/th
 
 ### Conversation objects
 
-Try `yia` in a conversation, switch sessions with `<leader><leader>` and press `<leader>yp` to append the answer to the draft. Use `<leader>yP` to prepend. Read-only documents leave `p` and `P` idle unless a plugin handles [put events](#registers).
+Try `yia` in a conversation, switch sessions with `Ctrl-^` (or `<leader><leader>`) and press `gp` to append the answer to the draft. Use `gP` to prepend. Read-only documents leave `p` and `P` idle unless a plugin handles [put events](#registers).
 
-`yy` copies one logical line. `yit` copies the whole turn. `vit` selects the turn for `y`. `yip` copies its prompts, `yia` its assistant messages and `yid` the edit bodies supplied by the backend. `yis` copies all **loaded** turns. Turn and session copies include speaker labels and omit tool output and thinking. A missing object leaves the previous register intact. Registers live in the client until restart. `y` starts a yank, so approvals now use `<leader>ay`.
+`yy` copies one logical line. `yit` copies the whole turn. `vit` selects the turn for `y`. `yip` copies its prompts, `yia` its assistant messages and `yid` the edit bodies supplied by the backend. `yis` copies all **loaded** turns. Turn and session copies include speaker labels and omit tool output and thinking. A missing object leaves the previous register intact. Registers live in the client until restart. `y` starts a yank, so approvals use `gay`.
 
 Use `v`, `V` or `Ctrl-v` for character, line or block selection. Press `o` to swap endpoints. A turn object retains its structured export until the range changes.
 
@@ -2561,7 +2572,7 @@ conversation:after("composer", "project", function(ctx)
 end)
 ```
 
-The [example](../examples/conversation.lua) puts the editor above history and leaves pending approvals below it. Split with `<leader>wv` and switch back with `Ctrl-h`. Both windows show history. Only the window that owns the draft shows the editor, project, queue and approvals.
+The [example](../examples/conversation.lua) puts the editor above history and leaves pending approvals below it. Split with `Ctrl-w v` and switch back with `Ctrl-h`. Both windows show history. Only the window that owns the draft shows the editor, project, queue and approvals.
 
 Each part receives a render context scoped to the window. `ctx.window` is the leaf, `width` and `height` are its size, and `session`, `active` and `draft` refer to its session. `ctx.statusline` says whether the workspace has a status line. The [window renderer](../runtime/lua/naive/defaults/conversation.lua) chooses one draft owner per visible session. Use `ctx.owns_draft` for rows that follow it.
 

@@ -73,7 +73,7 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     app.open("/a".into());
     let first = app.current().unwrap().id;
     assert_eq!(app.backend(first), "codex");
-    let model = window_key(&config.keymap, " am");
+    let model = window_key(&config.keymap, "gam");
     run(&mut rt, &mut app, model.clone());
     assert!(app.float().is_none() && notification(&rt).unwrap().contains("not listed"));
 
@@ -89,11 +89,11 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     assert!(update.persist && app.float().is_none());
     assert_eq!(selected_options(&app), ["small", "high", "workspace"]);
 
-    run(&mut rt, &mut app, window_key(&config.keymap, " am"));
+    run(&mut rt, &mut app, window_key(&config.keymap, "gam"));
     assert_eq!(shown(&mut rt, &mut app).selected, Some(1));
     press(&mut rt, &mut app, "<C-c>");
 
-    run(&mut rt, &mut app, window_key(&config.keymap, " aa"));
+    run(&mut rt, &mut app, window_key(&config.keymap, "gaa"));
     filter(&mut rt, &mut app, "perm");
     press(&mut rt, &mut app, "<CR>");
     filter(&mut rt, &mut app, "full");
@@ -256,7 +256,7 @@ fn leader_ay_approves_only_requests_that_offer_it() {
             }],
         })
     };
-    let approve = window_key(&config.keymap, " ay");
+    let approve = window_key(&config.keymap, "gay");
     turn(&mut rt, &mut app, request("one", "decline"));
     assert_eq!(run(&mut rt, &mut app, approve.clone()), Effect::None);
     turn(&mut rt, &mut app, Change::Resolved("one".into()));
@@ -336,7 +336,7 @@ fn agent_selection_is_locked_during_a_turn() {
         },
     );
 
-    let agent = window_key(&config.keymap, " ag");
+    let agent = window_key(&config.keymap, "gag");
     run(&mut rt, &mut app, agent.clone());
     let rows = shown(&mut rt, &mut app).rows;
     assert_eq!(rows.len(), 4);
@@ -637,7 +637,7 @@ fn acp_permissions_keep_configured_restrictions_and_prefer_session_choices() {
         run(
             &mut config.runtime,
             &mut app,
-            window_key(&config.keymap, " ap"),
+            window_key(&config.keymap, "gap"),
         );
         filter(&mut config.runtime, &mut app, "full");
         press(&mut config.runtime, &mut app, "<CR>");

@@ -33,9 +33,6 @@ impl Pending {
         {
             self.submit.attach_context(&context);
         }
-        if let Some(origin) = &self.submit.origin {
-            self.submit.text = origin.attach(&self.submit.text);
-        }
         if self.event.get::<bool>("resume")? && self.submit.conversation.is_none() {
             let session = &app.sessions()[self.submit.run.session.index()];
             let segment = session
@@ -127,7 +124,10 @@ impl Runtime {
             let pending = self.submissions.remove(index);
             let run = pending.submit.run;
             match pending.finish(app) {
-                Ok(Some(submit)) => update.effect = Effect::Agent(Action::Submit(submit)),
+                Ok(Some(submit)) => {
+                    app.workspace_mut().record_handoff(&submit);
+                    update.effect = Effect::Agent(Action::Submit(submit));
+                }
                 Ok(None) => return self.finish_locally(app, update, run, None),
                 Err(error) => return self.finish_locally(app, update, run, Some(error)),
             }

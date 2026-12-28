@@ -113,25 +113,84 @@ function M.sessions()
   M.choose_session(sessions, "Sessions")
 end
 
+---@param session Naive.Session
+local function session_row(session)
+  return conversation.title(session),
+    projects.on(projects.label(session), session.host) .. (session.stage == "settled" and " · settled" or "")
+      .. (session.active and " · current" or ""),
+    conversation.icon(session)
+end
+
+---@param sessions Naive.Session[]
+local function ordered_sessions(sessions)
+  if M.session_order then
+    table.sort(sessions, M.session_order)
+    return sessions
+  end
+  return organize.ordered(sessions)
+end
+
+---Switch across pending requests, sessions and available projects in one picker.
+function M.smart()
+  local sessions = ordered_sessions(naive.sessions.list())
+  local open = {}
+  for _, session in ipairs(sessions) do
+    if session.stage ~= "settled" then
+      open[(session.host or "") .. "\0" .. session.root] = true
+    end
+  end
+  local function build(listed)
+    local items = {}
+    for _, session in ipairs(sessions) do
+      items[#items + 1] = { session = session }
+    end
+    for _, project in ipairs(listed or {}) do
+      if not open[(project.host or "") .. "\0" .. project.path] then
+        items[#items + 1] = { project = project }
+      end
+    end
+    return items
+  end
+
+  naive.ui.select(function(done)
+    naive.projects.list(function(listed)
+      done(build(listed))
+    end)
+  end, {
+    prompt = "Switch", action = "open", expanded = true,
+    placeholder = "Search sessions or projects…", empty = "No matching sessions or projects.",
+    search_detail = true,
+    format_item = function(item)
+      if item.session then return session_row(item.session) end
+      local project = item.project
+      return projects.on(project.name, project.host), short(project.path, project.host) .. " · project"
+    end,
+    preview = function(item, size)
+      if item.session then return conversation.preview(item.session, size) end
+      local project = item.project
+      return projects.on(project.name, project.host) .. "\n\n" .. short(project.path, project.host)
+        .. "\n\nStart a new session in this project."
+    end,
+    preview_end = true,
+    on_move = function(item) naive.sessions.prefetch(item.session and item.session.id or nil) end,
+    on_empty = function() naive.sessions.prefetch(nil) end,
+  }, function(item)
+    if not item then return end
+    if item.session then return naive.sessions.focus(item.session.id) end
+    M.new_session(nil, nil, item.project.path, item.project.host)
+  end)
+end
+
 ---@param sessions Naive.Session[]
 ---@param header string
 function M.choose_session(sessions, header)
-  if M.session_order then
-    table.sort(sessions, M.session_order)
-  else
-    sessions = organize.ordered(sessions)
-  end
+  sessions = ordered_sessions(sessions)
 
   naive.ui.select(sessions, {
     prompt = header, action = "open", expanded = true,
     placeholder = "Search by title or project…", empty = "No matching sessions.",
     search_detail = true,
-    format_item = function(session)
-      return conversation.title(session),
-        projects.on(projects.label(session), session.host) .. (session.stage == "settled" and " · settled" or "")
-          .. (session.active and " · current" or ""),
-        conversation.icon(session)
-    end,
+    format_item = session_row,
     preview = conversation.preview,
     preview_end = true,
     on_move = function(session) naive.sessions.prefetch(session.id) end,

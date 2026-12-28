@@ -512,6 +512,34 @@ end
 function M.next() cycle(1) end
 function M.previous() cycle(-1) end
 
+---@param session Naive.Session
+local function has_request(session)
+  if require("naive.checkouts").pending(session) then return true end
+  for _, item in ipairs(session.requests or {}) do
+    if not item.responding then return true end
+  end
+  return not session.finished and conversation.status(session) == "needs_input"
+end
+
+---@param step 1|-1
+local function cycle_requests(step)
+  local waiting = {}
+  for _, session in ipairs(M.ordered(naive.sessions.list())) do
+    if has_request(session) then waiting[#waiting + 1] = session end
+  end
+  if #waiting == 0 then return naive.notify("No pending requests") end
+  for i, session in ipairs(waiting) do
+    if session.active then
+      if #waiting == 1 then return require("naive.pickers").requests() end
+      return naive.sessions.focus(waiting[(i - 1 + step) % #waiting + 1].id)
+    end
+  end
+  naive.sessions.focus(waiting[step > 0 and 1 or #waiting].id)
+end
+
+function M.next_request() cycle_requests(1) end
+function M.previous_request() cycle_requests(-1) end
+
 ---@param step 1|-1
 local function view(step)
   local list = M.outline(naive.sessions.list()).projects

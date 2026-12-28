@@ -10,7 +10,7 @@ const ONE_PROJECT: &str = "require('naive.sessions').group = function() return '
 /// Saved sessions called "task 1" and so on. The last one has focus.
 fn restored(count: usize) -> (Runtime, App, Command) {
     let config = parse(ONE_PROJECT).unwrap();
-    let key = leader_callback(&config.keymap, 's');
+    let key = window_key(&config.keymap, "<prefix>s");
     let sessions = (1..=count).map(|n| SavedSession {
         directory: format!("/work/project-{n}").into(),
         project: None,
@@ -408,7 +408,7 @@ fn active(app: &App) -> usize {
 fn organized() -> (Runtime, App, [Command; 3]) {
     let map = parse("").unwrap().keymap;
     let next = window_key(&map, "]s");
-    let actions = [leader_callback(&map, 'd'), leader_callback(&map, 'D'), next];
+    let actions = [window_key(&map, "gs"), window_key(&map, "gD"), next];
     let (mut runtime, mut app, _) = restored(4);
     let id = app.sessions()[1].id;
     run(&mut runtime, &mut app, Command::Focus(id));
@@ -1573,6 +1573,10 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
             assert!(submit.text.contains("initial answer"));
             assert!(submit.text.contains("recent"));
             assert!(submit.text.ends_with("continue"));
+            let turn = app.current().unwrap().active_turn().unwrap();
+            assert_eq!(turn.prompt, "continue");
+            let context = turn.handoff_context.as_deref().unwrap();
+            assert!(context.contains("initial answer") && !context.contains("naive-context"));
         }
     }
 }
@@ -1930,7 +1934,8 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         panic!("{effects:?}")
     };
     assert_eq!(again.run.session, task.run.session);
-    assert!(again.text.ends_with("</naive-origin>\n\nFix them"));
+    assert!(again.text.ends_with("Fix them") && !again.text.contains("<naive-origin"));
+    assert_eq!(again.origin.as_ref().unwrap().0["kind"], "naive.messages");
     rt.update(
         &mut app,
         turn(again.run, Change::Started(thread("claude", "c"))),

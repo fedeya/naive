@@ -934,6 +934,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_older_host_receives_only_the_text_of_a_plugin_steer() {
+        #[derive(serde::Deserialize)]
+        enum Before {
+            Steer { run: RunId, text: String },
+        }
+        let mut f = Fixture::new();
+        let steer = Action::Steer {
+            run: f.run,
+            text: "Also this".into(),
+            origin: Some(naive_client::Origin(serde_json::json!({"kind":"report"}))),
+        };
+        f.links.send(&f.app, "p".into(), steer).unwrap();
+        let Request::Action { action, .. } = request(&mut f.old).await else {
+            panic!("expected a steer")
+        };
+        let wire = serde_json::to_value(action).unwrap();
+        let Before::Steer { run, text } = serde_json::from_value(wire).unwrap();
+        assert_eq!((run.index, text.as_str()), (2, "Also this"));
+    }
+
+    #[tokio::test]
     async fn a_subagent_is_followed_where_its_parent_runs() {
         let mut f = Fixture::new();
         let (_, effect) = f
@@ -960,7 +981,7 @@ mod tests {
 
     #[tokio::test]
     async fn older_hosts_can_finish_their_turns_during_the_upgrade() {
-        for version in [3, 4, 5, 6] {
+        for version in 3..VERSION {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("a-1.agents");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();

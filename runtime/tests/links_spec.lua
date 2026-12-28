@@ -27,7 +27,7 @@ t.it("lists distinct web links from the latest replies first and opens the selec
     opened = argv
     return { code = 0 }
   end
-  app:feed(" u")
+  app:feed("gl")
   local rows = app:dialog(96, 24).rows
   t.eq(3, #rows)
   assert(rows[1]:find(url, 1, true))
@@ -60,7 +60,7 @@ t.it("previews the whole link to tell similar ones apart", function(app)
   app:open("/work/project")
   local prefix = "https://example.org/" .. ("long/"):rep(20)
   reply(prefix .. "one and " .. prefix .. "two")
-  app:feed(" u")
+  app:feed("gl")
   for _, size in ipairs({ { 120, 36 }, { 80, 24 } }) do
     local dialog = assert(app:dialog(table.unpack(size)))
     t.eq(2, #dialog.rows)
@@ -72,14 +72,14 @@ t.it("previews the whole link to tell similar ones apart", function(app)
 end)
 
 t.it("leaves the picker closed without a session or supported links", function(app)
-  app:feed(" u")
+  app:feed("gl")
   t.eq("Open a session first", app:notice())
   app:open("/work/project")
   naive.sessions.turns = function()
     local text = "[remote](file://other/tmp/example) mailto:a@test https:// [bad](javascript:test) #anchor"
     return { { items = { { kind = "message", text = text } } } }
   end
-  app:feed(" u")
+  app:feed("gl")
   t.eq("No links in agent replies", app:notice())
   t.eq(nil, app:dialog())
 end)
@@ -112,7 +112,7 @@ t.it("uses open for file links, paths and web links without an editor", function
     "/tmp/output.png", "https://example.org/a_(b)#L3", "/work/project/-a",
   }
   for row, path in ipairs(expected) do
-    app:feed(" u")
+    app:feed("gl")
     t.eq(#expected, #app:dialog(96, 24).rows)
     app:click(row)
     t.eq({ "open", path }, opened)

@@ -144,6 +144,9 @@ windows.on_open(function(id, key, startup, target, direction)
   local tree, owner = locate(key)
   selected = owner or (startup and id) or selected or id
   tree = tree or state(selected, startup)
+  if startup and tree.root and #tree.root.children == 1 and tree.root.children[1].key == root_key(id) then
+    tree:forget(root_key(id))
+  end
   if not tree:activate(key) then tree:adopt(key, target, direction) end
   ui.redraw()
 end)

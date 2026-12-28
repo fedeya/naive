@@ -165,8 +165,8 @@ fn parse_scoped(
                     "naive.g.prefix cannot use Ctrl-c, Tab or Enter",
                 ));
             }
-            Some(ch) => Some(ch),
-            None => {
+            Some(ch) if ch.is_ascii_alphabetic() => Some(ch),
+            _ => {
                 return Err(mlua::Error::runtime(
                     "naive.g.prefix must be a Ctrl chord like <C-a>",
                 ));

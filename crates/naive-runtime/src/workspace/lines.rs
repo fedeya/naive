@@ -2,6 +2,23 @@ use mlua::{Error, Result, Table, Value};
 use naive_client::ItemId;
 use naive_ui::{Line, Span};
 
+pub(crate) fn display(span: &Table, source: &str) -> Result<Option<String>> {
+    use unicode_width::UnicodeWidthStr;
+    match span.raw_get::<Value>("display")? {
+        Value::Nil => Ok(None),
+        Value::String(value) => {
+            let text = value.to_str()?;
+            if source.is_empty() || text.width() == 0 || text.chars().any(char::is_control) {
+                return Err(Error::runtime(
+                    "display requires nonempty source and visible single-line text",
+                ));
+            }
+            Ok(Some(text.to_string()))
+        }
+        _ => Err(Error::runtime("expected a UTF-8 display string")),
+    }
+}
+
 fn clean(text: String) -> String {
     if text.bytes().all(|b| (0x20..0x7f).contains(&b)) || !text.chars().any(char::is_control) {
         text
@@ -29,8 +46,9 @@ pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
             let mut out = Vec::with_capacity(count);
             for i in 1..=count {
                 let span: Table = spans.raw_get(i)?;
+                let source: String = span.raw_get("text")?;
                 out.push(Span {
-                    text: clean(span.raw_get("text")?),
+                    text: clean(display(&span, &source)?.unwrap_or(source)),
                     style: span.raw_get::<Option<String>>("style")?.unwrap_or_default(),
                     bold: span.raw_get::<Option<bool>>("bold")?.unwrap_or(false),
                     italic: span.raw_get::<Option<bool>>("italic")?.unwrap_or(false),

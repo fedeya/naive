@@ -9,7 +9,7 @@ The first `naive` starts a background process and attaches to it. Later ones att
 | Action | Result |
 |---|---|
 | `Ctrl-a d`, `:quit`, `:qa` or closing the window | Detach this terminal. Agents, shells and other terminals continue. |
-| `naive` | Open a fresh view. Use `<leader>o` to select a running shell or editor with its unsaved buffers. |
+| `naive` | Open a fresh view. Use `Ctrl-a o` or `:open` to select a running shell or editor with its unsaved buffers. |
 | `naive stop` | Stop the background process. It refuses while an agent, terminal or [program started from Lua](ui.md#run-programs) is running and tells you which. |
 | `naive stop --force` | Stop it anyway, including agents that outlived a crash. **Unsaved edits in embedded editors are lost.** |
 | `naive --standalone` | Open an independent workspace that ends with this terminal. |

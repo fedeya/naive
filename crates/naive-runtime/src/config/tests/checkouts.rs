@@ -437,7 +437,7 @@ fn shell_first_waits_for_the_checkout_and_connects_only_when_opening_chat() {
         run(&mut runtime, &mut app, Command::Focus(session)),
         Effect::None
     );
-    let agent = window_key(&config.keymap, " ac");
+    let agent = window_key(&config.keymap, "gac");
     assert_eq!(
         run(&mut runtime, &mut app, agent),
         Effect::Connect(app.default_backend.clone(), None)

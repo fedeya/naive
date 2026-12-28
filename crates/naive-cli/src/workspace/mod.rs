@@ -199,7 +199,9 @@ impl Hub {
             let _ = runtime.disconnect_peer(id);
         }
     }
-    pub fn before(&mut self, app: &App, msg: &Msg) {
+    /// Show viewers a message that this process is about to apply. Both use the
+    /// duration that this sets on a finished turn without one.
+    pub fn before(&mut self, app: &App, msg: &mut Msg) {
         let (name, caps, options) = match msg {
             Msg::StorageFailed => return self.broadcast(&E::StorageFailed),
             Msg::BackendCapabilities(n, c) => (n, Some(*c), None),
@@ -210,6 +212,19 @@ impl Hub {
                 };
                 if matches!(event, AgentEvent::History { .. }) {
                     return;
+                }
+                if let AgentEvent::Turn {
+                    run,
+                    change: naive_client::Change::Finished(_),
+                    duration_ms: duration_ms @ None,
+                    ..
+                } = event
+                {
+                    let run = s.local_run(*run);
+                    *duration_ms = s
+                        .active_turn()
+                        .filter(|t| t.id == run)
+                        .and_then(|t| t.elapsed_ms());
                 }
                 let event = E::AgentEvent(s.uuid, event.clone());
                 let keys = services::images(&event);

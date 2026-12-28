@@ -739,7 +739,7 @@ exec /bin/sh -c "$4"
             terminal.reopened_approval();
             assert!(Agent::alive(&pid));
         }
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut screen(), &format!("end-{pid}"));
         Agent::ends(&pid);
 
@@ -751,7 +751,7 @@ exec /bin/sh -c "$4"
         assert_eq!(Agent::parent(&next), host);
         terminal.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut screen(), &format!("end-{next}"));
     }
 
@@ -2246,7 +2246,7 @@ with sqlite3.connect("data/naive.db") as db:
         second.wait("accepted-revision");
         second.send("\x1b");
         second.wait("NORMAL");
-        second.send(" ay");
+        second.send("gay");
         wait_visible(&first, &mut screen(), &format!("end-{pid}"));
         wait_visible(&second, &mut screen(), &format!("end-{pid}"));
         second.send("i");
@@ -2278,7 +2278,7 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.send(":restart\r");
         let mut grid = terminal.reopened_approval();
         assert!(Agent::alive(&pid));
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut grid, &format!("end-{pid}"));
         Agent::ends(&host);
         let next = Agent::follow_up(&mut terminal, grid);
@@ -2307,7 +2307,7 @@ with sqlite3.connect("data/naive.db") as db:
         let mut terminal = agent.open();
         let mut grid = screen();
         wait_visible(&terminal, &mut grid, "first-reply");
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut grid, &format!("end-{pid}"));
 
         Agent::follow_up(&mut terminal, grid);
