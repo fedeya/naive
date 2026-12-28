@@ -211,7 +211,7 @@ end
 local function report_filter(targets, reports)
   return function(id)
     local row = targets[id]
-    return row.full == nil or row.full == (reports[row.parent] == true)
+    return row.full == nil or row.full == (reports[row.report_owner or row.parent] == true)
   end
 end
 

@@ -450,3 +450,71 @@ t.it("tracks unregistered fenced languages in PR documents and normalizes string
   unwatch()
   markdown.register("latecard", prev)
 end)
+
+t.it("preserves the comment filter owner for nested fence source inside compacted bot comments", function(app)
+  local document = require("naive.review.document")
+  local prev = markdown.register("card", function(source)
+    return { lines = { "Summary: " .. source } }
+  end)
+  run_async(app, function()
+    markdown.resolve("card", "details")
+  end)
+  local pr = {
+    tab = "Comments",
+    documents = {},
+    buffers = { Comments = { replace = function() end } },
+    navigation = {},
+    reports = {},
+    threads = {},
+    data = {
+      title = "Bot comment PR",
+      headRefName = "feat/bot",
+      baseRefName = "main",
+      headRefOid = "1234567",
+      additions = 1,
+      deletions = 0,
+      changedFiles = 1,
+      comments = {
+        {
+          id = "bot-1",
+          author = { login = "chatgpt-codex-connector[bot]" },
+          createdAt = "2026-12-27T18:00:00Z",
+          body = table.concat({
+            "<!-- codex-pull-request-review-summary -->",
+            "| Review | Status | Commit | Review trigger |",
+            "| --- | --- | --- | --- |",
+            "| **Code Review** | ✅ **Completed** | `1234567` | Push |",
+            "",
+            "```card",
+            "details",
+            "```",
+          }, "\n"),
+          bodyHTML = [[<p>Summary</p><pre lang="card">details</pre>]],
+        },
+      },
+    },
+  }
+  local doc = document.get(pr)
+  local comment_key, raw_id
+  for _, row in ipairs(doc.rows) do
+    if row.fold and row.fold:match("^comment:") then
+      comment_key = row.fold
+    end
+    if row.parent and row.parent:match("^fence:") and row.full == true then
+      raw_id = row.id
+    end
+  end
+  assert(comment_key and raw_id)
+  local prev_doc = ui.document
+  local mounted
+  ui.document = function(spec)
+    mounted = spec
+    return spec
+  end
+  document.mount(pr)
+  ui.document = prev_doc
+  t.eq(false, mounted.filter(raw_id))
+  pr.reports[comment_key] = true
+  t.eq(true, mounted.filter(raw_id))
+  markdown.register("card", prev)
+end)

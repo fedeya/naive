@@ -501,6 +501,7 @@ return function(pr)
           }
           for k = i, j do
             local raw = buffer[k]
+            raw.report_owner = raw.report_owner or raw.parent
             raw.parent = fold_id
             out[#out + 1] = raw
           end
