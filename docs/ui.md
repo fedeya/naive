@@ -1453,6 +1453,59 @@ end
 
 Call `windows.focus_group(key)` from an action such as `toggle_log`. It requests focus once, on the next composition, even if the group has never mounted. A returning group resumes its selected window, focused child and mode when available. A new terminal starts in Terminal mode. An absent key leaves normal fallback in effect. Mounting a new key does not emit `window.open`. Omit the group to hide it or call `windows.release(key)` to retire it and emit `window.close`. An action can call `release` and `release_split` multiple times to retire a subtree in call order.
 
+### Nested panes and display rules
+
+`require("naive.panes")` is an opt-in Lua layout. A plugin owns each tree and decides when to render it. The bundled session layout and `naive.windows.open` remain independent. This example installs a tree from an action in one session. Pass the same `open` function to a link handler and a key mapping.
+
+```lua
+local panes = require("naive.panes")
+local session = naive.sessions.list({ active = true })[1]
+local tree = panes.new("work:" .. session.id, {
+  kind = "window", key = "chat:" .. session.id,
+  resource = session.conversation, min_width = 30,
+})
+local remove = tree:register(function(request)
+  if request.kind == "review" or request.kind == "goal" then
+    return { group = "context", direction = "right", size = 0.45, min_width = 24 }
+  end
+end)
+local function open(resource, split)
+  return tree:open(resource, { split = split })
+end
+naive.ui.root(function(ctx) return tree:render(ctx) end)
+naive.keymap.set("n", "<leader>]", function() tree:next() end)
+```
+
+Resolve references in actions. `tree:open(resource, opts?)` asks rules in registration order until one returns a placement. Each sees `resource`, `uri`, `kind`, the source window `source`, the session ID `session`, and explicit `split` or `overlay` intent. Supply the original source and session in `opts` for a deferred action. Explicit options override the rule. Call the returned `remove()` to unregister it.
+
+- `{ group = "context" }` creates a named tab group beside the source on first use. Later opens select the same resource by identity or append a tab. Use `direction = "down"` to dock below. With no group, an open splits the source to the right by default.
+- `open(other, "right")` always creates a separate view. With a matching group it splits only that group's active tab. Use `target = key` to choose a specific subtree or `overlay = true` to float the new view. A live terminal can only appear once per frame.
+- An empty `panes.new(prefix)` takes its first window or group as the root. Each tree needs its own client-wide key prefix. The tree takes ownership of the supplied tables. Use explicit stable keys outside the generated `prefix:number` namespace or let the tree assign them.
+
+Every node has a `kind` and a `key`. The [type definitions](../runtime/types/panes.lua) list the fields.
+
+| Kind | Contents |
+| --- | --- |
+| `window` | A live `resource` and optional `title`, `render`, `projection`, `follow`, `min_width`, `min_height` and `collapse_below` (minimum columns for showing siblings). Open options accept the same view fields. |
+| `split` | Two subtrees in `children`, with `direction`, `size` and `sizing` as in `ui.split`. |
+| `tabs` | Nonempty `children`, optional unique `name`, one-based `active` and previous index `history`. Give a composite tab a `title` to override its label. |
+| `overlay` | Two subtrees in `children`, base first and front second. |
+
+Read `tree.root`, `tree:get(key)` or `tree:group(name)` to inspect nodes. Run one focus-changing operation per action.
+
+| Operation | Effect |
+| --- | --- |
+| `tree:focus(key)` | Reveal the subtree through all its ancestors and request its selected window. |
+| `tree:select(index, groupKey?)`, `:next()`, `:previous()`, `:last()` | Navigate the nearest enclosing tab group, falling back to root tabs. Each group remembers its own previous selection. |
+| `tree:split(target, subtree, opts?)`, `:overlay(target, subtree)` | Wrap an existing key with a new subtree. Use `{ split = "down", size = 8 }` for a horizontal divider. |
+| `tree:move(key, placement)` | Move a live subtree into an existing named `group` or beside a `target` with `split` or `overlay`. Its window keys, readers and local state travel with it. |
+| `tree:swap(splitKey)`, `:zoom(key?)` | Exchange siblings or toggle a full-size subtree (defaulting to the focused window). Zoom leaves the tree intact. |
+| `tree:close(key?)` | Retire a subtree, defaulting to the current tab or ungrouped window. Select the previous tab or a neighbor. Empty groups collapse and release their parent divider. A terminal process survives closing its view. |
+
+`tree:render(ctx, opts?)` returns a workspace node. Supply `width` and `height` in cells when reserving space for other UI. Set `show_single = true` for a persistent tab bar. The renderer adds a row for each visible bar and a cell for each divider along its axis. When a pair cannot fit, it shows the branch containing `ctx.focused_group` (the pending focus request or current group), otherwise its active child. This field also lets a custom sidebar or status line identify the intended group before the windows mount. Widening restores the keyed dividers.
+
+`tree:save()` copies the tree, key counter and zoom into a JSON-ready snapshot with URIs in place of handles. Supply `tree:save(function(leaf) return data end)` for a custom resource token. `panes.restore(snapshot, function(leaf) ... end)` calls the decoder with each copied leaf. Return a live resource and reattach any render or projection callbacks there. Register rules again on the returned tree. Keep handles valid until first mount, especially when several initial tabs share a disposable resource. This does not install a restart hook or serialize native readers, divider adjustments or processes.
+
 ### Composing window contents
 
 Use `ui.windows` for a group where Lua composes each visible split. This example puts the same heading above conversations, terminals and plugin views.

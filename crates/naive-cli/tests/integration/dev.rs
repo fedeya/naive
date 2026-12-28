@@ -223,6 +223,7 @@ headless!(sidebar, "runtime/tests/headless/sidebar.lua");
 headless!(session_lists, "runtime/tests/headless/session_lists.lua");
 headless!(request_list, "runtime/tests/headless/request_list.lua");
 headless!(pointer, "runtime/tests/headless/pointer.lua");
+headless!(panes, "runtime/tests/headless/panes.lua");
 headless!(reader_input, "runtime/tests/headless/reader_input.lua");
 headless!(document_lists, "runtime/tests/headless/document_lists.lua");
 headless!(rows, "runtime/tests/headless/rows.lua");

@@ -3157,7 +3157,9 @@ fn layout_focus_follows_the_requested_group_between_draft_and_terminal() {
             &format!("right='{key}'; naive.windows.focus_group(right)"),
         )
         .unwrap();
+        assert_eq!(app.focused_group(), Some(key));
         let panes = rt.compose(app, 101, 25);
+        assert_eq!(app.focused_group(), Some(key));
         assert_eq!(panes[0].id, left);
         let id = panes[1].id;
         assert_eq!(app.notice(), None);

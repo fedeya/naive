@@ -2084,6 +2084,7 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         selected.set(key, Resource::get(lua, app, resource)?)?;
     }
     ctx.set("selected", selected)?;
+    ctx.set("focused_group", app.focused_group())?;
     let splits = lua.create_table()?;
     let collapse = lua.create_table()?;
     let zoomed = lua.create_table()?;
