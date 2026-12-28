@@ -739,7 +739,6 @@ if naive.role == "daemon" then
   hooks.toggle = function() end
 else
   naive.tabs = require("naive.tabpages")
-  naive.locations = require("naive.locations")
 end
 
 ---@param direction Naive.Split
@@ -1247,6 +1246,7 @@ naive.on = events.on
 naive.emit = events.emit
 naive.dispatch = events.dispatch
 naive.remote = require("naive.remote")
+if naive.role ~= "daemon" then naive.locations = require("naive.locations") end
 
 function hooks.before_submit(event, state)
   state.task = tasks.spawn(function() naive.dispatch("session.before_submit", event) end)

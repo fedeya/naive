@@ -1,6 +1,3 @@
-local conversation = require("naive.conversation")
-local projects = require("naive.projects")
-
 local M = {}
 
 ---@class Naive.Location
@@ -101,6 +98,8 @@ end
 ---@return string label
 ---@return string? detail
 function M.describe(loc, session, win)
+  local conversation = require("naive.conversation")
+  local projects = require("naive.projects")
   session = session or resolve_session(loc)
   local resource_session = resolve_resource_session(loc)
   win = win or resolve_window(loc)
