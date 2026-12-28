@@ -148,6 +148,50 @@ pub struct NewRelation {
     pub data: Option<serde_json::Value>,
 }
 
+impl NewRelation {
+    pub const MAX_KIND: usize = 256;
+    /// Bytes of JSON.
+    pub const MAX_DATA: usize = 64 << 10;
+    /// Well below the depth that JSON readers accept, since replies nest the
+    /// data further.
+    pub const MAX_DEPTH: usize = 64;
+
+    /// The JSON text of `data`, or why this relation cannot be saved.
+    pub fn data_json(&self) -> Result<Option<String>, String> {
+        fn fits(value: &serde_json::Value, left: usize) -> bool {
+            use serde_json::Value;
+            match value {
+                Value::Array(list) => left > 0 && list.iter().all(|v| fits(v, left - 1)),
+                Value::Object(map) => left > 0 && map.values().all(|v| fits(v, left - 1)),
+                _ => true,
+            }
+        }
+        if self.kind.is_empty() || self.kind.len() > Self::MAX_KIND {
+            return Err(format!(
+                "Expected a relation kind of 1 to {} bytes",
+                Self::MAX_KIND
+            ));
+        }
+        let Some(data) = &self.data else {
+            return Ok(None);
+        };
+        if !fits(data, Self::MAX_DEPTH) {
+            return Err(format!(
+                "Relation data is nested more than {} levels deep",
+                Self::MAX_DEPTH
+            ));
+        }
+        let text = data.to_string();
+        if text.len() > Self::MAX_DATA {
+            return Err(format!(
+                "Relation data takes more than {} bytes of JSON",
+                Self::MAX_DATA
+            ));
+        }
+        Ok(Some(text))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelationDirection {
@@ -158,12 +202,32 @@ pub enum RelationDirection {
 }
 
 /// Relations that touch any of these turns, or any turn of these sessions.
-#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RelationQuery {
     pub turns: Vec<Uuid>,
     pub sessions: Vec<Uuid>,
     pub direction: RelationDirection,
     pub kind: Option<String>,
+    pub limit: usize,
+    pub offset: i64,
+}
+
+impl RelationQuery {
+    /// A page of this many relations with the largest data fits in one frame.
+    pub const MAX_LIMIT: usize = 500;
+}
+
+impl Default for RelationQuery {
+    fn default() -> Self {
+        Self {
+            turns: vec![],
+            sessions: vec![],
+            direction: RelationDirection::default(),
+            kind: None,
+            limit: 200,
+            offset: 0,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

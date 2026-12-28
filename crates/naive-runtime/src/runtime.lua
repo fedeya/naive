@@ -958,8 +958,12 @@ function naive.sessions.turn_relations(query, done)
   local direction = query.direction or "both"
   assert(directions[direction], "expected outgoing, incoming or both")
   assert(query.kind == nil or type(query.kind) == "string", "expected a relation kind")
+  local limit, offset = query.limit, query.offset
+  assert(limit == nil or math.type(limit) == "integer" and limit > 0, "expected a positive limit")
+  assert(offset == nil or math.type(offset) == "integer" and offset >= 0, "expected a nonnegative offset")
   return relations({
     turns = query.turns, sessions = query.sessions, direction = direction, kind = query.kind,
+    limit = limit, offset = offset,
   }, done)
 end
 
@@ -1324,10 +1328,14 @@ end
 local fields = {
   ["session.start"] = "untitled", ["session.backend_changed"] = "from", ["session.request"] = "request_id",
   ["session.finish"] = "outcome", ["session.directory"] = "cwd", ["session.signal"] = "data",
+  ["session.moved"] = "from",
 }
-return invoke, function(name, session, value, followed)
+local extras = {
+  ["session.start"] = "turn_uuid", ["session.finish"] = "turn_uuid", ["session.moved"] = "followed",
+}
+return invoke, function(name, session, value, extra)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
-  if name == "session.moved" then event.from, event.followed = value, followed end
+  if extras[name] then event[extras[name]] = extra end
   naive.emit(name, event)
 end, hooks

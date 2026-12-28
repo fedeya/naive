@@ -1788,10 +1788,12 @@ fn pending_history_tools_expire_with_their_callers_turn() {
     history(&mut rt, &mut app, 1, "old prompt", "late response");
 }
 
-/// Settle with a store that saves every relation, returning those apart.
+/// Settle with a store that saves every relation, returning those apart, or
+/// refuses all of them for a reason.
 pub(super) fn settle_relations(
     rt: &mut Runtime,
     app: &mut App,
+    refusal: Option<&str>,
 ) -> (Vec<Effect>, Vec<naive_client::NewRelation>) {
     use naive_client::{RelationRequest, TurnRelation};
     let (mut effects, mut saved) = (vec![], vec![]);
@@ -1810,8 +1812,14 @@ pub(super) fn settle_relations(
             data: None,
             created_at: 1,
         };
-        saved.push(relation);
-        queue.push_back(rt.update(app, Msg::Related(token, Ok(vec![reply]))).effect);
+        let result = match refusal {
+            Some(reason) => Err(reason.to_owned()),
+            None => {
+                saved.push(relation);
+                Ok(vec![reply])
+            }
+        };
+        queue.push_back(rt.update(app, Msg::Related(token, result)).effect);
         queue.extend(settle(rt, app));
         queue.retain(|effect| *effect != Effect::None);
     }
@@ -1934,7 +1942,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         turn(task.run, Change::Finished(Outcome::Completed)),
     );
     assert_eq!(
-        settle_relations(&mut rt, &mut app).0,
+        settle_relations(&mut rt, &mut app, None).0,
         [],
         "the parent is still working"
     );
@@ -1942,7 +1950,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         &mut app,
         turn(work.run, Change::Finished(Outcome::Completed)),
     );
-    let effects = settle_relations(&mut rt, &mut app).0;
+    let effects = settle_relations(&mut rt, &mut app, None).0;
     let [Effect::Agent(Action::Submit(wake))] = effects.as_slice() else {
         panic!("{effects:?}")
     };
@@ -1961,7 +1969,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         &mut app,
         turn(wake.run, Change::Finished(Outcome::Completed)),
     );
-    assert_eq!(settle_relations(&mut rt, &mut app).0, []);
+    assert_eq!(settle_relations(&mut rt, &mut app, None).0, []);
     let effect = app.follow_up(parent, "and then?".into(), None);
     let Effect::Agent(Action::Submit(wake)) = effect else {
         panic!()
@@ -1973,7 +1981,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
 
     let id = serde_json::json!({"session_id":reply["session_id"],"message":"Fix them"});
     rt.call_tool(&mut app, parent, "send_message", id).unwrap();
-    let effects = settle_relations(&mut rt, &mut app).0;
+    let effects = settle_relations(&mut rt, &mut app, None).0;
     let [Effect::Agent(Action::Submit(again))] = effects.as_slice() else {
         panic!("{effects:?}")
     };
@@ -1987,7 +1995,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
     let id = serde_json::json!({"session_id":reply["session_id"]});
     rt.call_tool(&mut app, parent, "stop_task", id).unwrap();
     assert_eq!(
-        settle_relations(&mut rt, &mut app).0,
+        settle_relations(&mut rt, &mut app, None).0,
         [Effect::Agent(Action::Interrupt(again.run))]
     );
     rt.update(
@@ -1998,7 +2006,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         &mut app,
         turn(wake.run, Change::Finished(Outcome::Completed)),
     );
-    assert_eq!(settle_relations(&mut rt, &mut app).0, []);
+    assert_eq!(settle_relations(&mut rt, &mut app, None).0, []);
     assert_eq!(app.current().unwrap().id, elsewhere);
     assert_eq!(app.current().unwrap().draft, "unfinished");
 }
@@ -2253,7 +2261,7 @@ fn turn_relations_reach_lua_and_fail_for_mounts_and_lost_storage() {
            function(saved, reason) result = saved and saved.data.n or reason end)"
     );
     let find = "local found, reason = naive.sessions.turn_relations({
-          sessions = { 2 }, direction = 'incoming', kind = 'x.y' })
+          sessions = { 2 }, direction = 'incoming', kind = 'x.y', limit = 7, offset = 14 })
         result = found and #found .. ' ' .. found[1].to_session .. ' ' .. tostring(found[1].from_session) or reason";
     let effects = run(&mut rt, &mut app, &format!("{save}\n{find}"));
     let [
@@ -2271,6 +2279,8 @@ fn turn_relations_reach_lua_and_fail_for_mounts_and_lost_storage() {
         sessions: vec![session],
         direction: RelationDirection::Incoming,
         kind: Some("x.y".into()),
+        limit: 7,
+        offset: 14,
     };
     assert_eq!(*query, expected);
     let row = TurnRelation {
@@ -2286,6 +2296,19 @@ fn turn_relations_reach_lua_and_fail_for_mounts_and_lost_storage() {
     assert_eq!(globals.get::<i64>("result").unwrap(), 1);
     rt.update(&mut app, Msg::Related(*finding, Ok(vec![row])));
     assert_eq!(globals.get::<String>("result").unwrap(), "1 2 nil");
+
+    for (data, expected) in [
+        ("('x'):rep(65536)", "65536 bytes"),
+        (
+            "naive.json.decode(('['):rep(65) .. (']'):rep(65))",
+            "64 levels",
+        ),
+    ] {
+        let save = save.replace("{ n = 1 }", data);
+        assert_eq!(run(&mut rt, &mut app, &save), []);
+        let reason = globals.get::<String>("result").unwrap();
+        assert!(reason.contains(expected), "{reason}");
+    }
 
     app.workspace_mut()
         .restore_on_host(Some("studio".into()), "/work".into(), Default::default());

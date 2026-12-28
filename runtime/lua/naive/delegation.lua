@@ -2,6 +2,7 @@ local checkouts = require("naive.checkouts")
 local lineage = require("naive.lineage")
 local reports = require("naive.reports")
 local moves = require("naive.moves")
+local turns = require("naive.turns")
 
 local M = {
   wait_seconds = 20,
@@ -513,15 +514,15 @@ local function relate_authors(turn, item)
 end
 
 group:on("session.start", function(event)
-  local turns = naive.sessions.turns(event.session.id, { last = 1, items = 0 })
-  if turns and turns[1] then relate_authors(turns[1], turns[1].prompt_item) end
+  local turn = turns.find(event.session.id, event.turn_uuid, { items = 0 })
+  if turn then relate_authors(turn, turn.prompt_item) end
 end, { desc = "Relate turns to the agents that prompted them" })
 
 group:on("session.finish", function(event)
   local id = event.session.id
-  local turns = naive.sessions.turns(id, { last = 1 })
-  for _, item in ipairs(turns and turns[1] and turns[1].items or {}) do
-    if item.kind == "prompt" then relate_authors(turns[1], item) end
+  local turn = turns.find(id, event.turn_uuid)
+  for _, item in ipairs(turn and turn.items or {}) do
+    if item.kind == "prompt" then relate_authors(turn, item) end
   end
   deliver_pending(id)
 end, { desc = "Deliver messages and task results" })

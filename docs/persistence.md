@@ -89,7 +89,7 @@ Search runs without opening provider conversations. A local client sends searche
 
 ### Relations between turns
 
-[Migration 019](../crates/naive-store/migrations/019_turn_relations.sql) adds `turn_relations`, a table of directed links between two saved turns. Plugins choose each `kind` and its optional JSON `data` through the [Lua API](ui.md#selection-api). The store never interprets either one. A pair of turns has at most one relation of each kind.
+[Migration 019](../crates/naive-store/migrations/019_turn_relations.sql) adds `turn_relations`, a table of directed links between two saved turns. Plugins choose each `kind` and its optional JSON `data` through the [Lua API](ui.md#selection-api). The store never interprets either one. It refuses `data` over 64 KiB or 64 nested levels before writing, and returns at most 500 relations per query, so that a reply always fits in one daemon frame. A pair of turns has at most one relation of each kind.
 
 Both turns must be saved, so a relation can name a turn from the moment its agent accepts the prompt. Writes follow the turns already waiting for the same writer. They need no session lock, because a relation changes neither turn. Reads use the read-only search connection. Superseded turns are left out. Deleting either session removes its relations through indexed foreign keys.
 
@@ -103,7 +103,7 @@ The bundled plugins save these kinds:
 | `reported` | The last turn of a task | The turn that received its result |
 | `messaged` | The turn that called `send_message` | The turn that received the message |
 
-A new session has no turn to relate until its agent accepts a prompt. The [lineage module](../runtime/lua/naive/lineage.lua) keeps the source turn in a session link meanwhile, so a restart or a slow worktree does not lose it. Reports and messages carry the UUID of their source turn in the saved prompt origin.
+A new session has no turn to relate until its agent accepts a prompt. The [lineage module](../runtime/lua/naive/lineage.lua) keeps the source turn in a session link meanwhile, so a restart or a slow worktree does not lose it. If the relation cannot be saved, the link also keeps the first turn and Naive tries again when a turn of that session starts or ends. It gives up once either turn no longer exists. [`:promote`](projects.md) removes the parent but keeps this provenance. Reports and messages carry the UUID of their source turn in the saved prompt origin.
 
 A local client sends these requests to its daemon only when it advertises `turn_relations`. With older daemons the client reports that relations are unavailable.
 

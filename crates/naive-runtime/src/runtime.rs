@@ -194,9 +194,13 @@ pub enum SessionEvent<'a> {
     Create,
     Enter,
     Start {
+        turn: naive_client::Uuid,
         untitled: bool,
     },
-    Finish(LastResult),
+    Finish {
+        turn: naive_client::Uuid,
+        result: LastResult,
+    },
     Synced,
     Request(String),
     Signal(&'a serde_json::Value),
@@ -223,16 +227,21 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(SessionId, SessionEvent<'static>)
     };
     match change {
         Change::Finished(outcome) => {
-            active()?;
-            Some((run.session, SessionEvent::Finish(outcome.into())))
+            let event = SessionEvent::Finish {
+                turn: active()?.uuid,
+                result: outcome.into(),
+            };
+            Some((run.session, event))
         }
         Change::Started(_) => {
-            if active()?.status != naive_client::Status::Sending {
+            let turn = active()?;
+            if turn.status != naive_client::Status::Sending {
                 return None;
             }
+            let turn = turn.uuid;
             let session = &app.sessions()[index];
             let untitled = session.conversation.is_none() && session.title.is_none();
-            Some((run.session, SessionEvent::Start { untitled }))
+            Some((run.session, SessionEvent::Start { turn, untitled }))
         }
         Change::Requested(request) => {
             if active()?.requests.iter().any(|r| r.id == request.id) {
@@ -1015,15 +1024,17 @@ impl Runtime {
         match event {
             SessionEvent::Create => emit.call(("session.create", item)),
             SessionEvent::Enter => emit.call(("session.enter", item)),
-            SessionEvent::Start { untitled } => emit.call(("session.start", item, untitled)),
+            SessionEvent::Start { turn, untitled } => {
+                emit.call(("session.start", item, untitled, turn.to_string()))
+            }
             SessionEvent::Synced => emit.call(("session.synced", item)),
-            SessionEvent::Finish(result) => {
+            SessionEvent::Finish { turn, result } => {
                 let outcome = match result {
                     LastResult::Completed => "completed",
                     LastResult::Interrupted => "interrupted",
                     LastResult::Failed => "failed",
                 };
-                emit.call(("session.finish", item, outcome))
+                emit.call(("session.finish", item, outcome, turn.to_string()))
             }
             SessionEvent::Request(request) => emit.call(("session.request", item, request)),
             SessionEvent::Signal(data) => {
@@ -1120,15 +1131,17 @@ impl Runtime {
         done: Function,
         tool: Option<ToolReader>,
     ) {
-        let unavailable = if app.storage_failed() {
-            Some("Local history storage is unavailable")
+        let refusal = if app.storage_failed() {
+            Some("Local history storage is unavailable".into())
         } else if mounted(app, &request) {
-            Some("Turn relations are only available for local sessions")
+            Some("Turn relations are only available for local sessions".into())
+        } else if let naive_client::RelationRequest::Save(relation) = &request {
+            relation.data_json().err()
         } else {
             None
         };
-        if let Some(reason) = unavailable {
-            self.lookup_reply(app, done, tool, Err(reason.into()));
+        if let Some(reason) = refusal {
+            self.lookup_reply(app, done, tool, Err(reason));
         } else {
             let token = naive_client::Uuid::now_v7();
             self.lookups.insert(token, (done, tool));
@@ -2885,6 +2898,10 @@ pub(crate) fn relation_request(
             .unwrap_or_default(),
         direction: lua.from_value(spec.get("direction")?)?,
         kind: spec.get("kind")?,
+        limit: spec
+            .get::<Option<_>>("limit")?
+            .unwrap_or(RelationQuery::default().limit),
+        offset: spec.get::<Option<_>>("offset")?.unwrap_or(0),
     }))
 }
 

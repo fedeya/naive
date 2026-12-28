@@ -117,7 +117,8 @@ fn commands_and_host_services() {
         json!({"UnsubscribeSession":ID}),
         json!({"LoadOlder":ID}),
         json!({"TurnRelations":{"Save":{"from":ID,"to":ID,"kind":"k","data":{"n":1}}}}),
-        json!({"TurnRelations":{"Find":{"turns":[ID],"sessions":[],"direction":"incoming","kind":null}}}),
+        json!({"TurnRelations":{"Find":{"turns":[ID],"sessions":[],"direction":"incoming","kind":null,
+            "limit":200,"offset":0}}}),
         json!({"MarkRead":{"session":ID,"through":42}}),
         json!({"CachedImages":["a"]}),
         json!({"CreateSession":{"cwd":"/w","project":null,"parent_uuid":ID,
@@ -360,4 +361,42 @@ fn partial_and_coalesced_frames_with_raw_image_bytes() {
     assert!(frame::image(&mut input, &header).is_err());
     assert!(frame::decode::<ClientFrame>(&mut &[255; 4][..]).is_err());
     assert!(frame::decode::<ClientFrame>(&mut &[0, 0, 0, 1, b'?'][..]).is_err());
+}
+
+#[test]
+fn a_full_page_of_the_largest_relations_fits_in_one_frame() {
+    use naive_core::{NewRelation, RelationQuery, TurnRelation, Uuid};
+    let nested = (1..NewRelation::MAX_DEPTH).fold(json!(["x"]), |inner, _| json!([inner]));
+    let padding = NewRelation::MAX_DATA - nested.to_string().len();
+    let data = nested.to_string().replace('x', &"x".repeat(padding + 1));
+    let new = NewRelation {
+        from: Uuid::max(),
+        to: Uuid::max(),
+        kind: "\u{1}".repeat(NewRelation::MAX_KIND),
+        data: Some(serde_json::from_str(&data).unwrap()),
+    };
+    assert_eq!(new.data_json(), Ok(Some(data)));
+    let relation = TurnRelation {
+        from_turn: new.from,
+        from_session: Uuid::max(),
+        to_turn: new.to,
+        to_session: Uuid::max(),
+        kind: new.kind,
+        data: new.data,
+        created_at: i64::MIN,
+    };
+    let page = vec![relation; RelationQuery::MAX_LIMIT];
+    let reply = DaemonEvent::Reply {
+        id: u64::MAX,
+        result: Ok(DaemonReply::TurnRelations(page)),
+    };
+    let bytes = frame::encode(&reply).unwrap();
+    let Some(DaemonEvent::Reply {
+        result: Ok(DaemonReply::TurnRelations(page)),
+        ..
+    }) = frame::decode(&mut &bytes[..]).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(page.len(), RelationQuery::MAX_LIMIT);
 }

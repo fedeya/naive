@@ -2399,6 +2399,7 @@ async fn turn_relations_round_trip_by_turn_session_direction_and_kind() {
             sessions,
             direction,
             kind: kind.map(Into::into),
+            ..Default::default()
         };
         let found = db.turn_relations(query).await.unwrap();
         let kinds = found.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>();
@@ -2412,6 +2413,70 @@ async fn turn_relations_round_trip_by_turn_session_direction_and_kind() {
     assert_eq!(db.turn_relations(about(&[one])).await.unwrap(), []);
     let hidden = db.relate_turns(relation(first, third, "made")).await;
     assert_eq!(hidden.unwrap(), None);
+}
+
+#[tokio::test]
+async fn relations_that_could_not_be_read_back_are_refused_before_the_write() {
+    use naive_client::NewRelation;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, _, [first, _, third]) = related_store(dir.path()).await;
+    let nested =
+        |depth| (0..depth).fold(serde_json::json!(1), |inner, _| serde_json::json!([inner]));
+    let text = |bytes| serde_json::json!("x".repeat(bytes - 2));
+    for data in [nested(NewRelation::MAX_DEPTH), text(NewRelation::MAX_DATA)] {
+        let mut kept = relation(first, third, "kept");
+        kept.data = Some(data.clone());
+        let saved = db.relate_turns(kept).await.unwrap().unwrap();
+        assert_eq!(saved.data, Some(data));
+    }
+    let query = || naive_client::RelationQuery {
+        turns: vec![first],
+        ..Default::default()
+    };
+    let before = db.turn_relations(query()).await.unwrap();
+    for (kind, data) in [
+        ("kept", Some(nested(NewRelation::MAX_DEPTH + 1))),
+        ("kept", Some(nested(130))),
+        ("kept", Some(text(NewRelation::MAX_DATA + 1))),
+        ("", None),
+        (&*"k".repeat(NewRelation::MAX_KIND + 1), None),
+    ] {
+        let mut refused = relation(first, third, kind);
+        refused.data = data;
+        assert!(db.relate_turns(refused).await.is_err());
+        assert_eq!(db.turn_relations(query()).await.unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn turn_relations_come_in_bounded_pages() {
+    use naive_client::RelationQuery;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, state, _) = related_store(dir.path()).await;
+    let total = RelationQuery::MAX_LIMIT + 1;
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?)
+         INSERT INTO turn_relations(from_turn_id,to_turn_id,kind,created_at)
+         SELECT 1,3,'k'||x,x/2 FROM n",
+    )
+    .bind(total as i64)
+    .execute(&mut db.connection)
+    .await
+    .unwrap();
+    let page = async |limit, offset| {
+        let mut query = about(&[state.sessions[0].uuid]);
+        (query.limit, query.offset) = (limit, offset);
+        let found = db.turn_relations(query).await.unwrap();
+        found.into_iter().map(|r| r.kind).collect::<Vec<_>>()
+    };
+    let kinds = |from: usize, to: usize| (from..=to).map(|i| format!("k{i}")).collect::<Vec<_>>();
+    assert_eq!(page(3, 0).await, kinds(1, 3));
+    assert_eq!(page(3, 3).await, kinds(4, 6));
+    assert_eq!(page(usize::MAX, 0).await, kinds(1, total - 1));
+    assert_eq!(page(500, 500).await, kinds(total, total));
+    assert_eq!(page(500, 501).await, kinds(1, 0));
+    let default = db.turn_relations(about(&[state.sessions[0].uuid])).await;
+    assert_eq!(default.unwrap().len(), 200);
 }
 
 #[tokio::test]

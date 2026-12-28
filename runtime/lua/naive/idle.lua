@@ -1,4 +1,4 @@
----@type table<Naive.SessionId, {outcome: Naive.Outcome, delegated: boolean}>
+---@type table<Naive.SessionId, {outcome: Naive.Outcome, turn_uuid: string, delegated: boolean}>
 local waiting = {}
 
 local moves = require("naive.moves")
@@ -56,11 +56,13 @@ local function emit(session, ended)
   local announce = ended.outcome == "completed" and not ended.delegated and not M.subagent(session)
     and not M.waiting(session, M.pending(naive.sessions.list()))
   naive.emit("session.idle", {
-    session = session, outcome = ended.outcome, delegated = ended.delegated, announce = announce,
+    session = session, turn_uuid = ended.turn_uuid, outcome = ended.outcome,
+    delegated = ended.delegated, announce = announce,
   })
   if naive.role == "daemon" then
     naive.bridge.emit("session.idle", {
-      session = session.uuid, outcome = ended.outcome, delegated = ended.delegated, announce = announce,
+      session = session.uuid, turn_uuid = ended.turn_uuid, outcome = ended.outcome,
+      delegated = ended.delegated, announce = announce,
     })
   end
 end
@@ -83,7 +85,7 @@ group:on("session.finish", function(event)
     waiting[session.id] = nil
     return
   end
-  local ended = { outcome = event.outcome, delegated = M.delegated(session) }
+  local ended = { outcome = event.outcome, turn_uuid = event.turn_uuid, delegated = M.delegated(session) }
   if (session.background or 0) > 0 then
     waiting[session.id] = ended
   else

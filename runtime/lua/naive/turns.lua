@@ -1,5 +1,29 @@
 local M = {}
 
+---Find a loaded turn, such as the one of an event whose session may already be
+---in a later turn. Starts from the latest.
+---@param id Naive.SessionId
+---@param uuid string
+---@param opts? {items?: integer, output?: boolean}
+---@return Naive.Turn?
+function M.find(id, uuid, opts)
+  local through
+  while through ~= 0 do
+    local turn = (naive.sessions.turns(id, { last = 1, through = through, items = 0 }) or {})[1]
+    if not turn then
+      return
+    end
+    if turn.uuid == uuid then
+      local query = { last = 1, through = turn.index }
+      for key, value in pairs(opts or {}) do
+        query[key] = value
+      end
+      return naive.sessions.turns(id, query)[1]
+    end
+    through = turn.index - 1
+  end
+end
+
 ---Move the transcript of the active session to a saved turn, loading older
 ---pages until it appears. Does nothing after the user leaves the session.
 ---@param id Naive.SessionId

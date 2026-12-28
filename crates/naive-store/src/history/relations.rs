@@ -1,6 +1,6 @@
 use super::{SearchReader, Store, decode, encode, now};
 use naive_client::{NewRelation, RelationDirection, RelationQuery, TurnRelation, Uuid};
-use sqlx::Result;
+use sqlx::{Error, Result};
 
 macro_rules! relations {
     ($with:literal, $filter:literal) => {
@@ -23,17 +23,23 @@ pub(crate) const FIND: &str = relations!(
          UNION
          SELECT id FROM turns WHERE session_id IN (
              SELECT id FROM sessions WHERE uuid IN (SELECT unhex(value,'-') FROM json_each(?2)))
+     ),
+     page AS MATERIALIZED (
+         SELECT r.id FROM turn_relations r
+         JOIN turns f ON f.id=r.from_turn_id JOIN sessions fs ON fs.id=f.session_id
+         JOIN turns t ON t.id=r.to_turn_id JOIN sessions ts ON ts.id=t.session_id
+         WHERE r.id IN (
+             SELECT p.id FROM anchors CROSS JOIN turn_relations p ON p.from_turn_id=anchors.id
+             WHERE ?3 AND (?5 IS NULL OR p.kind=?5)
+             UNION
+             SELECT p.id FROM anchors CROSS JOIN turn_relations p ON p.to_turn_id=anchors.id
+             WHERE ?4 AND (?5 IS NULL OR p.kind=?5)
+         )
+         AND f.superseded_at IS NULL AND t.superseded_at IS NULL
+         AND NOT fs.deleted AND NOT ts.deleted
+         ORDER BY r.created_at,r.id LIMIT ?6 OFFSET ?7
      ) ",
-    "r.id IN (
-         SELECT p.id FROM anchors CROSS JOIN turn_relations p ON p.from_turn_id=anchors.id
-         WHERE ?3 AND (?5 IS NULL OR p.kind=?5)
-         UNION
-         SELECT p.id FROM anchors CROSS JOIN turn_relations p ON p.to_turn_id=anchors.id
-         WHERE ?4 AND (?5 IS NULL OR p.kind=?5)
-     )
-     AND f.superseded_at IS NULL AND t.superseded_at IS NULL
-     AND NOT fs.deleted AND NOT ts.deleted
-     ORDER BY r.created_at,r.id"
+    "r.id IN (SELECT id FROM page) ORDER BY r.created_at,r.id"
 );
 
 #[derive(sqlx::FromRow)]
@@ -68,14 +74,12 @@ impl Row {
 impl Store {
     /// Return `None` unless both turns are stored. Saving the same pair and
     /// kind again keeps the first time and replaces the data only when given.
+    /// Data that could not be read back is an error before anything is written.
     /// The sessions can belong to other clients, since no turn changes.
     pub async fn relate_turns(&mut self, relation: NewRelation) -> Result<Option<TurnRelation>> {
         let data = relation
-            .data
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(encode)?;
+            .data_json()
+            .map_err(|reason| Error::Encode(reason.into()))?;
         let id = sqlx::query_scalar::<_, i64>(
             "INSERT INTO turn_relations(from_turn_id,to_turn_id,kind,data_json,created_at)
              SELECT f.id,t.id,?3,?4,?5
@@ -112,22 +116,25 @@ impl Store {
 }
 
 impl SearchReader {
-    /// Oldest first. Selects the relations of any of these turns or sessions.
+    /// One page, oldest first, with the relations of any of these turns or sessions.
     pub async fn turn_relations(&self, query: RelationQuery) -> Result<Vec<TurnRelation>> {
         if query.turns.is_empty() && query.sessions.is_empty() {
             return Ok(vec![]);
         }
         let direction = query.direction;
-        sqlx::query_as::<_, Row>(FIND)
+        let limit = query.limit.clamp(1, RelationQuery::MAX_LIMIT);
+        let rows = sqlx::query_as::<_, Row>(FIND)
             .bind(serde_json::to_string(&query.turns).map_err(encode)?)
             .bind(serde_json::to_string(&query.sessions).map_err(encode)?)
             .bind(direction != RelationDirection::Incoming)
             .bind(direction != RelationDirection::Outgoing)
             .bind(query.kind)
+            .bind(limit as i64)
+            .bind(query.offset)
             .fetch_all(&self.0)
-            .await?
-            .into_iter()
-            .map(Row::relation)
-            .collect()
+            .await?;
+        tokio::task::spawn_blocking(move || rows.into_iter().map(Row::relation).collect())
+            .await
+            .map_err(|e| Error::Protocol(e.to_string()))?
     }
 }

@@ -35,17 +35,43 @@ local function first(session)
   end
 end
 
-group:on("session.start", function(event)
+---@type table<Naive.SessionId, true>
+local saving = {}
+local uuid = ":(" .. ("[%x-]"):rep(36) .. ")"
+
+---Relate the first turn to the source. The link then names both turns until
+---the relation is saved, so that a retry cannot take a later turn.
+---@param event Naive.SessionEvent
+local function relate(event)
   local id = event.session.id
-  local kind, from = (event.session.links[source] or ""):match("^(.+):([^:]+)$")
-  if not kind then
+  local function waiting()
+    local session = naive.sessions.list({ id = id })[1]
+    return session and session.links[source], session
+  end
+  local link, session = waiting()
+  if not link or saving[id] then
     return
   end
-  local to = first(event.session)
-  if to then
-    naive.sessions.relate_turns { from = from, to = to, kind = kind }
+  local kind, from, to = link:match("^(.+)" .. uuid .. uuid .. "$")
+  if not kind then
+    kind, from = link:match("^(.+)" .. uuid .. "$")
+    to = kind and first(session)
+    if not to then
+      return
+    end
+    link = link .. ":" .. to
+    naive.sessions.set_link(id, source, link)
   end
-  naive.sessions.set_link(id, source)
-end, { desc = "Relate new sessions to the turn they came from" })
+  saving[id] = true
+  naive.sessions.relate_turns({ from = from, to = to, kind = kind }, function(saved, reason)
+    saving[id] = nil
+    if (saved or reason == "Unknown turn") and waiting() == link then
+      naive.sessions.set_link(id, source)
+    end
+  end)
+end
+
+group:on("session.start", relate, { desc = "Relate new sessions to the turn they came from" })
+group:on("session.finish", relate, { desc = "Retry a relation that was not saved" })
 
 return M

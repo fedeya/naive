@@ -1,6 +1,8 @@
 local t = require("test")
 local suggestions = require("naive.suggestions")
-naive.defer = function(_, fn) pcall(fn) end
+naive.defer = function(_, fn) fn() end
+naive.group("delegation"):clear()
+naive.group("lineage"):clear()
 
 local function session()
   return {
