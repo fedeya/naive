@@ -1,4 +1,6 @@
 local ui = require("naive.ui")
+local jumplist = require("naive.jumplist")
+local locations = require("naive.locations")
 local projections = setmetatable({}, { __mode = "k" })
 local models = setmetatable({}, { __mode = "k" })
 local materialize
@@ -35,6 +37,9 @@ local function seek(state, ctx, index)
   if t and t.rows[1] then
     local first = visible(ctx, t)
     if first then
+      if ctx.mode == "n" and (not ctx.cursor or first.item ~= ctx.cursor.item or first.line ~= ctx.cursor.line) then
+        jumplist.push(locations.current({ ctx = ctx }))
+      end
       state.targets[ctx.key] = index
       ctx.reader:move(first)
       return ctx:handled()
@@ -80,6 +85,9 @@ local function maps(state)
   end)
   map("n", "G", function(ctx)
     if not ctx.count_given then
+      if not ctx.reader:follow() then
+        jumplist.push(locations.current({ ctx = ctx }))
+      end
       ctx.reader:follow(true)
       return ctx:handled()
     end
@@ -110,6 +118,9 @@ local function maps(state)
             if p or not state.at[n] and not row.parent then
               count = count - 1
               if count == 0 then
+                if ctx.mode == "n" then
+                  jumplist.push(locations.current({ ctx = ctx }))
+                end
                 state.targets[ctx.key] = n
                 if p then
                   return ctx:motion(p, "line", "inclusive")

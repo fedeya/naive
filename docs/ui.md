@@ -594,7 +594,8 @@ end)
 - `naive.sessions.load_older(id, limit)` waits for one earlier page of a loaded conversation and returns `loaded, has_older`. A history search or handoff can check `session.has_older` before the first request. Stop when either return value is false.
 - `naive.sessions.load(id, done)` reads the recent turns of a saved conversation without focusing it, then calls `done`, even if that failed.
 - `naive.sessions.set_stage(id, name)` records [where a session is in your workflow](#session-stages). `naive.sessions.delete(id)` forgets a session without asking. One callback can change several sessions. If one is in use by another Naive window or, for a deletion, still working, the callback stops there and the status line says why.
-- Use `naive.ui.document_state(key)` for the cursor and anchor of a published document. `naive.ui.cursor()` exposes the focused mount key in `list` and transient row handles in `id` and `anchor`. These handles can change after reflow. Use logical positions and `ctx.reader:move(position)` for navigation.
+- Use `naive.ui.document_state(key)` for the cursor, anchor, mount `key` and host `window` of a published document. Omit `key` for the focused document, or pass a window ID to inspect that window's presented document. `naive.ui.cursor()` exposes the focused mount key in `list` and transient row handles in `id` and `anchor`. These handles can change after reflow. Use logical positions and `ctx.reader:move(position)` for navigation.
+- Use `require("naive.locations")` (`current()`, `same(a, b)`, `valid(loc)`, `describe(loc)`, `jump(loc)`) to capture and restore session, tab, window and document positions, and `require("naive.jumplist")` (`push(loc?)`, `back(count?)`, `forward(count?)`, `goto_index(i)`, `list()`, `clear()`, `pick()`) to participate in `<C-o>` / `<C-i>` and `:jumps`.
 - [`naive.notify(content, opts)`](#notifications) sends text or a view to the installed notification provider.
 
 ### Notifications

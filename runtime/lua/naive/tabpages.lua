@@ -166,11 +166,13 @@ function M.select(number)
   local set = current()
   local item = type(number) == "number" and set[number]
   if not item then return naive.notify("No such tab") end
+  if item ~= set.current then require("naive.jumplist").push() end
   naive.after_action(function() select(set, item) end)
 end
 
 function M.last()
   local set = current()
+  if set.previous and set.previous ~= set.current then require("naive.jumplist").push() end
   naive.after_action(function() select(set, set.previous) end)
 end
 
@@ -180,6 +182,8 @@ function M.previous() M.select((M.current() - 2) % M.count() + 1) end
 function M.agent()
   local id = selected or naive.windows.session()
   if id == 0 then return naive.notify("Open a session first") end
+  local set = state(id)
+  if set.current.key ~= nil then require("naive.jumplist").push() end
   naive.sessions.edit()
   naive.after_action(function()
     local set = state(id)

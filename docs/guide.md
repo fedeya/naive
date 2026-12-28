@@ -131,7 +131,7 @@ Run `:events` to inspect [event listeners and groups](ui.md#event-listeners). Th
 
 ## Controls
 
-Normal mode follows Neovim conventions: `Ctrl-w` for windows, `Ctrl-^` (or `Ctrl-6`) for the last session, `gt` / `gT` for tabs, `[` / `]` for cycling, `g` for jumps and `ga` for agent controls. `<leader>` (`Space` by default) stays small with five essentials (`Space Space` smart switcher, `Space n`, `Space r`, `Space e`, `Space t`), and you can disable it with `require("naive.defaults").setup { leader = false }`. Pause for 300 ms after any prefix (`Space`, `Ctrl-w`, `g`, `ga`, `[` or `]`) to see the [Lua key preview](ui.md#key-preview). Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus.
+Normal mode follows Neovim conventions: `Ctrl-w` for windows, `Ctrl-^` (or `Ctrl-6`) for the last session, `Ctrl-o` / `Ctrl-i` for the jump list, `gt` / `gT` for tabs, `[` / `]` for cycling, `g` for jumps and `ga` for agent controls. `<leader>` (`Space` by default) stays small with five essentials (`Space Space` smart switcher, `Space n`, `Space r`, `Space e`, `Space t`), and you can disable it with `require("naive.defaults").setup { leader = false }`. Pause for 300 ms after any prefix (`Space`, `Ctrl-w`, `g`, `ga`, `[` or `]`) to see the [Lua key preview](ui.md#key-preview). Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus.
 
 **Use `<prefix>` (default `Ctrl-a`) from any mode**, including a prompt, picker, shell or Neovim. `Ctrl-a` carries the tmux-style global shortcuts independently of `<leader>`. Try `Ctrl-a d` to detach, `Ctrl-a s` to find a session, `Ctrl-a p` for projects, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
 
@@ -157,6 +157,7 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `Ctrl-a s`, `:sessions` | [Find a session](projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `Ctrl-a p`, `:projects` | Return to the last session of an open project. Click the project path in the status line to open the same picker. |
 | `Ctrl-^` / `Ctrl-6`, `Ctrl-a Space` | Switch to the previous session. Click a sidebar row to focus it directly. |
+| `Ctrl-o` / `Ctrl-i` | Jump backward or forward through visited sessions, tabs, windows and document positions. `:jumps` browses the list and `:clearjumps` resets it. |
 | `gs` (or `d` in Sessions) | [Settle the session](projects.md#clean-up-the-sidebar) and open the next one. In **Sessions** and **Settled**, `d` applies to the highlighted row and reopens a settled session. |
 | `gD` (or `D` in Sessions) | Delete the session after confirming. |
 | `[s` / `]s` | Move to the previous or next session row of the [sidebar](projects.md#the-sidebar), skipping what is folded. |
