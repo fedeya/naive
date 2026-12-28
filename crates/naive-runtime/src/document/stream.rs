@@ -134,7 +134,9 @@ fn project(
         } else {
             let raw = resolved.lines();
             let skip = usize::from(resolved.leading_gap(None));
-            code_block = raw.iter().skip(skip).find_map(|row| row.code_block.clone());
+            if block.kind == BlockKind::Code {
+                code_block = raw.iter().skip(skip).find_map(|row| row.code_block.clone());
+            }
             let mut lines: Vec<_> = raw
                 .into_iter()
                 .skip(skip)

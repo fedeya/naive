@@ -57,8 +57,9 @@ function M.get(pr)
   local items = {}
   for i, row in ipairs(doc.rows) do
     doc.targets[row.id] = row
-    if row.code_block then
-      doc.fences[row.code_block.language] = true
+    local block = row.code_block or (row.line and row.line.code_block)
+    if block then
+      doc.fences[block.language] = true
     end
     for _, url in ipairs(row.line.images or {}) do
       local image = images.source(url)

@@ -351,3 +351,88 @@ t.it("retries fenced blocks that exceeded the loader concurrency cap on the next
   assert(markdown.lookup("card", "three"))
   markdown.register("card", prev_card)
 end)
+
+t.it("does not attach fenced code_block metadata to composite lists or blockquotes", function()
+  local nested = table.concat({
+    "- before",
+    "",
+    "  ```mermaid",
+    "  flowchart LR",
+    "    A --> B",
+    "  ```",
+    "",
+    "- after",
+    "",
+    "> quoted intro",
+    ">",
+    "> ```mermaid",
+    "> flowchart LR",
+    ">   C --> D",
+    "> ```",
+  }, "\n")
+  local patch = naive.buffers.markdown_blocks(nested, { prefix = "n/", width = 60 })
+  assert(#(patch.inserted or {}) >= 2)
+  for _, op in ipairs(patch.inserted or {}) do
+    t.eq(nil, op.item.code_block)
+  end
+end)
+
+t.it("tracks unregistered fenced languages in PR documents and normalizes string lines", function(app)
+  local document = require("naive.review.document")
+  local replaced = {}
+  local fake_buffer = {
+    replace = function(_, items)
+      replaced = items
+    end,
+  }
+  local pr = {
+    tab = "Overview",
+    documents = {},
+    buffers = { Overview = fake_buffer },
+    data = {
+      title = "Late plugin PR",
+      headRefName = "feat/late",
+      baseRefName = "main",
+      headRefOid = "1234567",
+      additions = 1,
+      deletions = 0,
+      changedFiles = 1,
+      bodyHTML = [[<pre lang="latecard">alpha</pre>]],
+    },
+  }
+
+  local initial = document.get(pr)
+  t.eq(true, initial.fences.latecard)
+  assert(#replaced > 0)
+
+  local invalidated = false
+  local unwatch = markdown.on_change(function(lang)
+    if not lang or initial.fences[lang] then
+      pr.documents.Overview = nil
+      invalidated = true
+    end
+  end)
+  local prev = markdown.register("latecard", function(source)
+    return { lines = { "Rendered " .. source } }
+  end)
+  t.eq(true, invalidated)
+
+  run_async(app, function()
+    markdown.resolve("latecard", "alpha")
+  end)
+  local rebuilt = document.get(pr)
+  local found_text
+  for _, item in ipairs(rebuilt.rows) do
+    local text = ""
+    for _, part in ipairs(item.line) do
+      text = text .. part.text
+    end
+    if text:find("Rendered alpha", 1, true) then
+      found_text = text
+    end
+  end
+  assert(found_text)
+
+  unwatch()
+  markdown.register("latecard", prev)
+end)

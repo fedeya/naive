@@ -470,8 +470,14 @@ return function(pr)
           else
             for n, rline in ipairs(rendered.lines) do
               local copy = {}
-              for k, part in ipairs(rline) do copy[k] = part end
-              copy.background = rline.background
+              if type(rline) == "string" then
+                copy[1] = span(rline:gsub("%c", " "))
+              else
+                for k, part in ipairs(rline) do
+                  copy[k] = type(part) == "string" and span(part:gsub("%c", " ")) or part
+                end
+                copy.background = rline.background
+              end
               if indent then
                 copy.indent = indent
                 table.insert(copy, 1, span(indent, "muted"))
