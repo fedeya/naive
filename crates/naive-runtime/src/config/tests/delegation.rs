@@ -366,7 +366,8 @@ fn a_message_joins_a_running_task_or_waits_for_its_turn_to_end() {
     let (status, effects) = send(&codex["session_id"]);
     assert_eq!(status, "added to the running turn");
     assert!(
-        matches!(&effects[..], [Effect::Agent(Action::Steer { text, .. })] if text.ends_with("</naive-origin>\n\nAlso the docs")),
+        matches!(&effects[..], [Effect::Agent(Action::Steer { text, origin: Some(_), .. })]
+            if text.ends_with("Also the docs") && !text.contains("<naive-origin")),
         "{effects:?}"
     );
     let (status, effects) = send(&claude["session_id"]);
@@ -377,7 +378,8 @@ fn a_message_joins_a_running_task_or_waits_for_its_turn_to_end() {
     team.finish(second.run, "Done");
     let next = team.submitted();
     assert_eq!(next.run.session, second.run.session);
-    assert!(next.text.ends_with("</naive-origin>\n\nAlso the docs"));
+    assert!(next.origin.is_some());
+    assert!(next.text.ends_with("Also the docs") && !next.text.contains("<naive-origin"));
     team.start(next.run);
     team.finish(next.run, "Docs too");
     team.finish(team.turn, "Waiting");

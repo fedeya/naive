@@ -1573,6 +1573,10 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
             assert!(submit.text.contains("initial answer"));
             assert!(submit.text.contains("recent"));
             assert!(submit.text.ends_with("continue"));
+            let turn = app.current().unwrap().active_turn().unwrap();
+            assert_eq!(turn.prompt, "continue");
+            let context = turn.handoff_context.as_deref().unwrap();
+            assert!(context.contains("initial answer") && !context.contains("naive-context"));
         }
     }
 }
@@ -1930,7 +1934,8 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         panic!("{effects:?}")
     };
     assert_eq!(again.run.session, task.run.session);
-    assert!(again.text.ends_with("</naive-origin>\n\nFix them"));
+    assert!(again.text.ends_with("Fix them") && !again.text.contains("<naive-origin"));
+    assert_eq!(again.origin.as_ref().unwrap().0["kind"], "naive.messages");
     rt.update(
         &mut app,
         turn(again.run, Change::Started(thread("claude", "c"))),

@@ -3182,6 +3182,7 @@ mod async_tests {
         let steer = Effect::Agent(Action::Steer {
             run,
             text: "more".into(),
+            origin: None,
         });
         assert_eq!(app.dispatch(Command::Submit), steer);
         assert!(app.current().unwrap().draft.is_empty());

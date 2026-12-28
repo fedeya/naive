@@ -131,7 +131,7 @@ For one [conversation window](ui.md#build-a-conversation-from-scratch), use `ctx
 
 The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, optional `turn.error`, `turn.requests` while the turn is active (the [pending requests](backends.md#interactive-requests)), the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
 
-The optional `turn.duration_ms` gives elapsed milliseconds for the whole turn in transcript projections and `naive.sessions.turns`. The provider’s duration takes priority, even when it arrives after reconnection. Otherwise Naive measures live turns from acceptance to completion with a monotonic clock. It omits the field if it missed the start and has no provider duration. Saved history uses only recorded turn durations.
+The optional `turn.duration_ms` gives elapsed milliseconds for the whole turn in transcript projections and `naive.sessions.turns`. The provider’s duration takes priority, even when it arrives after reconnection. Otherwise Naive measures live turns from acceptance to completion with a monotonic clock. The process that runs the agents keeps that clock while the workspace restarts. If only the acceptance time survives, Naive uses the wall clock instead. It omits the field if it missed the start, or if the clock moved back past it, and has no provider duration. Saved history uses only recorded turn durations.
 
 While a prompt or follow-up awaits confirmation, `turn.progress` holds the [delivery key](backends.md#turn-events). The same field is available through `naive.sessions.turns`. For example, to show a separate block during reconnection, hide that key in the activity row and wrap the current projection.
 
@@ -287,7 +287,7 @@ naive.transcript.origins["my-plugin.build"] = function(item, view)
 end
 ```
 
-Prefix the kind with the name of your plugin. The data can be any JSON value. The agent keeps the history, so the origin is sent as a short frame before the prompt and comes back when the conversation loads. The agent can read it. Naive leaves it out of the transcript, `naive.sessions.turns` and copied text. A prompt whose origin has no function is shown in full, and so is one that could not be delivered.
+Prefix the kind with the name of your plugin. The data can be any JSON value. Naive saves the origin with the turn and never sends it to the agent, so put anything the agent needs in the text. Conversations from earlier versions carry the origin in a frame before the prompt, which Naive still reads and leaves out of the transcript, `naive.sessions.turns` and copied text. A prompt whose origin has no function is shown in full, and so is one that could not be delivered.
 
 The bundled [reports](../runtime/lua/naive/reports/client.lua) and [schedules](../runtime/lua/naive/schedules.lua) use this. To see the results of [delegated tasks](agent-tools.md#delegate-tasks) as they were sent, set `naive.transcript.origins["naive.results"] = nil`.
 

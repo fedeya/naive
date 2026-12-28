@@ -1495,7 +1495,7 @@ mod tests {
     }
 
     #[test]
-    fn an_origin_travels_with_its_prompt_and_comes_back_from_history() {
+    fn an_origin_stays_out_of_the_text_and_older_frames_still_decode() {
         let conversation = ConversationRef {
             provider: "a".into(),
             native_id: "1".into(),
@@ -1531,13 +1531,19 @@ mod tests {
             .follow_up(session, "Finished".into(), Some(origin("report")))
             .unwrap();
         assert_eq!(submission.origin, Some(origin("report")));
+        assert_eq!(submission.text, "Finished");
         let started = Change::Started(conversation.clone());
         ws.apply(AgentEvent::turn(submission.run, started));
-        let Some(Action::Steer { text, .. }) =
-            ws.steer(session, Some("Also this".into()), Some(origin("message")))
+        let Some(Action::Steer {
+            text, origin: sent, ..
+        }) = ws.steer(session, Some("Also this".into()), Some(origin("message")))
         else {
             panic!("expected a steer")
         };
+        assert_eq!(
+            (text.as_str(), sent),
+            ("Also this", Some(origin("message")))
+        );
         let live = &ws.get(session).unwrap().turns[1];
         assert_eq!(live.prompt, "Finished");
         assert_eq!(live.items[0].text, "Also this");
@@ -1550,7 +1556,7 @@ mod tests {
                 status: ItemStatus::Completed,
                 data: SharedValue::Null,
             },
-            text: Some(text),
+            text: Some(origin("message").attach(&text)),
         };
         let context = "<naive-context bytes=2>\nhi\n</naive-context>\n\nFinished";
         let (saved, id) = load(origin("report").attach(context), vec![steered]);

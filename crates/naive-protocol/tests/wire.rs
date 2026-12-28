@@ -203,6 +203,7 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
     live.request(&Action::Steer {
         run: submission.run,
         text: "steer".into(),
+        origin: None,
     });
     let shared: SharedLiveTurn =
         serde_json::from_value(serde_json::to_value(live).unwrap()).unwrap();
