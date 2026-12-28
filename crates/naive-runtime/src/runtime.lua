@@ -88,8 +88,7 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@field redraw? boolean
 ---@field clipboard? string
 ---@field edit? boolean
----@field release? string
----@field release_split? string
+---@field releases? {key: string, split: boolean}[]
 ---@field focus_group? string
 ---@field panel? Naive.Direction
 ---@field window? {action: string, amount?: integer, direction?: Naive.Direction, cursor?: integer, selection?: integer, target?: userdata}
@@ -109,7 +108,7 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"release_split"|"focus_group"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"focus_group"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -666,8 +665,15 @@ function naive.panels.focus(direction)
 end
 
 function naive.windows.focus_group(key) request("focus_group", key) end
-function naive.windows.release_split(key) request("release_split", key) end
-function naive.windows.release(key) request("release", key) end
+
+local function release(key, split)
+  assert(pending, "call this function from an action callback")
+  pending.releases = pending.releases or {}
+  table.insert(pending.releases, { key = key, split = split })
+end
+
+function naive.windows.release_split(key) release(key, true) end
+function naive.windows.release(key) release(key, false) end
 function naive.sessions.edit() request("edit", true) end
 
 ---@param id? Naive.SessionId

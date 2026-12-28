@@ -349,17 +349,23 @@ fn workspace(
     });
     editors.prune(app);
     let layers = app.layout_overlays();
-    for layer in std::iter::once(None).chain(layers.iter().map(Some)) {
+    let cover_rect = |bounds: naive_client::Bounds| {
+        Rect::new(
+            body.x + bounds.x,
+            body.y + bounds.y,
+            bounds.width,
+            bounds.height,
+        )
+    };
+    for (index, layer) in std::iter::once(None)
+        .chain(layers.iter().map(Some))
+        .enumerate()
+    {
         let start = hits.panels.len();
         let targets = hits.targets.len();
         let cover = layer.map(|layer| {
             let bounds = layer.cover;
-            let area = Rect::new(
-                body.x + bounds.x,
-                body.y + bounds.y,
-                bounds.width,
-                bounds.height,
-            );
+            let area = cover_rect(bounds);
             hits.graphics.retain(|strip| !strip.area.intersects(area));
             frame.render_widget(ratatui::widgets::Clear, area);
             let mut block = Block::new().bg(palette.bg("panel")).fg(palette.fg("text"));
@@ -383,7 +389,13 @@ fn workspace(
             {
                 let captured =
                     app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
-                hits.absorb(child.draw(frame, area, captured, palette));
+                let cursor = |at: ratatui::layout::Position| {
+                    captured
+                        && !layers[index..]
+                            .iter()
+                            .any(|higher| cover_rect(higher.cover).contains(at))
+                };
+                hits.absorb(child.draw(frame, area, cursor, palette));
             }
         }
         if let Some(area) = cover {

@@ -5,8 +5,8 @@ use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserDa
 
 use naive_client::{
     AgentEvent, App, Change, Command, History, InputAction, Item, ItemId, ItemStatus, LayoutSlot,
-    LiveTerminal, Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status,
-    Turn,
+    LiveTerminal, Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, SplitSize,
+    Status, Turn,
 };
 use naive_ui::{
     Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, View, Workspace,
@@ -351,19 +351,20 @@ impl Scene {
                     } else {
                         bounds.height
                     };
+                    let available = length.saturating_sub(1);
+                    let size = match (ratio, initial) {
+                        (true, Extent::Fraction(value)) => SplitSize::Percent(100.0 * value),
+                        (true, Extent::Cells(n)) => {
+                            SplitSize::Percent(100.0 * f64::from(n) / f64::from(available.max(1)))
+                        }
+                        (false, size) => SplitSize::Cells(size.resolve(available)),
+                    };
                     let key = format!("@divider:{key}");
                     if !seen.insert(key.clone()) {
                         return Err(Error::runtime("Repeated divider key"));
                     }
                     let (id, [first, divider, second]) = app
-                        .layout_split(
-                            key,
-                            bounds,
-                            horizontal,
-                            (initial.resolve(length.saturating_sub(1)), ratio),
-                            slot,
-                            minimum,
-                        )
+                        .layout_split(key, bounds, horizontal, size, slot, minimum)
                         .map_err(Error::runtime)?;
                     separators.push((id, divider, slot));
                     for (node, area) in (*children).into_iter().zip([first, second]).rev() {

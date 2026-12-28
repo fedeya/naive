@@ -3312,3 +3312,61 @@ fn layout_overlay_routes_clicks_and_wheel_only_to_the_top_layer_below_dialogs() 
     assert!(modal.panel_at((20, 3).into()).is_none());
     assert!(modal.wheel(&event(20, 3, wheel)).is_none());
 }
+
+#[test]
+fn layout_overlay_hides_only_covered_terminal_cursors() {
+    let mut screen = Screen::new();
+    screen
+        .app
+        .show_terminal(
+            naive_client::TerminalSpec {
+                host: None,
+                cwd: "/work".into(),
+                argv: vec![],
+            },
+            naive_client::TerminalPlacement::Reuse,
+        )
+        .unwrap();
+    screen.lua(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.overlay {
+            ui.windows { key = "shell", resource = ctx.terminals[1].resource },
+            ui.text("Front") }
+        end)
+        naive.windows.focus_group("shell")
+    "#,
+    );
+    let resource = screen.app.terminals()[0].resource;
+    let grid = crate::terminal::content_size(ratatui::layout::Size::new(80, 20), false, None);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let child = crate::terminal::Terminal::shared(1, grid, tx, &[]).unwrap();
+    let mut children = std::collections::HashMap::from([(resource, child)]);
+    let mut tui = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    for (column, visible) in [(7, true), (9, false), (8, false), (75, true)] {
+        children
+            .get_mut(&resource)
+            .unwrap()
+            .process(format!("\x1b[5;{column}H\x1b[6 q").as_bytes(), true);
+        let mut hits = Hits::default();
+        tui.draw(|frame| {
+            hits = render(
+                frame,
+                &mut screen.app,
+                &mut Editors::default(),
+                Options::default(),
+                &mut screen.runtime,
+                &mut children,
+            );
+        })
+        .unwrap();
+        assert_eq!(screen.app.mode(), Mode::Terminal);
+        assert_eq!(hits.overlays.len(), 1);
+        assert_eq!(tui.backend().cursor_visible(), visible, "column {column}");
+        assert_eq!(hits.cursor_shape.is_some(), visible);
+        if visible {
+            tui.backend_mut().assert_cursor_position((column - 1, 4));
+        }
+    }
+}

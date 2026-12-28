@@ -507,9 +507,19 @@ impl Bounds {
 }
 
 #[derive(Clone, Copy)]
-enum SplitSize {
+pub enum SplitSize {
     Cells(u16),
-    Ratio(Share),
+    Percent(f64),
+}
+
+impl SplitSize {
+    fn retained(self, saved: Option<&Self>) -> Self {
+        match (self, saved) {
+            (Self::Percent(_), Some(size @ Self::Percent(_)))
+            | (Self::Cells(_), Some(size @ Self::Cells(_))) => *size,
+            _ => self,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -538,7 +548,7 @@ pub struct LayoutOverlay {
 }
 
 struct LayoutSplit {
-    ratio: bool,
+    initial: SplitSize,
     slot: LayoutSlot,
     key: String,
     id: WindowId,
@@ -559,12 +569,13 @@ impl LayoutSplit {
         }) - 1
     }
 
-    fn size(&self, cut: u16) -> SplitSize {
+    fn size_at(&self, cut: u16) -> SplitSize {
         let cut = cut.clamp(self.min, self.max);
-        if self.ratio {
-            SplitSize::Ratio(Share(cut, self.length()))
-        } else {
-            SplitSize::Cells(cut)
+        match self.initial {
+            SplitSize::Percent(_) => {
+                SplitSize::Percent(100.0 * f64::from(cut) / f64::from(self.length()))
+            }
+            SplitSize::Cells(_) => SplitSize::Cells(cut),
         }
     }
 
@@ -644,7 +655,7 @@ impl App {
         key: String,
         area: Bounds,
         horizontal: bool,
-        initial: (u16, bool),
+        initial: SplitSize,
         slot: LayoutSlot,
         minimum: [u16; 2],
     ) -> Result<(WindowId, [Bounds; 3]), &'static str> {
@@ -654,17 +665,15 @@ impl App {
         if max < min {
             return Err("Not enough room for layout split");
         }
-        let (initial, ratio) = initial;
-        let cut = match self.view.windows.sizes.get(&key) {
-            Some(SplitSize::Cells(n)) if !ratio => *n,
-            Some(SplitSize::Ratio(share)) if ratio => share.of(length - 1),
-            _ => initial,
+        let cut = match initial.retained(self.view.windows.sizes.get(&key)) {
+            SplitSize::Cells(n) => n,
+            SplitSize::Percent(percent) => (percent * f64::from(length - 1) / 100.0).round() as u16,
         }
         .clamp(min, max);
         let parts = area.split(horizontal, cut);
         let id = self.panels.text(&key, String::new(), None, false);
         self.view.windows.layout.push(LayoutSplit {
-            ratio,
+            initial,
             slot,
             key,
             id,
@@ -935,7 +944,10 @@ impl App {
         if cut == next {
             return Err("Split reached its minimum size");
         }
-        self.view.windows.sizes.insert(s.key.clone(), s.size(next));
+        self.view
+            .windows
+            .sizes
+            .insert(s.key.clone(), s.size_at(next));
         Ok(())
     }
 
@@ -947,7 +959,7 @@ impl App {
                     self.view
                         .windows
                         .sizes
-                        .insert(s.key.clone(), s.size(s.position(x, y)));
+                        .insert(s.key.clone(), s.size_at(s.position(x, y)));
                 }
                 return Ok(());
             }
@@ -980,15 +992,21 @@ impl App {
                 .find_map(|s| s.side(self.panel()).map(|second| (s, second)))
         {
             let change = i32::from(amount) * if second { -1 } else { 1 };
-            let cut = s.position(s.divider.x, s.divider.y);
-            let length = i32::from(s.length());
-            let next = ((i32::from(cut) * 100 + change * length).clamp(10 * length, 90 * length)
-                + 50)
-                / 100;
-            self.view
-                .windows
-                .sizes
-                .insert(s.key.clone(), s.size(next as u16));
+            let next = match s.initial.retained(self.view.windows.sizes.get(&s.key)) {
+                SplitSize::Percent(percent) => {
+                    SplitSize::Percent((percent + f64::from(change)).clamp(10.0, 90.0))
+                }
+                SplitSize::Cells(_) => {
+                    let cut = s.position(s.divider.x, s.divider.y);
+                    let length = i32::from(s.length());
+                    let next = ((i32::from(cut) * 100 + change * length)
+                        .clamp(10 * length, 90 * length)
+                        + 50)
+                        / 100;
+                    s.size_at(next as u16)
+                }
+            };
+            self.view.windows.sizes.insert(s.key.clone(), next);
             return Ok(());
         }
         let group = self

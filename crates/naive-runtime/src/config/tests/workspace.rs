@@ -3229,3 +3229,161 @@ fn layout_resize_retains_ratios_and_releases_only_the_requested_split() {
         assert_eq!(widths(&mut rt, &mut app, 132), expected);
     }
 }
+
+fn switch_shared_draft(returning: bool) {
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.windows { key = group, resource = ctx.session.conversation,
+            render = function(win)
+              return ui.column { win:view(), require("naive.components.composer")(ctx) }
+            end }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    let switch = |rt: &mut Runtime, app: &mut App, key: &str| {
+        rt.run_action(
+            app,
+            "naive.eval",
+            "run",
+            &format!("group='{key}'; naive.windows.focus_group(group)"),
+        )
+        .unwrap();
+        let id = rt.compose(app, 80, 24)[0].id;
+        assert_eq!(app.notice(), None);
+        assert_eq!(app.panels.owner(app.panel()), id);
+        id
+    };
+    let saved = returning.then(|| switch(&mut rt, &mut app, "b"));
+    let a = switch(&mut rt, &mut app, "a");
+    run(&mut rt, &mut app, Command::Insert);
+    let draft = app.panel();
+    assert_eq!((draft, app.mode()), (app.panels.prompt(), Mode::Insert));
+    let b = switch(&mut rt, &mut app, "b");
+    assert_ne!(a, b);
+    if let Some(saved) = saved {
+        assert_eq!(b, saved);
+    }
+    assert_eq!(app.panels.owner(draft), b);
+    assert_eq!((app.panel(), app.mode()), (b, Mode::Normal));
+    assert_eq!(switch(&mut rt, &mut app, "a"), a);
+    assert_eq!((app.panel(), app.mode()), (draft, Mode::Insert));
+}
+
+#[test]
+fn layout_shared_draft_starts_fresh_group_in_normal_mode() {
+    switch_shared_draft(false);
+}
+
+#[test]
+fn layout_shared_draft_preserves_returning_groups_normal_focus() {
+    switch_shared_draft(true);
+}
+
+#[test]
+fn layout_ratio_accumulates_percentage_steps_and_round_trips() {
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.split { key="pair", ui.windows {key="a", resource=ctx.session.conversation},
+            ui.text("Info") }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    assert_eq!(rt.compose(&mut app, 36, 24)[0].bounds.width, 18);
+    let mut resize = |amount| {
+        rt.run_action(
+            &mut app,
+            "naive.eval",
+            "run",
+            &format!("naive.windows.resize({amount})"),
+        )
+        .unwrap();
+        rt.compose(&mut app, 36, 24)[0].bounds.width
+    };
+    assert_eq!(resize(10), 21);
+    assert_eq!(resize(-10), 18);
+    for _ in 0..9 {
+        resize(1);
+    }
+    assert_eq!(resize(1), 21);
+    assert_eq!(rt.compose(&mut app, 101, 24)[0].bounds.width, 60);
+    for _ in 0..2 {
+        rt.run_action(&mut app, "naive.eval", "run", "naive.windows.resize(-1)")
+            .unwrap();
+    }
+    assert_eq!(rt.compose(&mut app, 101, 24)[0].bounds.width, 58);
+}
+
+#[test]
+fn layout_nested_minima_clamp_drag_and_one_action_releases_the_subtree() {
+    use naive_client::WindowAction::DragDivider;
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.split { key="outer", size=60, min_first=25,
+            ui.split {key="inner", min_first=10, min_second=14,
+              ui.windows {key="a", resource=ctx.session.conversation},
+              ui.windows {key="b", resource=ctx.session.conversation} },
+            ui.text("Info") }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    let panes = rt.compose(&mut app, 101, 24);
+    let ids = [panes[0].id, panes[1].id];
+    let outer = app.divider_at(60, 2).unwrap();
+    rt.try_window_action(&mut app, DragDivider(outer, 0, 2))
+        .unwrap();
+    let panes = rt.compose(&mut app, 101, 24);
+    assert_eq!(app.notice(), None);
+    assert_eq!(
+        [
+            panes[0].bounds.width,
+            panes[1].bounds.width,
+            panes[2].bounds.width
+        ],
+        [10, 14, 75]
+    );
+    assert!(app.divider_at(25, 2).is_some());
+    rt.try_window_action(&mut app, DragDivider(outer, 50, 2))
+        .unwrap();
+    rt.compose(&mut app, 101, 24);
+    let inner = app.divider_at(25, 2).unwrap();
+    rt.try_window_action(&mut app, DragDivider(inner, 12, 2))
+        .unwrap();
+    let panes = rt.compose(&mut app, 101, 24);
+    assert_eq!([panes[0].bounds.width, panes[1].bounds.width], [12, 37]);
+    rt.run_action(
+        &mut app,
+        "naive.eval",
+        "run",
+        r#"
+      local w = naive.windows
+      w.release("a")
+      w.release_split("inner")
+      w.release("b")
+      w.release_split("outer")
+    "#,
+    )
+    .unwrap();
+    let panes = rt.compose(&mut app, 101, 24);
+    assert_eq!(app.notice(), None);
+    assert_ne!(panes[0].id, ids[0]);
+    assert_ne!(panes[1].id, ids[1]);
+    assert_eq!([panes[0].bounds.width, panes[1].bounds.width], [30, 29]);
+}

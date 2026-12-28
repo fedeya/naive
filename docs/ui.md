@@ -1424,6 +1424,7 @@ end
 
 - Give each split a unique, stable `key`. The second child goes to the right by default. Set `direction = "down"` to place it below the first.
 - The initial `size` applies to the first child. Whole cells such as `30` imply `sizing = "cells"`. Fractions between zero and one, including the default `0.5`, imply `sizing = "ratio"`. Fractions use the space left after reserving one cell for the divider. Both minima default to one cell. Omit the split in Lua when its minima cannot fit.
+- When nesting splits, pass each subtree’s combined minimum to the parent as `min_first` or `min_second`. Along the same axis, add both child minima and one divider cell. Across axes, use the larger minimum. This keeps outer drags from shrinking a nested split below its minimum.
 - After a drag or keyboard resize, the client remembers the requested cell count or proportion by key, even while hidden. Set `sizing` explicitly to override how adjustments persist. For example, `size = 0.5, sizing = "cells"` starts halfway and keeps a fixed width after the first adjustment. From an action, call `naive.windows.release_split(key)` to forget an adjustment without closing either child.
 - `naive.windows.in_layout_split()` tells an action whether the focused panel is inside a workspace split. `naive.windows.resize_cells(direction, cells)` moves the nearest visible divider on that axis, starting inside the window group. Dragging preserves focus.
 - Migrate `ui.windows { left = ... }` to a layout split around the group. Place headings in the appropriate column. A root document has its own key and stays outside `naive.windows.list()`. Omit that child in Lua to hide it. The former `companion` field and `on_dismiss` callback are removed.
@@ -1450,7 +1451,7 @@ local function layout(editor, log_resource)
 end
 ```
 
-Call `windows.focus_group(key)` from an action such as `toggle_log`. It requests focus once, on the next composition, even if the group has never mounted. A returning group resumes its selected window, focused child and mode when available. A new terminal starts in Terminal mode. An absent key leaves normal fallback in effect. Mounting a new key does not emit `window.open`. Omit the group to hide it or call `windows.release(key)` to retire it and emit `window.close`.
+Call `windows.focus_group(key)` from an action such as `toggle_log`. It requests focus once, on the next composition, even if the group has never mounted. A returning group resumes its selected window, focused child and mode when available. A new terminal starts in Terminal mode. An absent key leaves normal fallback in effect. Mounting a new key does not emit `window.open`. Omit the group to hide it or call `windows.release(key)` to retire it and emit `window.close`. An action can call `release` and `release_split` multiple times to retire a subtree in call order.
 
 ### Composing window contents
 

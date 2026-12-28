@@ -636,7 +636,14 @@ mod tests {
             };
             let slot = LayoutSlot::default();
             let (divider, parts) = app
-                .layout_split("log".into(), area, true, (width / 2, true), slot, [10, 10])
+                .layout_split(
+                    "log".into(),
+                    area,
+                    true,
+                    SplitSize::Percent(50.0),
+                    slot,
+                    [10, 10],
+                )
                 .unwrap();
             app.layout_panel(panel, slot.child(divider, false));
             parts[0].width
@@ -674,7 +681,7 @@ mod tests {
                 "files".into(),
                 area,
                 false,
-                (9, false),
+                SplitSize::Cells(9),
                 LayoutSlot::default(),
                 [4, 5],
             )

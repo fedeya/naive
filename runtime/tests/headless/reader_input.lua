@@ -318,6 +318,22 @@ case("Escape keeps the focus in a window of its own", function()
   assert(focus(app) == before, focus(app) .. " instead of " .. before)
 end)
 
+case("an outer drag respects the combined minimum of a nested split", function()
+  local app = report([[
+    local function pane(key)
+      return ui.scroll { key = key, text = key }
+    end
+    ui.root(function()
+      return ui.split { key = "outer", size = 30, min_second = 21, pane("files"),
+        ui.split { key = "inner", min_first = 8, min_second = 12, pane("source"), pane("log") } }
+    end)
+  ]])
+  app:drag(30, 2, 59, 2)
+  local widths = {}
+  for _, pane in ipairs(app:inspect().windows) do widths[pane.key] = pane.bounds[3] end
+  assert(widths.files == 38 and widths.source == 8 and widths.log == 12, app:screen())
+end)
+
 case("only exposed dividers can be dragged through layered splits", function()
   local app = report([[
     local function pane(key)
