@@ -1348,6 +1348,13 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
     assert!(!app.terminal_visible(first));
+    run(&mut rt, &mut app, Command::ToggleTerminal);
+    rt.compose(&mut app, 100, 24);
+    assert!(app.terminal_visible(next));
+    run(&mut rt, &mut app, Command::ToggleTerminal);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.panel(), right_id);
+    assert!(!app.terminal_visible(first));
     app.open("/beta".into());
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.terminal_windows().count(), 3);
@@ -1685,19 +1692,32 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
 
 #[test]
 fn plugin_split_survives_the_exit_of_its_terminal_tab_root() {
-    terminal_tab_exit(false);
+    terminal_tab_exit(false, false);
 }
 
 #[test]
 fn plugin_float_becomes_a_regular_leaf_on_terminal_exit() {
-    terminal_tab_exit(true);
+    terminal_tab_exit(true, false);
 }
 
-fn terminal_tab_exit(floating: bool) {
+#[test]
+fn migrated_terminal_exit_preserves_split_and_overlay() {
+    terminal_tab_exit(false, true);
+    terminal_tab_exit(true, true);
+}
+
+fn terminal_tab_exit(floating: bool, bundled: bool) {
     use naive_client::{TerminalPlacement, TerminalSpec};
-    let config = parse(concat!(
-        include_str!("../../../../../examples/results.lua"),
-        "\nlocal default = naive.ui.root(); naive.ui.root(function(ctx) return default(ctx) end)"
+    let layout = if bundled {
+        r#"naive.keymap.set("n","<leader>F",function()
+            naive.windows.place(naive.windows.current().id,{float=true})
+        end)"#
+    } else {
+        r#"naive.ui.root(function(ctx) return naive.ui.windows{key="test",resource=ctx.session.conversation} end)"#
+    };
+    let config = parse(&format!(
+        "{}\n{layout}",
+        include_str!("../../../../../examples/results.lua")
     ))
     .unwrap();
     let mut rt = config.runtime;
@@ -1722,9 +1742,22 @@ fn terminal_tab_exit(floating: bool) {
     assert!(app.panels.get(list).unwrap().list.is_some());
     let owner = app.panels.owner(list);
     if floating {
-        app.place_window(owner.get(), "float").unwrap();
+        if bundled {
+            run(&mut rt, &mut app, leader_callback(&config.keymap, 'F'));
+        } else {
+            app.place_window(owner.get(), "float").unwrap();
+        }
         rt.compose(&mut app, 131, 25);
-        assert!(app.panels.window(owner).unwrap().floating);
+        if bundled {
+            assert!(
+                rt.lua
+                    .load("return naive.tabs.tree():parent(naive.tabs.key()).kind == 'overlay'")
+                    .eval::<bool>()
+                    .unwrap()
+            );
+        } else {
+            assert!(app.panels.window(owner).unwrap().floating);
+        }
     }
     assert!(app.terminal_visible(resource));
     app.terminal_exited(resource);
@@ -1737,11 +1770,21 @@ fn terminal_tab_exit(floating: bool) {
     );
     assert_eq!(app.panel(), list);
     assert_eq!(app.mode(), Mode::Normal);
-    run(
-        &mut rt,
-        &mut app,
-        Command::Window(naive_client::WindowAction::Close),
-    );
+    if bundled {
+        assert!(
+            rt.lua
+                .load("return naive.tabs.tree():parent(naive.tabs.key()).kind == 'tabs'")
+                .eval::<bool>()
+                .unwrap()
+        );
+        run(&mut rt, &mut app, window_key(&config.keymap, " wc"));
+    } else {
+        run(
+            &mut rt,
+            &mut app,
+            Command::Window(naive_client::WindowAction::Close),
+        );
+    }
     rt.compose(&mut app, 130, 25);
     assert!(app.panels.get(list).is_none());
     assert_eq!(app.panel(), app.panels.transcript());
@@ -1807,6 +1850,15 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
 
 #[test]
 fn restart_keeps_grouped_views_and_divider_and_skips_an_unavailable_tab() {
+    check_grouped_restart(false);
+}
+
+#[test]
+fn restart_keeps_an_unmounted_tab_without_initial_state_across_two_restarts() {
+    check_grouped_restart(true);
+}
+
+fn check_grouped_restart(twice: bool) {
     let source = r#"
         naive.tabs.register(function(req)
           if req.uri:match("^reports:") then return {group="reports"} end
@@ -1815,12 +1867,16 @@ fn restart_keeps_grouped_views_and_divider_and_skips_an_unavailable_tab() {
           open = function(uri)
             if unavailable and uri == "reports://old" then return end
             return { render = function(win)
+              if stateless and uri=="reports://one" then win.state.label="one" end
               return require("naive.ui.rows").view(win.resource,"label"):document(
                 {{id="row", text={naive.ui.span(win.state.label)}}}, {key="row"})
             end }
           end,
           save = function(state) return state.label end,
-          restore = function(_, label) return {state={label=label}} end,
+          restore = function(_, label)
+            if stateless and label=="one" then return {split="right"} end
+            return {state={label=label}}
+          end,
         })
         for key, name in pairs({A="one", B="old", C="two"}) do
           naive.keymap.set("n", "<leader>"..key, function()
@@ -1854,21 +1910,30 @@ fn restart_keeps_grouped_views_and_divider_and_skips_an_unavailable_tab() {
     rt.try_window_action(&mut app, naive_client::WindowAction::Resize(10))
         .unwrap();
     rt.compose(&mut app, 160, 30);
-    let Effect::Restart {
-        data: Some(data), ..
-    } = run(rt, &mut app, leader_callback(&config.keymap, 'U'))
-    else {
-        panic!("{:?}", app.notice())
-    };
-    let (mut app, first) = App::restore(app.saved_state());
-    let mut config = parse(&format!("unavailable=true\n{source}")).unwrap();
-    let rt = &mut config.runtime;
-    rt.restarted(data).unwrap();
-    run(rt, &mut app, first);
-    for _ in 0..6 {
-        rt.update(&mut app, Msg::Timer);
-        rt.compose(&mut app, 160, 30);
+    let restarts = if twice { 2 } else { 1 };
+    for _ in 0..restarts {
+        let Effect::Restart {
+            data: Some(data), ..
+        } = run(
+            &mut config.runtime,
+            &mut app,
+            leader_callback(&config.keymap, 'U'),
+        )
+        else {
+            panic!("{:?}", app.notice())
+        };
+        let first;
+        (app, first) = App::restore(app.saved_state());
+        config = parse(&format!("unavailable=true\nstateless={twice}\n{source}")).unwrap();
+        let rt = &mut config.runtime;
+        rt.restarted(data).unwrap();
+        run(rt, &mut app, first);
+        for _ in 0..6 {
+            rt.update(&mut app, Msg::Timer);
+            rt.compose(&mut app, 160, 30);
+        }
     }
+    let rt = &mut config.runtime;
     for key in ['Y', 'Z'] {
         run(rt, &mut app, leader_callback(&config.keymap, key));
         rt.compose(&mut app, 160, 30);
@@ -3516,4 +3581,179 @@ fn layout_nested_minima_clamp_drag_and_one_action_releases_the_subtree() {
     assert_ne!(panes[0].id, ids[0]);
     assert_ne!(panes[1].id, ids[1]);
     assert_eq!([panes[0].bounds.width, panes[1].bounds.width], [30, 29]);
+}
+
+#[test]
+fn hidden_terminal_split_reveals_the_original_leaf() {
+    use naive_client::{TerminalPlacement::Split, TerminalSpec, TerminalSplit};
+    for hidden in ["zoom", "narrow", "tab"] {
+        let config = parse("").unwrap();
+        let mut rt = config.runtime;
+        let mut app = App::default();
+        app.open("/work".into());
+        rt.compose(&mut app, 120, 26);
+        let home = app.panel();
+        let shell = TerminalSpec {
+            host: None,
+            cwd: "/work".into(),
+            argv: vec![],
+        };
+        let mut split = TerminalSplit {
+            target: home,
+            side_by_side: true,
+        };
+        app.show_terminal(shell.clone(), Split(split)).unwrap();
+        let id = app.panel();
+        let resource = app.terminals()[0].resource;
+        rt.compose(&mut app, 120, 26);
+        run(&mut rt, &mut app, Command::Normal);
+        run(&mut rt, &mut app, Command::FocusPanel(home));
+        let width = if hidden == "narrow" { 22 } else { 120 };
+        if hidden == "zoom" {
+            run(&mut rt, &mut app, window_key(&config.keymap, " wz"));
+        } else if hidden == "tab" {
+            app.show_terminal(shell.clone(), naive_client::TerminalPlacement::Window)
+                .unwrap();
+        }
+        rt.compose(&mut app, width, 26);
+        if hidden == "tab" {
+            split.target = app.panel();
+        }
+        assert!(!app.terminal_visible(resource), "{hidden}");
+        assert_eq!(
+            app.show_terminal(
+                shell,
+                naive_client::TerminalPlacement::Resume(resource, Some(split))
+            ),
+            Ok(None),
+            "{hidden}"
+        );
+        rt.compose(&mut app, width, 26);
+        assert_eq!(app.panel(), id, "{hidden}");
+        assert!(app.terminal_visible(resource));
+        rt.compose(&mut app, 120, 26);
+        assert_eq!(
+            app.window_leaves()
+                .iter()
+                .filter(|w| app
+                    .window_terminal(w.id)
+                    .is_some_and(|t| t.resource == resource))
+                .count(),
+            1
+        );
+        assert_eq!(app.notice(), None);
+    }
+}
+
+#[test]
+fn ipc_zoom_uses_the_migrated_split_and_reports_failure_without_a_split() {
+    use naive_client::{TerminalPlacement, TerminalSpec, TerminalSplit, WindowAction::Zoom};
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    rt.compose(&mut app, 120, 26);
+    let home = app.panel();
+    assert!(rt.try_window_action(&mut app, Zoom).is_err());
+    app.show_terminal(
+        TerminalSpec {
+            host: None,
+            cwd: "/work".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Split(TerminalSplit {
+            target: home,
+            side_by_side: true,
+        }),
+    )
+    .unwrap();
+    let shell = app.panel();
+    rt.compose(&mut app, 120, 26);
+    for zoom in [true, false] {
+        rt.try_window_action(&mut app, Zoom).unwrap();
+        let panes = rt.compose(&mut app, 120, 26);
+        assert_eq!(panes.iter().any(|p| p.id == home), !zoom);
+        assert_eq!(app.panel(), shell);
+        assert_eq!(app.mode(), Mode::Terminal);
+        assert_eq!(app.notice(), None);
+    }
+}
+
+#[test]
+fn terminal_tab_capture_survives_switches_in_both_modes() {
+    use naive_client::{TerminalPlacement, TerminalSpec};
+    let config = parse("").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    rt.compose(&mut app, 120, 26);
+    run(&mut rt, &mut app, Command::Insert);
+    app.show_terminal(
+        TerminalSpec {
+            host: None,
+            cwd: "/work".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Window,
+    )
+    .unwrap();
+    rt.compose(&mut app, 120, 26);
+    let shell = app.panel();
+    for mode in [Mode::Terminal, Mode::Normal] {
+        if mode == Mode::Normal {
+            run(&mut rt, &mut app, Command::Normal);
+        }
+        run(&mut rt, &mut app, window_key(&config.keymap, " 1"));
+        rt.compose(&mut app, 120, 26);
+        assert_eq!(app.mode(), Mode::Insert);
+        assert_eq!(app.panel(), app.panels.prompt());
+        run(&mut rt, &mut app, window_key(&config.keymap, " 2"));
+        rt.compose(&mut app, 120, 26);
+        assert_eq!(app.panel(), shell);
+        assert_eq!(app.mode(), mode);
+    }
+}
+
+#[test]
+fn restart_rejects_malformed_session_roots_before_installing_them() {
+    for bad in ["leaf", "key", "index"] {
+        let mut app = App::default();
+        app.open("/work".into());
+        let uuid = app.current().unwrap().uuid.to_string();
+        let leaf = serde_json::json!({"kind":"window","key":"workspace:1","resource":{"conversation":uuid}});
+        let root = if bad == "leaf" {
+            leaf
+        } else {
+            serde_json::json!({
+                "kind":"tabs","name":"session","key":if bad=="key" {"foreign"} else {"workspace:1:tabs"},
+                "children":[leaf],"active":if bad=="index" {2} else {1}
+            })
+        };
+        let records=serde_json::json!([{"session":uuid,"layout":{"prefix":"workspace:1","serial":0,"root":root}}]).to_string();
+        let (mut app, first) = App::restore(app.saved_state());
+        let mut rt = parse("naive.notify = function(text) notice = text end")
+            .unwrap()
+            .runtime;
+        rt.restarted(format!("naive:views:1:{}:{records}0", records.len()))
+            .unwrap();
+        run(&mut rt, &mut app, first);
+        rt.update(&mut app, Msg::Timer);
+        rt.compose(&mut app, 120, 26);
+        rt.lua.load("original=naive.tabs.tree()").exec().unwrap();
+        for _ in 0..4 {
+            rt.update(&mut app, Msg::Timer);
+            rt.compose(&mut app, 120, 26);
+        }
+        assert!(
+            rt.lua
+                .load("return original==naive.tabs.tree()")
+                .eval::<bool>()
+                .unwrap(),
+            "{bad}"
+        );
+        assert_eq!(app.panel(), app.panels.transcript());
+        assert_eq!(
+            rt.lua.globals().get::<String>("notice").unwrap(),
+            "Skipping invalid pane layout"
+        );
+    }
 }

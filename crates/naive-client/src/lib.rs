@@ -101,7 +101,7 @@ pub enum Event {
 }
 
 pub type Startup = Box<dyn Fn(&Session) -> Result<SessionStart, String>>;
-pub type SplitHandler = Box<dyn Fn(&str) -> bool>;
+pub type SplitHandler = Box<dyn Fn(&str, Option<&str>) -> bool>;
 pub type Listener = Box<dyn Fn(Event) -> Result<Vec<String>, String>>;
 
 /// A position in an append-only turn. Item zero is the prompt. Offset zero

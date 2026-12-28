@@ -21,6 +21,7 @@
 ---@field sizing? "ratio"|"cells"
 ---@field name? string Unique name for a tab group.
 ---@field active? integer One-based child index.
+---@field hidden? boolean
 ---@field bar? boolean|fun(group: Naive.Pane, select: fun(index: integer)): Naive.Node
 ---@field history? integer Previous tab index.
 
@@ -56,7 +57,8 @@
 ---@field parent fun(self: Naive.PaneTree, key: string, kind?: string): Naive.Pane?, integer?
 ---@field activate fun(self: Naive.PaneTree, key: string): Naive.Pane?
 ---@field forget fun(self: Naive.PaneTree, key: string, release?: fun(key: string)): Naive.Pane?
----@field adopt fun(self: Naive.PaneTree, key: string, target?: string, direction?: Naive.Split): Naive.Pane
+---@field bind fun(self: Naive.PaneTree, key: string, resource: Naive.WindowResource)
+---@field adopt fun(self: Naive.PaneTree, key: string, target?: string, direction?: Naive.Split, resource?: Naive.WindowResource): Naive.Pane
 ---@field root? Naive.Pane
 ---@field zoomed? string
 ---@field get fun(self: Naive.PaneTree, key: string): Naive.Pane?

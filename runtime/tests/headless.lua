@@ -28,6 +28,89 @@ do
   assert(app:lua('=naive.sessions.draft(1)') == '"question"')
 end
 
+do
+  local app = naive.headless.new()
+  app:open("/work/home")
+  app:feed("<Esc>:vsplit<CR><C-h>:q<CR>")
+  app:lua([[
+    W,T=naive.windows,naive.tabs
+    survivor=W.current()
+    assert(survivor.resource.kind=="conversation" and not T.shell_only(1))
+    assert(T.list(1)[1].key==nil)
+    T.agent()
+  ]])
+  app:lua("assert(W.current().id==survivor.id and #W.list()==1)")
+  app:feed("<Esc>:vsplit<CR><leader>wz")
+  app:lua("assert(W.current().zoomed); W.close(survivor.id)")
+  app:lua("assert(not W.current().zoomed and not T.tree().zoomed and not T.shell_only(1))")
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/guard")
+  app:feed("<Esc><prefix>%<C-h><leader>wz")
+  app:lua([[
+    W=naive.windows
+    local term = naive.terminals.list()[1].resource
+    local tree = naive.tabs.tree()
+    local ok, err = pcall(tree.adopt, tree, "duplicate", W.current().group, "right", term)
+    assert(not ok and tostring(err):find("duplicate terminal") and not tree:get("duplicate"))
+    ok, err = pcall(W.set_resource, W.current().id, term)
+    assert(not ok and tostring(err):find("duplicate terminal"), tostring(err))
+  ]])
+  app:feed("<leader>wz")
+  app:lua("assert(#W.list()==2 and W.current().resource.kind=='conversation')")
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/wrapper")
+  app:lua([[
+    local ui = naive.ui
+    local default = ui.root()
+    ui.root(function(ctx) return default(ctx) end)
+  ]])
+  app:feed("<Esc>:vsplit<CR>")
+  app:lua([[
+    local a,b=table.unpack(naive.windows.list())
+    assert(naive.tabs.bundled() and a.group~=b.group)
+    assert(naive.tabs.tree():parent(a.group)==naive.tabs.tree():parent(b.group))
+  ]])
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/lifecycle")
+  app:lua([[
+    W=naive.windows
+    naive.on("window.open",function(e) opened=e end)
+    naive.on("window.close",function(e) closed=e end)
+    W.open(W.current().resource,{tab=true})
+  ]])
+  eventually(app, function() return app:lua("=opened~=nil")=="true" end)
+  app:lua([[
+    local id=W.current().id
+    assert(opened.session==1 and opened.key==W.current().group)
+    local resource=naive.resources.create {title="Replacement",render=function(win)
+      return naive.ui.document {key="replacement",buffer=naive.buffers.get_or_create(win.resource,"primary")}
+    end}
+    initial={position=42}
+    W.open(resource,{replace=id,state=initial})
+  ]])
+  app:lua("assert(W.current().state==initial); W.close()")
+  eventually(app, function() return app:lua("=closed~=nil")=="true" end)
+  app:lua("assert(closed.key==opened.key and closed.session==opened.session)")
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/neighbor")
+  app:feed("<Esc><prefix>c")
+  app:lua("first_shell = naive.windows.current().id")
+  app:feed("<prefix>c<prefix>1<prefix>X")
+  app:lua("assert(naive.tabs.count() == 2 and naive.windows.current().id == first_shell)")
+end
+
 local a = naive.headless.new()
 local b = naive.headless.new({ width = 64, height = 16 })
 for _, app in ipairs({ a, b }) do

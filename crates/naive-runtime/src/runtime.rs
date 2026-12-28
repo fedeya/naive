@@ -891,6 +891,23 @@ impl Runtime {
         app: &mut App,
         action: WindowAction,
     ) -> Result<(), &'static str> {
+        if matches!(action, WindowAction::Zoom) {
+            let zoom = self
+                .hooks
+                .get::<Function>("zoom")
+                .map_err(|_| "Zoom unavailable")?;
+            let pending = self
+                .invoke(app, zoom, false, ())
+                .map_err(|_| "Cannot zoom window")?;
+            if !pending
+                .contains_key("window")
+                .map_err(|_| "Cannot zoom window")?
+            {
+                self.apply(app, pending).map_err(|_| "Cannot zoom window")?;
+                self.scene.refresh();
+                return Ok(());
+            }
+        }
         app.window_action(action)?;
         self.scene
             .invalidate(app, &Msg::Command(Command::Window(action)));
@@ -911,10 +928,10 @@ impl Runtime {
             session_start(&lua, &hooks, session).map_err(|err| format!("Lua · {err}"))
         }));
         let hooks = self.hooks.clone();
-        app.handles_split = Some(Box::new(move |key| {
+        app.handles_split = Some(Box::new(move |key, candidate| {
             hooks
                 .get::<Function>("handles_split")
-                .and_then(|handler| handler.call(key))
+                .and_then(|handler| handler.call((key, candidate)))
                 .unwrap_or(false)
         }));
         let hooks = self.hooks.clone();

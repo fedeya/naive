@@ -223,6 +223,11 @@ impl App {
             return false;
         };
         let (id, key) = (view.id, view.group.to_owned());
+        self.resume_leaf(id, key);
+        true
+    }
+
+    pub(super) fn resume_leaf(&mut self, id: WindowId, key: String) {
         let previous = self.view.active;
         self.remember_capture();
         self.focus_panel(id);
@@ -241,7 +246,6 @@ impl App {
             startup: false,
             split: None,
         });
-        true
     }
 
     pub fn terminal_layout(&self) -> bool {
@@ -294,12 +298,7 @@ impl App {
             && self.view.windows.visible.contains(&tab.selected)
         {
             self.view.windows.pending_prompt = false;
-            let resume = if self.window_terminal(tab.selected).is_some() {
-                Some((tab.selected, Mode::Terminal))
-            } else {
-                tab.resume
-            };
-            return self.resume_focus(visible, tab.selected, resume);
+            return self.resume_focus(visible, tab.selected, tab.resume);
         }
         let owner = self.panels.owner(self.panel());
         if visible.contains(&self.panels.prompt())
@@ -336,7 +335,15 @@ impl App {
         selected: WindowId,
         resume: Option<(WindowId, Mode)>,
     ) {
-        let (mut target, mode) = resume.unwrap_or((selected, Mode::Normal));
+        let (mut target, mode) = if self.window_terminal(selected).is_some() {
+            resume
+                .filter(|&(target, mode)| {
+                    target == selected && matches!(mode, Mode::Terminal | Mode::Normal)
+                })
+                .unwrap_or((selected, Mode::Terminal))
+        } else {
+            resume.unwrap_or((selected, Mode::Normal))
+        };
         if target == self.panels.native_prompt() {
             target = visible
                 .iter()

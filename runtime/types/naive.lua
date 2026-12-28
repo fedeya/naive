@@ -243,6 +243,7 @@
 ---@field remove_context fun()
 ---@field move fun(mode: "right"|"down"|"tab"|"float")
 ---@field bundled fun(): boolean
+---@field opened fun(session: integer, key: string, startup: boolean)
 ---@field install fun(root: Naive.Root, tab: function)
 ---@field restore fun(id: integer, tree: Naive.PaneTree): Naive.PaneTree
 ---@field render fun(ctx: Naive.Context, render: Naive.WindowRenderer, bar?: Naive.Node|false): Naive.Responsive
@@ -555,7 +556,7 @@
 ---@field untrack fun(spec: {key: string, resource: Naive.WindowResource})
 ---@field open fun(resource: Naive.WindowResource|Naive.Document, opts?: Naive.OpenWindow)
 ---@field place fun(id: integer, opts: Naive.Placement)
----@field set_resource fun(id: integer, resource: Naive.WindowResource|Naive.Document) Rebind a window without changing its ID or taking focus.
+---@field set_resource fun(id: integer, resource: Naive.WindowResource|Naive.Document, state?: table) Rebind a window without changing its ID or taking focus.
 ---@field list fun(): Naive.Window[] All leaves in this client, including hidden tabs.
 ---@field get fun(id: integer): Naive.Window?
 ---@field find fun(filter: {resource?: Naive.WindowResource, primary?: Naive.Document, uri?: string, group?: string, visible?: boolean}): Naive.Window?
@@ -563,7 +564,7 @@
 ---@field on_reveal fun(callback: fun(win: Naive.Window)): function?
 ---@field visible fun(id: integer): boolean
 ---@field resource fun(key: string): Naive.WindowResource? Group root by client-wide key.
----@field handles_split fun(callback: fun(key: string): boolean): function?
+---@field handles_split fun(callback: fun(key: string, candidate?: string): boolean): function?
 ---@field split_size fun(key: string): number?, string?
 ---@field on_open fun(callback: fun(session: integer, key: string, startup: boolean, target?: string, direction?: Naive.Split)): function?
 ---@field on_close fun(callback: fun(session: integer, key: string)): function?

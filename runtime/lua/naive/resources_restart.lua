@@ -15,7 +15,9 @@ return function(provider_for, specs, views)
     local layout = tree:save(function(leaf)
       local win = groups[leaf.key]
       local state = win and win.state or leaf.initial
-      leaf.initial, leaf.primary = nil, nil
+      local token = leaf.saved
+      leaf.initial, leaf.primary, leaf.saved = nil, nil, nil
+      if token then return token end
       local uuid = conversations[leaf.resource]
       if uuid then return { conversation = uuid } end
       return state and save_view(leaf.resource, state) or {}
@@ -31,7 +33,37 @@ return function(provider_for, specs, views)
     return layout
   end
 
+  local function validate(layout)
+    local root, namespace = layout.root, layout.prefix
+    assert(type(namespace) == "string" and namespace:match("^workspace:%d+$"))
+    assert(math.type(layout.serial) == "integer" and layout.serial >= 0)
+    assert(root.kind == "tabs" and root.name == "session" and root.key == namespace .. ":tabs")
+    local keys = {}
+    local function check(node)
+      local key = node.key
+      assert(type(key) == "string" and not keys[key])
+      keys[key] = true
+      if node ~= root then
+        assert(key:match("^" .. namespace .. ":%d+$") or
+          (node.kind == "window" and (key == namespace or key:match("^tab:%d+$"))))
+      end
+      if node.kind == "window" then
+        assert(not node.children and type(node.resource) == "table")
+        return
+      end
+      local children = node.children
+      assert(type(children) == "table" and #children > 0)
+      assert(node.kind == "tabs" or (#children == 2 and (node.kind == "overlay"
+        or (node.kind == "split" and (node.direction == "right" or node.direction == "down")))))
+      assert(math.type(node.active) == "integer" and children[node.active])
+      assert(node.history == nil or (math.type(node.history) == "integer" and children[node.history]))
+      for i = 1, #children do check(children[i]) end
+    end
+    check(root)
+  end
+
   local function restore_tree(session, layout)
+    validate(layout)
     local conversations = {}
     for _, s in ipairs(naive.sessions.list()) do conversations[s.uuid] = s.conversation end
     local function decode(node)
@@ -42,7 +74,7 @@ return function(provider_for, specs, views)
       if not provider or not provider.restore then return end
       local opts = provider.restore(item.uri, item.state)
       if not opts then return end
-      node.initial = opts.state
+      node.initial, node.saved = opts.state, item
       return naive.resources.get_or_create { uri = item.uri }
     end
     local workspace = "workspace:" .. session.id

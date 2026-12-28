@@ -338,7 +338,7 @@ local function detach(tree, path, release)
     end
   end
   local active, history = adjust(parent.active), adjust(parent.history)
-  parent.active = active or history or math.min(index, #items)
+  parent.active = active or math.min(index, #items)
   parent.history = active and history or nil
   return items[parent.active]
 end
@@ -379,7 +379,7 @@ end
 
 local function insert(tree, target, child, opts, moving, external)
   local tab = opts.group ~= nil
-  if not external then check_destination(tree, target, child, tab, moving and child) end
+  check_destination(tree, target, child, tab, moving and child)
   local pair
   if not tab then
     assert(not opts.split or opts.split == "right" or opts.split == "down", "invalid split direction")
@@ -395,7 +395,7 @@ local function insert(tree, target, child, opts, moving, external)
   end
   if moving then
     detach(tree, moving)
-  elseif not external then
+  elseif child.resource or child.children then
     track(tree, child)
   end
   if pair then
@@ -408,10 +408,19 @@ local function insert(tree, target, child, opts, moving, external)
   return tree:focus(child.key)
 end
 
-function Tree:adopt(key, target, direction)
+function Tree:bind(key, resource)
+  local node = assert(self:get(key))
+  assert(node.kind == "window" and not node.resource, "expected an unbound window")
+  check_destination(self, node, { kind = "window", resource = resource }, true)
+  node.resource = resource
+  track(self, node)
+end
+
+function Tree:adopt(key, target, direction, resource)
   assert(not self:get(key), "duplicate pane key")
-  local child = { kind = "window", key = key }
+  local child = { kind = "window", key = key, resource = resource }
   if not self.root then
+    if resource then track(self, child) end
     self.root = { kind = "tabs", key = self.prefix .. ":tabs", name = "session", active = 1, children = { child } }
     return child
   end

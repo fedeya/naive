@@ -8,11 +8,12 @@ local root
 
 ---@overload fun(): Naive.Root
 ---@param render Naive.Root
-function ui.root(render)
+---@param owner? table
+function ui.root(render, owner)
   if render == nil then return root end
   assert(type(render) == "function", "ui.root expects a render function")
   ui.redraw()
-  root = render
+  root, ui.layout_owner = render, owner
 end
 
 ---@param kind "row"|"column"|"input"|"split"|"overlay"|"windows"|"frame"|"field"|"image"

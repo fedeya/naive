@@ -766,8 +766,18 @@ impl App {
                 .iter()
                 .find(|(_, g)| g.tree.contains(split.target))
             && matches!(group.tree, Tree::Leaf(_))
-            && handler(key)
+            && handler(key, None)
         {
+            if let Some(view) = self.window_leaves().into_iter().find(|view| {
+                self.panels
+                    .window(view.id)
+                    .is_some_and(|v| v.resource == resource)
+                    && handler(key, Some(view.group))
+            }) {
+                let (id, group) = (view.id, view.group.to_owned());
+                self.resume_leaf(id, group);
+                return Ok(None);
+            }
             self.check_split(split)?;
             let area = group.area;
             let length = if split.side_by_side {

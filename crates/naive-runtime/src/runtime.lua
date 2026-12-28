@@ -731,9 +731,12 @@ naive.windows.handles_split = hook("handles_split")
 naive.windows.on_open = hook("open_group")
 naive.windows.on_close = hook("close_group")
 local opened = {}
-function hooks.open(session, key, startup, target, direction)
+local function register_window(session, key, startup)
   opened[key] = opened[key] or session
   naive.emit("window.open", { session = session, key = key, startup = startup })
+end
+function hooks.open(session, key, startup, target, direction)
+  register_window(session, key, startup)
   if hooks.open_group then hooks.open_group(session, key, startup, target, direction) end
 end
 function hooks.close(key)
@@ -761,6 +764,7 @@ if naive.role == "daemon" then
   hooks.toggle = function() end
 else
   naive.tabs = require("naive.tabpages")
+  naive.tabs.opened = register_window
 end
 
 ---@param direction Naive.Split
@@ -826,6 +830,8 @@ for _, action in ipairs({ "swap", "zoom" }) do
     end)
   end
 end
+
+function hooks.zoom() naive.windows.zoom() end
 
 ---@return Naive.Request[]
 function naive.requests.list()

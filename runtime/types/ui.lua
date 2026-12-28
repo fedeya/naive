@@ -491,7 +491,8 @@
 ---@field highlight Naive.Highlights
 ---@field color Naive.Color
 ---@field panel fun(spec: {title: string, text: string}): integer
----@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
+---@field root (fun(): Naive.Root)|(fun(render: Naive.Root, owner?: table))
+---@field layout_owner? table
 ---@field overlay fun(spec: Naive.Children): Naive.Node Base and floating child in paint order.
 ---@field responsive fun(render: fun(width: integer, height: integer): Naive.Node): Naive.Responsive
 ---@field split fun(spec: Naive.LayoutSplit): Naive.Node

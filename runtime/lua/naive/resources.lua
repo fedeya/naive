@@ -201,7 +201,7 @@ return function(lent, request, layout)
     guards[spec] = nil
   end
 
-  function windows.set_resource(id, resource)
+  function windows.set_resource(id, resource, state)
     local win = assert(windows.get(id), "window closed")
     local primary = documents.buffer(resource)
     if primary then resource = primary.resource end
@@ -212,7 +212,7 @@ return function(lent, request, layout)
     request {
       action = "set_resource", id = id, resource = resource,
       mounted = function()
-        attach(id, resource).primary = primary
+        attach(id, resource, state).primary = primary
         if spec then spec.resource = resource end
       end,
     }
@@ -307,7 +307,7 @@ return function(lent, request, layout)
     local view = attach(win.id, win.resource, pane and pane.initial)
     if pane then
       if pane.primary then view.primary = pane.primary end
-      pane.initial, pane.primary = nil, nil
+      pane.initial, pane.primary, pane.saved = nil, nil, nil
     end
     win.primary = view.primary
     win.uri, win.state, win.key = win.resource.uri, view.state, key
