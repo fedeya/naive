@@ -574,6 +574,40 @@ async fn spinner_wakes_a_silent_turn_and_stops_when_it_finishes() {
     assert!(tui.hits.redraw_at.is_none());
 }
 
+#[tokio::test]
+async fn spinner_keeps_redrawing_behind_an_open_dialog() {
+    use tokio::time::{Duration, timeout};
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24, false).await;
+    let run = app.current().unwrap().active_turn().unwrap().id;
+    send(Event::Key(KeyEvent::new(
+        KeyCode::Char(':'),
+        KeyModifiers::NONE,
+    )));
+    let command = tui.next_command(&mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(command));
+    tui.draw(&mut app, &mut runtime);
+    assert!(tui.hits.dialog.is_some());
+    assert!(tui.hits.targets.is_empty());
+    assert!(tui.hits.panels.is_empty());
+    assert!(tui.hits.redraw_at.is_some());
+    assert_eq!(
+        timeout(Duration::from_secs(1), tui.next_command(&mut app))
+            .await
+            .unwrap(),
+        None
+    );
+    tui.draw(&mut app, &mut runtime);
+    assert!(tui.hits.dialog.is_some());
+    assert!(tui.hits.redraw_at.is_some());
+    runtime.update(
+        &mut app,
+        Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
+    );
+    tui.draw(&mut app, &mut runtime);
+    assert!(tui.hits.dialog.is_some());
+    assert!(tui.hits.redraw_at.is_none());
+}
+
 #[test]
 fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
     let mut screen = Screen::new();
@@ -1237,7 +1271,7 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     assert_eq!(text.matches("Item").count(), 3);
     assert!(text.contains("Test the dialog"));
     assert!(hits.panels.is_empty() && hits.interrupt.is_none());
-    assert!(hits.redraw_at.is_none());
+    assert!(hits.redraw_at.is_some());
     let click = |column, row| {
         Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
