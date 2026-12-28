@@ -1,0 +1,50 @@
+local M = {}
+
+---Move the transcript of the active session to a saved turn, loading older
+---pages until it appears. Does nothing after the user leaves the session.
+---@param id Naive.SessionId
+---@param session string Session UUID.
+---@param turn string Turn UUID.
+function M.reveal(id, session, turn)
+  local seen, revealed = 0, false
+  local function locate()
+    local active = naive.sessions.list({ active = true })[1]
+    if not active or active.uuid ~= session then
+      return
+    end
+    local current = naive.windows.current()
+    if not current or current.resource ~= active.conversation then
+      if revealed then
+        return
+      end
+      revealed = true
+      local win = naive.windows.find { resource = active.conversation }
+      if win then
+        naive.windows.focus(win.id)
+      else
+        naive.tabs.agent()
+      end
+      return naive.defer(16, locate)
+    end
+    local count = active.loaded_turns - seen
+    if count > 0 then
+      for _, loaded in ipairs(naive.sessions.turns(id, { through = count, items = 0 }) or {}) do
+        if loaded.uuid == turn then
+          return naive.windows.set_turn(loaded.index)
+        end
+      end
+    end
+    if not active.has_older or count <= 0 then
+      return naive.notify("Could not find the selected turn")
+    end
+    seen = active.loaded_turns
+    naive.sessions.load_older(id, 10, function()
+      naive.defer(16, locate)
+    end)
+  end
+  naive.sessions.load(id, function()
+    naive.defer(16, locate)
+  end)
+end
+
+return M

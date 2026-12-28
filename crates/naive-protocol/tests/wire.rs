@@ -116,6 +116,8 @@ fn commands_and_host_services() {
         json!({"SubscribeSession":{"session":ID,"follow":true}}),
         json!({"UnsubscribeSession":ID}),
         json!({"LoadOlder":ID}),
+        json!({"TurnRelations":{"Save":{"from":ID,"to":ID,"kind":"k","data":{"n":1}}}}),
+        json!({"TurnRelations":{"Find":{"turns":[ID],"sessions":[],"direction":"incoming","kind":null}}}),
         json!({"MarkRead":{"session":ID,"through":42}}),
         json!({"CachedImages":["a"]}),
         json!({"CreateSession":{"cwd":"/w","project":null,"parent_uuid":ID,

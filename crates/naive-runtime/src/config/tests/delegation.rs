@@ -1,4 +1,4 @@
-use super::sessions::{catalog, composer, message, settle};
+use super::sessions::{catalog, composer, message, settle_relations};
 use super::*;
 use naive_client::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, Outcome, RunId, SessionId,
@@ -13,6 +13,8 @@ pub(super) struct Team {
     pub app: App,
     pub lead: SessionId,
     pub turn: RunId,
+    /// What the plugins related so far, in the order in which they asked.
+    pub related: Vec<(RunId, RunId, String)>,
 }
 
 pub(super) type Reply = Receiver<Result<Value, String>>;
@@ -50,6 +52,7 @@ impl Team {
             app,
             lead,
             turn: work.run,
+            related: vec![],
         };
         team.start(work.run);
         team
@@ -102,7 +105,21 @@ impl Team {
     }
 
     pub fn settle(&mut self) -> Vec<Effect> {
-        settle(&mut self.rt, &mut self.app)
+        let (effects, saved) = settle_relations(&mut self.rt, &mut self.app);
+        for relation in saved {
+            let run = |uuid| {
+                let turns = self.app.sessions().iter().flat_map(|s| &s.turns);
+                turns.into_iter().find(|t| t.uuid == uuid).unwrap().id
+            };
+            let relation = (run(relation.from), run(relation.to), relation.kind);
+            self.related.push(relation);
+        }
+        effects
+    }
+
+    pub fn related(&mut self) -> Vec<(RunId, RunId, &str)> {
+        let related = self.related.iter();
+        related.map(|(a, b, kind)| (*a, *b, &kind[..])).collect()
     }
 
     pub fn submitted(&mut self) -> Submission {
@@ -322,6 +339,16 @@ fn an_isolated_task_waits_for_its_own_worktree() {
     team.finish(team.turn, "Waiting");
     let wake = team.submitted();
     assert!(wake.text.contains("in /trees/one"), "{}", wake.text);
+    team.start(wake.run);
+    assert_eq!(team.settle(), []);
+    let lead = team.turn;
+    assert_eq!(
+        team.related(),
+        [
+            (lead, task.run, "delegated"),
+            (task.run, wake.run, "reported"),
+        ]
+    );
 }
 
 #[test]
@@ -389,6 +416,79 @@ fn a_message_joins_a_running_task_or_waits_for_its_turn_to_end() {
         "{}",
         wake.text
     );
+    team.start(wake.run);
+    assert_eq!(team.settle(), []);
+    let lead = team.turn;
+    assert_eq!(
+        team.related(),
+        [
+            (lead, first.run, "delegated"),
+            (lead, second.run, "delegated"),
+            (lead, next.run, "messaged"),
+            (next.run, wake.run, "reported"),
+        ],
+        "the steered message is unconfirmed"
+    );
+}
+
+#[test]
+fn a_message_added_to_a_turn_is_related_once_the_agent_confirms_it() {
+    let mut team = Team::new("");
+    let (task, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    team.start(first.run);
+    let args = json!({"session_id":task["session_id"],"message":"Also the docs"});
+    let _reply = team.call(team.lead, "send_message", args).unwrap();
+    let [Effect::Agent(Action::Steer { .. })] = team.settle()[..] else {
+        panic!("expected a message")
+    };
+    team.change(first.run, Change::Steered(Ok(())));
+    team.finish(first.run, "Both done");
+    assert_eq!(team.settle(), []);
+    let lead = team.turn;
+    assert_eq!(
+        team.related(),
+        [
+            (lead, first.run, "delegated"),
+            (lead, first.run, "messaged"),
+        ]
+    );
+}
+
+#[test]
+fn a_new_session_keeps_its_source_until_a_turn_starts() {
+    let mut team = Team::new("");
+    let (_, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    let source = |team: &Team| {
+        let links = &team.app.sessions()[first.run.session.index()].links;
+        links.get("naive:source").cloned()
+    };
+    let lead = team.app.sessions()[team.lead.index()].turns[0].uuid;
+    team.change(
+        first.run,
+        Change::Finished(Outcome::Failed("offline".into())),
+    );
+    team.settle();
+    assert_eq!(source(&team), Some(format!("delegated:{lead}")));
+    assert_eq!(team.related(), []);
+    team.app.dispatch(Command::Focus(first.run.session));
+    for text in ["Retry", "More"] {
+        let effect = composer(&mut team.rt, &mut team.app, text);
+        let Effect::Agent(Action::Submit(next)) = effect else {
+            panic!("{effect:?}")
+        };
+        team.start(next.run);
+        team.finish(next.run, "Done");
+        team.settle();
+    }
+    let retry = RunId {
+        index: first.run.index + 1,
+        ..first.run
+    };
+    assert_eq!(source(&team), None);
+    let turn = team.turn;
+    let mut related = team.related();
+    related.retain(|(.., kind)| *kind == "delegated");
+    assert_eq!(related, [(turn, retry, "delegated")]);
 }
 
 #[test]
@@ -413,6 +513,11 @@ fn waiting_for_a_task_returns_its_result_once() {
     assert_eq!(reply["running"], json!([]));
     team.finish(team.turn, "All done");
     assert_eq!(team.settle(), [], "the lead has already read the result");
+    let lead = team.turn;
+    assert_eq!(
+        team.related(),
+        [(lead, task.run, "delegated"), (task.run, lead, "reported"),]
+    );
 }
 
 #[test]

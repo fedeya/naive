@@ -1,6 +1,6 @@
 local t = require("test")
 local suggestions = require("naive.suggestions")
-naive.defer = function(_, fn) fn() end
+naive.defer = function(_, fn) pcall(fn) end
 
 local function session()
   return {

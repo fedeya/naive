@@ -120,7 +120,7 @@
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
 ---@class Naive.Turn
----@field uuid string Matches SearchHit.turn_uuid for a saved turn.
+---@field uuid string Matches SearchHit.turn_uuid and the UUIDs in turn relations.
 ---@field run integer Stable within this session as older turns are loaded.
 ---@field structure integer Changes when output may have been replaced.
 ---@field notice? string
@@ -192,8 +192,36 @@
 
 ---@alias Naive.SearchCallback fun(page: Naive.SearchPage?, reason: string?)
 
+---@class Naive.NewTurnRelation
+---@field from string Turn UUID.
+---@field to string Turn UUID.
+---@field kind string Chosen by the plugin, such as `my-plugin.retried`.
+---@field data? any JSON value. Omit it to keep the data already saved.
+
+---@class Naive.TurnRelation
+---@field from_turn_uuid string
+---@field from_session_uuid string
+---@field from_session? Naive.SessionId Nil when the session is not in this workspace.
+---@field to_turn_uuid string
+---@field to_session_uuid string
+---@field to_session? Naive.SessionId
+---@field kind string
+---@field data? any
+---@field created_at integer Unix milliseconds when the relation was first saved.
+
+---@class Naive.TurnRelationQuery
+---@field turns? string[] Turn UUIDs.
+---@field sessions? (Naive.SessionId|string)[] Session IDs or UUIDs. Selects all their turns.
+---@field direction? "outgoing"|"incoming"|"both" Seen from the selected turns. Defaults to both.
+---@field kind? string
+
+---@alias Naive.RelateCallback fun(relation: Naive.TurnRelation?, reason: string?)
+---@alias Naive.TurnRelationsCallback fun(relations: Naive.TurnRelation[]?, reason: string?)
+
 ---@class Naive.Sessions
 ---@field search fun(query: string, opts?: Naive.SearchOptions|Naive.SearchCallback, done?: Naive.SearchCallback): Naive.SearchPage?, string?
+---@field relate_turns fun(relation: Naive.NewTurnRelation, done?: Naive.RelateCallback): Naive.TurnRelation?, string? Save a directed relation between two saved local turns.
+---@field turn_relations fun(query: Naive.TurnRelationQuery, done?: Naive.TurnRelationsCallback): Naive.TurnRelation[]?, string? Relations of the selected turns, oldest first.
 ---@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
 ---@field on_delete fun(callback: fun(id: integer): string[]?): function?
 ---@field edit fun()

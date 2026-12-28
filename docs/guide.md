@@ -154,7 +154,7 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `/spawn <agent[:model]> <task>` | [Start a background task](projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
 | `gas`, `:subagents` | Find [subagents](projects.md#subagents), running tasks first. Use `Enter` in place, `Ctrl-v` on the right, `Ctrl-s` below or `Ctrl-t` in a new tab. |
 | `Enter` on an agent | Open its thread or delegated task. Use `Ctrl-w v` or `Ctrl-w s` on the transcript row to keep the parent visible. |
-| `gu`, `:parent` | Go up one conversation without stopping the child. |
+| `gu`, `:parent` | Go up one conversation, to the turn where the child began, without stopping the child. |
 | `:children`, `:promote` | Pick a child or make the current session independent. |
 | `<leader><leader>`, `:smart` | Switch across sessions and unopened projects in one picker, with live conversation previews. |
 | `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+** in the Sessions heading. |

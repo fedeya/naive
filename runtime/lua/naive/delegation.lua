@@ -1,4 +1,5 @@
 local checkouts = require("naive.checkouts")
+local lineage = require("naive.lineage")
 local reports = require("naive.reports")
 local moves = require("naive.moves")
 
@@ -127,6 +128,13 @@ function M.agents(ctx, args)
   return { agents = rows }
 end
 
+---@param id Naive.SessionId
+---@return string? uuid
+local function latest(id)
+  local turns = naive.sessions.turns(id, { last = 1, items = 0 })
+  return turns and turns[1] and turns[1].uuid
+end
+
 ---@param ctx Naive.AgentContext
 ---@param args {agent?: string, model?: string, options?: table<string,string>, title?: string, isolation?: string}
 ---@param prompt string
@@ -159,10 +167,10 @@ local function start(ctx, args, prompt, reports)
     parent = session.id, backend = agent, background = true, prompt = prompt,
     title = args.title and naive.str.truncate((args.title:gsub("%s+", " ")), 64),
     options = chosen, prepare = isolated, detached = not reports,
-    links = {
+    links = lineage.links(session.id, reports and "delegated" or "spawned", {
       [isolation] = isolated and session.cwd or nil,
       [subagent] = reports and "spawn" or nil, [report] = reports and "pending" or nil,
-    },
+    }),
   }, function(child, reason)
     assert(child, reason)
     local model = by_id(child.options, "model")
@@ -247,7 +255,7 @@ function M.send(ctx, args)
 
   local id = target.id
   local own = target.parent == session.id and target.links[report] ~= nil
-  local prompt = reports.message(session, args.message, own)
+  local prompt = reports.message(session, args.message, own, latest(session.id))
   local reply = {
     session_id = target.uuid,
     next = own and "Naive will send you the result in a new message. Do not poll." or nil,
@@ -382,6 +390,13 @@ local function finished(id)
   return children
 end
 
+---@param from? string Turn UUID.
+---@param to? string Turn UUID.
+---@param kind string
+local function relate(from, to, kind)
+  if from and to then naive.sessions.relate_turns({ from = from, to = to, kind = kind }, function() end) end
+end
+
 ---@param ctx Naive.AgentContext
 ---@param args {session_ids?: string[], seconds?: integer}
 function M.wait(ctx, args)
@@ -411,8 +426,9 @@ function M.wait(ctx, args)
       end
     end
     if #done == 0 and #running > 0 and os.time() < deadline then return naive.tools.wait(500, check) end
-    local rows = naive.json.decode("[]")
-    for _, child in ipairs(done) do
+    local rows, ended = naive.json.decode("[]"), {}
+    for i, child in ipairs(done) do
+      ended[i] = latest(child.id)
       rows[#rows + 1] = {
         session_id = child.uuid, title = child.title, status = outcomes[child.status], cwd = child.cwd,
         background = (child.background or 0) > 0 and child.background or nil,
@@ -420,8 +436,12 @@ function M.wait(ctx, args)
       }
     end
     if #done > 0 then
+      local caller = latest(ctx.session)
       naive.defer(0, function()
-        for _, child in ipairs(done) do naive.sessions.set_link(child.id, report, "sent") end
+        for i, child in ipairs(done) do
+          naive.sessions.set_link(child.id, report, "sent")
+          relate(ended[i], caller, "reported")
+        end
       end, true)
     end
     return {
@@ -457,7 +477,7 @@ function M.deliver(id)
       naive.sessions.load(child.id)
     end
     tasks[#tasks + 1] = {
-      title = child.title or "Task", agent = child.provider, session = child.uuid,
+      title = child.title or "Task", agent = child.provider, session = child.uuid, turn = latest(child.id),
       status = outcomes[child.status], cwd = child.cwd ~= parent.cwd and child.cwd or nil,
       background = (child.background or 0) > 0, text = answer(child, M.report_bytes // #children),
     }
@@ -481,8 +501,30 @@ local function deliver_pending(id)
   naive.defer(0, function() M.deliver(id) end, true)
 end
 
-group:on("session.finish", function(event) deliver_pending(event.session.id) end,
-  { desc = "Deliver messages and task results" })
+local kinds = { ["naive.results"] = "reported", ["naive.messages"] = "messaged" }
+
+---Relate a turn to the ones that wrote a prompt or an added message.
+---@param turn Naive.Turn
+---@param item Naive.TranscriptItem
+local function relate_authors(turn, item)
+  local origin = item.status == "completed" and type(item.data) == "table" and item.data.origin
+  local kind = origin and kinds[origin.kind]
+  for _, agent in ipairs(kind and origin.data.agents or {}) do relate(agent.turn, turn.uuid, kind) end
+end
+
+group:on("session.start", function(event)
+  local turns = naive.sessions.turns(event.session.id, { last = 1, items = 0 })
+  if turns and turns[1] then relate_authors(turns[1], turns[1].prompt_item) end
+end, { desc = "Relate turns to the agents that prompted them" })
+
+group:on("session.finish", function(event)
+  local id = event.session.id
+  local turns = naive.sessions.turns(id, { last = 1 })
+  for _, item in ipairs(turns and turns[1] and turns[1].items or {}) do
+    if item.kind == "prompt" then relate_authors(turns[1], item) end
+  end
+  deliver_pending(id)
+end, { desc = "Deliver messages and task results" })
 
 group:on("session.synced", function(event)
   local id = event.session.id

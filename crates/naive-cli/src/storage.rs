@@ -9,7 +9,8 @@ use std::{
 
 use naive_client::{
     Action, AgentEvent, App, Change, Command, ConversationRef, HistoricalTurn, History,
-    HistoryCursor, Msg, RunId, SavedSession, SavedState, SessionId, Status, StoredPage, Turn, Uuid,
+    HistoryCursor, Msg, NewRelation, RunId, SavedSession, SavedState, SessionId, Status,
+    StoredPage, Turn, TurnRelation, Uuid,
 };
 use naive_store::{Backfill, Boundary, Orphan, Store};
 use tokio::{
@@ -50,6 +51,7 @@ enum Job {
     ),
     Recover(Box<Boundary>, Option<Read>),
     Read(Read),
+    Relate(Uuid, NewRelation),
     Backfill {
         uuid: Uuid,
         conversation: ConversationRef,
@@ -172,6 +174,12 @@ impl Saves {
             follow: *follow,
         }));
         ReadRoute::Queued
+    }
+
+    /// Runs after the turn boundaries queued so far, so a relation can name a
+    /// turn that has just started.
+    pub fn relate(&self, token: Uuid, relation: NewRelation) {
+        self.push(Job::Relate(token, relation));
     }
 
     pub async fn closed(&self) {
@@ -499,6 +507,7 @@ pub enum SyncEvent {
     Import(Box<imports::Event>),
     Rows(Vec<(i64, SavedSession)>),
     Committed(u64),
+    Related(Uuid, Result<Vec<TurnRelation>, String>),
     History(Box<Load>),
 }
 
@@ -656,6 +665,14 @@ async fn write(
                     }
                 }
                 Job::Read(read) => send_page(&mut store, &tx, read).await?,
+                Job::Relate(token, relation) => {
+                    let result = match store.relate_turns(relation).await {
+                        Ok(Some(saved)) => Ok(vec![saved]),
+                        Ok(None) => Err("Unknown turn".into()),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    let _ = tx.send(SyncEvent::Related(token, result));
+                }
             }
         }
     }

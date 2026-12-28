@@ -30,10 +30,10 @@ pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, Window
 pub use naive_core::{
     Action, AdvertisedTurn, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef,
     HistoricalTurn, History, HistoryCursor, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult,
-    LiveTurn, OptionChoice, OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId,
-    Response, RunId, SearchHit, SearchPage, Segment, Session, SessionId, Settings, Setup,
-    SharedLiveTurn, SharedValue, Status, StoredPage, Submission, Summary, Turn, TurnSearch, Uuid,
-    valid_title,
+    LiveTurn, NewRelation, OptionChoice, OptionSpec, Origin, Outcome, RelationDirection,
+    RelationQuery, RelationRequest, Request, RequestAction, ResourceId, Response, RunId, SearchHit,
+    SearchPage, Segment, Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status,
+    StoredPage, Submission, Summary, Turn, TurnRelation, TurnSearch, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -334,6 +334,7 @@ pub enum Effect {
     Connect(String, Option<String>),
     Sync(SessionId),
     Search(Uuid, TurnSearch),
+    Relations(Uuid, RelationRequest),
     Backfill(Option<SessionId>),
     Discover(u64),
     Open(u64, PathBuf),
@@ -346,6 +347,8 @@ pub enum Msg {
     Wake,
     Command(Command),
     Searched(Uuid, Result<SearchPage, String>),
+    /// The saved relation, or those that a query found.
+    Related(Uuid, Result<Vec<TurnRelation>, String>),
     HistorySynced(SessionId, Result<usize, String>),
     Incomplete(Result<Vec<(Uuid, String)>, String>),
     Backfilled(Result<bool, String>),
@@ -686,6 +689,7 @@ impl App {
                 self.refresh_history()
             }
             Msg::Searched(..)
+            | Msg::Related(..)
             | Msg::Incomplete(_)
             | Msg::Backfilled(_)
             | Msg::Wake

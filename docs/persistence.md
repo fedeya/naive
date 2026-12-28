@@ -87,6 +87,26 @@ The [Lua search API](ui.md#selection-api) uses a dedicated read-only connection 
 
 Search runs without opening provider conversations. A local client sends searches to its daemon only when it advertises `search_turns`. With older daemons the client reports that search is unavailable. Mounted remote histories stay outside this index.
 
+### Relations between turns
+
+[Migration 019](../crates/naive-store/migrations/019_turn_relations.sql) adds `turn_relations`, a table of directed links between two saved turns. Plugins choose each `kind` and its optional JSON `data` through the [Lua API](ui.md#selection-api). The store never interprets either one. A pair of turns has at most one relation of each kind.
+
+Both turns must be saved, so a relation can name a turn from the moment its agent accepts the prompt. Writes follow the turns already waiting for the same writer. They need no session lock, because a relation changes neither turn. Reads use the read-only search connection. Superseded turns are left out. Deleting either session removes its relations through indexed foreign keys.
+
+The bundled plugins save these kinds:
+
+| Kind | From | To |
+| --- | --- | --- |
+| `delegated` | The turn that called `delegate_task` | The first turn of the task |
+| `spawned` | The turn that called `create_session`, or the latest one before `/spawn` | The first turn of the new session |
+| `branched` | The latest turn before `/side` | The first turn of the side chat |
+| `reported` | The last turn of a task | The turn that received its result |
+| `messaged` | The turn that called `send_message` | The turn that received the message |
+
+A new session has no turn to relate until its agent accepts a prompt. The [lineage module](../runtime/lua/naive/lineage.lua) keeps the source turn in a session link meanwhile, so a restart or a slow worktree does not lose it. Reports and messages carry the UUID of their source turn in the saved prompt origin.
+
+A local client sends these requests to its daemon only when it advertises `turn_relations`. With older daemons the client reports that relations are unavailable.
+
 ## Reading positions and results
 
 The [version 3 migration](../crates/naive-store/migrations/003_anchor_item_id.sql) adds the backend item ID to the saved reading position. When history loads, Naive finds that ID within the saved turn, falling back to its ordinal if the ID changed. An older nonzero ordinal without an ID counts only assistant messages, so inserting commands before a reply preserves its location.

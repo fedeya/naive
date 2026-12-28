@@ -101,6 +101,7 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@field follow? boolean
 ---@field list_cursor? {list: string, id: Naive.Id, anchor?: Naive.Id}
 ---@field links? {id: integer, key: string, state?: string}[]
+---@field relations? table[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
 ---@field value? unknown
@@ -916,6 +917,50 @@ function naive.sessions.search(query, opts, done)
   end
   if done then return search(done) end
   return tasks.wait(search)
+end
+
+---@param spec table
+---@param done? fun(relations: Naive.TurnRelation[]?, reason: string?)
+local function relations(spec, done)
+  local function stage(resume)
+    assert(pending, "call this function from an action callback")
+    spec.done = resume
+    pending.relations = pending.relations or {}
+    table.insert(pending.relations, spec)
+  end
+  if done then return stage(done) end
+  return tasks.wait(stage)
+end
+
+---@param relation Naive.NewTurnRelation
+---@param done? Naive.RelateCallback
+---@return Naive.TurnRelation? relation
+---@return string? reason
+function naive.sessions.relate_turns(relation, done)
+  assert(type(relation.from) == "string" and type(relation.to) == "string", "expected two turn UUIDs")
+  assert(type(relation.kind) == "string" and relation.kind ~= "", "expected a relation kind")
+  local spec = { from = relation.from, to = relation.to, kind = relation.kind, data = relation.data }
+  if done then
+    return relations(spec, function(saved, reason) return done(saved and saved[1], reason) end)
+  end
+  local saved, reason = relations(spec)
+  return saved and saved[1], reason
+end
+
+local directions = { outgoing = true, incoming = true, both = true }
+
+---@param query Naive.TurnRelationQuery
+---@param done? Naive.TurnRelationsCallback
+---@return Naive.TurnRelation[]? relations
+---@return string? reason
+function naive.sessions.turn_relations(query, done)
+  assert(query.turns or query.sessions, "expected turns or sessions")
+  local direction = query.direction or "both"
+  assert(directions[direction], "expected outgoing, incoming or both")
+  assert(query.kind == nil or type(query.kind) == "string", "expected a relation kind")
+  return relations({
+    turns = query.turns, sessions = query.sessions, direction = direction, kind = query.kind,
+  }, done)
 end
 
 function naive.sessions.incomplete(done)

@@ -64,7 +64,7 @@ The first prompt quotes up to 8,000 characters of recent messages from the last 
 
 Use `/side` alone to start with an empty prompt and no copied context. If you already have a draft, run `:side` in normal mode to keep it in the parent. Wait for checkout setup to finish before opening a side chat.
 
-- `:parent` returns to the immediate parent.
+- `:parent` returns to the immediate parent, at the turn where this conversation began. If Naive did not save that turn, the parent keeps its reading position.
 - `:children` opens a picker with previews of direct children, including settled ones.
 - `:promote` makes the current session independent and keeps its own children.
 

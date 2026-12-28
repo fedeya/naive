@@ -32,7 +32,7 @@ pub(super) fn append(body: &mut String, text: &str) {
 }
 
 #[derive(Clone)]
-pub struct SearchReader(sqlx::SqlitePool);
+pub struct SearchReader(pub(super) sqlx::SqlitePool);
 
 impl Store {
     pub fn search_reader(&self) -> SearchReader {

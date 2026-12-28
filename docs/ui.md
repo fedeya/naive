@@ -596,6 +596,22 @@ end)
 - `naive.sessions.search(query, opts, done)` searches [saved local turns](persistence.md#searching-saved-turns) asynchronously. Use `naive.sessions.search("build plan", function(page, reason) ... end)` for the defaults. In a task, omit the callback to wait. On error the result is `nil, reason`. Optional `opts.sessions` is an array of session IDs or UUIDs (empty means none). `limit` defaults to 20 and caps at 100. `offset` skips results, starting at zero.
 - Search treats the first 64 alphanumeric words as quoted FTS5 prefixes joined by AND. Punctuation separates words, so `src/lib.rs` searches for three prefixes. Operators like `NOT` are ordinary text. An empty or punctuation-only query returns no matches. Queries are normalized to NFC. SQLite's `unicode61` handles case and Latin diacritics. It treats contiguous CJK letters as a single token, so prefixes start at token boundaries.
 - A page has `matches` and `has_more`. Before pagination, matches sort by session activity (`updated_at`), then turn sequence and finally turn ID, all descending. Each match has session `uuid`, numeric `session` if present in the workspace, `turn_uuid`, signed `seq`, `history_complete`, `snippet`, and `match_in` (`"prompt"` or `"body"`). Its `offset` counts newer turns in the session, including a running turn and skipping superseded ones, as in `read_session`. Offsets can change when a new turn arrives. To reopen a hit, match `turn_uuid` against `turn.uuid` in `naive.sessions.turns(id)`, as the [history picker](../runtime/lua/naive/pickers.lua) does.
+- `naive.sessions.relate_turns({ from = uuid, to = uuid, kind = "my-plugin.retried", data = { attempt = 2 } }, done)` saves a [directed relation between two turns](persistence.md#relations-between-turns). Take the UUIDs from `naive.sessions.turns(id)`. The turns can belong to different sessions, busy or idle. `kind` is any nonempty string and `data` any JSON value. Prefix the kind with your plugin's name. The callback receives the saved relation, or `nil, reason` if either turn is not saved. Saving the same `from`, `to` and `kind` again keeps the first time. It replaces `data` only if you pass it.
+- `naive.sessions.turn_relations({ sessions = { id }, direction = "incoming", kind = "my-plugin.retried" }, done)` returns the matching relations, oldest first. Select turns with `turns` (UUIDs), `sessions` (IDs or UUIDs) or both. `direction` is `"outgoing"`, `"incoming"` or `"both"` (the default), as seen from the selected turns. Each relation has `from_turn_uuid`, `from_session_uuid`, the same two fields with `to_`, `kind`, `data` and `created_at` in Unix milliseconds. `from_session` and `to_session` are numeric IDs if the sessions are in the workspace. Results include writes whose callback already ran.
+
+In a task, omit either callback to wait. One action can stage several of these requests. Agent tools can read relations but not write them, so save from an event listener or `naive.defer`. Call them from actions and events, never from a renderer. Mounted sessions and older daemons return `nil, reason`.
+
+For example, a plugin that resends a prompt can remember which turn replaced which:
+
+```lua
+naive.on("session.finish", function(event)
+  local turns = naive.sessions.turns(event.session.id, { last = 2, items = 0 })
+  if event.outcome == "completed" and turns and #turns == 2 and turns[1].status == "error"
+    and turns[1].prompt == turns[2].prompt then
+    naive.sessions.relate_turns({ from = turns[1].uuid, to = turns[2].uuid, kind = "my-plugin.retried" })
+  end
+end)
+```
 - `naive.sessions.sync(id, done)` imports turns appended to the active conversation outside Naive. The session must be saved, local, idle and writable. The callback receives `count, nil` (zero if current) or `nil, reason`. In a task, omit the callback to wait for the same results. This is the operation behind `:sync` and can also refresh sessions selected by a custom importer.
 - `naive.sessions.load_older(id, limit)` waits for one earlier page of a loaded conversation and returns `loaded, has_older`. A history search or handoff can check `session.has_older` before the first request. Stop when either return value is false.
 - `naive.sessions.load(id, done)` reads the recent turns of a saved conversation without focusing it, then calls `done`, even if that failed.

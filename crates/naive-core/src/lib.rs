@@ -138,6 +138,52 @@ pub struct SearchPage {
     pub has_more: bool,
 }
 
+/// A directed link between two saved turns. Plugins choose what `kind` and
+/// `data` mean.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NewRelation {
+    pub from: Uuid,
+    pub to: Uuid,
+    pub kind: String,
+    pub data: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationDirection {
+    Outgoing,
+    Incoming,
+    #[default]
+    Both,
+}
+
+/// Relations that touch any of these turns, or any turn of these sessions.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RelationQuery {
+    pub turns: Vec<Uuid>,
+    pub sessions: Vec<Uuid>,
+    pub direction: RelationDirection,
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RelationRequest {
+    Save(NewRelation),
+    Find(RelationQuery),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnRelation {
+    pub from_turn: Uuid,
+    pub from_session: Uuid,
+    pub to_turn: Uuid,
+    pub to_session: Uuid,
+    pub kind: String,
+    pub data: Option<serde_json::Value>,
+    /// Unix milliseconds.
+    pub created_at: i64,
+}
+
 pub struct StoredPage {
     pub join_index: Option<usize>,
     pub recovered: Option<(usize, i64)>,

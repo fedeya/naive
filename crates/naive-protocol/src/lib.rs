@@ -311,6 +311,7 @@ pub enum ClientRequest {
     LoadOlder(Uuid),
     SyncHistory(Uuid),
     SearchTurns(naive_core::TurnSearch),
+    TurnRelations(naive_core::RelationRequest),
     /// Acknowledge only the completed_at value the reader has seen.
     MarkRead {
         session: Uuid,
@@ -452,6 +453,7 @@ pub enum DaemonReply {
     Ok,
     HistorySynced(usize),
     SearchResults(naive_core::SearchPage),
+    TurnRelations(Vec<naive_core::TurnRelation>),
     SessionCreated(Uuid),
     SessionSnapshot(SessionSnapshot),
     Older {
