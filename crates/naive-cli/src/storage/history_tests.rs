@@ -1040,6 +1040,13 @@ async fn recover(
         let run = submission.run;
         step(&mut local, run, Change::Started(thread("opencode")));
         if let Some(outcome) = outcome {
+            if *outcome == Outcome::Interrupted {
+                let change = Change::Delta {
+                    item: "answer".into(),
+                    text: "old".into(),
+                };
+                step(&mut local, run, change);
+            }
             step(&mut local, run, Change::Finished(outcome.clone()));
         }
     }
@@ -1130,4 +1137,13 @@ async fn an_orphan_never_takes_the_answer_of_an_earlier_copy_of_its_prompt() {
     .await;
     assert_eq!(limit, 2);
     assert_eq!(&(status, answers), &found);
+
+    let partial = [("Start", done.clone()), ("Continue", Outcome::Interrupted)];
+    for (page, expected) in [
+        (vec![("Start", "s"), ("Continue", "old")], &lost),
+        (vec![("Continue", "old"), ("Continue", "new")], &found),
+    ] {
+        let (_, status, answers) = recover(&partial, [None, Some("wait")], &page).await;
+        assert_eq!(&(status, answers), expected, "{page:?}");
+    }
 }
