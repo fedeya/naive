@@ -101,8 +101,11 @@ impl Client {
         }
         self.suspend_steer(app, id);
         self.runs.remove(&uuid);
-        app.workspace_mut()
-            .replace_history(id, snapshot.turns, snapshot.has_older);
+        app.workspace_mut().replace_turns(
+            id,
+            snapshot.turns.into_iter().map(|turn| turn.into_turn(id)),
+            snapshot.has_older,
+        );
         if let Some(text) = snapshot.queued_prompt {
             app.workspace_mut().observe_queue(id, text);
         }

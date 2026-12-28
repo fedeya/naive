@@ -1,3 +1,6 @@
+mod search;
+pub use search::SearchReader;
+mod sync;
 use super::{Store, blobs};
 use naive_client::{
     ConversationRef, HistoricalTurn, HistoryCursor, ItemInfo, ItemSnapshot, ItemStatus, Origin,
@@ -8,6 +11,7 @@ use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
+pub use sync::*;
 
 fn now() -> i64 {
     SystemTime::now()
@@ -92,6 +96,7 @@ impl Boundary {
 
 pub(crate) struct Prepared {
     change: Boundary,
+    body: String,
     items: Vec<StoredItem>,
     links: Vec<Link>,
 }
@@ -131,10 +136,17 @@ pub(crate) async fn prepare(
             .into_iter()
             .map(|mut change| {
                 let mut items = Vec::new();
+                let mut body = String::new();
                 let mut links = Vec::new();
                 let mut keys = std::collections::BTreeSet::new();
                 if matches!(change.turn.status, Status::Finished(_)) {
                     for mut item in std::mem::take(&mut change.turn.items) {
+                        if item.info.kind == "message"
+                            || (item.info.kind == "prompt"
+                                && item.info.status == ItemStatus::Completed)
+                        {
+                            search::append(&mut body, &item.text);
+                        }
                         let truncated = item.text.len() > blobs::MAX;
                         item.text
                             .truncate(item.text.floor_char_boundary(blobs::MAX));
@@ -196,6 +208,7 @@ pub(crate) async fn prepare(
                 }
                 Ok(Prepared {
                     change,
+                    body,
                     items,
                     links,
                 })
@@ -250,7 +263,7 @@ impl Prepared {
         .bind(session)
         .fetch_one(&mut *db)
         .await?;
-        self.insert(db, session, conversation, seq).await
+        self.insert(db, session, conversation, seq, None).await
     }
 
     async fn insert(
@@ -259,12 +272,13 @@ impl Prepared {
         session: i64,
         conversation: i64,
         seq: i64,
+        meta: Option<&str>,
     ) -> Result<()> {
         let turn = &self.change.turn;
         let id = sqlx::query_scalar(
             "INSERT INTO turns(uuid,session_id,seq,conversation_id,
-                 native_turn_id,prompt,handoff_context,origin_json,status,started_at)
-                 VALUES(?,?,?,?,?,?,?,?,'running',?)
+                 native_turn_id,prompt,handoff_context,origin_json,status,started_at,meta_json)
+                 VALUES(?,?,?,?,?,?,?,?,'running',?,?)
                  RETURNING id",
         )
         .bind(turn.uuid)
@@ -276,6 +290,7 @@ impl Prepared {
         .bind(&turn.handoff_context)
         .bind(turn.origin.as_ref().map(|o| o.0.to_string()))
         .bind(turn.started_at.or(self.change.at))
+        .bind(meta)
         .fetch_one(&mut *db)
         .await?;
         self.finish(db, id).await
@@ -307,6 +322,11 @@ impl Prepared {
         .bind(id)
         .execute(&mut *db)
         .await?;
+        sqlx::query("INSERT INTO turns_fts(rowid,prompt,body) SELECT id,?,? FROM turns WHERE id=? AND superseded_at IS NULL")
+            .bind(search::prefix(&turn.prompt))
+            .bind(self.body)
+            .bind(id)
+            .execute(&mut *db).await?;
         for Link { hash, bytes, kind } in self.links {
             sqlx::query(
                 "INSERT INTO blobs(hash,kind,bytes,created_at)
@@ -409,6 +429,13 @@ impl StoredItem {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub enum HistoryAlignment {
+    Aligned,
+    Running,
+    Ambiguous,
+}
+
 pub struct Backfill {
     pub cursor: HistoryCursor,
     pub next: i64,
@@ -416,6 +443,22 @@ pub struct Backfill {
 }
 
 impl Store {
+    async fn native_counts(
+        db: &mut SqliteConnection,
+        id: i64,
+    ) -> Result<Vec<(String, String, i64)>> {
+        sqlx::query_as(
+            "SELECT c.provider,c.native_id,count(*)
+                 FROM turns t
+                 JOIN conversations c ON c.id=t.conversation_id
+                 WHERE t.session_id=? AND t.seq>0 AND t.superseded_at IS NULL
+                 AND t.status!='running'
+                 GROUP BY c.id",
+        )
+        .bind(id)
+        .fetch_all(db)
+        .await
+    }
     pub fn set_media(&mut self, media: Media) {
         self.media = Some(media);
     }
@@ -477,17 +520,7 @@ impl Store {
         let backfill = if !complete && (limit == 0 || rows.len() < limit) {
             let cursor =
                 serde_json::from_str(&cursor.ok_or(Error::RowNotFound)?).map_err(decode)?;
-            let native = sqlx::query_as(
-                "SELECT c.provider,c.native_id,count(*)
-                 FROM turns t
-                 JOIN conversations c ON c.id=t.conversation_id
-                 WHERE t.session_id=? AND t.seq>0 AND t.superseded_at IS NULL
-                 AND t.status!='running'
-                 GROUP BY c.id",
-            )
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
+            let native = Self::native_counts(&mut tx, id).await?;
             Some(Backfill {
                 cursor,
                 next,
@@ -597,6 +630,19 @@ impl Store {
         cursor: Option<HistoryCursor>,
         turns: Vec<Turn>,
     ) -> Result<bool> {
+        self.backfill_if_idle(uuid, conversation, next, cursor, turns, None)
+            .await
+    }
+
+    pub async fn backfill_if_idle(
+        &mut self,
+        uuid: Uuid,
+        conversation: ConversationRef,
+        next: i64,
+        cursor: Option<HistoryCursor>,
+        turns: Vec<Turn>,
+        expected: Option<&str>,
+    ) -> Result<bool> {
         let _guard = blobs::guard(&self.blobs, false).await?;
         let changes = turns
             .into_iter()
@@ -616,7 +662,8 @@ impl Store {
         let id: Option<i64> = sqlx::query_scalar(
             "UPDATE sessions SET backfill_next_seq=?,backfill_cursor=?,history_complete=?
                  WHERE uuid=? AND NOT deleted AND NOT history_complete AND backfill_next_seq=?
-                 AND (backfill_next_seq<0 OR NOT EXISTS (
+                 AND (?6 IS NULL OR backfill_cursor=?6)
+                 AND ((?6 IS NULL AND backfill_next_seq<0) OR NOT EXISTS (
                      SELECT 1 FROM turns WHERE session_id=sessions.id
                      AND superseded_at IS NULL AND status='running'
                  ))
@@ -627,6 +674,7 @@ impl Store {
         .bind(cursor.is_none())
         .bind(uuid)
         .bind(next)
+        .bind(expected)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(id) = id {
@@ -643,11 +691,13 @@ impl Store {
                 return Ok(false);
             };
             for (i, change) in changes.into_iter().rev().enumerate() {
-                change.insert(&mut tx, id, cid, next - i as i64).await?;
+                change
+                    .insert(&mut tx, id, cid, next - i as i64, None)
+                    .await?;
             }
         }
         tx.commit().await?;
-        Ok(true)
+        Ok(id.is_some() || expected.is_none())
     }
 }
 
@@ -664,9 +714,14 @@ pub struct Orphan {
 struct Earlier {
     anchor: Option<String>,
     turns: i64,
-    completed: i64,
-    failed: i64,
-    interrupted: i64,
+    copies: i64,
+    /// Copies of the prompt that completed or left output. Others may never
+    /// have reached the provider, which can also report a different outcome.
+    answered: i64,
+}
+
+fn answered(turn: &HistoricalTurn) -> bool {
+    turn.outcome == Outcome::Completed || turn.items.iter().any(|i| i.info.kind != "prompt")
 }
 
 impl Orphan {
@@ -687,20 +742,18 @@ impl Orphan {
         if !self.turn.matches_history(&history[last]) {
             return None;
         }
-        let target = std::mem::discriminant(&history[last].outcome);
-        let stored = match &history[last].outcome {
-            Outcome::Completed => self.earlier.completed,
-            Outcome::Failed(_) => self.earlier.failed,
-            Outcome::Interrupted => self.earlier.interrupted,
+        let only_answered = answered(&history[last]);
+        let stored = if only_answered {
+            self.earlier.answered
+        } else {
+            self.earlier.copies
         } as usize;
         let recent = &history[history.len().saturating_sub(self.limit())..];
         let copies = recent
             .iter()
             .rev()
             .take_while(|turn| Some(turn.text()) != self.earlier.anchor)
-            .filter(|turn| {
-                std::mem::discriminant(&turn.outcome) == target && turn.text() == self.turn.prompt
-            })
+            .filter(|turn| turn.text() == self.turn.prompt && (!only_answered || answered(turn)))
             .count();
         (copies > stored).then_some(last)
     }
@@ -754,7 +807,8 @@ impl Store {
         }
         let earlier = sqlx::query_as(
             "WITH earlier AS (
-                 SELECT e.seq,e.prompt,e.status,e.prompt=t.prompt AS copy
+                 SELECT e.seq,e.prompt,e.status,e.prompt=t.prompt AS copy,
+                 EXISTS (SELECT 1 FROM turn_items WHERE turn_id=e.id AND kind!='prompt') AS output
                  FROM turns t JOIN turns e ON e.session_id=t.session_id
                  AND e.conversation_id=t.conversation_id AND e.seq<t.seq
                  WHERE t.id=? AND e.superseded_at IS NULL
@@ -764,9 +818,8 @@ impl Store {
              )
              SELECT (SELECT prompt FROM anchor) AS anchor,
              count(*) AS turns,
-             coalesce(sum(copy AND status='completed'),0) AS completed,
-             coalesce(sum(copy AND status='failed'),0) AS failed,
-             coalesce(sum(copy AND status='interrupted'),0) AS interrupted
+             coalesce(sum(copy),0) AS copies,
+             coalesce(sum(copy AND (status='completed' OR output)),0) AS answered
              FROM earlier
              WHERE NOT EXISTS (SELECT 1 FROM anchor WHERE anchor.seq>=earlier.seq)",
         )
@@ -834,25 +887,43 @@ impl Store {
         Ok(Some((activity as usize, at)))
     }
 
-    /// Match a contiguous provider suffix against the accepted turns at response time.
-    /// A running tail makes the returned page provisional even for other clients.
     pub async fn trim_native(
         &mut self,
         uuid: Uuid,
         head: Option<&ConversationRef>,
         page: &mut Vec<HistoricalTurn>,
     ) -> Result<bool> {
+        match self.align_native(uuid, head, page).await? {
+            HistoryAlignment::Aligned => Ok(false),
+            HistoryAlignment::Running => Ok(true),
+            HistoryAlignment::Ambiguous => Err(Error::Protocol("Ambiguous history overlap".into())),
+        }
+    }
+
+    /// Only an aligned page may be archived. Other pages are for display alone.
+    pub async fn align_native(
+        &mut self,
+        uuid: Uuid,
+        head: Option<&ConversationRef>,
+        page: &mut Vec<HistoricalTurn>,
+    ) -> Result<HistoryAlignment> {
         let mut tx = self.connection.begin().await?;
-        let running: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM turns t JOIN sessions s ON s.id=t.session_id
-             WHERE s.uuid=? AND t.superseded_at IS NULL AND t.status='running')",
+        let (running, incomplete): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM turns t WHERE t.session_id=s.id
+             AND t.superseded_at IS NULL AND t.status='running'),NOT s.history_complete
+             FROM sessions s WHERE s.uuid=?",
         )
         .bind(uuid)
         .fetch_one(&mut *tx)
         .await?;
+        let mut alignment = if running {
+            HistoryAlignment::Running
+        } else {
+            HistoryAlignment::Aligned
+        };
         let Some(conversation) = head else {
             tx.commit().await?;
-            return Ok(running);
+            return Ok(alignment);
         };
         let keys = sqlx::query_as::<_, (Option<String>, String, Option<String>, bool)>(
             "SELECT t.native_turn_id,t.prompt,t.origin_json,t.status='running' FROM turns t
@@ -867,6 +938,8 @@ impl Store {
         .await?;
         tx.commit().await?;
         let mut live = None;
+        let mut aligned = false;
+        let has_native = !keys.is_empty();
         for (native, prompt, origin, active) in keys {
             if page.is_empty() {
                 break;
@@ -883,20 +956,43 @@ impl Store {
                     live = page.pop();
                 }
             } else if matched {
+                if incomplete
+                    && !aligned
+                    && native.is_none()
+                    && page[..page.len() - 1]
+                        .iter()
+                        .any(|h| h.matches_prompt(None, &prompt, origin.as_ref()))
+                {
+                    alignment = HistoryAlignment::Ambiguous;
+                }
                 page.pop();
-            } else if let Some(i) = native.as_ref().and_then(|id| {
-                page.iter()
-                    .rposition(|h| h.native_turn_id.as_ref() == Some(id))
-            }) {
-                page.truncate(i);
-            } else if page
-                .iter()
-                .any(|h| h.matches_prompt(native.as_deref(), &prompt, origin.as_ref()))
-            {
-                break;
+                aligned = true;
+            } else {
+                let mut matches =
+                    page.iter().enumerate().rev().filter(|(_, h)| {
+                        h.matches_prompt(native.as_deref(), &prompt, origin.as_ref())
+                    });
+                if let Some((i, _)) = matches.next() {
+                    if aligned && native.is_none() {
+                        if incomplete {
+                            return Err(Error::Protocol("Noncontiguous history overlap".into()));
+                        }
+                        break;
+                    }
+                    if matches.next().is_some() {
+                        alignment = HistoryAlignment::Ambiguous;
+                    }
+                    page.truncate(i);
+                    aligned = true;
+                }
             }
         }
+        if incomplete && has_native && !running && !aligned && !page.is_empty() {
+            return Err(Error::Protocol(
+                "Cannot safely align provider history".into(),
+            ));
+        }
         page.extend(live);
-        Ok(running)
+        Ok(alignment)
     }
 }

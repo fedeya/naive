@@ -12,8 +12,8 @@
 pub mod frame;
 
 use naive_core::{
-    AgentEvent, Capabilities, ContextWindow, ConversationRef, HistoricalTurn, LastResult,
-    OptionSpec, Origin, Session, Settings, Setup, Status, Workspace,
+    AgentEvent, Capabilities, ContextWindow, ConversationRef, LastResult, OptionSpec, Origin,
+    Session, Settings, Setup, SharedHistoryTurn, Status, Workspace,
 };
 pub use naive_core::{SharedLiveTurn, Uuid};
 use serde::{Deserialize, Serialize};
@@ -139,7 +139,7 @@ impl SessionSummary {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub session: Uuid,
-    pub turns: Vec<HistoricalTurn>,
+    pub turns: Vec<SharedHistoryTurn>,
     /// Submitted prompt awaiting checkout, visible only to subscribers.
     pub queued_prompt: Option<String>,
     pub live: Option<Box<SharedLiveTurn>>,
@@ -309,6 +309,8 @@ pub enum ClientRequest {
     CachedImages(Vec<String>),
     /// The daemon tracks a separate cursor for each subscription.
     LoadOlder(Uuid),
+    SyncHistory(Uuid),
+    SearchTurns(naive_core::TurnSearch),
     /// Acknowledge only the completed_at value the reader has seen.
     MarkRead {
         session: Uuid,
@@ -448,11 +450,13 @@ pub enum DaemonReply {
         terminals: Vec<Terminal>,
     },
     Ok,
+    HistorySynced(usize),
+    SearchResults(naive_core::SearchPage),
     SessionCreated(Uuid),
     SessionSnapshot(SessionSnapshot),
     Older {
         session: Uuid,
-        turns: Vec<HistoricalTurn>,
+        turns: Vec<SharedHistoryTurn>,
         has_older: bool,
     },
     Projects(Vec<HostPath>),

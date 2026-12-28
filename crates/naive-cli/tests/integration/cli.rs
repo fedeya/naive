@@ -1917,6 +1917,115 @@ with sqlite3.connect("data/naive.db") as db:
     }
 
     #[test]
+    fn search_saved_turns_standalone_and_via_daemon() {
+        for standalone in [true, false] {
+            let agent = Agent::new();
+            fs::write(
+                agent.dir().join("lua/shell.lua"),
+                r#"
+              return { connect = function()
+                return { submit = function(run, text)
+                  run:started("thread")
+                  local later = ("Progress line\n"):rep(48) .. "Later reply"
+                  run:final("answer", text == "Review storage" and "Archived migration plan" or later)
+                  run:finish("completed")
+                end }
+              end }
+            "#,
+            )
+            .unwrap();
+            let mut client = if standalone {
+                Terminal::with_args(
+                    agent.dir(),
+                    100,
+                    &["--config", "config.lua", "--standalone"],
+                )
+            } else {
+                agent.open()
+            };
+            let mut grid = client.open_project();
+            client.paste("Review storage");
+            client.send("\r");
+            wait_visible(&client, &mut grid, "Archived migration plan");
+            client.send("\x1b");
+            wait_visible(&client, &mut grid, "NORMAL");
+            if standalone {
+                client.send(":lua naive.sessions.follow_up(1, 'another turn')\r");
+                wait_visible(&client, &mut grid, "Later reply");
+                wait_hidden(&client, &mut grid, "Archived migration plan");
+            }
+            client.send(" t");
+            wait_visible(&client, &mut grid, "TERMINAL");
+            client.send("\x1b[24~");
+            wait_visible(&client, &mut grid, "NORMAL");
+            client.send(":search\r");
+            wait_visible(&client, &mut grid, "Type to search local history");
+            client.paste("missing");
+            wait_visible(&client, &mut grid, "No matching turns");
+            client.send("\x15");
+            client.paste("migr");
+            wait_visible(&client, &mut grid, "1/1");
+            if !standalone {
+                let mut observer = agent.open();
+                let mut second = screen();
+                wait_visible(&observer, &mut second, "Archived migration plan");
+                observer.send(":lua naive.sessions.follow_up(1, 'another turn')\r");
+                wait_visible(&observer, &mut second, "Later reply");
+            }
+            client.send("\r");
+            wait_screen(
+                &client,
+                &mut grid,
+                "first answer in the conversation",
+                |text| {
+                    !text.contains("Saved turns")
+                        && text.contains("Archived migration plan")
+                        && text.contains("another turn")
+                        && !text.contains("Later reply")
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn sync_refreshes_attached_transcripts_once() {
+        let agent = Agent::new();
+        fs::write(agent.dir().join("lua/shell.lua"),r#"
+          return { capabilities = { history = true }, connect = function()
+            return {
+              submit = function(run)
+                run:started("thread")
+                run:final("first", "local reply")
+                run:finish("completed")
+              end,
+              history = function(_, done)
+                done({
+                  { prompt = "local question", status = "completed", items = {} },
+                  { prompt = "outside", status = "completed", messages = {{ id = "two", text = "external reply" }} },
+                })
+              end,
+            }
+          end }
+        "#).unwrap();
+        let mut client = agent.open();
+        let mut grid = client.open_project();
+        client.paste("local question");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "local reply");
+        let observer = agent.open();
+        let mut other = screen();
+        wait_visible(&observer, &mut other, "local reply");
+        client.send("\x1b");
+        wait_visible(&client, &mut grid, "NORMAL");
+        client.send(":sync\r");
+        wait_visible(&client, &mut grid, "Synced 1 turn");
+        wait_visible(&client, &mut grid, "external reply");
+        wait_visible(&observer, &mut other, "external reply");
+        client.send(":sync\r");
+        wait_visible(&client, &mut grid, "Already up to date");
+    }
+
+    #[test]
     fn daemon_follows_a_native_child_and_streams_its_turn() {
         let agent = Agent::new();
         fs::write(

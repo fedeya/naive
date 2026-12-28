@@ -1807,7 +1807,11 @@ fn turns(
     for (index, turn) in latest.iter().enumerate() {
         let spec = lua.create_table()?;
         spec.set("index", end - latest.len() + index + 1)?;
-        let run = turn.id.index + 1;
+        let run = if turn.key != 0 {
+            turn.key
+        } else {
+            (turn.id.index + 1) as u64
+        };
         spec.set("run", run)?;
         spec.set("structure", turn.structure_revision)?;
         spec.set("active", turn.active())?;
@@ -1838,6 +1842,7 @@ fn turns(
             list.raw_push(run)?;
             continue;
         }
+        spec.set("uuid", turn.uuid.to_string())?;
         spec.set("revision", revision)?;
         spec.set("notice", turn.notice.as_deref())?;
         spec.set("prompt", turn.prompt.as_str())?;
@@ -1850,14 +1855,16 @@ fn turns(
         for (n, item) in turn.items[skipped..].iter().enumerate() {
             let entry = transcript_item(lua, item)?;
             if output || !item.info.is_tool() {
+                let pos = skipped + n;
                 let from = previous
                     .as_ref()
                     .filter(|_| {
                         same_structure
                             || cache.as_ref().is_some_and(|p| {
-                                p.raw_get::<Option<u64>>(2 * n + 1).ok().flatten()
+                                p.raw_get::<Option<u64>>(2 * pos + 1).ok().flatten()
                                     == Some(item.revision)
-                                    && p.raw_get::<String>(2 * n + 2).is_ok_and(|id| id == item.id)
+                                    && p.raw_get::<String>(2 * pos + 2)
+                                        .is_ok_and(|id| id == item.id)
                             })
                     })
                     .map(|p| p.raw_get::<Option<usize>>(item.id.as_str()))

@@ -70,7 +70,9 @@ pub enum Setup {
 #[derive(Debug, Default)]
 pub struct SessionLocal {
     committed: Option<Uuid>,
+    pub syncing: bool,
     joined: Option<(usize, usize)>,
+    next_turn_key: u64,
     pub draft: String,
     draft_revision: u64,
     pub send_failed: bool,
@@ -109,6 +111,31 @@ impl HistoryCursor {
     pub fn conversation<'a>(&self, session: &'a Session) -> Option<&'a ConversationRef> {
         session.segment_ref(self.segment)
     }
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnSearch {
+    pub query: String,
+    pub sessions: Option<Vec<Uuid>>,
+    pub limit: usize,
+    pub offset: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchHit {
+    pub uuid: Uuid,
+    pub turn_uuid: Uuid,
+    pub seq: i64,
+    pub offset: i64,
+    pub snippet: String,
+    pub match_in: String,
+    pub history_complete: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchPage {
+    pub matches: Vec<SearchHit>,
+    pub has_more: bool,
 }
 
 pub struct StoredPage {
@@ -253,7 +280,9 @@ impl Session {
 
     /// Whether work is in progress that a deletion would leave behind.
     pub fn busy(&self) -> bool {
-        self.active_turn().is_some() || matches!(self.setup, Some(Setup::Running { .. }))
+        self.syncing
+            || self.active_turn().is_some()
+            || matches!(self.setup, Some(Setup::Running { .. }))
     }
 
     /// Sessions that run in different directories can share a project.
@@ -302,6 +331,9 @@ impl Session {
     }
 
     fn segment_ref(&self, index: usize) -> Option<&ConversationRef> {
+        if index > self.previous_conversations.len() {
+            return None;
+        }
         self.previous_conversations
             .get(index)
             .map(|segment| &segment.conversation)
@@ -465,7 +497,12 @@ impl Session {
         }
     }
 
-    fn finish_window(&mut self, history: Vec<Turn>, older: Option<String>) {
+    pub(crate) fn stamp_turn(&mut self, turn: &mut Turn) {
+        self.local.next_turn_key += 1;
+        turn.key = self.local.next_turn_key;
+    }
+
+    fn finish_window(&mut self, mut history: Vec<Turn>, older: Option<String>) {
         self.local.restore_limit = None;
         self.cursor.older = older;
         self.history = History::Ready;
@@ -476,10 +513,12 @@ impl Session {
             self.summary.result = Some(outcome.into());
         }
         let live = self.turns.pop().filter(Turn::active);
-        self.turns = history;
-        for (index, turn) in self.turns.iter_mut().enumerate() {
-            turn.id.index = index + usize::from(live.is_some());
+        let offset = usize::from(live.is_some());
+        for (index, turn) in history.iter_mut().enumerate() {
+            turn.id.index = index + offset;
+            self.stamp_turn(turn);
         }
+        self.turns = history;
         self.turns.extend(live);
         if self.title.is_none() && !self.has_older() {
             self.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
@@ -624,13 +663,29 @@ impl Workspace {
     }
 
     pub fn replace_history(&mut self, id: SessionId, turns: Vec<HistoricalTurn>, older: bool) {
+        self.replace_turns(
+            id,
+            turns
+                .into_iter()
+                .map(|t| Turn::historical(RunId::session(id), t)),
+            older,
+        )
+    }
+
+    pub fn replace_turns(&mut self, id: SessionId, turns: impl Iterator<Item = Turn>, older: bool) {
         let s = &mut self.sessions[id.0];
         s.turns = turns
-            .into_iter()
             .enumerate()
-            .map(|(index, t)| Turn::historical(RunId { session: id, index }, t))
+            .map(|(index, mut turn)| {
+                turn.id = RunId { session: id, index };
+                s.stamp_turn(&mut turn);
+                turn
+            })
             .collect();
-        s.cursor.older = older.then(|| "daemon".into());
+        s.cursor = HistoryCursor {
+            older: older.then(|| "daemon".into()),
+            ..Default::default()
+        };
         s.history = History::Ready;
         s.loading_older = false;
         s.seen_activity = s.activity;
@@ -1059,7 +1114,7 @@ impl Workspace {
 
     pub fn load_older_page(&mut self, id: SessionId, limit: usize) -> Option<Action> {
         let s = self.sessions.get_mut(id.0)?;
-        if s.history != History::Ready || s.loading_older || s.outdated() {
+        if s.syncing || s.history != History::Ready || s.loading_older || s.outdated() {
             return None;
         }
         let action = s.read_page(s.older_page()?.0, limit.clamp(1, HISTORY_PAGE))?;
@@ -1083,7 +1138,9 @@ impl Workspace {
 
     pub fn load_recent(&mut self, id: SessionId, initial: usize) -> Option<Action> {
         let session = self.sessions.get_mut(id.0)?;
-        if !matches!(session.history, History::Failed(_)) && !session.outdated() {
+        if session.syncing
+            || (!matches!(session.history, History::Failed(_)) && !session.outdated())
+        {
             return None;
         }
         session.conversation.as_ref()?;
@@ -1106,6 +1163,37 @@ impl Workspace {
         session.revision += 1;
         session.seen_activity = session.activity;
         session.remaining_history()
+    }
+
+    pub fn set_syncing(&mut self, id: SessionId, syncing: bool) {
+        self.sessions[id.0].local.syncing = syncing;
+    }
+
+    pub fn append_history(
+        &mut self,
+        id: SessionId,
+        mut turns: Vec<Turn>,
+        activity: usize,
+        at: i64,
+    ) {
+        let s = &mut self.sessions[id.0];
+        let Some(last) = turns.last() else { return };
+        s.local.committed = Some(last.uuid);
+        if let Status::Finished(outcome) = &last.status {
+            s.summary.result = Some(outcome.into());
+        }
+        s.summary.completed_at = at;
+        s.updated_at = s.updated_at.max(at);
+        if s.history == History::Ready && !s.outdated() {
+            for (i, t) in turns.iter_mut().enumerate() {
+                t.id.index = s.turns.len() + i;
+            }
+            s.turns.extend(turns);
+            s.seen_activity = activity;
+            s.history_revision += 1;
+        }
+        s.activity = activity;
+        s.revision += 1;
     }
 
     pub fn remember_committed(&mut self, committed: &std::collections::HashMap<Uuid, Uuid>) {
@@ -1145,11 +1233,13 @@ impl Workspace {
         s.older_failed = page.failed.is_some();
         if s.loading_older {
             s.loading_older = false;
+            let base = s.turns.len();
             for (i, turn) in page.turns.iter_mut().enumerate() {
                 turn.id = RunId {
                     session: s.id,
-                    index: s.turns.len() + i,
+                    index: base + i,
                 };
+                s.stamp_turn(turn);
             }
             s.turns.splice(..0, page.turns);
             if !s.has_older() && s.title.is_none() {
@@ -1222,7 +1312,10 @@ impl Workspace {
                     s.loading_older = false;
                     s.older_failed = result.is_err();
                     if let Ok(history) = result {
-                        let turns = s.take_page(index, history, &mut older);
+                        let mut turns = s.take_page(index, history, &mut older);
+                        for turn in &mut turns {
+                            s.stamp_turn(turn);
+                        }
                         s.turns.splice(..0, turns);
                         s.cursor.older = older;
                         if !s.has_older() && s.title.is_none() {
@@ -1588,5 +1681,88 @@ mod tests {
         assert_eq!(workspace.sessions().len(), 2);
         assert_eq!(workspace.get(first).unwrap().draft, "hello");
         assert!(workspace.get(other).unwrap().draft.is_empty());
+    }
+
+    #[test]
+    fn turn_keys_stay_unique_across_replacements_and_backfill() {
+        let mut ws = Workspace::default();
+        let conversation = ConversationRef {
+            provider: "codex".into(),
+            native_id: "thread".into(),
+        };
+        let session = ws.restore(
+            "/work".into(),
+            Record {
+                conversation: Some(conversation.clone()),
+                ..Record::new()
+            },
+        );
+        let hist = |prompt: &str| HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
+            duration_ms: None,
+            prompt: prompt.into(),
+            items: vec![],
+            outcome: Outcome::Completed,
+        };
+        ws.replace_history(session, vec![hist("one"), hist("two")], false);
+        let first_keys: Vec<u64> = ws
+            .get(session)
+            .unwrap()
+            .turns
+            .iter()
+            .map(|t| t.key)
+            .collect();
+        assert_eq!(first_keys, vec![1, 2]);
+
+        ws.replace_history(session, vec![hist("reloaded")], true);
+        let replaced_keys: Vec<u64> = ws
+            .get(session)
+            .unwrap()
+            .turns
+            .iter()
+            .map(|t| t.key)
+            .collect();
+        assert_eq!(replaced_keys, vec![3]);
+
+        assert!(ws.load_older(session).is_some());
+        ws.apply(AgentEvent::History {
+            session,
+            conversation: conversation.clone(),
+            older: None,
+            result: Ok(vec![hist("older")]),
+        });
+        let backfilled_keys: Vec<u64> = ws
+            .get(session)
+            .unwrap()
+            .turns
+            .iter()
+            .map(|t| t.key)
+            .collect();
+        assert_eq!(backfilled_keys, vec![4, 3]);
+
+        let sub = ws.follow_up(session, "live".into(), None).unwrap();
+        ws.apply(AgentEvent::turn(
+            sub.run,
+            Change::Started(conversation.clone()),
+        ));
+        let live_key = ws.get(session).unwrap().turns.last().unwrap().key;
+        assert_eq!(live_key, 5);
+
+        ws.sessions[session.0].history = History::Loading;
+        ws.apply(AgentEvent::History {
+            session,
+            conversation,
+            older: None,
+            result: Ok(vec![hist("h1"), hist("h2"), hist("h3")]),
+        });
+        let final_keys: Vec<u64> = ws
+            .get(session)
+            .unwrap()
+            .turns
+            .iter()
+            .map(|t| t.key)
+            .collect();
+        assert_eq!(final_keys, vec![6, 7, 8, 5]);
     }
 }

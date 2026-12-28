@@ -365,6 +365,9 @@ pub struct Turn {
     pub progress: Option<String>,
     /// Temporary backend activity independent of prompt delivery.
     pub activity: Option<String>,
+    /// Monotonic client-local turn identity within a session.
+    #[serde(skip)]
+    pub key: u64,
     /// Increments when turn structure or item metadata changes, excluding plain text deltas.
     #[serde(skip)]
     pub structure_revision: u64,
@@ -475,6 +478,7 @@ impl Turn {
             steering: None,
             progress: None,
             activity: None,
+            key: 0,
             structure_revision: 0,
         }
     }
@@ -768,13 +772,19 @@ impl Session {
         };
         let revision = prompt.is_none().then_some(self.local.draft_revision);
         let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.local.draft));
-        self.turns.push(Turn::new(run, text, revision));
+        let mut turn = Turn::new(run, text, revision);
+        self.stamp_turn(&mut turn);
+        self.turns.push(turn);
         self.background = (Some(run), 0);
         self.revision += 1;
     }
 
     pub(crate) fn submit(&mut self, prompt: Option<String>) -> Option<Submission> {
-        if self.setup.is_some() || self.history != History::Ready || self.active_turn().is_some() {
+        if self.syncing
+            || self.setup.is_some()
+            || self.history != History::Ready
+            || self.active_turn().is_some()
+        {
             return None;
         }
         if self.queued() {

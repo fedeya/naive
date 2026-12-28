@@ -326,8 +326,10 @@ impl Store {
                     let options = serde_json::to_string(&record.options)
                         .map_err(|e| sqlx::Error::Encode(e.into()))?;
                     sqlx::query(
-                        "UPDATE sessions SET draft=?2, title=?3, activity=?4, options=?5, backend=?6, updated_at=?7,
-                           stage=?8, last_result=?9, completed_at=?10 WHERE id=?1",
+                        "UPDATE sessions SET draft=?2, title=?3, activity=max(activity,?4), options=?5, backend=?6,
+                           updated_at=max(updated_at,?7), stage=?8,
+                           last_result=CASE WHEN activity<=?4 THEN ?9 ELSE last_result END,
+                           completed_at=CASE WHEN activity<=?4 THEN ?10 ELSE completed_at END WHERE id=?1",
                     )
                         .bind(id)
                         .bind(&record.draft)
@@ -486,6 +488,7 @@ async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> 
            draft='', active_conversation_id=NULL, anchor_turn=NULL, anchor_item=NULL,
            anchor_offset=NULL, anchor_item_id=NULL, activity=0, updated_at=0, options='{}',
            backend=NULL, provider_options='{}', stage=NULL, links='{}', context_used=NULL, context_limit=NULL, last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",
+        "DELETE FROM turns_fts WHERE rowid IN (SELECT id FROM turns WHERE session_id=?1)",
         "DELETE FROM turns WHERE session_id=?1",
         "DELETE FROM conversation_segments WHERE session_id=?1",
         "DELETE FROM conversations WHERE session_id=?1",
