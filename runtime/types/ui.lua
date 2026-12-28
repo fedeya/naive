@@ -78,9 +78,12 @@
 ---@field resource? Naive.WindowResource
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
----@field kind "row"|"column"|"text"|"surface"|"document"|"input"|"split"|"overlay"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
+---@field kind "row"|"column"|"text"|"surface"|"document"|"input"|"split"|"overlay"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"|"responsive"
 ---@field key? string
 ---@field title? string
+
+---@class Naive.Responsive: Naive.Node
+---@field render fun(width: integer, height: integer): Naive.Node
 
 ---@class Naive.Children: Naive.Size
 ---@field [integer] Naive.Node
@@ -148,11 +151,13 @@
 ---@field height integer
 
 ---@class Naive.WindowLeaf: Naive.ResourceView
+---@field group string
 ---@field view fun(self: Naive.WindowLeaf, document?: Naive.Node): Naive.Node Render the provider once. Its renderer can bind one document of this resource.
 
 ---@alias Naive.WindowRenderer fun(win: Naive.WindowLeaf, visible: Naive.WindowLeaf[]): Naive.Node
 
 ---@class Naive.WindowsSpec: Naive.Size
+---@field scope? table Shared identity for visible windows across groups.
 ---@field key string
 ---@field title? string
 ---@field resource Naive.WindowResource
@@ -470,6 +475,8 @@
 ---@field title? string
 
 ---@class Naive.UI
+---@field _prepare_windows fun(visible: Naive.WindowLeaf[], ctx: Naive.Context, scopes: table, scope?: table): Naive.WindowLeaf[]
+---@field _render_windows fun(render: Naive.WindowRenderer?, visible: Naive.WindowLeaf[], peers: Naive.WindowLeaf[]): Naive.Node[]
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
@@ -485,6 +492,7 @@
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
 ---@field overlay fun(spec: Naive.Children): Naive.Node Base and floating child in paint order.
+---@field responsive fun(render: fun(width: integer, height: integer): Naive.Node): Naive.Responsive
 ---@field split fun(spec: Naive.LayoutSplit): Naive.Node
 ---@field row fun(spec: Naive.Children): Naive.Node
 ---@field column fun(spec: Naive.Children): Naive.Node

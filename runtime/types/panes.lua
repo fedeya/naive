@@ -5,6 +5,7 @@
 ---@field min_width? integer
 ---@field min_height? integer
 ---@field collapse_below? integer
+---@field reveal? boolean
 ---@field follow? boolean
 ---@field projection? Naive.TranscriptProjection
 ---@field render? Naive.WindowRenderer
@@ -19,6 +20,7 @@
 ---@field sizing? "ratio"|"cells"
 ---@field name? string Unique name for a tab group.
 ---@field active? integer One-based child index.
+---@field bar? boolean|fun(group: Naive.Pane, select: fun(index: integer)): Naive.Node
 ---@field history? integer Previous tab index.
 
 ---@class Naive.PanePlacement: Naive.PaneView
@@ -59,6 +61,8 @@
 ---@field overlay fun(self: Naive.PaneTree, target: string, subtree: Naive.Pane): Naive.Pane
 ---@field move fun(self: Naive.PaneTree, key: string, opts: Naive.PanePlacement): Naive.Pane
 ---@field focus fun(self: Naive.PaneTree, key: string): Naive.Pane?
+---@field set_resource fun(self: Naive.PaneTree, key: string, resource: Naive.WindowResource, opts?: Naive.PaneView)
+---@field minima fun(self: Naive.PaneTree, ctx: Naive.Context, opts?: {show_single?: boolean}): integer, integer
 ---@field select fun(self: Naive.PaneTree, index: integer, key?: string): Naive.Pane?
 ---@field next fun(self: Naive.PaneTree): Naive.Pane?
 ---@field previous fun(self: Naive.PaneTree): Naive.Pane?
@@ -66,5 +70,5 @@
 ---@field close fun(self: Naive.PaneTree, key?: string): Naive.Pane?
 ---@field swap fun(self: Naive.PaneTree, key: string)
 ---@field zoom fun(self: Naive.PaneTree, key?: string)
----@field render fun(self: Naive.PaneTree, ctx: Naive.Context, opts?: {width?: integer, height?: integer, show_single?: boolean}): Naive.Node
+---@field render fun(self: Naive.PaneTree, ctx: Naive.Context, opts?: {width?: integer, height?: integer, show_single?: boolean}): Naive.Responsive
 ---@field save fun(self: Naive.PaneTree, encode?: fun(leaf: Naive.Pane): any): Naive.PaneSnapshot

@@ -1465,7 +1465,7 @@ local tree = panes.new("work:" .. session.id, {
   resource = session.conversation, min_width = 30,
 })
 local remove = tree:register(function(request)
-  if request.kind == "review" or request.kind == "goal" then
+  if request.kind == "github" or request.kind == "epic" then
     return { group = "context", direction = "right", size = 0.45, min_width = 24 }
   end
 end)
@@ -1480,15 +1480,16 @@ Resolve references in actions. `tree:open(resource, opts?)` asks rules in regist
 
 - `{ group = "context" }` creates a named tab group beside the source on first use. Later opens select the same resource by identity or append a tab. Use `direction = "down"` to dock below. With no group, an open splits the source to the right by default.
 - `open(other, "right")` always creates a separate view. With a matching group it splits only that group's active tab. Use `target = key` to choose a specific subtree or `overlay = true` to float the new view. A live terminal can only appear once per frame.
+- An explicit `opts.target` overrides a rule's group, target, direction and overlay. It splits the target to the right unless the caller also requests `split = "down"` or `overlay = true`. Explicit split wins over overlay. A terminal always reuses its existing leaf, even for a split request. Mutually exclusive tabs can refer to the same terminal. Insertion, moves, replacement and restore reject layouts where two copies could appear together.
 - An empty `panes.new(prefix)` takes its first window or group as the root. Each tree needs its own client-wide key prefix. The tree takes ownership of the supplied tables. Use explicit stable keys outside the generated `prefix:number` namespace or let the tree assign them.
 
 Every node has a `kind` and a `key`. The [type definitions](../runtime/types/panes.lua) list the fields.
 
 | Kind | Contents |
 | --- | --- |
-| `window` | A live `resource` and optional `title`, `render`, `projection`, `follow`, `min_width`, `min_height` and `collapse_below` (minimum columns for showing siblings). Open options accept the same view fields. |
+| `window` | A live `resource` and optional `title`, `render`, `projection`, `follow`, `reveal`, `min_width`, `min_height` and `collapse_below` (minimum columns for showing siblings). Open options accept the same view fields. |
 | `split` | Two subtrees in `children`, with `direction`, `size` and `sizing` as in `ui.split`. |
-| `tabs` | Nonempty `children`, optional unique `name`, one-based `active` and previous index `history`. Give a composite tab a `title` to override its label. |
+| `tabs` | Nonempty `children`, optional unique `name`, one-based `active` and previous index `history`. Give a composite tab a `title` to override its label. Set `bar = false` to hide this group’s bar, `true` to keep it visible, or supply `bar(group, select)` returning a one-row node. Bind clicks to `select(index)` from that callback. |
 | `overlay` | Two subtrees in `children`, base first and front second. |
 
 Read `tree.root`, `tree:get(key)` or `tree:group(name)` to inspect nodes. Run one focus-changing operation per action.
@@ -1499,12 +1500,21 @@ Read `tree.root`, `tree:get(key)` or `tree:group(name)` to inspect nodes. Run on
 | `tree:select(index, groupKey?)`, `:next()`, `:previous()`, `:last()` | Navigate the nearest enclosing tab group, falling back to root tabs. Each group remembers its own previous selection. |
 | `tree:split(target, subtree, opts?)`, `:overlay(target, subtree)` | Wrap an existing key with a new subtree. Use `{ split = "down", size = 8 }` for a horizontal divider. |
 | `tree:move(key, placement)` | Move a live subtree into an existing named `group` or beside a `target` with `split` or `overlay`. Its window keys, readers and local state travel with it. |
+| `tree:set_resource(key, resource, opts?)` | Replace a mounted or pending leaf without changing its key. Optional view fields update after the action succeeds. A direct `naive.windows.set_resource` also updates the tracked resource. |
 | `tree:swap(splitKey)`, `:zoom(key?)` | Exchange siblings or toggle a full-size subtree (defaulting to the focused window). Zoom leaves the tree intact. |
-| `tree:close(key?)` | Retire a subtree, defaulting to the current tab or ungrouped window. Select the previous tab or a neighbor. Empty groups collapse and release their parent divider. A terminal process survives closing its view. |
+| `tree:close(key?)` | Retire a subtree, defaulting to the current tab or ungrouped window. Select the previous tab or a neighbor. Empty groups collapse and release their parent divider. Closing a background subtree leaves focus in place. A terminal process survives closing its view. |
 
-`tree:render(ctx, opts?)` returns a workspace node. Supply `width` and `height` in cells when reserving space for other UI. Set `show_single = true` for a persistent tab bar. The renderer adds a row for each visible bar and a cell for each divider along its axis. When a pair cannot fit, it shows the branch containing `ctx.focused_group` (the pending focus request or current group), otherwise its active child. This field also lets a custom sidebar or status line identify the intended group before the windows mount. Widening restores the keyed dividers.
+`tree:render(ctx, opts?)` returns a workspace node. It measures the allocated region after the parent has applied its divider position. Optional `width` and `height` in cells further limit the space used to decide when to collapse. Use `local w, h = tree:minima(ctx, opts)` to get the space for all active branches. For example, pass `min_second = w` to clamp an enclosing horizontal split when both sides can fit. Omit the clamp to let the inner layout collapse. Set `show_single = true` for a persistent tab bar. The renderer adds a row for each visible bar and a cell for each divider along its axis. When a pair cannot fit, it shows the branch containing `ctx.focused_group` (the pending focus request or current group), otherwise its active child. This field also lets a custom sidebar or status line identify the intended group before the windows mount. Widening restores the keyed dividers.
 
-`tree:save()` copies the tree, key counter and zoom into a JSON-ready snapshot with URIs in place of handles. Supply `tree:save(function(leaf) return data end)` for a custom resource token. `panes.restore(snapshot, function(leaf) ... end)` calls the decoder with each copied leaf. Return a live resource and reattach any render or projection callbacks there. Register rules again on the returned tree. Keep handles valid until first mount, especially when several initial tabs share a disposable resource. This does not install a restart hook or serialize native readers, divider adjustments or processes.
+`tree:save()` copies the tree, key counter and zoom into a JSON-ready snapshot with URIs in place of handles. Supply `tree:save(function(leaf) return data end)` for a custom resource token. `panes.restore(snapshot, function(leaf) ... end)` calls the decoder with each copied leaf. Return a live resource and reattach any render or projection callbacks there. Register rules again on the returned tree. The tree retains resources referenced by hidden and never-mounted leaves until replacement or close. Restore custom bar functions on the returned groups. This does not install a restart hook or serialize native readers, divider adjustments or processes.
+
+### Responsive regions and shared window scopes
+
+`ui.responsive(function(width, height) return node end)` builds a workspace subtree with the exact allocated dimensions in cells, including after an enclosing divider moves. Use it for responsive pane layouts or to switch between a compact list and a list with a preview. Keep the callback pure. It runs during composition and must return a workspace node within the existing depth limit.
+
+Pass the same table as `scope` to several `ui.windows` nodes to share the second argument of `render(win, visible)`. It contains all mounted windows in that scope for this frame in layout order. Use `win.group` to identify each group. A shared scope lets renderers elect one draft owner or coordinate a shared header. Without a scope, each group has its own list. A pane tree creates one scope for all visible leaves.
+
+A custom layout that stores unmounted window specifications can call `naive.windows.track(spec, validate?)` once for each `{ key, resource }` table. Keep the table alive and the key unique. The host keeps its resource available and mirrors successful `naive.windows.set_resource` calls into the table. A validator can raise an error on an incompatible replacement. Call `naive.windows.untrack(spec)` when retiring the specification. `naive.panes` does this automatically. Use `tree:set_resource` for replacements. If directly changing a leaf’s resource, set `reveal = true` to request it on the next mount.
 
 ### Composing window contents
 
