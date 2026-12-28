@@ -601,7 +601,7 @@ async fn spinner_wakes_a_silent_turn_and_stops_when_it_finishes() {
 #[tokio::test]
 async fn spinner_keeps_redrawing_behind_an_open_dialog() {
     use tokio::time::{Duration, timeout};
-    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24, false).await;
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
     let run = app.current().unwrap().active_turn().unwrap().id;
     send(Event::Key(KeyEvent::new(
         KeyCode::Char(':'),
