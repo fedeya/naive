@@ -20,7 +20,7 @@ mod tool;
 pub use blocks::{BlockDelta, BlockKind, MarkdownBlock, MarkdownBlocks, ResolvedBlock};
 pub use diff::{DiffLine, parse_diff};
 pub use html::{HtmlRows, html_lines, html_rows};
-pub use markdown::{CellMedia, MediaId, MediaSlot, TableMedia};
+pub use markdown::{MarkdownMedia, MatchedMedia, MediaId, MediaSlot};
 pub use syntax::highlight_rows;
 pub use thumbnail::{Graphic, PixelRow, Pixels, Section, Thumbnail, Viewport};
 pub use tool::ToolBody;
@@ -75,6 +75,7 @@ pub struct TextRow {
     marks: Vec<(usize, TextStyle)>,
     /// Upper and lower RGBA samples per cell for raster rows.
     pub pixels: Option<Box<PixelRow>>,
+    pub media: Option<Box<MarkdownMedia>>,
     pub background: Option<&'static str>,
     /// The level of the heading this row belongs to.
     pub heading: Option<u8>,

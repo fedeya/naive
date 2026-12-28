@@ -39,7 +39,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
             if part.contains('▎') {
                 tone = style.tone.into()
             }
-            if row.decorative_prefix() {
+            if row.decorative_prefix() || row.media.is_some() {
                 prefix.push(span(part));
             } else {
                 for (source, display) in row.markers(part) {
@@ -61,6 +61,23 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         style: tone,
         ..Default::default()
     });
+    if let Some(spec) = row.media {
+        return SourceLine {
+            id: (index + 1).to_string(),
+            prefix,
+            continuation: continuation.into_iter().collect(),
+            media: Some(Box::new(store::Media {
+                id: spec.id,
+                action: spec.action,
+                size: spec.size,
+                column: row.inset,
+                max_columns: spec.bounds.0,
+                max_rows: spec.bounds.1,
+                alt: row.text[inset..].replace(['\r', '\n'], " ").into(),
+            })),
+            ..Default::default()
+        };
+    }
     let mut byte = marker.len();
     let mut column = row.inset;
     let mut text = row.text;
@@ -106,7 +123,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
 
 #[derive(Default)]
 struct Options {
-    media: Vec<naive_ui::TableMedia>,
+    media: Vec<naive_ui::MarkdownMedia>,
     disable_links: bool,
     defer_layout: bool,
     gap: u8,
@@ -151,7 +168,7 @@ fn project(
             (Some(Box::new(table)), lines)
         } else {
             let mut lines: Vec<_> = resolved
-                .lines()
+                .media_lines(&opts.media)
                 .into_iter()
                 .skip(usize::from(resolved.leading_gap(None)))
                 .enumerate()
@@ -167,10 +184,13 @@ fn project(
                 id: id(block.id).into(),
                 parent: opts.parent.clone(),
                 gap,
+                start_byte: block.range.start,
+                kind: Some(block.kind),
                 end_byte: block.range.end,
                 code: block.kind == BlockKind::Code,
                 words: block.kind != BlockKind::Code,
-                has_media: table.as_ref().is_some_and(|b| !b.media.is_empty()),
+                has_media: table.as_ref().is_some_and(|b| !b.media.is_empty())
+                    || lines.iter().any(|l| l.media.is_some()),
                 table,
                 lines,
                 ..Default::default()
@@ -334,7 +354,7 @@ impl Stream {
         gap: u8,
         defer_layout: bool,
         disable_links: bool,
-        media: Vec<naive_ui::TableMedia>,
+        media: Vec<naive_ui::MarkdownMedia>,
     ) -> Result<Self> {
         let target = Arc::new(AtomicUsize::new(width));
         let pending = Arc::downgrade(&target);
@@ -454,7 +474,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
         "markdown_blocks",
         lua.create_function(|lua, (text, opts): (String, Table)| {
             let mut options = Options {
-                media: store::table_media(&opts)?,
+                media: store::markdown_media(&opts)?,
                 disable_links: opts.get("disable_links")?,
                 gap: opts.get::<Option<u8>>("gap")?.unwrap_or_default(),
                 parent: opts.get("parent")?,
@@ -492,7 +512,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
                 opts.get::<Option<u8>>("gap")?.unwrap_or_default(),
                 opts.get("defer_layout")?,
                 opts.get("disable_links")?,
-                store::table_media(&opts)?,
+                store::markdown_media(&opts)?,
             )?)))
         })?,
     )
@@ -569,6 +589,56 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn snapshots_and_worker_updates_publish_kinds_and_byte_ranges() -> Result<()> {
+        let lua = Lua::new();
+        let api = lua.create_table()?;
+        install(&lua, &api)?;
+        lua.load(r##"
+            local api = ...
+            local text = "π\n\n# Heading\n\n```rs\nx\n```\n\n> quote\n\n- item\n\n| name |\n|---|\n| cell |\n\n---\n\n<div>text</div>"
+            local kinds={"paragraph","heading","code","quote","list","table","rule","html"}
+            local ops=api.markdown_blocks(text,{prefix="b",width=42})
+            assert(#ops.inserted==#kinds)
+            local last=0
+            for i,op in ipairs(ops.inserted) do
+              local b=op.item
+              assert(b.kind==kinds[i] and b.start_byte >= last and b.end_byte > b.start_byte)
+              assert(b.id and b.block and b.line_count and b.code==(i==3))
+              last=b.end_byte
+            end
+            assert(ops.inserted[2].item.start_byte==4)
+        "##).call::<()>(api)?;
+        let mut stream = Stream::open(
+            "s".into(),
+            40,
+            None,
+            0,
+            true,
+            false,
+            vec![naive_ui::MarkdownMedia {
+                id: Some(naive_ui::MediaId::Integer(7)),
+                url: Some("chart.png".into()),
+                offset: None,
+                size: (2, 1),
+                bounds: (12, 3),
+                action: None,
+            }],
+        )?;
+        stream.append("π\n![chart](".into())?;
+        let (_, first) = stream.replies.recv().unwrap().unwrap();
+        let id = first.inserted[0].1.id.clone();
+        stream.append("chart.png)".into())?;
+        let (_, next) = stream.replies.recv().unwrap().unwrap();
+        let row = &next.updated[0];
+        assert_eq!(row.id, id);
+        assert!(row.has_media);
+        assert_eq!(&*row.lines[1].media.as_ref().unwrap().alt, "chart");
+        let ops = next.lua(&lua, 1)?;
+        lua.load(r#"local b=(...).updated[1]
+            assert(b.kind=="paragraph" and b.start_byte==0 and b.end_byte==#"π\n![chart](chart.png)")"#).call(ops)
     }
 
     #[test]

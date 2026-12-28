@@ -48,24 +48,28 @@ impl Layout {
         t.set("byte", p.byte)?;
         if let Some(block) = &part.item.table {
             t.set("source_byte", block.source_byte(r.line, p.byte))?;
-            if !r.media.is_empty() {
-                let slots = lua.create_table()?;
-                for slot in &r.media {
-                    let entry = lua.create_table()?;
-                    entry.set(
-                        "id",
-                        store::media_id(lua, &block.media[slot.index].spec.id)?,
-                    )?;
-                    entry.set("column", slot.column)?;
-                    entry.set("max_columns", slot.budget)?;
-                    entry.set("max_rows", block.media[slot.index].spec.bounds.1)?;
-                    entry.set("width", slot.width)?;
-                    entry.set("height", slot.height)?;
-                    entry.set("row", slot.row)?;
-                    slots.push(entry)?;
+        }
+        if !r.media.is_empty() {
+            let slots = lua.create_table()?;
+            for slot in &r.media {
+                let entry = lua.create_table()?;
+                let id = match &part.item.table {
+                    Some(block) => block.media[slot.index].spec.id.as_ref(),
+                    None => part.item.lines[r.line]
+                        .media
+                        .as_ref()
+                        .and_then(|m| m.id.as_ref()),
+                };
+                if let Some(id) = id {
+                    entry.set("id", store::media_id(lua, id)?)?;
                 }
-                t.set("media", slots)?;
+                entry.set("column", slot.column)?;
+                entry.set("width", slot.width)?;
+                entry.set("height", slot.height)?;
+                entry.set("row", slot.row)?;
+                slots.push(entry)?;
             }
+            t.set("media", slots)?;
         }
         t.set("index", p.row + 1)?;
         t.set("row_index", r.row_index)?;
@@ -90,7 +94,7 @@ impl Layout {
         let start = p.source.first_row(n);
         if p.rows[start].row_index.is_some() {
             let end = if n + 1 == p.source.lines() {
-                p.rows.len()
+                p.rows.len() - usize::from(p.item.padding_bottom)
             } else {
                 p.source.first_row(n + 1)
             };
@@ -1368,8 +1372,8 @@ mod tests {
             }
             local ops = api.markdown_blocks(md,{prefix="t",width=60,media=specs})
             local item = ops.inserted[2].item
-            assert(item.claimed_media[1]=="left" and item.claimed_media[2]==2)
-            assert(not ops.inserted[1].item.claimed_media)
+            assert(item.kind=="table" and item.start_byte==4 and item.end_byte==#md)
+            assert(ops.inserted[1].item.kind=="paragraph")
             store:replace {item}
         "#).call::<()>((lent,data.clone()))?;
         let mount = |prior: Option<&Reader>, h: usize| {
@@ -1440,6 +1444,47 @@ mod tests {
                     .iter()
                     .any(|(_, b)| *b == (2..5))
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_lines_publish_exact_slots_and_keep_decorations() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store = ...
+            store:replace {{ id="doc",lines={
+                {id="intro",text="Intro"},
+                {id="image",prefix={text="• "},continuation={text="▎ "},
+                  media={id="pic",column=2,width_px=2,height_px=1,max_rows=3,action="open"}},
+                {id="after",text="After"},
+            }}}
+        "#,
+        )
+        .call::<()>(data.clone())?;
+        let opts: Table = lua.load("return {width=14,height=12}").eval()?;
+        let r = Reader::mount(&*data.borrow::<Store>()?, None, opts, 1)?;
+        for i in 0..5 {
+            let pos = r.layout.point(&lua, &r.layout.start(i))?;
+            if i == 0 || i == 4 {
+                assert!(!pos.contains_key("media")?);
+                continue;
+            }
+            let row = r.layout.row(i).1;
+            assert_eq!(row.spans[0].text, if i == 1 { "• " } else { "▎ " });
+            assert_eq!(row.actions[0].range, 2..14);
+            lua.load(
+                r#"
+                local p,i=...
+                local slot = p.media[1]
+                assert(#p.media==1 and slot.id=="pic" and slot.column==2)
+                assert(slot.row==i and p.row_index==i and slot.width==12 and slot.height==3)
+                assert(not slot.max_columns and not slot.max_rows)
+            "#,
+            )
+            .call::<()>((pos, i))?;
         }
         Ok(())
     }

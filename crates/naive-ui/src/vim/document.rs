@@ -777,7 +777,7 @@ impl Document {
         let last =
             self.rows[..self.row_count - self.trailing].partition_point(|r| r.start <= p) - 1;
         if self.rows[last].is_empty() && last > self.padding && self.rows[last - 1].start == p {
-            self.rows.partition_point(|r| r.start < p)
+            self.rows.partition_point(|r| r.start < p).max(self.padding)
         } else {
             last
         }
@@ -973,6 +973,23 @@ mod tests {
             doc.resolve(&mut c, &command(key)).unwrap();
             assert_eq!(doc.position(c.at), (row, byte));
         }
+    }
+
+    #[test]
+    fn first_media_stop_excludes_the_gap_before_a_markdown_block() {
+        let mut photo = Document::default();
+        photo.append_media("shot".into(), 5);
+        photo.prepend_filler();
+        photo.prepend_filler();
+        photo.append_filler();
+        assert_eq!(photo.position(0), (2, 0));
+        assert_eq!(photo.row_stop(2, 1, true, 3), 5);
+        assert_eq!(photo.row_stop(5, 1, false, 3), 2);
+        let mut title = Document::default();
+        title.append("Title".into(), 20);
+        let doc = Document::joined([Arc::new(title), Arc::new(photo)].into_iter());
+        assert_eq!(doc.row_stop(0, 1, true, 10), 3);
+        assert_eq!(doc.row_stop(3, 1, false, 10), 0);
     }
 
     #[test]

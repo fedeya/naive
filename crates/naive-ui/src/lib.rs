@@ -12,10 +12,10 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor, DraftLayout};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    BlockDelta, BlockKind, CellMedia, CellPosition, CellText, Cells, DiffLine, Graphic, HtmlRows,
-    MarkdownBlock, MarkdownBlocks, MediaId, MediaSlot, PixelRow, Pixels, ResolvedBlock, Section,
-    TAB, TableMedia, TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody, Viewport,
-    highlight_rows, html_lines, html_rows, parse_diff,
+    BlockDelta, BlockKind, CellPosition, CellText, Cells, DiffLine, Graphic, HtmlRows,
+    MarkdownBlock, MarkdownBlocks, MarkdownMedia, MatchedMedia, MediaId, MediaSlot, PixelRow,
+    Pixels, ResolvedBlock, Section, TAB, TextAction, TextFormat, TextRow, TextStyle, Thumbnail,
+    ToolBody, Viewport, highlight_rows, html_lines, html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 

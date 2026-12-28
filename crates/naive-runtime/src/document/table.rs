@@ -5,7 +5,7 @@ use std::ops::Range;
 #[derive(PartialEq)]
 pub(super) struct TableBlock {
     pub markdown: String,
-    pub media: Vec<naive_ui::CellMedia>,
+    pub media: Vec<naive_ui::MatchedMedia>,
     resolved: Option<naive_ui::ResolvedBlock>,
     offsets: std::collections::BTreeMap<usize, Range<usize>>,
     sources: Vec<Vec<Option<usize>>>,
@@ -21,7 +21,7 @@ fn number(row: &TextRow) -> Result<usize> {
 impl TableBlock {
     pub fn parse(
         markdown: &str,
-        media: &[naive_ui::TableMedia],
+        media: &[naive_ui::MarkdownMedia],
     ) -> Result<(Self, Vec<SourceLine>)> {
         let resolved = if markdown.contains('[') || markdown.contains('<') {
             let blocks = naive_ui::MarkdownBlocks::new(markdown);
@@ -38,7 +38,7 @@ impl TableBlock {
     pub fn from_source(
         markdown: &str,
         mut resolved: Option<naive_ui::ResolvedBlock>,
-        media: &[naive_ui::TableMedia],
+        media: &[naive_ui::MarkdownMedia],
     ) -> Result<(Self, Vec<SourceLine>)> {
         let mut logical = match &resolved {
             Some(block) => block
@@ -68,7 +68,7 @@ impl TableBlock {
             .unwrap_or(usize::from(has_body))
             + 1;
         let media = if let Some(block) = &mut resolved {
-            let matches = block.table_media(media);
+            let matches = block.markdown_media(media);
             let actions: Vec<_> = matches
                 .iter()
                 .filter_map(|m| {

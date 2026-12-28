@@ -217,17 +217,31 @@ impl ResolvedBlock {
         )
     }
 
-    pub fn table_media(&self, specs: &[super::TableMedia]) -> Vec<super::markdown::CellMedia> {
+    pub fn media_lines(&self, specs: &[super::MarkdownMedia]) -> Vec<TextRow> {
+        let media = self.markdown_media(specs);
+        block_layout(
+            self.events.iter().cloned(),
+            None,
+            placement(&self.above, self.heading, None),
+            None,
+            &self.actions,
+            &self.source,
+            (&media, None),
+        )
+    }
+
+    /// Specs are sorted by optional end offset, with URL-only defaults first.
+    pub fn markdown_media(&self, specs: &[super::MarkdownMedia]) -> Vec<super::MatchedMedia> {
         use pulldown_cmark::TagEnd;
         if specs.is_empty() {
             return vec![];
         }
-        let mut found = std::collections::BTreeMap::new();
-        let mut row = 0;
-        let mut col = 0;
-        let mut cell = None;
+        let (urls, offsets) = specs.split_at(specs.partition_point(|m| m.offset.is_none()));
+        let mut found = vec![];
+        let (mut row, mut col, mut cell) = (0, 0, None);
         for (event, range) in &self.events {
             match event {
+                Event::Start(Tag::Table(_)) => (row, col) = (0, 0),
                 Event::Start(Tag::TableCell) => {
                     cell = self.source.get(range.clone()).map(str::trim)
                 }
@@ -239,35 +253,39 @@ impl ResolvedBlock {
                     row += 1;
                     col = 0;
                 }
-                Event::Start(Tag::Image { .. } | Tag::Link { .. }) if cell.is_some() => {
-                    let first = specs.partition_point(|s| s.offset <= self.base + range.start);
-                    for (i, spec) in specs[first..]
+                Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) => {
+                    let end = Some(self.base + range.end);
+                    let first = offsets.partition_point(|m| m.offset < end);
+                    let matches = |m: &&super::MarkdownMedia| {
+                        m.url.as_deref().is_none_or(|url| url == dest_url.as_ref())
+                    };
+                    let spec = offsets[first..]
                         .iter()
-                        .take_while(|s| s.offset <= self.base + range.end)
-                        .enumerate()
-                    {
+                        .take_while(|m| m.offset == end)
+                        .find(matches)
+                        .or_else(|| urls.iter().find(matches));
+                    if let Some(spec) = spec {
                         let pure = matches!(event, Event::Start(Tag::Image { .. }))
-                            && cell == self.source.get(range.clone());
-                        let entry = super::markdown::CellMedia {
+                            && (cell.is_none() || cell == self.source.get(range.clone()));
+                        found.push(super::MatchedMedia {
                             spec: spec.clone(),
                             row,
                             col,
                             pure,
                             source: range.clone(),
-                        };
-                        found.insert(first + i, entry);
+                        });
                     }
                 }
                 _ => {}
             }
         }
-        found.into_values().collect()
+        found
     }
 
     pub fn table_rows(
         &self,
         width: usize,
-        media: &[super::markdown::CellMedia],
+        media: &[super::markdown::MatchedMedia],
         cell: Option<(u16, u16)>,
     ) -> Vec<TextRow> {
         let width = Some(width.max(1));
@@ -987,13 +1005,64 @@ mod tests {
     }
 
     #[test]
+    fn media_matches_resolved_urls_and_exact_occurrences_in_source_order() {
+        let md = "π\n\n> [!NOTE]\n> - before\n>   ![one][chart]\n>   ![two](chart.png)\n>   [Watch](movie.mp4)\n>   after\n\n[chart]: chart.png";
+        let block = MarkdownBlocks::new(md).resolved(1);
+        let chart = crate::MarkdownMedia {
+            id: Some(crate::MediaId::Integer(1)),
+            url: Some("chart.png".into()),
+            offset: None,
+            size: (160, 90),
+            bounds: (48, 10),
+            action: None,
+        };
+        let video = crate::MarkdownMedia {
+            url: Some("movie.mp4".into()),
+            id: None,
+            ..chart.clone()
+        };
+        let specific = crate::MarkdownMedia {
+            id: Some(crate::MediaId::Integer(2)),
+            offset: Some(md.find(')').unwrap() + 1),
+            ..chart.clone()
+        };
+        let rows = block.media_lines(&[chart, video, specific]);
+        let visible: Vec<_> = rows
+            .iter()
+            .filter(|r| !r.text.is_empty())
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(
+            visible,
+            [
+                "▎ Note",
+                "▎ • before",
+                "▎   one",
+                "▎   two",
+                "▎   Watch",
+                "▎   ",
+                "▎   after"
+            ]
+        );
+        let slots: Vec<_> = rows.iter().filter(|r| r.media.is_some()).collect();
+        assert_eq!(slots.len(), 3);
+        for (i, row) in slots.iter().enumerate() {
+            assert_eq!(row.inset, 4);
+            assert_eq!(row.spans().next().unwrap().1.tone, "markdown.note");
+            let id = (i < 2).then_some(crate::MediaId::Integer((i + 1) as i64));
+            assert_eq!(row.media.as_ref().unwrap().id, id);
+        }
+    }
+
+    #[test]
     fn stacked_image_header_keeps_the_list_marker_on_the_first_strip() {
         let md = "- | ![First](a) | Second |\n  |---|---|\n  | x | y |";
         let block = MarkdownBlocks::new(md).resolved(0);
         assert!(block.is_nested_table());
-        let media = block.table_media(&[crate::TableMedia {
-            id: crate::MediaId::Integer(1),
-            offset: md.find(')').unwrap() + 1,
+        let media = block.markdown_media(&[crate::MarkdownMedia {
+            id: Some(crate::MediaId::Integer(1)),
+            url: None,
+            offset: Some(md.find(')').unwrap() + 1),
             size: (160, 90),
             bounds: (48, 10),
             action: None,
@@ -1015,15 +1084,16 @@ mod tests {
         let specs: Vec<_> = md
             .match_indices(')')
             .enumerate()
-            .map(|(i, (end, _))| crate::TableMedia {
-                id: crate::MediaId::Integer(i as i64),
-                offset: end + 1,
+            .map(|(i, (end, _))| crate::MarkdownMedia {
+                id: Some(crate::MediaId::Integer(i as i64)),
+                url: None,
+                offset: Some(end + 1),
                 size: (160, 90),
                 bounds: (if i <= 1 { 48 } else { 6 }, 10),
                 action: Some(format!("open{i}").into()),
             })
             .collect();
-        let media = block.table_media(&specs);
+        let media = block.markdown_media(&specs);
         assert_eq!(media.len(), 3);
         let wide = block.table_rows(80, &media, None);
         let slots = |row: &TextRow| {

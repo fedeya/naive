@@ -204,8 +204,9 @@ impl Part {
                 item.expanded.as_deref().unwrap_or(l)
             };
             if let Some(media) = &l.media {
+                let column = media.column.min(width - 1);
                 let room = width
-                    .saturating_sub(media.column)
+                    .saturating_sub(column)
                     .clamp(1, media.max_columns.into());
                 let (columns, height) = naive_ui::Thumbnail::fit_cells(
                     media.size,
@@ -215,14 +216,20 @@ impl Part {
                 source.append_media(std::sync::Arc::clone(&media.alt), height.into());
                 for index in 1..=height {
                     rows.push(Row {
-                        media: vec![],
-                        fallback_column: 0,
+                        media: vec![naive_ui::MediaSlot {
+                            index: line,
+                            column,
+                            width: columns.into(),
+                            height: height.into(),
+                            row: index.into(),
+                        }],
+                        fallback_column: column,
                         actions: media
                             .action
                             .iter()
                             .map(|value| TextAction {
-                                range: media.column..media.column.saturating_add(columns.into()),
-                                value: value.as_str().into(),
+                                range: column..column + usize::from(columns),
+                                value: Arc::clone(value),
                                 underline: false,
                             })
                             .collect(),

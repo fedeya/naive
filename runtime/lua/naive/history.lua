@@ -275,13 +275,32 @@ local function suspend(state)
   state.suspended = true
 end
 
-local function apply(rows, patch)
+local function override(state, block, ctx)
+  local render = naive.transcript.blocks[block.kind]
+  if type(render) ~= "function" then return block end
+  local function source()
+    return ctx.text():sub(block.start_byte + 1, block.end_byte)
+  end
+  local item = state.draw(render, {
+    id = block.id, kind = block.kind, block = block.block, source = source,
+    start_byte = block.start_byte, end_byte = block.end_byte,
+  }, ctx)
+  if not item then return block end
+  item.id, item.parent = block.id, block.parent
+  item.gap = item.gap or block.gap
+  local ready = naive.buffers.prepare_item(item)
+  ready.start_byte, ready.end_byte = block.start_byte, block.end_byte
+  ready.background, ready.extend = item.background, item.extend
+  return ready
+end
+
+local function apply(rows, patch, state, ctx)
   local removed, updated = {}, {}
   for _, id in ipairs(patch.removed or {}) do
     removed[id] = true
   end
   for _, row in ipairs(patch.updated or {}) do
-    updated[row.id] = row
+    updated[row.id] = ctx and override(state, row, ctx) or row
   end
   for i = #rows, 1, -1 do
     local id = rows[i].id
@@ -292,13 +311,28 @@ local function apply(rows, patch)
     end
   end
   for _, op in ipairs(patch.inserted or {}) do
-    table.insert(rows, op.index, op.item)
+    table.insert(rows, op.index, ctx and override(state, op.item, ctx) or op.item)
   end
 end
 
-local function media_offset(entry)
-  local offset = entry.offset
-  if math.type(offset) == "integer" and offset > 0 then return offset end
+local function previews(body)
+  if not body.images then return end
+  local media = { specs = {}, images = {}, actions = {} }
+  for i, entry in ipairs(body.images) do
+    local offset = math.type(entry.offset) == "integer" and entry.offset > 0 and entry.offset or nil
+    local url = type(entry.url) == "string" and entry.url ~= "" and entry.url or nil
+    if offset or url then
+      local image = entry.thumbnail
+      media.images[i] = image
+      if entry.value then media.actions[entry.value] = true end
+      media.specs[#media.specs + 1] = {
+        id = i, offset = offset, url = url, action = entry.value,
+        width_px = image.width or image.columns, height_px = image.height or image.rows,
+        max_columns = body.columns or 48, max_rows = math.min(body.rows or 12, 12),
+      }
+    end
+  end
+  if #media.specs > 0 then return media end
 end
 
 local function same_media(a, b)
@@ -306,7 +340,7 @@ local function same_media(a, b)
   if #a ~= #b then return false end
   for i, spec in ipairs(a) do
     local other = b[i]
-    if spec.id ~= other.id or spec.offset ~= other.offset or spec.action ~= other.action
+    if spec.id ~= other.id or spec.offset ~= other.offset or spec.url ~= other.url or spec.action ~= other.action
       or spec.width_px ~= other.width_px or spec.height_px ~= other.height_px
       or spec.max_columns ~= other.max_columns or spec.max_rows ~= other.max_rows
     then
@@ -316,8 +350,8 @@ local function same_media(a, b)
   return true
 end
 
-local function markdown(state, t, item, key, parent, gap, entries, specs)
-  local waiting = false
+local function markdown(state, t, item, key, parent, gap, media, ctx)
+  local specs = media and media.specs
   local api = naive.transcript
   local opts = {
     media = specs,
@@ -338,14 +372,16 @@ local function markdown(state, t, item, key, parent, gap, entries, specs)
     or job.gap ~= gap
     or job.version ~= state.version
     or job.actions ~= api.actions
+    or job.override_width ~= (ctx and ctx.columns)
   then
     if job then
       close(state, job)
     end
     job = {
       media = specs,
+      override_width = ctx and ctx.columns,
       rows = job and job.parent == parent and job.rows or {},
-      entries = job and job.parent == parent and job.entries or nil,
+      previews = job and job.parent == parent and job.previews or nil,
       gap = gap,
       sent = 0,
       chunks = item.chunks,
@@ -366,16 +402,16 @@ local function markdown(state, t, item, key, parent, gap, entries, specs)
     or not job.stream and not job.complete and (item.bytes <= 1024 or (snapshot and item.bytes <= limit))
   then
     if job.bytes ~= item.bytes or job.gap ~= gap then
-      local text = table.concat(item.chunks)
+      local text = ctx and ctx.text() or table.concat(item.chunks)
       opts.actions = api.actions and state.draw(api.actions, item.kind, text)
       job.rows = {}
-      apply(job.rows, naive.buffers.markdown_blocks(text, opts))
+      apply(job.rows, naive.buffers.markdown_blocks(text, opts), state, ctx)
       job.bytes, job.gap = item.bytes, gap
     end
   elseif not job.complete or job.complete ~= state.sizes or job.bytes ~= item.bytes then
     if not job.stream and state.active >= 4 then
       t.pending = true
-      return job.rows, job.entries, true
+      return job.rows, job.previews
     end
     if not job.stream then
       job.stream = naive.buffers.markdown(opts)
@@ -405,20 +441,17 @@ local function markdown(state, t, item, key, parent, gap, entries, specs)
       if job.reset then
         job.rows, job.reset = {}, false
       end
-      apply(job.rows, patch)
+      apply(job.rows, patch, state, ctx)
     end
     if not done then
-      waiting = true
       t.pending = true
     elseif item.status ~= "running" or not t.active then
       close(state, job)
       job.complete, job.bytes = state.sizes, item.bytes
     end
   end
-  if not waiting or not job.reset then
-    job.entries = entries
-  end
-  return job.rows, job.entries, waiting
+  if not job.reset then job.previews = media end
+  return job.rows, job.previews
 end
 
 local function lines(text, style)
@@ -812,6 +845,7 @@ local function project(state, t, original, group, order)
   local function media(key, parent, entry, body, guide)
     local image = entry.thumbnail
     local spec = {
+      id = 1,
       width_px = image.width or image.columns,
       height_px = image.height or image.rows,
       column = guide and 3 or 0,
@@ -824,15 +858,17 @@ local function project(state, t, original, group, order)
     if guide then
       guided(line, "muted", false)
     end
-    add { id = key, parent = parent, foldable = false, lines = { line }, image = image }
+    add { id = key, parent = parent, foldable = false, lines = { line }, thumbnails = { image } }
   end
   local visit
   local function source(item, parent, composed)
     local kind = item.kind
     current, base = item.index, 0
     local key = prefix .. "item/" .. #item.id .. ":" .. item.id
+    local content
     local function read()
-      return table.concat(item.chunks)
+      content = content or table.concat(item.chunks)
+      return content
     end
     local v = {
       width = view.width,
@@ -853,7 +889,7 @@ local function project(state, t, original, group, order)
         return visit(blocks, parent, key .. "/", true)
       end
     end
-    local style = api.blocks[kind] or {}
+    local style = type(api.blocks[kind]) == "table" and api.blocks[kind] or {}
     if not parent then
       gap = math.max(after, style.before or 0)
       if #t.rows == 0 and t.index == 1 then
@@ -965,64 +1001,18 @@ local function project(state, t, original, group, order)
         return
       end
     end
-    local entries = body.images and { table.unpack(body.images) }
-    if entries then
-      table.sort(entries, function(a, b)
-        return (media_offset(a) or math.huge) < (media_offset(b) or math.huge)
-      end)
-    end
-    local specs
-    if format == "markdown" and entries then
-      for i, entry in ipairs(entries) do
-        if media_offset(entry) then
-          local image = entry.thumbnail
-          specs = specs or {}
-          specs[#specs + 1] = {
-            id = i,
-            offset = entry.offset,
-            width_px = image.width or image.columns,
-            height_px = image.height or image.rows,
-            max_columns = body.columns or 48,
-            max_rows = math.min(body.rows or 12, 12),
-            action = entry.value,
-          }
-        end
-      end
-    end
-    local next_image = 1
-    local function images(row)
-      local limit = row and row.end_byte
-      if row and row.claimed_media then
-        row.thumbnails, row.media_actions = {}, {}
-        for _, i in ipairs(row.claimed_media) do
-          local entry = entries and entries[i]
-          if entry then
-            row.thumbnails[i] = entry.thumbnail
-            if entry.value then row.media_actions[entry.value] = true end
-          end
-        end
-      end
-      while entries and entries[next_image] do
-        local entry = entries[next_image]
-        if limit and (not media_offset(entry) or entry.offset > limit) then
-          break
-        end
-        if not (row and row.thumbnails and row.thumbnails[next_image]) then
-          media(key .. "/image/" .. next_image, parent, entry, body)
-        end
-        next_image = next_image + 1
-      end
-    end
     local empty = item.bytes == 0 or (item.foldable and item.bytes <= 2 and read():match("^\r?\n$"))
     if not empty then
       if format == "markdown" then
-        local rows, waiting
-        rows, entries, waiting = markdown(state, t, item, key, parent, gap, entries, specs)
+        local ctx = not original and state.custom_blocks and v or nil
+        if ctx then t.sensitive = true end
+        local rows, pictures = markdown(state, t, item, key, parent, gap, previews(body), ctx)
         for _, row in ipairs(rows) do
+          if pictures then
+            row.thumbnails, row.media_actions = pictures.images, pictures.actions
+          end
           add(row)
-          images(row)
         end
-        if specs and waiting then return end
       else
         local guide = parent and format ~= "diff" and "muted" or nil
         local function resolve()
@@ -1068,10 +1058,14 @@ local function project(state, t, original, group, order)
           add(resolve())
         end
       end
-    elseif item.foldable and not (entries and entries[1]) then
+    elseif item.foldable and not (body.images and body.images[1]) then
       text(key, parent, "No output", "muted", "muted")
     end
-    images()
+    if format ~= "markdown" and body.images then
+      for i, entry in ipairs(body.images) do
+        media(key .. "/image/" .. i, parent, entry, body)
+      end
+    end
   end
   function visit(nodes, parent, path, composed, start)
     for i = start or 1, #nodes do
@@ -1138,9 +1132,7 @@ local function project(state, t, original, group, order)
         assert(type(row.background) == "string" and utf8.len(row.background), "Expected a highlight name")
       end
       ready.foldable, ready.background, ready.extend = row.foldable, row.background, row.extend
-      if row.image then
-        ready.image, ready.image_spec = row.image, row.lines[1].media
-      end
+      ready.thumbnails = row.thumbnails
       t.rows[i] = ready
     end
   end
@@ -1539,6 +1531,13 @@ local function sync(state, widths, views, sizes, version)
   local width = table.remove(widths)
   local api = naive.transcript
   local changed = state.version ~= version or state.actions ~= api.actions or state.suspended
+  state.custom_blocks = false
+  for _, render in pairs(api.blocks) do
+    if type(render) == "function" then
+      state.custom_blocks = true
+      break
+    end
+  end
   local resized = state.sizes ~= sizes
   state.suspended = nil
   state.sizes = sizes
@@ -1796,8 +1795,7 @@ return function(area, opts)
     models[buffer] = state
   end
   local cache = {}
-  local picture, strips, previous
-  local function decorate(pos, width, cell)
+  local function decorate(pos, _, cell)
     local row = state.rows[state.index[pos.item]]
     if not row then
       return
@@ -1812,7 +1810,7 @@ return function(area, opts)
           cache[image] = sizes
           local lines = sizes[key]
           if not lines then
-            lines = ui.image_rows(image, slot.max_columns, slot.max_rows, cell)
+            lines = ui.image_rows(image, slot, cell)
             sizes[key] = lines
           end
           local strip = lines[slot.row]
@@ -1822,16 +1820,6 @@ return function(area, opts)
         end
       end
       return { graphics = graphics }
-    end
-    if row.image then
-      local spec = row.image_spec
-      if picture ~= row or previous + 1 ~= pos.row_index then
-        picture = row
-        strips =
-          ui.image_rows(row.image, math.max(1, math.min(width - spec.column, spec.max_columns)), spec.max_rows, cell)
-      end
-      previous = pos.row_index
-      return strips[pos.row_index]
     end
     if row.background then
       return { background = row.background, extend = row.extend }

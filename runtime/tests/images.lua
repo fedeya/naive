@@ -18,13 +18,15 @@ reader:lua([[
         graphic = tostring(index), width = 1500, height = 4,
         columns = 1, rows = 1, rgba = "AAAA/w==",
       }
-      entries[index] = { offset = index, thumbnail = image }
+      entries[index] = { url = index .. ".png", thumbnail = image }
     end
     return { format = "markdown", images = entries, columns = 88, rows = 22 }
   end
 ]])
 reader:submit("Inspect")
-reader:notify("reply", { session = 1, text = ("a"):rep(129) .. " ![Before](one%20shot.png)" })
+local refs = {}
+for i = 1, 129 do refs[i] = ("![preview](%d.png)"):format(i) end
+reader:notify("reply", { session = 1, text = table.concat(refs, "\n") })
 reader:lua('assert(missing["129"] and missing["1"] == nil)')
 reader:feed("<Esc>gg")
 reader:lua('assert(missing["1"] and missing["129"] == nil)')
@@ -42,7 +44,7 @@ reader:lua("assert(next(missing) == nil)")
 reader:feed("<BS>")
 reader:lua('assert(missing["116"] and missing["129"])')
 
-local app = reply("![Before](one%20shot.png)\n\n[After](two.PNG)\n\nDone")
+local app = reply("![Before](one%20shot.png) v1\n\n[After](two.PNG)\n\nDone")
 local screen = app:screen()
 local first = assert(screen:find("Before"))
 local top = assert(screen:find("▀", first))

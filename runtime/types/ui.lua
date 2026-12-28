@@ -434,9 +434,10 @@
 ---@class Naive.StaticFloat: Naive.FloatView
 ---@field focusable? boolean
 
----@class Naive.TableMedia
----@field id string|integer Unique nonempty string or integer echoed in claimed_media and position.media.
----@field offset integer Exclusive byte end of the Markdown image or link in the full input.
+---@class Naive.MarkdownMedia
+---@field id? string|integer Unique nonempty key echoed in pos.media.
+---@field url? string Resolved image or link destination. Required without offset.
+---@field offset? integer Exact exclusive byte end in the full input. Required without url.
 ---@field width_px integer Positive source width.
 ---@field height_px integer Positive source height.
 ---@field max_columns? integer 1 to 1000, default 1000.
@@ -444,16 +445,14 @@
 ---@field action? string Destination on the image rectangle.
 
 ---@class Naive.MediaSlot
----@field id string|integer
+---@field id? string|integer
 ---@field column integer Zero-based inner column.
 ---@field width integer Fitted columns.
 ---@field height integer Fitted rows.
 ---@field row integer One-based strip.
----@field max_columns integer Column budget for ui.image_rows.
----@field max_rows integer Row budget for ui.image_rows.
 
 ---@class Naive.DocumentRowPosition: Naive.DocumentPosition
----@field media? Naive.MediaSlot[] Table strips on this display row.
+---@field media? Naive.MediaSlot[] Fitted strips for media lines and Markdown, including adjacent table cells.
 ---@field row_index? integer One-based visual row within a media line.
 
 ---@class Naive.ReadingPosition
@@ -509,7 +508,7 @@
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
 ---@field text fun(text: Naive.Lines|Naive.TextRenderer|Naive.TranscriptFooter, opts?: Naive.TextOptions): Naive.Node
----@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer, cell?: Naive.CellSize): Naive.StyledLine[] Fit to the reader's cell size. Omit cell for the 1:2 text aspect.
+---@field image_rows (fun(thumbnail: Naive.Thumbnail, slot: Naive.MediaSlot, cell?: Naive.CellSize): Naive.StyledLine[])|(fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer, cell?: Naive.CellSize): Naive.StyledLine[]) Sample a slot exactly or fit within bounds.
 ---@field html fun(html: string, width: integer?, opts?: {logical?: boolean}): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean, actions?: Naive.TranscriptAction[]}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
@@ -570,7 +569,7 @@ function ui.select(items, opts, choose) end
 ---@field format Naive.TextFormat|"shell"|"search"|"code"|"image"
 ---@field thumbnail? Naive.Thumbnail Required for images.
 ---@field value? string Action for a click on the image.
----@field images? {offset: integer, thumbnail: Naive.Thumbnail, value?: string}[] Images after Markdown references.
+---@field images? {offset?: integer, url?: string, thumbnail: Naive.Thumbnail, value?: string}[] Match a Markdown image or link by offset or URL.
 ---@field columns? integer Maximum image width in cells.
 ---@field rows? integer Maximum image height in cells.
 ---@field language? string For code, a language or file extension.
@@ -648,6 +647,28 @@ function ui.select(items, opts, choose) end
 ---@field value string
 ---@field underline? boolean
 
+---@class Naive.TranscriptMarkdownBlock
+---@field id string Stable document item ID.
+---@field kind Naive.MarkdownKind
+---@field start_byte integer Zero-based start.
+---@field end_byte integer Exclusive end.
+---@field block userdata Opaque prepared block.
+---@field source fun(): string Original Markdown for this block.
+
+---@alias Naive.MarkdownRenderer fun(block: Naive.TranscriptMarkdownBlock, ctx: Naive.ItemView): Naive.DocumentItem?
+
+---@class Naive.TranscriptBlocks
+---@field prompt Naive.MessageStyle
+---@field message Naive.MessageStyle
+---@field paragraph? Naive.MarkdownRenderer
+---@field heading? Naive.MarkdownRenderer
+---@field code? Naive.MarkdownRenderer
+---@field quote? Naive.MarkdownRenderer
+---@field list? Naive.MarkdownRenderer
+---@field table? Naive.MarkdownRenderer
+---@field rule? Naive.MarkdownRenderer
+---@field html? Naive.MarkdownRenderer
+
 ---@class Naive.Transcript
 ---@field actions? fun(kind: "message"|"prompt", text: string): Naive.TranscriptAction[]
 ---@field on_click? fun(value: string)
@@ -657,7 +678,7 @@ function ui.select(items, opts, choose) end
 ---@field invalidate fun() Refresh all projections after changing a captured value.
 ---@field progress table<string, Naive.Line> Activity labels by progress key. Omit a key to hide its label.
 ---@field spinner? Naive.Spinner Shown during a turn. Set to nil to hide it.
----@field blocks {prompt: Naive.MessageStyle, message: Naive.MessageStyle}
+---@field blocks Naive.TranscriptBlocks Optional Markdown overrides alongside message styles. Return nil to keep the prepared item.
 ---@field gutter integer Columns on each side of tools and thinking blocks.
 ---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?
 ---@field renderers table<string, Naive.TranscriptRenderer>

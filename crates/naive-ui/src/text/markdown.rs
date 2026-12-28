@@ -27,17 +27,18 @@ pub enum MediaId {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TableMedia {
-    pub id: MediaId,
-    pub offset: usize,
+pub struct MarkdownMedia {
+    pub id: Option<MediaId>,
+    pub url: Option<Arc<str>>,
+    pub offset: Option<usize>,
     pub size: (u32, u32),
     pub bounds: (u16, u16),
     pub action: Option<Arc<str>>,
 }
 
 #[derive(PartialEq)]
-pub struct CellMedia {
-    pub spec: TableMedia,
+pub struct MatchedMedia {
+    pub spec: MarkdownMedia,
     pub row: usize,
     pub col: usize,
     pub(super) pure: bool,
@@ -47,16 +48,15 @@ pub struct CellMedia {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaSlot {
     pub index: usize,
-    pub budget: usize,
     pub column: usize,
     pub width: usize,
     pub height: usize,
     pub row: usize,
 }
 
-type MediaLayout<'a> = (&'a [CellMedia], Option<(u16, u16)>);
+type MediaLayout<'a> = (&'a [MatchedMedia], Option<(u16, u16)>);
 
-impl CellMedia {
+impl MatchedMedia {
     fn fit(&self, width: usize, cell: Option<(u16, u16)>) -> (usize, usize) {
         let (cols, rows) = self.spec.bounds;
         let (w, h) = super::Thumbnail::fit_cells(
@@ -69,7 +69,7 @@ impl CellMedia {
 }
 
 impl MediaSlot {
-    fn place(self, media: &[CellMedia], drawn: &mut TextRow) {
+    fn place(self, media: &[MatchedMedia], drawn: &mut TextRow) {
         if let Some(action) = &media[self.index].spec.action {
             drawn.actions.push(TextAction {
                 range: self.column..self.column + self.width,
@@ -110,6 +110,7 @@ struct Table<'a> {
 #[derive(Default)]
 struct Renderer<'a> {
     media: MediaLayout<'a>,
+    pending: Vec<&'a MatchedMedia>,
     actions: &'a [TextAction],
     /// The whole message, if the events come from Markdown. Their ranges are bytes
     /// of it, a link shows where it leads when its label does not, and a fence at
@@ -680,6 +681,14 @@ impl<'a> Renderer<'a> {
                     single: false,
                 });
             }
+            Event::SoftBreak | Event::HardBreak
+                if self.logical
+                    && !self.media.0.is_empty()
+                    && self.table.is_none()
+                    && self.links.is_empty() =>
+            {
+                self.flush(range.start)
+            }
             Event::SoftBreak | Event::HardBreak => self.runs.push(Run {
                 text: "\n".into(),
                 source: range,
@@ -874,7 +883,12 @@ impl<'a> Renderer<'a> {
             }
             TagEnd::Table => {
                 if let Some(table) = self.table.take() {
+                    let all = self.media.0;
+                    let start = all.partition_point(|m| m.source.start < range.start);
+                    let end = all.partition_point(|m| m.source.start < range.end);
+                    self.media.0 = &all[start..end];
                     self.draw_table(table, range.start);
+                    self.media.0 = all;
                 }
                 self.gap = true;
             }
@@ -886,6 +900,17 @@ impl<'a> Renderer<'a> {
                     return;
                 };
                 if self.source.is_none() {
+                    return;
+                }
+                if self.logical
+                    && self.table.is_none()
+                    && !self.media.0.is_empty()
+                    && let Ok(i) = self
+                        .media
+                        .0
+                        .binary_search_by_key(&range.start, |m| m.source.start)
+                {
+                    self.pending.push(&self.media.0[i]);
                     return;
                 }
                 let label: String = self.runs[first..].iter().map(|r| &*r.text).collect();
@@ -1026,9 +1051,33 @@ impl<'a> Renderer<'a> {
         while runs.last().is_some_and(|run| run.text.trim().is_empty()) {
             runs.pop();
         }
-        if !runs.is_empty() {
+        let standalone = matches!(self.pending.as_slice(), [image] if image.pure
+            && runs.iter().all(|r| r.text.trim().is_empty() || image.source.contains(&r.source.start)));
+        if !standalone && !runs.is_empty() {
             self.block(&runs, source, None);
         }
+        for image in std::mem::take(&mut self.pending) {
+            let label = if standalone { runs.as_slice() } else { &[] };
+            self.media_line(image, label);
+        }
+    }
+
+    fn media_line(&mut self, image: &MatchedMedia, label: &[Run]) {
+        let (prefix, _) = self.prefixes();
+        let alt: String = label
+            .iter()
+            .filter(|run| !run.added)
+            .map(|run| &*run.text)
+            .collect();
+        self.push(
+            image.source.start,
+            &prefix,
+            [(alt.trim(), TextStyle::default())],
+            None,
+        );
+        let row = self.writer.rows.last_mut().unwrap();
+        row.inset = cells(&prefix);
+        row.media = Some(Box::new(image.spec.clone()));
     }
 
     fn block(&mut self, runs: &[Run], source: usize, code: Option<&str>) {
@@ -1218,7 +1267,6 @@ impl<'a> Renderer<'a> {
             cell.extend((1..=height).map(|row| {
                 CellLine::Image(MediaSlot {
                     index,
-                    budget: widths[image.col].min(image.spec.bounds.0.into()),
                     column,
                     width,
                     height,
@@ -1366,11 +1414,9 @@ impl<'a> Renderer<'a> {
                 let images = media[first..]
                     .iter()
                     .take_while(|m| (m.row, m.col) == (number, column));
-                let cell = if images.clone().any(|m| m.pure) {
-                    &[][..]
-                } else {
-                    cell.as_slice()
-                };
+                let pure = images.clone().any(|m| m.pure);
+                let label_runs = cell;
+                let cell = if pure { &[][..] } else { cell.as_slice() };
                 let label = labels.get(column).into_iter().flatten().map(|run| Run {
                     text: run.text.replace('\n', " ").into(),
                     source: at..at,
@@ -1401,6 +1447,10 @@ impl<'a> Renderer<'a> {
                     self.cell = None;
                 }
                 for (i, image) in images.enumerate() {
+                    if self.logical {
+                        self.media_line(image, if pure { label_runs } else { &[] });
+                        continue;
+                    }
                     let (first_prefix, rest) = self.prefixes();
                     let x = cells(&rest);
                     let (width, height) = image.fit(self.width.saturating_sub(x), cell_size);
@@ -1415,10 +1465,6 @@ impl<'a> Renderer<'a> {
                         }));
                         MediaSlot {
                             index: first + i,
-                            budget: self
-                                .width
-                                .saturating_sub(x)
-                                .clamp(1, image.spec.bounds.0.into()),
                             column: x,
                             width,
                             height,

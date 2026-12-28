@@ -125,7 +125,7 @@ function bodies.message(item)
       local thumbnail = images.resolve(entry.thumbnail)
       if thumbnail then
         previews[#previews + 1] = {
-          offset = entry.offset, thumbnail = thumbnail, value = entry.video or images.action(thumbnail),
+          offset = entry.offset, url = entry.url, thumbnail = thumbnail, value = entry.video or images.action(thumbnail),
         }
       end
     end
@@ -217,7 +217,7 @@ function items.prompt(item, view)
   return blocks
 end
 
-local blocks = {
+local styles = {
   prompt = {
     background = "prompt", prefix = ui.span("› ", "muted", true),
     margin = 1, padding = 1, top = 1, bottom = 1, before = 1, after = 1,
@@ -253,8 +253,12 @@ return {
   _invalidators = invalidators, _tool = tool, views = views, actions = links.actions, on_click = on_click,
   render = render, invalidate = invalidate, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
-  items = items, origins = origins, blocks = blocks, gutter = 2,
+  items = items, origins = origins, blocks = { prompt = styles.prompt, message = styles.message }, gutter = 2,
   _validate = function()
+    local blocks = naive.transcript.blocks
+    for kind, style in pairs(styles) do
+      if blocks[kind] == nil then blocks[kind] = style end
+    end
     local spinner = naive.transcript.spinner
     if spinner then
       assert(math.type(spinner.interval) == "integer" and spinner.interval >= 16
