@@ -664,9 +664,14 @@ pub struct Orphan {
 struct Earlier {
     anchor: Option<String>,
     turns: i64,
-    completed: i64,
-    failed: i64,
-    interrupted: i64,
+    copies: i64,
+    /// Copies of the prompt that completed or left output. Others may never
+    /// have reached the provider, which can also report a different outcome.
+    answered: i64,
+}
+
+fn answered(turn: &HistoricalTurn) -> bool {
+    turn.outcome == Outcome::Completed || turn.items.iter().any(|i| i.info.kind != "prompt")
 }
 
 impl Orphan {
@@ -687,20 +692,18 @@ impl Orphan {
         if !self.turn.matches_history(&history[last]) {
             return None;
         }
-        let target = std::mem::discriminant(&history[last].outcome);
-        let stored = match &history[last].outcome {
-            Outcome::Completed => self.earlier.completed,
-            Outcome::Failed(_) => self.earlier.failed,
-            Outcome::Interrupted => self.earlier.interrupted,
+        let only_answered = answered(&history[last]);
+        let stored = if only_answered {
+            self.earlier.answered
+        } else {
+            self.earlier.copies
         } as usize;
         let recent = &history[history.len().saturating_sub(self.limit())..];
         let copies = recent
             .iter()
             .rev()
             .take_while(|turn| Some(turn.text()) != self.earlier.anchor)
-            .filter(|turn| {
-                std::mem::discriminant(&turn.outcome) == target && turn.text() == self.turn.prompt
-            })
+            .filter(|turn| turn.text() == self.turn.prompt && (!only_answered || answered(turn)))
             .count();
         (copies > stored).then_some(last)
     }
@@ -754,7 +757,8 @@ impl Store {
         }
         let earlier = sqlx::query_as(
             "WITH earlier AS (
-                 SELECT e.seq,e.prompt,e.status,e.prompt=t.prompt AS copy
+                 SELECT e.seq,e.prompt,e.status,e.prompt=t.prompt AS copy,
+                 EXISTS (SELECT 1 FROM turn_items WHERE turn_id=e.id AND kind!='prompt') AS output
                  FROM turns t JOIN turns e ON e.session_id=t.session_id
                  AND e.conversation_id=t.conversation_id AND e.seq<t.seq
                  WHERE t.id=? AND e.superseded_at IS NULL
@@ -764,9 +768,8 @@ impl Store {
              )
              SELECT (SELECT prompt FROM anchor) AS anchor,
              count(*) AS turns,
-             coalesce(sum(copy AND status='completed'),0) AS completed,
-             coalesce(sum(copy AND status='failed'),0) AS failed,
-             coalesce(sum(copy AND status='interrupted'),0) AS interrupted
+             coalesce(sum(copy),0) AS copies,
+             coalesce(sum(copy AND (status='completed' OR output)),0) AS answered
              FROM earlier
              WHERE NOT EXISTS (SELECT 1 FROM anchor WHERE anchor.seq>=earlier.seq)",
         )
