@@ -861,7 +861,7 @@ impl Store {
         Ok(Some((activity as usize, at)))
     }
 
-    /// Match a contiguous provider suffix against the accepted turns at response time.
+    /// Leave only the pages preceding the stored turns, excluding any external suffix.
     /// A running tail makes the returned page provisional even for other clients.
     pub async fn trim_native(
         &mut self,
@@ -870,9 +870,10 @@ impl Store {
         page: &mut Vec<HistoricalTurn>,
     ) -> Result<bool> {
         let mut tx = self.connection.begin().await?;
-        let running: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM turns t JOIN sessions s ON s.id=t.session_id
-             WHERE s.uuid=? AND t.superseded_at IS NULL AND t.status='running')",
+        let (running, incomplete): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM turns t WHERE t.session_id=s.id
+             AND t.superseded_at IS NULL AND t.status='running'),NOT s.history_complete
+             FROM sessions s WHERE s.uuid=?",
         )
         .bind(uuid)
         .fetch_one(&mut *tx)
@@ -894,6 +895,8 @@ impl Store {
         .await?;
         tx.commit().await?;
         let mut live = None;
+        let mut aligned = false;
+        let has_native = !keys.is_empty();
         for (native, prompt, origin, active) in keys {
             if page.is_empty() {
                 break;
@@ -910,18 +913,41 @@ impl Store {
                     live = page.pop();
                 }
             } else if matched {
+                if incomplete
+                    && !aligned
+                    && native.is_none()
+                    && page[..page.len() - 1]
+                        .iter()
+                        .any(|h| h.matches_prompt(None, &prompt, origin.as_ref()))
+                {
+                    return Err(Error::Protocol("Ambiguous history overlap".into()));
+                }
                 page.pop();
-            } else if let Some(i) = native.as_ref().and_then(|id| {
-                page.iter()
-                    .rposition(|h| h.native_turn_id.as_ref() == Some(id))
-            }) {
-                page.truncate(i);
-            } else if page
-                .iter()
-                .any(|h| h.matches_prompt(native.as_deref(), &prompt, origin.as_ref()))
-            {
-                break;
+                aligned = true;
+            } else {
+                let mut matches = page
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, h)| h.matches_prompt(native.as_deref(), &prompt, origin.as_ref()));
+                if let Some((i, _)) = matches.next() {
+                    if aligned && native.is_none() {
+                        if incomplete {
+                            return Err(Error::Protocol("Noncontiguous history overlap".into()));
+                        }
+                        break;
+                    }
+                    if matches.next().is_some() {
+                        return Err(Error::Protocol("Ambiguous history overlap".into()));
+                    }
+                    page.truncate(i);
+                    aligned = true;
+                }
             }
+        }
+        if incomplete && has_native && !running && !aligned && !page.is_empty() {
+            return Err(Error::Protocol(
+                "Cannot safely align provider history".into(),
+            ));
         }
         page.extend(live);
         Ok(running)

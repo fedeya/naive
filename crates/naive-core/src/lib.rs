@@ -305,6 +305,9 @@ impl Session {
     }
 
     fn segment_ref(&self, index: usize) -> Option<&ConversationRef> {
+        if index > self.previous_conversations.len() {
+            return None;
+        }
         self.previous_conversations
             .get(index)
             .map(|segment| &segment.conversation)

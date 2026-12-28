@@ -222,7 +222,10 @@ impl Hub {
                 }
                 return;
             }
-            Msg::StorageFailed => return self.broadcast(&E::StorageFailed),
+            Msg::StorageFailed => {
+                self.syncing.clear();
+                return self.broadcast(&E::StorageFailed);
+            }
             Msg::BackendCapabilities(n, c) => (n, Some(*c), None),
             Msg::BackendOptions(n, o) => (n, None, Some(o.clone())),
             Msg::Agent(event) => {

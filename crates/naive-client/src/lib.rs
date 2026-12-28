@@ -332,6 +332,7 @@ pub enum Effect {
     /// Start this backend early, so its options are known before the first prompt.
     Connect(String, Option<String>),
     Sync(SessionId),
+    Backfill(Option<SessionId>),
     Discover(u64),
     Open(u64, PathBuf),
     Terminal(TerminalSpec, TerminalPlacement),
@@ -343,6 +344,8 @@ pub enum Msg {
     Wake,
     Command(Command),
     HistorySynced(SessionId, Result<usize, String>),
+    Incomplete(Result<Vec<(Uuid, String)>, String>),
+    Backfilled(Result<bool, String>),
     Discovered(u64, Vec<PathBuf>),
     /// From a process that Lua started.
     Process(u64, ProcessEvent),
@@ -675,7 +678,11 @@ impl App {
                 self.view.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
             }
-            Msg::HistorySynced(..) | Msg::Wake | Msg::Terminal(_) => Effect::None,
+            Msg::HistorySynced(id, _) => {
+                self.workspace_mut().set_syncing(id, false);
+                self.refresh_history()
+            }
+            Msg::Incomplete(_) | Msg::Backfilled(_) | Msg::Wake | Msg::Terminal(_) => Effect::None,
             Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
             Msg::Net(id, event) => Effect::Ui(UiEvent::Net(id, event)),
@@ -832,7 +839,14 @@ impl App {
             }
             Msg::StorageFailed => {
                 self.storage_failed = true;
-                Effect::None
+                for i in 0..self.sessions().len() {
+                    let s = &self.sessions()[i];
+                    if s.syncing {
+                        let id = s.id;
+                        self.workspace_mut().set_syncing(id, false)
+                    }
+                }
+                self.refresh_history()
             }
             Msg::BackendCapabilities(provider, capabilities) => {
                 self.projection

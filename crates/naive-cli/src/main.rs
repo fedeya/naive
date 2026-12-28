@@ -218,6 +218,10 @@ async fn run(
         }
         server::Listener::Once(_) => None,
     };
+    config
+        .runtime
+        .storage_ready()
+        .map_err(|e| io::Error::other(e.to_string()))?;
     let mut imports = storage::Imports::new(config.backends.providers());
     let (mut connections, mut tui) = server::Connections::open(listener, control.path.clone())?;
     tui.appearance = config.appearance;
@@ -532,6 +536,12 @@ async fn event_loop(
             Effect::Connect(name, _) => {
                 agents.connect(&name);
             }
+            Effect::Backfill(id) => {
+                if let Some(result) = imports.backfill(app, &saves, &loads, id) {
+                    msg = result;
+                    continue;
+                }
+            }
             Effect::Sync(id) => {
                 if let Err(reason) = imports.sync(app, &saves, id) {
                     msg = Msg::HistorySynced(id, Err(reason));
@@ -649,7 +659,7 @@ async fn event_loop(
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                 _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
-                event = imports.next() => if let Some(message) = imports.handle(app, &saves, &loads, event?) {
+                event = imports.next() => if let Some(message) = imports.handle(app, &saves, &loads, event) {
                     break message
                 },
                 _ = ownership.tick(), if shared && connections.hub.attached() => connections.hub.refresh_ownership(app),

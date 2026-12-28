@@ -2084,3 +2084,65 @@ fn sync_command_reports_appends_noop_and_error() {
         assert_eq!(notification(&rt).as_deref(), Some(notice));
     }
 }
+
+#[test]
+fn focus_during_sync_resumes_the_deferred_history_load() {
+    for result in [Ok(0), Ok(1), Err("offline".into())] {
+        let (_, mut app, _) = restored(2);
+        let id = app.sessions()[0].id;
+        app.begin_sync(id).unwrap();
+        assert!(!matches!(
+            app.dispatch(Command::Focus(id)),
+            Effect::Agent(Action::LoadHistory { .. })
+        ));
+        assert_eq!(
+            loading(app.update(Msg::HistorySynced(id, result)).effect),
+            1
+        );
+    }
+}
+
+#[test]
+fn storage_failure_completes_pending_sync_and_unlocks_the_session() {
+    let (mut rt, mut app, _) = restored(1);
+    let id = app.current().unwrap().id;
+    assert_eq!(command_line(&mut rt, &mut app, "sync"), Effect::Sync(id));
+    app.begin_sync(id).unwrap();
+    rt.update(&mut app, Msg::StorageFailed);
+    assert!(!app.current().unwrap().busy());
+    assert!(notification(&rt).unwrap().contains("storage"));
+}
+
+#[test]
+fn daemon_backfill_dispatches_only_one_page_at_a_time() {
+    let (mut rt, mut app, _) = restored(2);
+    fn next(rt: &mut Runtime, app: &mut App) -> Effect {
+        for _ in 0..10 {
+            rt.expire_next_timer();
+            let effect = rt.update(app, Msg::Timer).effect;
+            if effect != Effect::None {
+                return effect;
+            }
+        }
+        panic!("missing backfill request")
+    }
+    rt.storage_ready().unwrap();
+    assert!(settle(&mut rt, &mut app).is_empty());
+    assert_eq!(next(&mut rt, &mut app), Effect::Backfill(None));
+    let sessions = app.sessions();
+    let (first, second) = (sessions[0].id, sessions[1].id);
+    let rows = vec![
+        (sessions[0].uuid, "codex".into()),
+        (sessions[1].uuid, "claude".into()),
+    ];
+    assert_eq!(
+        rt.update(&mut app, Msg::Incomplete(Ok(rows))).effect,
+        Effect::Backfill(Some(second))
+    );
+    assert_eq!(
+        rt.update(&mut app, Msg::Backfilled(Err("missing".into())))
+            .effect,
+        Effect::None
+    );
+    assert_eq!(next(&mut rt, &mut app), Effect::Backfill(Some(first)));
+}

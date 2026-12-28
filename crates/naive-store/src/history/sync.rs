@@ -1,24 +1,36 @@
 use super::*;
 use std::collections::HashSet;
 
-#[derive(sqlx::FromRow)]
 struct Key {
     native_turn_id: Option<String>,
     prompt: String,
     status: String,
+    steers: Vec<String>,
 }
 
 impl Key {
+    fn after_steers(&self, turns: &[HistoricalTurn], mut pos: usize) -> usize {
+        let parent = &turns[pos - 1];
+        for prompt in &self.steers {
+            if parent
+                .items
+                .iter()
+                .any(|i| i.info.kind == "prompt" && i.text.as_ref() == Some(prompt))
+            {
+                continue;
+            }
+            if turns.get(pos).is_some_and(|t| t.text() == *prompt) {
+                pos += 1
+            }
+        }
+        pos
+    }
+
     fn matches(&self, turn: &HistoricalTurn) -> bool {
         if let (Some(id), Some(other)) = (&self.native_turn_id, &turn.native_turn_id) {
             return id == other;
         }
-        let status = match turn.outcome {
-            Outcome::Completed => "completed",
-            Outcome::Interrupted => "interrupted",
-            Outcome::Failed(_) => "failed",
-        };
-        self.status == status && self.prompt == turn.text()
+        self.prompt == turn.text()
     }
 }
 
@@ -69,7 +81,9 @@ impl SyncTail {
                 break;
             }
         }
-        if start == 0 && !self.complete {
+        if start > 0 {
+            pos = self.keys[start - 1].after_steers(turns, pos);
+        } else if !self.complete {
             let Some((index, first)) = self
                 .keys
                 .iter()
@@ -85,9 +99,25 @@ impl SyncTail {
             }
             start = index;
         }
-        for key in &self.keys[start..] {
+        for (index, key) in self.keys.iter().enumerate().skip(start) {
+            if key.status != "completed" && key.native_turn_id.is_none() {
+                let required = self.keys[index + 1..]
+                    .iter()
+                    .take_while(|k| k.status == "completed" && k.prompt == key.prompt)
+                    .count();
+                if required > 0
+                    && turns[pos..]
+                        .iter()
+                        .take(required + 1)
+                        .take_while(|t| key.matches(t))
+                        .count()
+                        <= required
+                {
+                    continue;
+                }
+            }
             if turns.get(pos).is_some_and(|t| key.matches(t)) {
-                pos += 1
+                pos = key.after_steers(turns, pos + 1);
             } else if key.status == "completed" {
                 return Err(mismatch());
             }
@@ -112,35 +142,29 @@ impl SyncTail {
 }
 
 impl Store {
-    pub async fn next_backfill(
-        &mut self,
-        skip: &HashSet<Uuid>,
-        offline: &HashSet<String>,
-    ) -> Result<Option<(Uuid, String, Backfill)>> {
-        let excluded: Vec<_> = skip.iter().map(|uuid| uuid.simple().to_string()).collect();
-        let row = sqlx::query_as::<_, (Uuid, String, i64, i64)>(
-            "SELECT s.uuid,s.backfill_cursor,s.id,s.backfill_next_seq FROM sessions s
+    pub async fn incomplete(&mut self) -> Result<Vec<(Uuid, String)>> {
+        sqlx::query_as(
+            "SELECT s.uuid,c.provider FROM sessions s
              LEFT JOIN conversation_segments p ON p.session_id=s.id
-               AND p.position=json_extract(s.backfill_cursor,'$.segment')
+               AND p.position=CASE WHEN json_valid(s.backfill_cursor) THEN json_extract(s.backfill_cursor,'$.segment') END
              JOIN conversations c ON c.id=coalesce(p.conversation_id,s.active_conversation_id)
              WHERE NOT s.deleted AND NOT s.history_complete AND s.active_conversation_id IS NOT NULL
-             AND s.backfill_cursor IS NOT NULL AND NOT EXISTS (
-                SELECT 1 FROM turns WHERE session_id=s.id AND superseded_at IS NULL AND status='running')
-             AND lower(hex(s.uuid)) NOT IN (SELECT value FROM json_each(?))
-             AND c.provider NOT IN (SELECT value FROM json_each(?))
-             ORDER BY c.provider='claude' DESC,s.updated_at DESC,s.id LIMIT 1",
-        )
-        .bind(serde_json::to_string(&excluded).map_err(encode)?)
-        .bind(serde_json::to_string(offline).map_err(encode)?)
-        .fetch_optional(&mut self.connection)
-        .await?;
-        let Some((uuid, raw, id, next)) = row else {
+             AND NOT EXISTS (SELECT 1 FROM turns WHERE session_id=s.id AND superseded_at IS NULL AND status='running')"
+        ).fetch_all(&mut self.connection).await
+    }
+
+    pub async fn backfill_state(&mut self, uuid: Uuid) -> Result<Option<(String, Backfill)>> {
+        let row: Option<(String, i64, i64)> = sqlx::query_as(
+            "SELECT backfill_cursor,id,backfill_next_seq FROM sessions
+             WHERE uuid=? AND NOT deleted AND NOT history_complete AND active_conversation_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM turns WHERE session_id=sessions.id AND superseded_at IS NULL AND status='running')"
+        ).bind(uuid).fetch_optional(&mut self.connection).await?;
+        let Some((raw, id, next)) = row else {
             return Ok(None);
         };
         let cursor = serde_json::from_str(&raw).map_err(decode)?;
         let native = Self::native_counts(&mut self.connection, id).await?;
         Ok(Some((
-            uuid,
             raw,
             Backfill {
                 cursor,
@@ -175,14 +199,53 @@ impl Store {
         if busy {
             return Err(Error::Protocol("Session is busy".into()));
         }
-        let keys = sqlx::query_as(
-            "SELECT native_turn_id,prompt,status FROM turns
+        let rows = sqlx::query_as::<_, (i64, Option<String>, String, String)>(
+            "SELECT id,native_turn_id,prompt,status FROM turns
              WHERE conversation_id=? AND superseded_at IS NULL ORDER BY seq",
         )
         .bind(cid)
         .fetch_all(&mut *tx)
         .await?;
+        if rows.is_empty() && !complete {
+            let segmented: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM conversation_segments p JOIN conversations c ON c.session_id=p.session_id WHERE c.id=?)"
+            ).bind(cid).fetch_one(&mut *tx).await?;
+            if segmented {
+                return Err(Error::Protocol(
+                    "Load earlier history before syncing this conversation".into(),
+                ));
+            }
+        }
+        let steers = sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
+            "SELECT i.turn_id,i.text,i.text_blob FROM turn_items i JOIN turns t ON t.id=i.turn_id
+             WHERE t.conversation_id=? AND t.superseded_at IS NULL AND i.kind='prompt' AND i.status='completed'
+             ORDER BY t.seq,i.ordinal",
+        ).bind(cid).fetch_all(&mut *tx).await?;
         tx.commit().await?;
+        let dir = self.blobs.clone();
+        let keys = tokio::task::spawn_blocking(move || {
+            let mut items = steers.into_iter().peekable();
+            rows.into_iter()
+                .map(|(id, native_turn_id, prompt, status)| {
+                    let mut steers = vec![];
+                    while let Some((_, text, blob)) = items.next_if(|(i, ..)| *i == id) {
+                        if let Some(hash) = blob {
+                            steers.push(blobs::read(&dir, &hash)?);
+                        } else if let Some(text) = text {
+                            steers.push(text);
+                        }
+                    }
+                    Ok(Key {
+                        native_turn_id,
+                        prompt,
+                        status,
+                        steers,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .await
+        .map_err(|e| Error::Protocol(e.to_string()))??;
         Ok(SyncTail {
             uuid,
             conversation,
@@ -213,11 +276,7 @@ impl Store {
         let turns: Vec<_> = history
             .into_iter()
             .skip(offset)
-            .map(|h| {
-                let mut t = Turn::historical(RunId::session(session), h);
-                t.origin = None;
-                t
-            })
+            .map(|h| Turn::historical(RunId::session(session), h))
             .collect();
         let _guard = blobs::guard(&self.blobs, false).await?;
         let changes = turns
@@ -265,13 +324,14 @@ impl Store {
             0
         } else {
             sqlx::query_scalar(
-                "UPDATE sessions SET activity=activity+?1,updated_at=?2,completed_at=?2,
+                "UPDATE sessions SET activity=CASE WHEN ?4 THEN max(activity,?1) ELSE activity+?1 END,updated_at=?2,completed_at=?2,
                  last_result=(SELECT status FROM turns WHERE session_id=?3 AND superseded_at IS NULL ORDER BY seq DESC LIMIT 1)
                  WHERE id=?3 RETURNING activity",
             )
             .bind(turns.len() as i64)
             .bind(at)
             .bind(sid)
+            .bind(initial)
             .fetch_one(&mut *tx)
             .await?
         };

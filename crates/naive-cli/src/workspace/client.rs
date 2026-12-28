@@ -601,6 +601,7 @@ impl Client {
             Effect::None => Ok(()),
             Effect::Quit => self.request(C::Detach, None),
             Effect::Restart { force, data } => self.request(C::Restart { force, data }, None),
+            Effect::Backfill(_) => unreachable!("history backfill runs on the daemon"),
             Effect::Sync(id) => self.request(
                 C::SyncHistory(app.sessions()[id.index()].uuid),
                 Some(Pending::Sync(id)),
@@ -1010,7 +1011,10 @@ impl Client {
             E::StorageFailed if self.host.is_some() => {
                 app.notify("Remote workspace storage failed".into())
             }
-            E::StorageFailed => return Ok(Msg::StorageFailed),
+            E::StorageFailed => {
+                self.pending.retain(|_, p| !matches!(p, Pending::Sync(_)));
+                return Ok(Msg::StorageFailed);
+            }
             E::TerminalAlert(id, alert) => {
                 return Ok(Msg::Terminal(vec![naive_client::TerminalEvent {
                     terminal: ResourceId::Terminal(id),
