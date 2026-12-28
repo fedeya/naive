@@ -20,9 +20,9 @@ impl Pair {
         let run = screen.start(prompt);
         let left = screen.app.panel();
         screen.keys(" wv");
+        screen.render(120);
         let right = screen.app.panel();
         assert_ne!(left, right);
-        screen.render(120);
         Self {
             screen,
             run,

@@ -123,7 +123,7 @@ local function without_client()
   end
   guard(ui, "naive.ui", { "select", "prompt", "picker", "command_line", "close", "is_open", "cursor", "set_cursor" })
 
-  naive.windows = unavailable("naive.windows", { on_open = nothing, on_close = nothing, on_reveal = nothing })
+  naive.windows = unavailable("naive.windows", { handles_split = nothing, on_open = nothing, on_close = nothing, on_reveal = nothing })
   naive.buffers = unavailable("naive.buffers")
   naive.tabs = unavailable("naive.tabs")
   naive.panels = unavailable("naive.panels")

@@ -644,6 +644,10 @@ impl App {
         slot
     }
 
+    pub fn split_size(&self, key: &str) -> Option<SplitSize> {
+        self.view.windows.sizes.get(key).copied()
+    }
+
     pub fn release_split(&mut self, key: &str) {
         self.view.windows.sizes.remove(key);
     }
@@ -753,6 +757,29 @@ impl App {
             }
             self.focus_panel(id);
             return Ok(None);
+        }
+        if let Some(handler) = &self.handles_split
+            && let Some((key, group)) = self
+                .view
+                .windows
+                .tabs
+                .iter()
+                .find(|(_, g)| g.tree.contains(split.target))
+            && matches!(group.tree, Tree::Leaf(_))
+            && handler(key)
+        {
+            self.check_split(split)?;
+            let area = group.area;
+            let length = if split.side_by_side {
+                area.width
+            } else {
+                area.height
+            };
+            let bounds = area.split(split.side_by_side, (length - 1) / 2)[2];
+            let (_, id) =
+                self.open_group(resource, false, Some((key.to_owned(), split.side_by_side)));
+            self.focus_panel(id);
+            return Ok(Some(bounds));
         }
         let group = self
             .view

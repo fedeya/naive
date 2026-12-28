@@ -194,6 +194,7 @@
 ---@field on_submit fun(text: string): "consume"? Return "consume" to clear a handled draft.
 
 ---@class Naive.Context
+---@field restore_group? string Restore focus when the layout mounts.
 ---@field width integer
 ---@field height integer
 ---@field active? Naive.SessionId

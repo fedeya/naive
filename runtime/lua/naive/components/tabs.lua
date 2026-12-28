@@ -3,8 +3,8 @@ local ui = require("naive.ui")
 ---@param ctx Naive.Context
 ---@return Naive.Node?
 return function(ctx)
-  if ctx.height < 8 or not naive.tabs.visible() then return end
-  local items = naive.tabs.list()
+  if ctx.height < 8 or not naive.tabs.visible(nil, true) then return end
+  local items = naive.tabs.list(nil, true)
   local active = 1
   for i, item in ipairs(items) do
     if item.active then active = i end
@@ -19,7 +19,8 @@ return function(ctx)
       local name = item.name
       if name == "" then
         if item.key then
-          local resource = ctx.windows[item.key]
+          local leaf = naive.tabs.tree():get(item.key)
+          local resource = ctx.windows[item.key] or (leaf and leaf.resource)
           name = resource and naive.resources.title(resource) or ""
           if resource and resource.kind == "conversation" then
             for _, session in ipairs(ctx.sessions) do
@@ -38,8 +39,8 @@ return function(ctx)
       local label = prefix .. naive.str.truncate(name:gsub("%c", " "), math.max(0, size - #prefix - 1)) .. " "
       local span = ui.span(label, item.active and "tabs.active" or "tabs.inactive")
       span.on_click = function()
-        for index, live in ipairs(naive.tabs.list()) do
-          if live.key == item.key then return naive.tabs.select(index) end
+        for index, live in ipairs(naive.tabs.list(nil, true)) do
+          if live.key == item.key then return naive.tabs.select(index, true) end
         end
       end
       spans[#spans + 1] = span

@@ -183,10 +183,15 @@ impl App {
     }
 
     pub(crate) fn open_terminal_window(&mut self, resource: ResourceId, startup: bool) {
-        self.open_group(resource, startup);
+        self.open_group(resource, startup, None);
     }
 
-    fn open_group(&mut self, resource: ResourceId, startup: bool) -> (String, WindowId) {
+    pub(super) fn open_group(
+        &mut self,
+        resource: ResourceId,
+        startup: bool,
+        split: Option<(String, bool)>,
+    ) -> (String, WindowId) {
         let key = loop {
             self.view.windows.next_tab += 1;
             let key = format!("tab:{}", self.view.windows.next_tab);
@@ -199,6 +204,7 @@ impl App {
             session: self.view.active,
             key: key.clone(),
             startup,
+            split,
         });
         (key, id)
     }
@@ -233,6 +239,7 @@ impl App {
             session: self.view.active,
             key,
             startup: false,
+            split: None,
         });
         true
     }
@@ -287,7 +294,12 @@ impl App {
             && self.view.windows.visible.contains(&tab.selected)
         {
             self.view.windows.pending_prompt = false;
-            return self.resume_focus(visible, tab.selected, tab.resume);
+            let resume = if self.window_terminal(tab.selected).is_some() {
+                Some((tab.selected, Mode::Terminal))
+            } else {
+                tab.resume
+            };
+            return self.resume_focus(visible, tab.selected, resume);
         }
         let owner = self.panels.owner(self.panel());
         if visible.contains(&self.panels.prompt())
@@ -489,7 +501,7 @@ impl App {
             next
         } else {
             self.remember_capture();
-            self.open_group(resource, false).1
+            self.open_group(resource, false, None).1
         };
         self.panels.window_mut(id).unwrap().collapse_below = collapse_below;
         self.select_window(id);

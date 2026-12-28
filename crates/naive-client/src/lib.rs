@@ -93,6 +93,7 @@ pub enum Event {
         session: Option<SessionId>,
         key: String,
         startup: bool,
+        split: Option<(String, bool)>,
     },
     WindowClosed(String),
     TerminalToggle(Option<SessionId>),
@@ -100,6 +101,7 @@ pub enum Event {
 }
 
 pub type Startup = Box<dyn Fn(&Session) -> Result<SessionStart, String>>;
+pub type SplitHandler = Box<dyn Fn(&str) -> bool>;
 pub type Listener = Box<dyn Fn(Event) -> Result<Vec<String>, String>>;
 
 /// A position in an append-only turn. Item zero is the prompt. Offset zero
@@ -461,6 +463,7 @@ pub struct App {
     terminal_revision: u64,
     pub on_enter: Option<Startup>,
     pub listener: Option<Listener>,
+    pub handles_split: Option<SplitHandler>,
     pub default_backend: String,
     /// Option values from init.lua, by backend.
     pub option_defaults: HashMap<String, naive_core::OptionDefaults>,

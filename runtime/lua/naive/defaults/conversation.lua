@@ -4,14 +4,15 @@ local parts = require("naive.components.conversation")
 local function empty() end
 
 local function draft_window(visible, resource, last)
-  local first
+  local first, focused
   for _, win in ipairs(visible) do
     if win.resource == resource then
       if win.id == last then return win end
+      if win.group == win.context.focused_group then focused = win end
       first = first or win
     end
   end
-  return first
+  return focused or first
 end
 
 return function(ctx, components, win, visible, status, split)

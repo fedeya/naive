@@ -653,6 +653,9 @@ impl Scene {
         let visible: HashSet<_> = sources.iter().map(|s| s.id).collect();
         app.panels
             .retain_views(app.current().map(|s| s.id), |id| visible.contains(&id));
+        if let Some(key) = ctx.get::<Option<String>>("restore_group")? {
+            app.focus_group(key);
+        }
         self.sources = sources;
         Ok(ctx)
     }
@@ -1188,7 +1191,11 @@ impl Workspace for Runtime {
                 scene
                     .panes
                     .push(pane(app.panels.statusline(), status, height - status));
+                let restore = app.focused_group().map(str::to_owned);
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
+                if let Some(key) = restore {
+                    app.focus_group(key);
+                }
                 if let Err(cleanup) = scene.sync_resources(lua, app, None) {
                     app.notify(format!("Lua · {error} (cleanup: {cleanup})"));
                 }
@@ -1796,6 +1803,16 @@ pub(super) fn lend<R>(
             })?,
         )?;
         lent.set(
+            "split_size",
+            scope.create_function(|_, key: String| {
+                Ok(match app.split_size(&format!("@divider:{key}")) {
+                    Some(SplitSize::Percent(n)) => (Some(n / 100.0), Some("ratio")),
+                    Some(SplitSize::Cells(n)) => (Some(f64::from(n)), Some("cells")),
+                    None => (None, None),
+                })
+            })?,
+        )?;
+        lent.set(
             "window_resource",
             scope.create_function(|lua, key: String| {
                 app.window_root(&key)
@@ -1858,6 +1875,7 @@ pub(super) fn lend<R>(
         lent.set("conversation", Value::Nil)?;
         lent.set("session", Value::Nil)?;
         lent.set("window_resource", Value::Nil)?;
+        lent.set("split_size", Value::Nil)?;
         lent.set("windows", Value::Nil)?;
         lent.set("layout_split", Value::Nil)?;
         lent.set("interruptible", Value::Nil)?;

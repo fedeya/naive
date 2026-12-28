@@ -911,6 +911,13 @@ impl Runtime {
             session_start(&lua, &hooks, session).map_err(|err| format!("Lua · {err}"))
         }));
         let hooks = self.hooks.clone();
+        app.handles_split = Some(Box::new(move |key| {
+            hooks
+                .get::<Function>("handles_split")
+                .and_then(|handler| handler.call(key))
+                .unwrap_or(false)
+        }));
+        let hooks = self.hooks.clone();
         app.listener = Some(Box::new(move |event| {
             use naive_client::Event::*;
             let id = |session: Option<SessionId>| session.map_or(0, |s| s.index() + 1);
@@ -920,7 +927,13 @@ impl Runtime {
                     session,
                     key,
                     startup,
-                } => hook("open").and_then(|f| f.call::<()>((id(session), key, startup))),
+                    split,
+                } => hook("open").and_then(|f| {
+                    let (target, direction) = split
+                        .map(|(key, right)| (Some(key), Some(if right { "right" } else { "down" })))
+                        .unwrap_or_default();
+                    f.call::<()>((id(session), key, startup, target, direction))
+                }),
                 WindowClosed(key) => hook("close").and_then(|f| f.call(key)),
                 TerminalToggle(session) => hook("toggle").and_then(|f| f.call(id(session))),
                 SessionClosed(session) => {

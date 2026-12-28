@@ -40,8 +40,8 @@ function M.setup(opts)
       end,
     }
   end
-  ui.root(function(ctx) return layout(ctx, components) end)
-  ui.window_tab = function(ctx, window) return layout(ctx, components, window) end
+  naive.tabs.install(function(ctx) return layout(ctx, components) end,
+    function(ctx, window) return layout(ctx, components, window) end)
 end
 
 return M

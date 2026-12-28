@@ -1350,7 +1350,14 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     assert!(!app.terminal_visible(first));
     app.open("/beta".into());
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.terminal_windows().count(), 2);
+    assert_eq!(app.terminal_windows().count(), 3);
+    assert_eq!(
+        rt.lua
+            .load(format!("return #naive.tabs.list({})", alpha.index() + 1))
+            .eval::<usize>()
+            .unwrap(),
+        3
+    );
     assert!(!app.terminal_visible(right) && !app.terminal_visible(next));
     run(&mut rt, &mut app, Command::Alternate);
     rt.compose(&mut app, 100, 24);
@@ -1688,7 +1695,11 @@ fn plugin_float_becomes_a_regular_leaf_on_terminal_exit() {
 
 fn terminal_tab_exit(floating: bool) {
     use naive_client::{TerminalPlacement, TerminalSpec};
-    let config = parse(include_str!("../../../../../examples/results.lua")).unwrap();
+    let config = parse(concat!(
+        include_str!("../../../../../examples/results.lua"),
+        "\nlocal default = naive.ui.root(); naive.ui.root(function(ctx) return default(ctx) end)"
+    ))
+    .unwrap();
     let mut rt = config.runtime;
     let mut app = App::default();
     app.open("/a".into());
@@ -1792,6 +1803,83 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
     run(&mut rt, &mut app, open());
     assert!(app.notice().unwrap().contains("Terminal has exited"));
     assert_eq!(app.window_leaves().len(), 1);
+}
+
+#[test]
+fn restart_keeps_grouped_views_and_divider_and_skips_an_unavailable_tab() {
+    let source = r#"
+        naive.tabs.register(function(req)
+          if req.uri:match("^reports:") then return {group="reports"} end
+        end)
+        naive.resources.register("reports", {
+          open = function(uri)
+            if unavailable and uri == "reports://old" then return end
+            return { render = function(win)
+              return require("naive.ui.rows").view(win.resource,"label"):document(
+                {{id="row", text={naive.ui.span(win.state.label)}}}, {key="row"})
+            end }
+          end,
+          save = function(state) return state.label end,
+          restore = function(_, label) return {state={label=label}} end,
+        })
+        for key, name in pairs({A="one", B="old", C="two"}) do
+          naive.keymap.set("n", "<leader>"..key, function()
+            naive.windows.open(naive.resources.get_or_create{uri="reports://"..name}, {state={label=name}})
+          end)
+        end
+        naive.keymap.set("n", "<leader>U", function() naive.restart() end)
+        naive.keymap.set("n", "<leader>Y", function()
+          local tree = naive.tabs.tree()
+          local set = tree:group("reports")
+          assert(#set.children==2 and set.active==2)
+          assert(naive.windows.current().state.label=="two")
+          assert(tree.root.children[1].size < 0.49, tree.root.children[1].size)
+          naive.tabs.previous()
+        end)
+        naive.keymap.set("n", "<leader>Z", function()
+          assert(naive.windows.current().state.label=="one")
+          checked=true
+        end)
+    "#;
+    let mut config = parse(source).unwrap();
+    let mut app = App::default();
+    app.open("/work".into());
+    let rt = &mut config.runtime;
+    rt.compose(&mut app, 160, 30);
+    for key in ['A', 'B', 'C'] {
+        run(rt, &mut app, leader_callback(&config.keymap, key));
+        rt.compose(&mut app, 160, 30);
+        assert_eq!(app.notice(), None);
+    }
+    rt.try_window_action(&mut app, naive_client::WindowAction::Resize(10))
+        .unwrap();
+    rt.compose(&mut app, 160, 30);
+    let Effect::Restart {
+        data: Some(data), ..
+    } = run(rt, &mut app, leader_callback(&config.keymap, 'U'))
+    else {
+        panic!("{:?}", app.notice())
+    };
+    let (mut app, first) = App::restore(app.saved_state());
+    let mut config = parse(&format!("unavailable=true\n{source}")).unwrap();
+    let rt = &mut config.runtime;
+    rt.restarted(data).unwrap();
+    run(rt, &mut app, first);
+    for _ in 0..6 {
+        rt.update(&mut app, Msg::Timer);
+        rt.compose(&mut app, 160, 30);
+    }
+    for key in ['Y', 'Z'] {
+        run(rt, &mut app, leader_callback(&config.keymap, key));
+        rt.compose(&mut app, 160, 30);
+        assert_eq!(app.notice(), None);
+    }
+    assert!(
+        rt.lua.globals().get::<bool>("checked").unwrap(),
+        "{:?}",
+        app.notice()
+    );
+    assert_eq!(app.window_leaves().len(), 3);
 }
 
 #[test]

@@ -449,10 +449,9 @@ function M.open(url)
   local path = url:match("^https://github%.com/(.+)$")
   local uri = path and "github://" .. path:gsub("/$", "")
   if not uri or not parse(uri) or windows.session() == 0 then return false end
-  local previous = current()
   local resource = resources.get_or_create { uri = uri }
   windows.open(resource, {
-    split = "right", collapse_below = 76, reuse = true, replace = previous and previous.id,
+    collapse_below = 76, reuse = true,
   })
   return true
 end

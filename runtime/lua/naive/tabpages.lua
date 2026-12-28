@@ -1,60 +1,109 @@
-local M = {}
-local sessions = {}
-local hidden = false
-local selected, entering
+local panes = require("naive.panes")
+local ui, windows = naive.ui, naive.windows
+local M, sessions, rules = {}, {}, {}
+local selected, entering, hidden, root, window_tab
+local half_toward_second = 0.5 - 0.25 / 65535
 local function root_key(id) return "workspace:" .. id end
 
-local function initial(key)
-  local first = { key = key, name = "" }
-  return { first, current = first, previous = first }
+local function walk(node, visit)
+  if not node then return end
+  visit(node)
+  for _, child in ipairs(node.children or {}) do walk(child, visit) end
 end
 
-local function state(id)
-  if not sessions[id] then sessions[id] = initial() end
-  return sessions[id]
-end
-
-local function find(set, key)
-  for i, item in ipairs(set) do
-    if item.key == key then return item, i end
+local function route(request)
+  for i = #rules, 1, -1 do
+    local placement = rules[i](request)
+    if placement then return placement end
   end
 end
 
-local function activate(set, item)
-  if item and set.current ~= item then
-    set.previous, set.current = set.current, item
-    return true
+function M.register(rule)
+  table.insert(rules, rule)
+  return function()
+    for i, item in ipairs(rules) do
+      if item == rule then table.remove(rules, i) break end
+    end
   end
 end
 
-local function select(set, item)
-  if activate(set, item) then naive.ui.redraw() end
+M.remove_context = M.register(function(req)
+  if not req.split and not req.overlay and (req.uri:match("^github://") or req.uri:match("^epic://")) then
+    return { group = "context", direction = "right" }
+  end
+end)
+
+function M.install(render, tab)
+  root, window_tab = render, tab
+  ui.root(root)
+  ui.window_tab = tab
 end
 
-local function remove(set, index)
-  local item = table.remove(set, index)
-  naive.ui.redraw()
-  if #set == 0 then set[1] = { name = "" } end
-  if set.previous == item then set.previous = nil end
-  if set.current == item then set.current = set.previous or set[1] end
-  if not set.previous or set.previous == set.current then
-    local home = find(set, nil)
-    local _, current = find(set, set.current.key)
-    set.previous = (home ~= set.current and home) or set[current - 1] or set[#set]
+function M.bundled()
+  return root and ui.root() == root and ui.window_tab == window_tab
+end
+
+function M.restore(id, tree)
+  tree:register(route)
+  sessions[id] = tree
+  return tree
+end
+
+local function state(id, startup)
+  local tree = sessions[id]
+  if not tree then tree = M.restore(id, panes.new(root_key(id))) end
+  if not tree.root and not startup then tree:adopt(root_key(id)) end
+  return tree
+end
+
+function M.tree(id)
+  return sessions[id or selected]
+end
+
+local function locate(key)
+  for id, tree in pairs(sessions) do
+    if tree:get(key) then return tree, id end
   end
+end
+
+local function group(id, home)
+  local tree = M.tree(id)
+  if not tree then return end
+  local win = not home and not id and windows.current()
+  return (win and tree:parent(win.group, "tabs")) or tree.root
+end
+
+local function active(node)
+  while node.children do node = node.children[node.active] end
+  return node
+end
+
+local function tab_key(item, id)
+  local tree = M.tree(id)
+  local home = root_key(id or selected)
+  local _, index = tree:parent(home, "tabs")
+  if index and tree.root.children[index] == item then return end
+  local key = active(item).key
+  if key ~= root_key(id or selected) then return key end
 end
 
 function M.shell_only(id)
-  return sessions[id] ~= nil and find(sessions[id], nil) == nil
+  local tree = sessions[id]
+  return tree ~= nil and not tree:get(root_key(id))
 end
 
 naive.sessions.on_delete(function(id)
-  local release = { root_key(id) }
-  for _, tab in ipairs(sessions[id] or {}) do
-    if tab.key then release[#release + 1] = tab.key end
-  end
+  local tree, release = sessions[id], {}
   sessions[id] = nil
   if selected == id then selected = nil end
+  walk(tree and tree.root, function(node)
+    if node.kind == "window" then
+      windows.untrack(node)
+      table.insert(release, node.key)
+    elseif node.kind == "split" then
+      naive.defer(0, function() windows.release_split(node.key) end)
+    end
+  end)
   return release
 end)
 
@@ -70,68 +119,43 @@ naive.sessions.on_enter(function(session)
   return not M.shell_only(id)
 end)
 
-local function locate(key)
-  for id, set in pairs(sessions) do
-    if root_key(id) == key then return id, set, find(set, nil) end
-    local item, index = find(set, key)
-    if item then return id, set, item, index end
-  end
-end
-
-naive.windows.on_open(function(id, key, startup)
-  local existing, tabs, tab = locate(key)
-  if tab then
-    selected = existing
-    return select(tabs, tab)
-  end
-  selected = existing or (startup and id) or selected or id
-  if startup and not sessions[selected] then
-    sessions[selected] = initial(key)
-    return
-  end
-  local set = state(selected)
-  local item = { name = "" }
-  if key ~= root_key(selected) then item.key = key end
-  set[#set + 1] = item
-  select(set, item)
+windows.handles_split(function(key)
+  return M.bundled() and locate(key) ~= nil
 end)
 
-naive.windows.on_close(function(_, key)
-  local _, set, _, index = locate(key)
-  if index and set[index].key then remove(set, index) end
+windows.on_open(function(id, key, startup, target, direction)
+  local tree, owner = locate(key)
+  selected = owner or (startup and id) or selected or id
+  tree = tree or state(selected, startup)
+  if not tree:activate(key) then tree:adopt(key, target, direction) end
+  ui.redraw()
+end)
+
+windows.on_close(function(_, key)
+  local tree, id = locate(key)
+  if not tree then return end
+  tree:forget(key, function(split)
+    naive.defer(0, function() windows.release_split(split) end)
+  end)
+  state(id)
+  ui.redraw()
 end)
 
 naive.terminals.on_toggle(function(id)
-  local set = state(selected or id)
-  select(set, set.previous)
+  local tree = state(selected or id)
+  local set = tree.root
+  local item = set.children[set.history or (set.active == 1 and 2 or 1)]
+  if item then
+    local leaf = tree:activate(item.key)
+    if item.children then tree.restore_focus = leaf.key end
+    ui.redraw()
+  end
 end)
 
 function M.key(id)
-  local set = sessions[id or selected]
-  return set and set.current.key
+  local set = group(id, true)
+  if set then return tab_key(set.children[set.active], id) end
 end
-
----@param ctx Naive.Context
-function naive.ui.compose(ctx)
-  selected = selected or ctx.active or 0
-  if entering then
-    entering = nil
-    local set = sessions[selected]
-    local current = ctx.selected[M.key() or root_key(selected)]
-    if set and current and current.session and current.session ~= selected then
-      activate(set, find(set, nil))
-      local root = ctx.selected[root_key(selected)]
-      ctx.reveal_conversation = root and root.session and root.session ~= selected
-    end
-  end
-  local key = M.key()
-  if not key then return naive.ui.root()(ctx) end
-  local resource = ctx.windows[key]
-  local window = naive.ui.windows { key = key, resource = resource, title = resource and naive.resources.title(resource) }
-  return naive.ui.window_tab(ctx, window)
-end
-
-local function current() return sessions[selected or naive.windows.session()] or initial() end
 
 function M.workspace(ctx)
   local id = selected or ctx.active
@@ -141,99 +165,284 @@ function M.workspace(ctx)
   return root_key(ctx.active), ctx.session.conversation
 end
 
-function M.current()
-  local set = current()
-  local _, index = find(set, set.current.key)
-  return index
+function ui.compose(ctx)
+  selected = selected or ctx.active or 0
+  local tree = state(selected)
+  local home = root_key(selected)
+  if entering then
+    entering = nil
+    local current = ctx.selected[active(tree.root).key]
+    if current and current.session and current.session ~= selected then
+      tree:activate(home)
+      local original = ctx.selected[home]
+      ctx.reveal_conversation = original and original.session and original.session ~= selected
+    end
+    if M.bundled() and tree.root.children[tree.root.active].kind ~= "window" then
+      ctx.restore_group = active(tree.root).key
+      ctx.focused_group = ctx.restore_group
+    end
+  end
+  if tree.restore_focus then
+    ctx.restore_group, ctx.focused_group = tree.restore_focus, tree.restore_focus
+    tree.restore_focus = nil
+  end
+  local focused = tree:get(ctx.focused_group)
+  if focused then
+    local parent, index = tree:parent(focused.key)
+    while parent do
+      if parent.kind == "tabs" and parent.active ~= index then break end
+      parent.active = index
+      parent, index = tree:parent(parent.key)
+    end
+  end
+  if tree.pending_zoom then
+    tree.pending_zoom = nil
+    local key = ctx.focused_group
+    if tree:get(key) then
+      if tree.zoomed then tree.zoomed = nil else tree.zoomed = key end
+      tree.root.children[tree.root.active].zoom = tree.zoomed
+    end
+  end
+  local key = M.key()
+  if not M.bundled() then
+    if not key then return ui.root()(ctx) end
+    local resource = ctx.windows[key]
+    return ui.window_tab(ctx, ui.windows { key = key, resource = resource, title = resource and naive.resources.title(resource) })
+  end
+  local conversation = ctx.session and select(2, M.workspace(ctx))
+  walk(tree.root, function(node)
+    if node.kind ~= "window" then return end
+    if node.key == home then
+      node.reveal = ctx.reveal_conversation
+      if node.reveal then node.resource = conversation end
+    end
+    if not node.resource then
+      node.resource = node.key == home and conversation or ctx.windows[node.key]
+      if node.resource then windows.track(node) end
+    end
+  end)
+  if key then return ui.window_tab(ctx, tree:get(key)) end
+  return ui.root()(ctx)
 end
-function M.count() return #current() end
+
+function M.render(ctx, render, bar)
+  local tree = M.tree()
+  walk(tree.root, function(node)
+    if node.kind == "window" then
+      node.min_width, node.min_height = node.min_width or 12, node.min_height or 4
+    elseif node.kind == "split" then
+      node.size = node.size or half_toward_second
+    elseif node.kind == "tabs" then
+      node.bar = nil
+      if hidden then node.bar = false end
+    end
+  end)
+  tree.root.bar = not not bar
+  return tree:render(ctx, { render = render, header = bar or nil })
+end
+
+function M.current() local set = group() return set and set.active or 1 end
+function M.count() local set = group() return set and #set.children or 1 end
 function M.is_terminal()
-  local key = current().current.key
-  if not key then return false end
-  local resource = naive.windows.resource(key)
+  local win = windows.current()
+  if win then return win.resource.kind == "terminal" end
+  local key = M.key()
+  local resource = key and windows.resource(key)
   return resource ~= nil and resource.kind == "terminal"
 end
 
-naive.windows.on_reveal(function(win)
-  local id, set, item = locate(win.group)
-  if item then naive.after_action(function()
+windows.on_reveal(function(win)
+  local tree, id = locate(win.group)
+  if tree then
     selected = id
-    select(set, item)
-  end) end
+    tree:focus(win.group)
+  end
 end)
 
-function M.select(number)
-  local set = current()
-  local item = type(number) == "number" and set[number]
-  if not item then return naive.notify("No such tab") end
-  naive.after_action(function() select(set, item) end)
+function M.select(number, home)
+  local set = group(nil, home)
+  local item = set and set.children[number]
+  if not set or not item then return naive.notify("No such tab") end
+  local tree = M.tree()
+  local leaf = active(item).resource and tree:select(number, set.key) or tree:activate(item.key)
+  if leaf and item.zoom and tree:get(item.zoom) then tree.zoomed = item.zoom end
+  ui.redraw()
 end
 
 function M.last()
-  local set = current()
-  naive.after_action(function() select(set, set.previous) end)
+  local set = group()
+  if set and set.history then M.select(set.history) end
 end
 
 function M.next() M.select(M.current() % M.count() + 1) end
 function M.previous() M.select((M.current() - 2) % M.count() + 1) end
 
 function M.agent()
-  local id = selected or naive.windows.session()
+  local id = selected or windows.session()
   if id == 0 then return naive.notify("Open a session first") end
   naive.sessions.edit()
   naive.after_action(function()
-    local set = state(id)
-    local home = find(set, nil)
-    if not home then
-      home = { name = "" }
-      set[#set + 1] = home
-    end
-    select(set, home)
+    local tree = state(id)
+    if not tree:activate(root_key(id)) then tree:adopt(root_key(id)) end
+    ui.redraw()
   end)
 end
 
 function M.close()
-  local set, index = current(), M.current()
-  local key = set.current.key
-  if not key and ((selected or naive.windows.session()) == 0 or #set == 1) then
+  local set, tree = group(), M.tree()
+  if not set then return naive.notify("The workspace tab stays open") end
+  local item = set.children[set.active]
+  if set == tree.root and not tab_key(item) and (selected == 0 or #set.children == 1) then
     return naive.notify("The workspace tab stays open")
   end
-  if key then
-    naive.windows.release(key)
-    if #set == 1 then naive.sessions.edit() end
-  else
-    naive.after_action(function() remove(set, index) end)
+  if item.key == root_key(selected) then
+    local next_item = tree:forget(item.key)
+    if next_item then tree:focus(next_item.key) end
+    return
   end
+  tree:close(item.key)
+  if not tree.root then state(selected) naive.sessions.edit() end
 end
 
 function M.rename(name)
-  local id = selected or naive.windows.session()
+  local set = assert(group())
+  local item = set.children[set.active]
   naive.after_action(function()
-    naive.ui.redraw()
-    state(id).current.name = name:gsub("%c", " "):match("^%s*(.-)%s*$")
+    ui.redraw()
+    item.label = name:gsub("%c", " "):match("^%s*(.-)%s*$")
   end)
 end
 
 function M.toggle_bar()
   naive.after_action(function()
     hidden = not hidden
-    naive.ui.redraw()
+    ui.redraw()
   end)
 end
 
-function M.visible(id)
-  local set = sessions[id or selected]
-  return not hidden and set ~= nil and #set > 1
+function M.visible(id, home)
+  local set = group(id, home)
+  return not hidden and set ~= nil and #set.children > 1
 end
 
-function M.list(id)
-  local set = sessions[id or selected]
+function M.list(id, home)
+  local set = group(id, home)
   if not set then return { { name = "", active = true } } end
   local items = {}
-  for i, item in ipairs(set) do
-    items[i] = { name = item.name, key = item.key, active = item == set.current }
+  for i, item in ipairs(set.children) do
+    items[i] = { name = item.label or "", key = tab_key(item, id), active = i == set.active }
   end
   return items
+end
+
+function M.decorate(win)
+  local tree = locate(win.group)
+  if not tree then return end
+  win.zoomed = tree.zoomed == win.group
+  local parent, index = tree:parent(win.group)
+  win.floating = win.visible and parent and parent.kind == "overlay" and index == 2 or false
+  if win.group ~= root_key(selected) and parent == tree.root then win.independent = true end
+end
+
+function M.open(resource, opts, primary)
+  local tree = M.tree()
+  if not tree or not tree.root then return false end
+  if resource.kind == "terminal" then
+    local live
+    for _, term in ipairs(naive.terminals.list()) do
+      if term.resource == resource then live = true break end
+    end
+    assert(live, "Terminal has exited")
+  end
+  local win = windows.current()
+  if opts.replace then
+    win = assert(windows.get(opts.replace), "window closed")
+    if not tree:get(win.group) then return false end
+    windows.set_resource(win.id, primary or resource)
+    tree:focus(win.group)
+    return true
+  end
+  if win and not tree:get(win.group) then return false end
+  local zoom = tree.zoomed
+  local leaf = tree:open(resource, {
+    target = (opts.split or opts.float) and win and win.group or nil,
+    split = opts.split, overlay = opts.float, group = opts.tab and "session" or nil,
+    duplicate = opts.tab, min_width = 12, min_height = 4,
+  })
+  leaf.initial, leaf.primary = opts.state or leaf.initial, primary or leaf.primary
+  if opts.tab then naive.emit("window.open", { session = selected, key = leaf.key, startup = false }) end
+  local split = tree:parent(leaf.key, "split")
+  if split and opts.collapse_below then split.min_width = math.max(split.min_width or 0, opts.collapse_below) end
+  if opts.maximized then tree.zoomed = leaf.key end
+  if zoom and opts.float then
+    local overlay = tree:parent(leaf.key)
+    overlay.return_zoom = zoom
+    tree.zoomed = overlay.key
+  end
+  return true
+end
+
+function M.close_window(id)
+  local win = id and windows.get(id) or nil
+  if not id then win = windows.current() end
+  if not win then return false end
+  local tree = locate(win.group)
+  if not tree then return false end
+  local parent = tree:parent(win.group)
+  if parent == tree.root and #parent.children == 1 and win.group == root_key(selected)
+      and win.resource.kind == "conversation" then return false end
+  tree:close(win.group)
+  if parent.return_zoom and tree:get(parent.return_zoom) then tree.zoomed = parent.return_zoom end
+  if not tree.root then state(selected) end
+  return true
+end
+
+function M.action(action, moving)
+  local win, tree = windows.current(), M.tree()
+  if not win or not tree or not tree:get(win.group) then return false end
+  local split = tree:parent(win.group, "split")
+  if not split then return false end
+  if action == "swap" then
+    tree:swap(split.key)
+  else
+    if moving then
+      naive.after_action(function() tree.pending_zoom = true end)
+      return true
+    end
+    tree:zoom(win.group)
+    tree.root.children[tree.root.active].zoom = tree.zoomed
+  end
+  return true
+end
+
+function M.place(id, mode)
+  local win, tree = windows.get(id), M.tree()
+  if not win or not tree or not tree:get(win.group) then return false end
+  if mode == "maximized" then
+    tree:focus(win.group)
+    tree.zoomed = win.group
+  else
+    local parent, index = tree:parent(win.group)
+    local target = parent.children[3-index]
+    if parent.kind == "tabs" then
+      target = parent.children[parent.history or (index == 1 and 2 or index - 1)]
+    end
+    if not target or target.key == win.group then return false end
+    tree.zoomed = nil
+    tree:move(win.group, { target = target.key, overlay = mode == "float", split = mode ~= "float" and mode or nil })
+  end
+  return true
+end
+
+function M.move(mode)
+  local win, tree = windows.current(), M.tree()
+  if not win or not M.bundled() or not tree:get(win.group) then return naive.notify("Focus a workspace window") end
+  if mode == "tab" then
+    local set = assert(group())
+    tree.zoomed = nil
+    return tree:move(win.group, { group = set.name })
+  end
+  if not M.place(win.id, mode) then naive.notify("No sibling to move beside") end
 end
 
 return M

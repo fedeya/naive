@@ -1,6 +1,7 @@
 ---@meta
 
 ---@class Naive.PaneView
+---@field label? string Optional tab label.
 ---@field title? string
 ---@field min_width? integer
 ---@field min_height? integer
@@ -24,6 +25,7 @@
 ---@field history? integer Previous tab index.
 
 ---@class Naive.PanePlacement: Naive.PaneView
+---@field duplicate? boolean Force a separate tab.
 ---@field group? string
 ---@field target? string Key of the subtree to wrap.
 ---@field direction? Naive.Split First placement of a named group.
@@ -51,6 +53,10 @@
 
 ---@class Naive.PaneTree
 ---@field serial integer
+---@field parent fun(self: Naive.PaneTree, key: string, kind?: string): Naive.Pane?, integer?
+---@field activate fun(self: Naive.PaneTree, key: string): Naive.Pane?
+---@field forget fun(self: Naive.PaneTree, key: string, release?: fun(key: string)): Naive.Pane?
+---@field adopt fun(self: Naive.PaneTree, key: string, target?: string, direction?: Naive.Split): Naive.Pane
 ---@field root? Naive.Pane
 ---@field zoomed? string
 ---@field get fun(self: Naive.PaneTree, key: string): Naive.Pane?
@@ -70,5 +76,5 @@
 ---@field close fun(self: Naive.PaneTree, key?: string): Naive.Pane?
 ---@field swap fun(self: Naive.PaneTree, key: string)
 ---@field zoom fun(self: Naive.PaneTree, key?: string)
----@field render fun(self: Naive.PaneTree, ctx: Naive.Context, opts?: {width?: integer, height?: integer, show_single?: boolean}): Naive.Responsive
+---@field render fun(self: Naive.PaneTree, ctx: Naive.Context, opts?: {width?: integer, height?: integer, show_single?: boolean, render?: Naive.WindowRenderer, header?: Naive.Node}): Naive.Responsive
 ---@field save fun(self: Naive.PaneTree, encode?: fun(leaf: Naive.Pane): any): Naive.PaneSnapshot

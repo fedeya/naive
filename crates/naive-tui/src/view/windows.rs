@@ -1383,7 +1383,11 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     let (base, _) = screen.render(190);
     let focused = screen.app.panel();
     let saved = screen.app.saved_state();
-    screen.runtime = super::tests::show_picker(&mut screen.app, 3);
+    screen.lua(
+        r#"naive.ui.select({"Item 1", "Item 2", "Item 3"},
+        {prompt = "Choose project", action = "create"},
+        function(item) naive.notify("chose " .. tostring(item)) end)"#,
+    );
     let update = screen.runtime.update(
         &mut screen.app,
         Msg::Agent(AgentEvent::turn(
@@ -1500,6 +1504,7 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
         Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
     );
     screen.keys(" wv");
+    screen.render(120);
     let right = screen.app.panel();
     screen.keys("[i");
     screen.keys("za");

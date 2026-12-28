@@ -5,7 +5,11 @@ use naive_runtime::{Runtime, config::Source};
 use tokio::time::timeout;
 
 fn setup() -> (App, Runtime, Tui, mpsc::Sender<Input>) {
-    let config = Source::Bundled.load().unwrap();
+    setup_with(Source::Bundled)
+}
+
+fn setup_with(source: Source) -> (App, Runtime, Tui, mpsc::Sender<Input>) {
+    let config = source.load().unwrap();
     let mut app = App::default();
     app.keymap = config.keymap;
     app.open("/one".into());
@@ -676,11 +680,7 @@ async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
         end, { expr = true })
     "#;
     std::fs::write(&file, mapping).unwrap();
-    let config = Source::Explicit(file).load().unwrap();
-    let (mut app, _, mut tui, tx) = setup();
-    let mut runtime = config.runtime;
-    app.keymap = config.keymap;
-    tui.draw(&mut app, &mut runtime);
+    let (mut app, mut runtime, mut tui, tx) = setup_with(Source::Explicit(file));
     let chat = app.panel();
     let (output, mut rx) = mpsc::channel(8);
     let script = "stty raw -echo; set -m; head -c 1; cat";
@@ -707,6 +707,27 @@ async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
         let done = timeout(Duration::from_secs(5), wait).await;
         assert!(done.is_ok(), "expected {name}, found {:?}", process());
     }
+    running(&app, "head").await;
+    let terminal = app.panel();
+    let resource = app.focused_terminal().unwrap().resource;
+    runtime
+        .run_action(
+            &mut app,
+            "naive.eval",
+            "run",
+            "naive.windows.open(naive.sessions.list({active=true})[1].conversation, {tab=true})",
+        )
+        .unwrap();
+    tui.draw(&mut app, &mut runtime);
+    assert!(!app.terminal_visible(resource));
+    assert_eq!(app.terminals().len(), 1);
+    runtime
+        .run_action(&mut app, "naive.eval", "run", "naive.tabs.select(1)")
+        .unwrap();
+    tui.draw(&mut app, &mut runtime);
+    assert_eq!(app.panel(), terminal);
+    assert!(app.terminal_visible(resource));
+    assert_eq!(app.mode(), Mode::Terminal);
     running(&app, "head").await;
     press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
     let idle = timeout(Duration::from_millis(50), tui.next_command(&mut app)).await;

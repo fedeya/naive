@@ -238,17 +238,30 @@
 ---@field active boolean
 
 ---@class Naive.Tabs
+---@field tree fun(id?: integer): Naive.PaneTree?
+---@field register fun(rule: fun(request: Naive.PaneRequest): Naive.PanePlacement?): fun()
+---@field remove_context fun()
+---@field move fun(mode: "right"|"down"|"tab"|"float")
+---@field bundled fun(): boolean
+---@field install fun(root: Naive.Root, tab: function)
+---@field restore fun(id: integer, tree: Naive.PaneTree): Naive.PaneTree
+---@field render fun(ctx: Naive.Context, render: Naive.WindowRenderer, bar?: Naive.Node|false): Naive.Responsive
+---@field open fun(resource: Naive.WindowResource, opts: Naive.OpenWindow, primary?: Naive.Document): boolean
+---@field place fun(id: integer, mode: string): boolean
+---@field action fun(name: string, moving?: string): boolean
+---@field close_window fun(id?: integer): boolean
+---@field decorate fun(win: Naive.Window)
 ---@field key fun(id?: integer): string?
 ---@field workspace fun(ctx: Naive.Context): string, Naive.Conversation
----@field list fun(id?: integer): Naive.Tab[]
----@field visible fun(id?: integer): boolean
+---@field list fun(id?: integer, root?: boolean): Naive.Tab[]
+---@field visible fun(id?: integer, root?: boolean): boolean
 ---@field shell_only fun(id: integer): boolean
 ---@field agent fun()
 ---@field is_terminal fun(): boolean
 ---@field current fun(): integer
 ---@field count fun(): integer
 ---@field toggle_bar fun()
----@field select fun(number: integer)
+---@field select fun(number: integer, root?: boolean)
 ---@field last fun()
 ---@field previous fun()
 ---@field next fun()
@@ -550,7 +563,9 @@
 ---@field on_reveal fun(callback: fun(win: Naive.Window)): function?
 ---@field visible fun(id: integer): boolean
 ---@field resource fun(key: string): Naive.WindowResource? Group root by client-wide key.
----@field on_open fun(callback: fun(session: integer, key: string, startup: boolean)): function?
+---@field handles_split fun(callback: fun(key: string): boolean): function?
+---@field split_size fun(key: string): number?, string?
+---@field on_open fun(callback: fun(session: integer, key: string, startup: boolean, target?: string, direction?: Naive.Split)): function?
 ---@field on_close fun(callback: fun(session: integer, key: string)): function?
 ---@field session fun(): integer Focused session ID, zero on Home.
 ---@field focus_group fun(key: string) Restore focus on the next composition if mounted.
