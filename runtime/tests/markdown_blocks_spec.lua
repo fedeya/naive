@@ -544,3 +544,71 @@ t.it("markdown find_image keeps a shared graphic while another cached block stil
   markdown.register("langb", prev_b)
   t.eq(nil, markdown.find_image("shared-graphic-hash"))
 end)
+
+t.it("keeps rendered fence source folds collapsed inside open review threads", function(app)
+  local document = require("naive.review.document")
+  local prev = markdown.register("card", function(src)
+    return { lines = { { ui.span("CARD: " .. src, "accent") } } }
+  end)
+  run_async(app, function()
+    markdown.resolve("card", "diagram")
+  end)
+  local captured
+  local pr = {
+    number = 277,
+    tab = "Comments",
+    documents = {},
+    buffers = {
+      Comments = {
+        replace = function(_, items)
+          captured = items
+        end,
+      },
+    },
+    navigation = {},
+    reports = {},
+    threads = {
+      {
+        id = "thread-open-1",
+        path = "src/main.lua",
+        line = 12,
+        isResolved = false,
+        isOutdated = false,
+        comments = {
+          nodes = {
+            {
+              id = "tc-1",
+              author = { login = "reviewer" },
+              createdAt = "2026-12-27T18:00:00Z",
+              body = "```card\ndiagram\n```",
+              bodyHTML = [[<pre lang="card">diagram</pre>]],
+            },
+          },
+        },
+      },
+    },
+    data = {
+      title = "Thread PR",
+      headRefName = "feat/thread",
+      baseRefName = "main",
+      headRefOid = "1234567",
+      additions = 1,
+      deletions = 0,
+      changedFiles = 1,
+      comments = {},
+    },
+  }
+  document.get(pr)
+  local thread_item, fence_item
+  for _, item in ipairs(captured) do
+    if item.id == "thread:thread-open-1" then
+      thread_item = item
+    elseif item.id:match("^fence:thread:thread%-open%-1:") then
+      fence_item = item
+    end
+  end
+  assert(thread_item and fence_item)
+  t.eq(false, thread_item.folded)
+  t.eq(true, fence_item.folded)
+  markdown.register("card", prev)
+end)

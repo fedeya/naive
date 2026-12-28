@@ -84,7 +84,7 @@ function M.get(pr)
         or fold:match("^hunk:")
         or fold:match("^step:")
       )
-    if fold and row.thread then
+    if fold and row.thread and (fold:match("^thread:") or fold:match("^inline:")) then
       closed = row.hunk ~= nil or row.thread.isResolved or row.thread.isOutdated
     end
     local source = row.source and (row.source.raw or row.source.text)
