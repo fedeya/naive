@@ -104,7 +104,18 @@ impl Agents {
         match event {
             Event::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),
             Event::Options(name, options) => Msg::BackendOptions(name, options),
-            Event::Agent(event) => Msg::Agent(event),
+            Event::Agent(mut event) => {
+                if let AgentEvent::Turn { run, .. }
+                | AgentEvent::Background { run, .. }
+                | AgentEvent::Context { run, .. }
+                | AgentEvent::Directory { run, .. }
+                | AgentEvent::Signal { run, .. } = &mut event
+                    && let Some(s) = app.workspace().get(run.session)
+                {
+                    *run = s.local_run(*run);
+                }
+                Msg::Agent(event)
+            }
             Event::Disconnected(_, reason) if self.persistent() => {
                 app.notify(reason);
                 Msg::Wake
@@ -123,6 +134,11 @@ impl Agents {
 
     /// Never wait for a full or disconnected transport.
     pub fn send(&mut self, app: &App, mut action: Action) -> Result<(), Box<AgentEvent>> {
+        if let Some(run) = action.run()
+            && let Some(s) = app.workspace().get(run.session)
+        {
+            action.readdress(s.provider_run(run));
+        }
         let provider = match &action {
             Action::LoadHistory { conversation, .. } => conversation.provider.clone(),
             _ => app.backend(action.session()).to_owned(),

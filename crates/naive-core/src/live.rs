@@ -90,6 +90,8 @@ impl Session {
                 return None;
             };
             Some(HistoricalTurn {
+                provider_change: turn.provider_change.clone(),
+                native_turn_id: turn.native_turn_id.clone(),
                 duration_ms: turn.duration_ms,
                 prompt: turn
                     .origin
@@ -114,6 +116,7 @@ impl LiveTurn {
         let (_, text) = crate::Origin::detach(submission.text.clone());
         let prompt = original_prompt(&text).unwrap_or(&text);
         let mut turn = Turn::new(submission.run, prompt.into(), None);
+        turn.uuid = submission.turn_uuid;
         turn.origin = submission.origin.clone();
         turn.draft_revision = submission.from_draft.then_some(0);
         turn.status = Status::Sending;
@@ -149,6 +152,14 @@ impl LiveTurn {
             .iter()
             .map(|item| item.info.data.as_value())
             .chain(self.turn.requests.iter().map(|request| &request.data))
+    }
+
+    pub fn uuid(&self) -> Uuid {
+        self.turn.uuid
+    }
+
+    pub fn identify(&mut self, joined_uuid: Option<Uuid>, native_turn_id: Option<String>) {
+        self.turn.identify(joined_uuid, native_turn_id);
     }
 
     pub fn run(&self) -> RunId {
@@ -223,7 +234,9 @@ impl AgentEvent {
     pub fn turn(run: RunId, change: Change) -> Self {
         Self::Turn {
             run,
+            joined_uuid: matches!(&change, Change::Joined(..)).then(Uuid::now_v7),
             change,
+            native_turn_id: None,
             duration_ms: None,
         }
     }
@@ -260,21 +273,20 @@ impl RunId {
 
 impl Session {
     /// The provider's history can already contain part of the running turn.
-    pub(crate) fn drop_live(&self, page: &mut Vec<HistoricalTurn>) {
+    pub fn drop_live(&self, cursor: &crate::HistoryCursor, page: &mut Vec<HistoricalTurn>) {
         if let Some(live) = self.active_turn()
-            && self.segment == self.previous_conversations.len()
-            && self.segment_read == 0
+            && cursor.segment == self.previous_conversations.len()
+            && cursor.segment_read == 0
             && page.last().is_some_and(|last| {
-                let (origin, prompt) = crate::Origin::detach(last.prompt.clone());
                 live.status == Status::Running
-                    && last.outcome == Outcome::Interrupted
-                    && (self.summary.result != Some(crate::LastResult::Interrupted)
-                        || last
-                            .items
-                            .iter()
-                            .any(|item| live.item_index.contains_key(&item.id)))
-                    && origin == live.origin
-                    && original_prompt(&prompt).unwrap_or(&prompt) == live.prompt
+                    && live.matches_history(last)
+                    && ((last.outcome == Outcome::Interrupted
+                        && self.summary.result != Some(crate::LastResult::Interrupted))
+                        || (matches!(last.outcome, Outcome::Completed | Outcome::Interrupted)
+                            && last
+                                .items
+                                .iter()
+                                .any(|item| live.item_index.contains_key(&item.id))))
             })
         {
             page.pop();
@@ -282,7 +294,8 @@ impl Session {
     }
 
     fn adopt(&mut self, live: LiveTurn, recover_draft: bool) -> Option<RunId> {
-        if (recover_draft && !self.turns.is_empty())
+        if self.local.committed == Some(live.turn.uuid)
+            || (recover_draft && !self.turns.is_empty())
             || self.active_turn().is_some()
             || self.queued()
             || self.deleted
@@ -299,6 +312,7 @@ impl Session {
             mut turn,
             ..
         } = live;
+        self.local.joined = None;
         turn.id = run;
         turn.observed = !recover_draft;
         if let Some(before) = live.activity {
@@ -436,6 +450,8 @@ mod tests {
 
     fn past(prompt: &str, outcome: Outcome) -> HistoricalTurn {
         HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
             duration_ms: None,
             prompt: prompt.into(),
             items: vec![],
@@ -524,6 +540,8 @@ mod tests {
         assert!(ws.apply(AgentEvent::Turn {
             run,
             change: Change::Finished(Outcome::Completed),
+            joined_uuid: None,
+            native_turn_id: None,
             duration_ms: Some(154_000),
         }));
         assert_eq!(
@@ -593,6 +611,28 @@ mod tests {
         );
         assert!(ws.adopt(id, live).is_none());
         assert_eq!(ws.get(id).unwrap().activity, 1);
+    }
+
+    #[test]
+    fn completed_history_with_a_shared_live_item_is_only_a_partial_snapshot() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("", Some(reference()));
+        let run = ws.adopt(id, live).unwrap();
+        let mut partial = past("Fix it", Outcome::Completed);
+        partial.items.push(ItemSnapshot {
+            id: "a".into(),
+            info: ItemInfo::message(ItemStatus::Completed),
+            text: Some("Look".into()),
+        });
+        history(
+            &mut ws,
+            id,
+            vec![past("Earlier", Outcome::Completed), partial],
+        );
+        let turns = &ws.get(id).unwrap().turns;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[1].id, run);
+        assert_eq!(turns[1].items[0].text, "Looking");
     }
 
     #[test]

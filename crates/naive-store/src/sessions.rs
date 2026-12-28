@@ -199,11 +199,31 @@ impl Store {
     /// Write what this client changed between two snapshots. Other clients own
     /// the rest of the database, including sessions this client only displays.
     pub async fn save(&mut self, before: &SavedState, state: &SavedState) -> sqlx::Result<()> {
+        self.save_history(before, state, Vec::new()).await
+    }
+
+    pub async fn save_history(
+        &mut self,
+        before: &SavedState,
+        state: &SavedState,
+        changes: Vec<super::Boundary>,
+    ) -> sqlx::Result<()> {
+        let previous: std::collections::HashMap<_, _> =
+            before.sessions.iter().map(|s| (s.uuid, s)).collect();
+        let deleting = state
+            .sessions
+            .iter()
+            .any(|s| s.deleted && previous.get(&s.uuid).is_none_or(|old| !old.deleted));
+        let guard = if deleting || !changes.is_empty() {
+            Some(super::blobs::guard(&self.blobs, deleting).await?)
+        } else {
+            None
+        };
+        let mut candidates = Vec::new();
+        let changes = super::history::prepare(&self.blobs, self.media, changes).await?;
         let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
         let mut keys = Vec::with_capacity(state.sessions.len());
         let mut created = Vec::new();
-        let previous: std::collections::HashMap<_, _> =
-            before.sessions.iter().map(|s| (s.uuid, s)).collect();
         for record in &state.sessions {
             let old = previous.get(&record.uuid).copied();
             if record.deleted {
@@ -212,6 +232,9 @@ impl Store {
                     && self.locks.owned(record.uuid)
                     && old.is_none_or(|o| !o.deleted)
                 {
+                    candidates.extend(sqlx::query_scalar::<_,String>(
+                        "SELECT DISTINCT hash FROM turn_blobs JOIN turns ON turns.id=turn_id WHERE session_id=?"
+                    ).bind(id).fetch_all(&mut *tx).await?);
                     delete(&mut tx, id).await?;
                 }
                 keys.push(key);
@@ -250,6 +273,27 @@ impl Store {
                 LastResult::Interrupted => "interrupted",
                 LastResult::Failed => "failed",
             });
+            if new {
+                let native = changes.iter().any(|change| change.uuid() == record.uuid);
+                let complete = record.conversation.is_none() || native;
+                let cursor = (!complete)
+                    .then(|| {
+                        serde_json::to_string(&naive_client::HistoryCursor::initial(
+                            record.previous_conversations.len(),
+                            record.activity,
+                        ))
+                    })
+                    .transpose()
+                    .map_err(|e| sqlx::Error::Encode(e.into()))?;
+                sqlx::query(
+                    "UPDATE sessions SET history_complete=?2,backfill_cursor=?3 WHERE id=?1",
+                )
+                .bind(id)
+                .bind(complete)
+                .bind(cursor)
+                .execute(&mut *tx)
+                .await?;
+            }
             if self.locks.owned(record.uuid) {
                 if old.is_some_and(|o| o.parent_uuid.is_some()) && record.parent_uuid.is_none() {
                     sqlx::query("UPDATE sessions SET parent_uuid=NULL WHERE id=?1")
@@ -408,9 +452,26 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
         }
+        for change in changes {
+            if self.locks.owned(change.uuid()) {
+                change.write(&mut tx).await?;
+            }
+        }
+        let mut orphaned = vec![];
+        for hash in candidates {
+            if sqlx::query("DELETE FROM blobs WHERE hash=?1 AND NOT EXISTS (SELECT 1 FROM turn_blobs WHERE hash=?1)")
+                .bind(&hash).execute(&mut *tx).await?.rows_affected() != 0 {
+                orphaned.push(hash);
+            }
+        }
         tx.commit().await?;
         for (uuid, id) in created {
             self.locks.bind(uuid, id);
+        }
+        if let Some(guard) = guard
+            && !orphaned.is_empty()
+        {
+            super::blobs::remove(&self.blobs, orphaned, guard).await;
         }
         Ok(())
     }
@@ -421,10 +482,11 @@ async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> 
     for statement in [
         "UPDATE navigation SET active = NULLIF(active, ?1), previous = NULLIF(previous, ?1)",
         "UPDATE sessions SET parent_uuid=NULL WHERE parent_uuid=(SELECT uuid FROM sessions WHERE id=?1)",
-        "UPDATE sessions SET deleted=1, parent_uuid=NULL, directory=x'', project=NULL, pending=0, title=NULL,
+        "UPDATE sessions SET deleted=1, backfill_cursor=NULL, parent_uuid=NULL, directory=x'', project=NULL, pending=0, title=NULL,
            draft='', active_conversation_id=NULL, anchor_turn=NULL, anchor_item=NULL,
            anchor_offset=NULL, anchor_item_id=NULL, activity=0, updated_at=0, options='{}',
            backend=NULL, provider_options='{}', stage=NULL, links='{}', context_used=NULL, context_limit=NULL, last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",
+        "DELETE FROM turns WHERE session_id=?1",
         "DELETE FROM conversation_segments WHERE session_id=?1",
         "DELETE FROM conversations WHERE session_id=?1",
     ] {

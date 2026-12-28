@@ -480,7 +480,7 @@ impl Links {
         if session.active_turn().is_some_and(|turn| turn.id == run) {
             return;
         }
-        self.pending.push((revision, run));
+        self.pending.push((revision, session.provider_run(run)));
     }
 
     /// A coalesced save also covers all preceding snapshots.

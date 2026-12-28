@@ -69,6 +69,8 @@ pub enum Setup {
 /// Never part of a daemon snapshot.
 #[derive(Debug, Default)]
 pub struct SessionLocal {
+    committed: Option<Uuid>,
+    joined: Option<(usize, usize)>,
     pub draft: String,
     draft_revision: u64,
     pub send_failed: bool,
@@ -82,6 +84,40 @@ impl std::ops::Deref for Session {
     fn deref(&self) -> &SessionLocal {
         &self.local
     }
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct HistoryCursor {
+    #[serde(skip)]
+    before: Option<i64>,
+    older: Option<String>,
+    segment: usize,
+    segment_read: usize,
+    parked: std::collections::HashMap<usize, (Option<String>, usize)>,
+    end: Option<usize>,
+}
+
+impl HistoryCursor {
+    pub fn initial(segment: usize, end: usize) -> Self {
+        Self {
+            segment,
+            end: Some(end),
+            ..Default::default()
+        }
+    }
+
+    pub fn conversation<'a>(&self, session: &'a Session) -> Option<&'a ConversationRef> {
+        session.segment_ref(self.segment)
+    }
+}
+
+pub struct StoredPage {
+    pub join_index: Option<usize>,
+    pub recovered: Option<(usize, i64)>,
+    pub session: SessionId,
+    pub turns: Vec<Turn>,
+    pub before: Option<i64>,
+    pub failed: Option<String>,
 }
 
 #[derive(Debug)]
@@ -105,10 +141,7 @@ pub struct Session {
     pub previous_conversations: Vec<Segment>,
     pub provider_options: std::collections::BTreeMap<String, Settings>,
     pub history: History,
-    pub older: Option<String>,
-    segment: usize,
-    segment_read: usize,
-    parked: std::collections::HashMap<usize, (Option<String>, usize)>,
+    cursor: HistoryCursor,
     newer: Vec<Turn>,
     pub loading_older: bool,
     /// Wait for manual scrolling before retrying an unavailable page.
@@ -184,7 +217,6 @@ impl Session {
                 draft,
                 ..Default::default()
             },
-            older: None,
             loading_older: false,
             older_failed: false,
             history: if conversation.is_some() {
@@ -192,9 +224,10 @@ impl Session {
             } else {
                 History::Ready
             },
-            segment: previous_conversations.len(),
-            segment_read: 0,
-            parked: Default::default(),
+            cursor: HistoryCursor {
+                segment: previous_conversations.len(),
+                ..Default::default()
+            },
             newer: Vec::new(),
             previous_conversations,
             provider_options,
@@ -239,8 +272,33 @@ impl Session {
         self.local.draft_revision
     }
 
+    /// A followed provider numbers the live turn after its own history window.
+    pub fn local_run(&self, mut run: RunId) -> RunId {
+        if let Some((provider, local)) = self.local.joined
+            && run.index == provider
+        {
+            run.index = local;
+        }
+        run
+    }
+
+    pub fn provider_run(&self, mut run: RunId) -> RunId {
+        if let Some((provider, local)) = self.local.joined
+            && run.index == local
+        {
+            run.index = provider;
+        }
+        run
+    }
+
+    pub fn stored_before(&self) -> Option<i64> {
+        self.cursor.before
+    }
+
     pub fn has_older(&self) -> bool {
-        self.older.is_some() || (self.segment > 0 && self.history == History::Ready)
+        self.cursor.before.is_some()
+            || self.cursor.older.is_some()
+            || (self.cursor.segment > 0 && self.history == History::Ready)
     }
 
     fn segment_ref(&self, index: usize) -> Option<&ConversationRef> {
@@ -250,32 +308,42 @@ impl Session {
             .or(self.conversation.as_ref())
     }
 
-    fn boundary(&self, index: usize) -> Option<(usize, usize)> {
+    fn boundary(&self, index: usize, end: Option<usize>) -> Option<(usize, usize)> {
         let thread = self.segment_ref(index)?;
         let prior = self.previous_conversations[..index]
             .iter()
             .rposition(|s| &s.conversation == thread)?;
-        let end = self
-            .previous_conversations
-            .get(index)
-            .map_or(self.seen_activity, |s| s.end);
+        let end = end.unwrap_or_else(|| {
+            self.previous_conversations
+                .get(index)
+                .map_or(self.seen_activity, |s| s.end)
+        });
         let len = end
             .saturating_sub(self.previous_conversations[index - 1].end)
             .max(1);
         Some((prior, len))
     }
 
-    fn read_page(&self, index: usize, mut limit: usize) -> Option<Action> {
-        let mut cursor = self.older.clone();
-        if let Some((_, len)) = self.boundary(index) {
-            let left = len.saturating_sub(if self.segment == index {
-                self.segment_read
+    fn read_page(&self, index: usize, limit: usize) -> Option<Action> {
+        self.page_request(&self.cursor, index, limit)
+    }
+
+    fn page_request(
+        &self,
+        state: &HistoryCursor,
+        index: usize,
+        mut limit: usize,
+    ) -> Option<Action> {
+        let mut cursor = state.older.clone();
+        if let Some((_, len)) = self.boundary(index, state.end) {
+            let left = len.saturating_sub(if state.segment == index {
+                state.segment_read
             } else {
                 0
             });
             limit = if limit == 0 { left } else { left.min(limit) };
         }
-        if let Some((saved, skip)) = self.parked.get(&index) {
+        if let Some((saved, skip)) = state.parked.get(&index) {
             cursor = saved.clone();
             if limit != 0 {
                 limit = limit.saturating_add(*skip);
@@ -294,24 +362,38 @@ impl Session {
     fn take_page(
         &mut self,
         index: usize,
+        page: Vec<HistoricalTurn>,
+        older: &mut Option<String>,
+    ) -> Vec<Turn> {
+        let mut cursor = std::mem::take(&mut self.cursor);
+        let turns = self.decode_page(&mut cursor, index, page, older);
+        self.cursor = cursor;
+        turns
+    }
+
+    fn decode_page(
+        &self,
+        state: &mut HistoryCursor,
+        index: usize,
         mut page: Vec<HistoricalTurn>,
         older: &mut Option<String>,
     ) -> Vec<Turn> {
-        if index != self.segment {
-            self.segment = index;
-            self.segment_read = 0;
+        if index != state.segment {
+            state.end = None;
+            state.segment = index;
+            state.segment_read = 0;
         }
-        let skip = self.parked.remove(&index).map_or(0, |(_, skip)| skip);
+        let skip = state.parked.remove(&index).map_or(0, |(_, skip)| skip);
         page.truncate(page.len().saturating_sub(skip));
-        if let Some((prior, len)) = self.boundary(index) {
-            let remaining = len.saturating_sub(self.segment_read);
+        if let Some((prior, len)) = self.boundary(index, state.end) {
+            let remaining = len.saturating_sub(state.segment_read);
             if page.len() >= remaining {
                 page.drain(..page.len() - remaining);
                 let offset = if older.is_some() { 0 } else { skip + len };
-                self.parked.insert(prior, (older.take(), offset));
+                state.parked.insert(prior, (older.take(), offset));
             }
         }
-        self.segment_read += page.len();
+        state.segment_read += page.len();
         let mut turns: Vec<_> = page
             .into_iter()
             .enumerate()
@@ -334,13 +416,37 @@ impl Session {
         turns
     }
 
+    pub fn backfill_request(&self, cursor: &HistoryCursor, limit: usize) -> Option<Action> {
+        self.page_request(cursor, cursor.segment, limit)
+    }
+
+    pub fn backfill_page(
+        &self,
+        mut cursor: HistoryCursor,
+        page: Vec<HistoricalTurn>,
+        mut older: Option<String>,
+    ) -> (Vec<Turn>, Option<HistoryCursor>) {
+        let index = cursor.segment;
+        let turns = self.decode_page(&mut cursor, index, page, &mut older);
+        cursor.older = older;
+        if cursor.older.is_none() {
+            if index == 0 {
+                return (turns, None);
+            }
+            cursor.segment -= 1;
+            cursor.end = None;
+            cursor.segment_read = 0;
+        }
+        (turns, Some(cursor))
+    }
+
     /// Finish restoring a reading window that spans several native threads.
     pub fn remaining_history(&self) -> Option<Action> {
         if self.history != History::Loading {
             return None;
         }
         self.read_page(
-            self.segment,
+            self.cursor.segment,
             self.restore_limit?.saturating_sub(self.newer.len()),
         )
     }
@@ -352,7 +458,7 @@ impl Session {
         } else if self.newer.is_empty() {
             self.history = History::Failed(reason);
         } else {
-            self.segment += 1;
+            self.cursor.segment += 1;
             self.older_failed = true;
             let newer = std::mem::take(&mut self.newer);
             self.finish_window(newer, None);
@@ -361,7 +467,7 @@ impl Session {
 
     fn finish_window(&mut self, history: Vec<Turn>, older: Option<String>) {
         self.local.restore_limit = None;
-        self.older = older;
+        self.cursor.older = older;
         self.history = History::Ready;
         if self.summary.result.is_none()
             && self.seen_activity == self.activity
@@ -382,10 +488,12 @@ impl Session {
     }
 
     fn older_page(&self) -> Option<(usize, &ConversationRef)> {
-        let index = if self.older.is_some() {
-            self.segment
+        let index = if self.cursor.before.is_some() {
+            self.previous_conversations.len()
+        } else if self.cursor.older.is_some() {
+            self.cursor.segment
         } else {
-            self.segment.checked_sub(1)?
+            self.cursor.segment.checked_sub(1)?
         };
         Some((index, self.segment_ref(index)?))
     }
@@ -522,7 +630,7 @@ impl Workspace {
             .enumerate()
             .map(|(index, t)| Turn::historical(RunId { session: id, index }, t))
             .collect();
-        s.older = older.then(|| "daemon".into());
+        s.cursor.older = older.then(|| "daemon".into());
         s.history = History::Ready;
         s.loading_older = false;
         s.seen_activity = s.activity;
@@ -774,13 +882,14 @@ impl Workspace {
             } else {
                 History::Ready
             };
-            s.parked.clear();
+            s.cursor.parked.clear();
             s.newer.clear();
-            s.segment = previous_conversations.len();
+            s.cursor.segment = previous_conversations.len();
             s.previous_conversations = previous_conversations;
             s.conversation = conversation;
             s.turns.clear();
-            s.older = None;
+            s.cursor.older = None;
+            s.cursor.before = None;
             s.loading_older = false;
             s.older_failed = false;
             s.local.restore_limit = None;
@@ -937,7 +1046,8 @@ impl Workspace {
         s.local.restore_limit = anchored.then_some(if s.has_older() { s.turns.len() } else { 0 });
         s.turns = Vec::new();
         s.history = History::Unloaded;
-        s.older = None;
+        s.cursor.older = None;
+        s.cursor.before = None;
         s.history_revision += 1;
         s.revision += 1;
         true
@@ -987,14 +1097,72 @@ impl Workspace {
         };
         session.older_failed = false;
         session.history = History::Loading;
-        session.segment = session.previous_conversations.len();
-        session.segment_read = 0;
-        session.parked.clear();
-        session.older = None;
+        session.cursor.segment = session.previous_conversations.len();
+        session.cursor.segment_read = 0;
+        session.cursor.parked.clear();
+        session.cursor.older = None;
+        session.cursor.before = None;
         session.local.restore_limit = Some(limit);
         session.revision += 1;
         session.seen_activity = session.activity;
         session.remaining_history()
+    }
+
+    pub fn remember_committed(&mut self, committed: &std::collections::HashMap<Uuid, Uuid>) {
+        for session in &mut self.sessions {
+            session.local.committed = committed.get(&session.uuid).copied();
+        }
+    }
+
+    pub fn apply_stored(&mut self, mut page: StoredPage) -> bool {
+        let Some(s) = self.sessions.get_mut(page.session.0) else {
+            return false;
+        };
+        if s.deleted || (!s.loading_older && s.history != History::Loading) {
+            return false;
+        }
+        if !s.loading_older && s.active_turn().is_none() {
+            let local = page.turns.len();
+            s.local.joined = page
+                .join_index
+                .filter(|index| *index != local)
+                .map(|provider| (provider, local));
+        }
+        if let Some((activity, at)) = page.recovered
+            && s.activity < activity
+            && let Some(Status::Finished(outcome)) = page.turns.last().map(|t| &t.status)
+        {
+            s.activity = activity;
+            s.seen_activity = activity;
+            s.summary.result = Some(outcome.into());
+            s.summary.completed_at = at;
+            s.updated_at = at;
+        }
+        s.cursor = HistoryCursor {
+            before: page.before,
+            ..Default::default()
+        };
+        s.older_failed = page.failed.is_some();
+        if s.loading_older {
+            s.loading_older = false;
+            for (i, turn) in page.turns.iter_mut().enumerate() {
+                turn.id = RunId {
+                    session: s.id,
+                    index: s.turns.len() + i,
+                };
+            }
+            s.turns.splice(..0, page.turns);
+            if !s.has_older() && s.title.is_none() {
+                s.title = s.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
+            }
+            s.history_revision += 1;
+        } else if let Some(reason) = page.failed.filter(|_| page.turns.is_empty()) {
+            s.fail_window(reason);
+        } else {
+            s.finish_window(page.turns, None);
+        }
+        s.revision += 1;
+        true
     }
 
     pub fn apply(&mut self, event: AgentEvent) -> bool {
@@ -1009,10 +1177,19 @@ impl Workspace {
                 run,
                 change,
                 duration_ms,
-            } => self
-                .sessions
-                .get_mut(run.session.0)
-                .is_some_and(|s| s.apply(run, change, duration_ms)),
+                native_turn_id,
+                joined_uuid,
+            } => self.sessions.get_mut(run.session.0).is_some_and(|s| {
+                let run = s.local_run(run);
+                let applied = s.apply(run, change, duration_ms);
+                if applied
+                    && (native_turn_id.is_some() || joined_uuid.is_some())
+                    && let Some(turn) = s.turns.last_mut().filter(|t| t.id == run)
+                {
+                    turn.identify(joined_uuid, native_turn_id);
+                }
+                applied
+            }),
             AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => false,
             AgentEvent::Background { run, count } => self
                 .sessions
@@ -1047,7 +1224,7 @@ impl Workspace {
                     if let Ok(history) = result {
                         let turns = s.take_page(index, history, &mut older);
                         s.turns.splice(..0, turns);
-                        s.older = older;
+                        s.cursor.older = older;
                         if !s.has_older() && s.title.is_none() {
                             s.title = s.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
                         }
@@ -1056,23 +1233,24 @@ impl Workspace {
                     }
                     return true;
                 }
-                if s.history != History::Loading || s.segment_ref(s.segment) != Some(&conversation)
+                if s.history != History::Loading
+                    || s.segment_ref(s.cursor.segment) != Some(&conversation)
                 {
                     return false;
                 }
                 match result {
                     Ok(mut history) => {
-                        s.drop_live(&mut history);
-                        let mut history = s.take_page(s.segment, history, &mut older);
+                        s.drop_live(&s.cursor, &mut history);
+                        let mut history = s.take_page(s.cursor.segment, history, &mut older);
                         history.append(&mut s.newer);
                         if older.is_none()
-                            && s.segment > 0
+                            && s.cursor.segment > 0
                             && s.restore_limit
                                 .is_some_and(|limit| limit == 0 || history.len() < limit)
                         {
                             s.newer = history;
-                            s.segment -= 1;
-                            s.segment_read = 0;
+                            s.cursor.segment -= 1;
+                            s.cursor.segment_read = 0;
                             return true;
                         }
                         s.finish_window(history, older);
@@ -1097,7 +1275,7 @@ impl Workspace {
             }
             if session.history == History::Loading
                 && session
-                    .segment_ref(session.segment)
+                    .segment_ref(session.cursor.segment)
                     .is_some_and(|r| r.provider == provider)
             {
                 session.fail_window(reason.into());
@@ -1158,6 +1336,8 @@ mod tests {
             result,
         };
         let turn = |text: &str| HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
             duration_ms: None,
             prompt: text.into(),
             items: vec![],
@@ -1220,6 +1400,8 @@ mod tests {
             conversation: current.clone(),
             older,
             result: Ok(vec![HistoricalTurn {
+                provider_change: None,
+                native_turn_id: None,
                 duration_ms: None,
                 prompt: prompt.into(),
                 items: vec![],
@@ -1289,6 +1471,8 @@ mod tests {
                 result: Ok(turns
                     .iter()
                     .map(|text| HistoricalTurn {
+                        provider_change: None,
+                        native_turn_id: None,
                         duration_ms: None,
                         prompt: text.to_string(),
                         items: vec![],
@@ -1329,6 +1513,8 @@ mod tests {
                 conversation: conversation.clone(),
                 older: None,
                 result: Ok(vec![HistoricalTurn {
+                    provider_change: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt,
                     items,

@@ -440,6 +440,11 @@ exec /bin/sh -c "$4"
                     local live = {}
                     return {
                       submit = function(run, text)
+                        if text == "earlier" then
+                          run:started("thread")
+                          run:final("x", "first-reply")
+                          return run:finish("completed")
+                        end
                         local process
                         local script = 'echo "begin-$$"; read answer; echo "end-$$"'
                         process = naive.spawn({ "/bin/sh", "-c", script }, {
@@ -474,7 +479,7 @@ exec /bin/sh -c "$4"
                       history = function(_, done)
                         done({
                           { prompt = "earlier", items = { { id = "x", kind = "message", status = "completed", text = "first-reply" } }, status = "completed" },
-                          { prompt = "hello agent", items = {}, status = "interrupted" },
+                          { prompt = "hello agent", items = { { id = "partial", kind = "message", status = "interrupted", text = "recovered-tail" } }, status = "interrupted" },
                         })
                       end,
                     }
@@ -514,6 +519,10 @@ exec /bin/sh -c "$4"
         /// Start a turn and return the PID of its process.
         fn begin(&self, terminal: &mut Terminal) -> String {
             let mut grid = terminal.open_project();
+            terminal.paste("earlier");
+            wait_visible(terminal, &mut grid, "earlier");
+            terminal.send("\r");
+            wait_visible(terminal, &mut grid, "first-reply");
             terminal.paste("hello agent");
             wait_visible(terminal, &mut grid, "hello agent");
             terminal.send("\r");
@@ -623,6 +632,20 @@ exec /bin/sh -c "$4"
             self.wait(&STANDARD.encode(header));
         }
 
+        fn reopened_approval(&self) -> ghostty_vt::Terminal {
+            let marker = "\x1b[?1049h";
+            let output = self.wait(marker);
+            let mut grid = screen();
+            grid.vt_write(output.split_once(marker).unwrap().1.as_bytes());
+            wait_screen(
+                self,
+                &mut grid,
+                "restored first-reply and pending approval",
+                |visible| visible.contains("first-reply") && visible.contains("Continue?"),
+            );
+            grid
+        }
+
         fn restart(&mut self) {
             self.send("\x1b");
             std::thread::sleep(Duration::from_millis(200));
@@ -669,6 +692,7 @@ exec /bin/sh -c "$4"
             return { capabilities = { history = true }, connect = function() return {
               submit = function(run)
                 run:started("thread")
+                run:final("reply", "![restored](history.png)")
                 run:item { id = "tool", kind = "tool", title = "Chart", status = "completed",
                   data = { thumbnail = naive.thumbnail { base64 = "PNG" } } }
                 run:final("done", "ChartReady")
@@ -712,7 +736,7 @@ exec /bin/sh -c "$4"
         for _ in 0..2 {
             terminal.send(":lua naive.system({'sleep', '0.5'}, {cwd = '/'}, function() end)\r");
             terminal.send(":restart\r");
-            terminal.wait_reopened("first-reply");
+            terminal.reopened_approval();
             assert!(Agent::alive(&pid));
         }
         terminal.send(" ay");
@@ -2197,8 +2221,7 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
         terminal.send(":restart\r");
-        let mut grid = screen();
-        wait_visible(&terminal, &mut grid, "first-reply");
+        let mut grid = terminal.reopened_approval();
         assert!(Agent::alive(&pid));
         terminal.send(" ay");
         wait_visible(&terminal, &mut grid, &format!("end-{pid}"));
@@ -2295,7 +2318,12 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.child.wait().unwrap();
 
         let mut terminal = agent.open();
-        terminal.wait("first-reply");
+        wait_screen(
+            &terminal,
+            &mut screen(),
+            "restored first-reply and recovered-tail",
+            |visible| visible.contains("first-reply") && visible.contains("recovered-tail"),
+        );
         terminal.send("i");
         terminal.wait("INSERT");
         terminal.paste("again");

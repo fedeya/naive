@@ -493,12 +493,8 @@ fn is_base64_alphabet(bytes: &[u8]) -> bool {
 }
 
 impl ImageHeader {
-    pub async fn receive(
-        self,
-        input: &mut (impl tokio::io::AsyncRead + Unpin),
-    ) -> std::io::Result<()> {
+    fn validate(&self) -> std::io::Result<()> {
         use std::io::ErrorKind::InvalidData;
-        use tokio::io::AsyncReadExt;
         let (w, h) = self.original;
         if !(1..=MAX_SIDE).contains(&w)
             || !(1..=MAX_SIDE).contains(&h)
@@ -511,6 +507,24 @@ impl ImageHeader {
         {
             return Err(InvalidData.into());
         }
+        Ok(())
+    }
+
+    pub fn restore(self, payload: &[u8]) -> std::io::Result<()> {
+        self.validate()?;
+        if payload.len() != self.png + self.source {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let (png, source) = payload.split_at(self.png);
+        self.install(png, source)
+    }
+
+    pub async fn receive(
+        self,
+        input: &mut (impl tokio::io::AsyncRead + Unpin),
+    ) -> std::io::Result<()> {
+        use tokio::io::AsyncReadExt;
+        self.validate()?;
         let mut png = vec![0; self.png];
         input.read_exact(&mut png).await?;
         let mut source = vec![0; self.source];

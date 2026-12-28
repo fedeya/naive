@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. Version 7 adds optional turn durations.
-pub const VERSION: u32 = 7;
+/// carry. Version 9 carries stable turn identities.
+pub const VERSION: u32 = 9;
 
 /// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 7 && matches!(version, 3..=6))
+    version == VERSION || (VERSION == 9 && matches!(version, 3..=8))
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -156,6 +156,7 @@ mod tests {
             action: Box::new(action),
         };
         let event = |event| Reply::Agent(uuid, event);
+        let turn_uuid = submission.turn_uuid;
         let sent = json!([
             action(Action::Submit(submission)),
             action(Action::Respond(Response {
@@ -196,6 +197,8 @@ mod tests {
             event(AgentEvent::Turn {
                 run,
                 change: Change::Finished(Outcome::Completed),
+                joined_uuid: None,
+                native_turn_id: None,
                 duration_ms: Some(0),
             }),
             event(AgentEvent::History {
@@ -203,6 +206,8 @@ mod tests {
                 conversation: conversation(),
                 older: None,
                 result: Ok(vec![HistoricalTurn {
+                    provider_change: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt: "q".into(),
                     items: vec![item()],
@@ -216,12 +221,12 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 7);
+        assert_eq!(VERSION, 9);
         assert_eq!(
             sent,
             json!([
                 act(json!({ "Submit": {
-                    "activity":0,"conversation": null, "run": at, "directory": "/work", "text": "Go",
+                    "turn_uuid":turn_uuid,"activity":0,"conversation": null, "run": at, "directory": "/work", "text": "Go",
                     "origin":null,"from_draft":true,"options": {}, "title_seed": null, "integration": null,
                 } })),
                 act(json!({ "Respond": { "run": at, "request": "r", "action": "a", "text": null } })),
@@ -234,14 +239,14 @@ mod tests {
         assert_eq!(
             received,
             json!([
-                { "Welcome": 7 },
+                { "Welcome": 9 },
                 { "CheckImages": ["k"] },
                 { "Image": image() },
                 { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },
                 { "Turn": [zero, {
                     "activity":0,"provider": "p", "conversation": thread, "outcome": null,
                     "turn": {
-                        "id": at, "prompt": "Go", "prompt_status": "Completed", "status": "Running",
+                        "uuid":turn_uuid,"id": at, "prompt": "Go", "prompt_status": "Completed", "status": "Running",
                         "items": [{ "id": "i", "info": message, "text": "t", "revision": 1 }],
                         "item_index": { "i": 0 },
                         "requests": [{

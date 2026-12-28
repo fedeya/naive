@@ -55,6 +55,7 @@ local function decode(turn, cwd, live)
   local status = turn.status
   if status ~= "completed" and status ~= "failed" then status = "interrupted" end
   return {
+    native_turn_id = type(turn.id) == "string" and turn.id or nil,
     prompt = prompt or "", items = items, status = status,
     duration_ms = math.type(turn.durationMs) == "integer" and turn.durationMs >= 0 and turn.durationMs or nil,
     error = type(turn.error) == "table" and turn.error.message or nil,

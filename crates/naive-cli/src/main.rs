@@ -259,7 +259,12 @@ enum Ending {
 
 /// Give providers a short chance to record the interruption before closing
 /// their transports. Preserve acknowledgements that arrive during shutdown.
-async fn interrupt(app: &mut App, agents: &mut Agents, events: &mut mpsc::Receiver<BackendEvent>) {
+async fn interrupt(
+    saves: &storage::Saves,
+    app: &mut App,
+    agents: &mut Agents,
+    events: &mut mpsc::Receiver<BackendEvent>,
+) {
     for session in app.sessions() {
         if let Some(turn) = session.active_turn() {
             let _ = agents.send(app, naive_client::Action::Interrupt(turn.id));
@@ -269,7 +274,12 @@ async fn interrupt(app: &mut App, agents: &mut Agents, events: &mut mpsc::Receiv
         while app.sessions().iter().any(|s| s.active_turn().is_some()) {
             match events.recv().await {
                 Some(BackendEvent::Agent(event)) => {
-                    app.update(Msg::Agent(event));
+                    let msg = Msg::Agent(event);
+                    let runs = storage::boundaries(app, &msg);
+                    app.update(msg);
+                    if !runs.is_empty() {
+                        saves.record(app, runs);
+                    }
                 }
                 Some(_) => {}
                 None => break,
@@ -373,6 +383,8 @@ async fn event_loop(
     let mut jobs = JoinSet::new();
     let executable = std::env::current_exe()?;
 
+    let mut loads = storage::Loads::default();
+    saves.adopted(app);
     let mut sockets = net::Net::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
@@ -387,6 +399,16 @@ async fn event_loop(
         Msg::Command(first)
     };
     loop {
+        msg = loop {
+            match loads.provider(app, &saves, msg) {
+                storage::Route::Message(msg) => break msg,
+                storage::Route::Provider(action) => match agents.send(app, action) {
+                    Ok(()) => break Msg::Wake,
+                    Err(event) => msg = Msg::Agent(*event),
+                },
+            }
+        };
+        let boundaries = storage::boundaries(app, &msg);
         let immediate = !matches!(
             msg,
             Msg::Agent(_) | Msg::Process(..) | Msg::Net(..) | Msg::Timer
@@ -408,9 +430,9 @@ async fn event_loop(
         if command && app.float().is_none() && !matches!(update.effect, Effect::Quit) {
             quit_armed = None;
         }
-        if update.persist || settled.is_some() {
+        if update.persist || settled.is_some() || !boundaries.is_empty() {
             agents.retain(app);
-            let revision = saves.queue(app);
+            let revision = saves.record(app, boundaries);
             if let Some(run) = settled {
                 agents.settle(app, run, revision);
             }
@@ -447,7 +469,7 @@ async fn event_loop(
                     app.notify("Restarting Naive…".into());
                     tui.draw(app, &mut runtime);
                     if !agents.persistent() {
-                        interrupt(app, agents, &mut events).await;
+                        interrupt(&saves, app, agents, &mut events).await;
                     }
                     saves.queue(app);
                     if shared {
@@ -533,9 +555,18 @@ async fn event_loop(
                         }
                     }
                 }
-                if let Err(event) = agents.send(app, action) {
-                    msg = Msg::Agent(*event);
-                    continue;
+                match saves.read(app, &action) {
+                    storage::ReadRoute::Queued => {}
+                    storage::ReadRoute::Failed(page) => {
+                        msg = Msg::Stored(*page);
+                        continue;
+                    }
+                    storage::ReadRoute::Provider => {
+                        if let Err(event) = agents.send(app, action) {
+                            msg = Msg::Agent(*event);
+                            continue;
+                        }
+                    }
                 }
             }
             Effect::Ui(_) => unreachable!("Lua effects run synchronously"),
@@ -638,6 +669,12 @@ async fn event_loop(
                 },
                 _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
                 Some(event) = synced.recv() => match event {
+                    storage::SyncEvent::History(load) => match loads.advance(app, &saves, load) {
+                        storage::Route::Message(msg) => break msg,
+                        storage::Route::Provider(action) => if let Err(event) = agents.send(app, action) {
+                            break Msg::Agent(*event)
+                        },
+                    },
                     storage::SyncEvent::Rows(rows) => break Msg::Synced(rows),
                     storage::SyncEvent::Committed(revision) => agents.committed(app, revision),
                 },

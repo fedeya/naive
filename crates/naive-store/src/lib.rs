@@ -1,4 +1,4 @@
-//! Local session metadata. Each client writes through one connection outside the
+//! Local session metadata and conversation history. Each client writes through one connection outside the
 //! UI loop, and several clients can share the database.
 use std::{
     env,
@@ -13,6 +13,9 @@ use sqlx::{
 
 use tokio::time::{Duration, Instant, sleep};
 
+mod blobs;
+mod history;
+pub use history::*;
 mod locks;
 mod sessions;
 pub use locks::{Locks, reserve_turn};
@@ -38,6 +41,8 @@ pub fn data_dir() -> io::Result<PathBuf> {
 
 pub struct Store {
     connection: SqliteConnection,
+    blobs: PathBuf,
+    media: Option<Media>,
     locks: Locks,
     data_version: i64,
     _lock: File,
@@ -119,6 +124,8 @@ impl Store {
         Ok(Self {
             connection,
             locks: Locks::new(dir)?,
+            blobs: dir.join("blobs"),
+            media: None,
             data_version: 0,
             _lock: lock,
         })

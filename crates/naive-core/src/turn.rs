@@ -11,7 +11,7 @@ pub struct RunId {
     pub index: usize,
 }
 
-/// The provider owns the transcript. This pair identifies it across processes.
+/// Identify a provider conversation across processes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationRef {
     pub provider: String,
@@ -37,14 +37,30 @@ pub enum History {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoricalTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_change: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     pub prompt: String,
     pub items: Vec<ItemSnapshot>,
     pub outcome: Outcome,
 }
 
+impl HistoricalTurn {
+    pub fn matches_prompt(&self, id: Option<&str>, prompt: &str, origin: Option<&Origin>) -> bool {
+        if let (Some(a), Some(b)) = (id, &self.native_turn_id) {
+            return a == b;
+        }
+        let (source, text) = Origin::detach(self.prompt.clone());
+        source.as_ref() == origin && original_prompt(&text).unwrap_or(&text) == prompt
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submission {
+    #[serde(default = "crate::Uuid::now_v7")]
+    pub turn_uuid: crate::Uuid,
     /// Durable count before the turn, for replay after a lost acknowledgement.
     pub(crate) activity: usize,
     pub conversation: Option<ConversationRef>,
@@ -88,7 +104,7 @@ fn unframe<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
 }
 
 /// What a plugin says about a prompt that it wrote. Naive gives it no meaning.
-/// The provider owns the history, so it travels with the prompt.
+/// It also travels with the prompt for compatibility with provider histories.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin(pub serde_json::Value);
 
@@ -163,6 +179,10 @@ pub enum AgentEvent {
     Turn {
         run: RunId,
         change: Change,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_turn_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joined_uuid: Option<crate::Uuid>,
         /// Whole-turn elapsed time supplied with Change::Finished.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
@@ -288,6 +308,10 @@ pub enum Status {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default = "crate::Uuid::now_v7")]
+    pub uuid: crate::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_turn_id: Option<String>,
     pub id: RunId,
     pub prompt: String,
     /// Providers on either side of a native conversation boundary.
@@ -318,11 +342,53 @@ pub struct Turn {
 }
 
 impl Turn {
+    pub(crate) fn identify(
+        &mut self,
+        joined_uuid: Option<crate::Uuid>,
+        native_turn_id: Option<String>,
+    ) {
+        if let Some(uuid) = joined_uuid {
+            self.uuid = uuid;
+        }
+        if native_turn_id.is_some() {
+            self.native_turn_id = native_turn_id;
+        }
+    }
+
+    pub fn matches_history(&self, other: &HistoricalTurn) -> bool {
+        other.matches_prompt(
+            self.native_turn_id.as_deref(),
+            &self.prompt,
+            self.origin.as_ref(),
+        )
+    }
+
     pub fn active(&self) -> bool {
         matches!(self.status, Status::Sending | Status::Running)
     }
 
-    pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
+    pub fn stored(id: RunId, source: HistoricalTurn, origin: Option<Origin>) -> Self {
+        let mut turn = Self::new(id, source.prompt, None);
+        turn.origin = origin;
+        turn.prompt_status = ItemStatus::Completed;
+        turn.items = source
+            .items
+            .into_iter()
+            .map(|item| Item {
+                id: item.id,
+                info: item.info,
+                text: item.text.unwrap_or_default(),
+                revision: 0,
+            })
+            .collect();
+        turn.status = Status::Finished(source.outcome);
+        turn.duration_ms = source.duration_ms;
+        turn.native_turn_id = source.native_turn_id;
+        turn.provider_change = source.provider_change;
+        turn
+    }
+
+    pub fn historical(id: RunId, source: HistoricalTurn) -> Self {
         let (origin, prompt) = Origin::detach(source.prompt);
         let prompt = original_prompt(&prompt)
             .map(str::to_owned)
@@ -344,6 +410,8 @@ impl Turn {
             turn.snapshot(snapshot);
         }
         turn.finish(source.outcome, source.duration_ms);
+        turn.provider_change = source.provider_change;
+        turn.native_turn_id = source.native_turn_id;
         turn
     }
 
@@ -351,6 +419,8 @@ impl Turn {
         Self {
             id,
             prompt,
+            uuid: crate::Uuid::now_v7(),
+            native_turn_id: None,
             provider_change: None,
             origin: None,
             prompt_status: ItemStatus::Running,
@@ -536,6 +606,7 @@ impl Turn {
 
     fn finish(&mut self, outcome: Outcome, duration_ms: Option<u64>) {
         self.stop_timer(duration_ms);
+        self.notice = None;
         for item in &mut self.items {
             if item.info.status == ItemStatus::Running {
                 item.info.status = if item.info.kind == "message" && outcome == Outcome::Completed {
@@ -552,7 +623,6 @@ impl Turn {
         self.progress = None;
         self.activity = None;
         self.requests.clear();
-        self.notice = None;
     }
 }
 
@@ -675,10 +745,12 @@ impl Session {
             .as_ref()
             .filter(|r| r.provider == self.provider_or(""))
             .cloned();
+        self.local.joined = None;
         let turn = self.turns.last_mut()?;
         turn.status = Status::Sending;
         turn.progress = Some("sending".into());
         Some(Submission {
+            turn_uuid: turn.uuid,
             activity: self.activity,
             conversation,
             run: turn.id,
@@ -796,9 +868,10 @@ impl Session {
                     self.local.draft.clone_from(&turn.prompt);
                 }
                 if turn.status == Status::Running {
-                    if self.segment == self.previous_conversations.len() {
-                        self.segment_read += 1;
+                    if self.cursor.segment == self.previous_conversations.len() {
+                        self.cursor.segment_read += 1;
                     }
+                    self.local.committed = Some(turn.uuid);
                     self.activity += 1;
                     if self.history != History::Loading {
                         self.seen_activity = self.activity;
