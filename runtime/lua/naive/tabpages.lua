@@ -5,10 +5,11 @@ local selected, entering
 local half_toward_second = 0.5 - 0.25 / 65535
 local function root_key(id) return "workspace:" .. id end
 
-local function walk(node, visit)
+local function walk(node, visit, split)
   if not node then return end
-  visit(node)
-  for _, child in ipairs(node.children or {}) do walk(child, visit) end
+  visit(node, split)
+  if node.kind == "split" then split = node end
+  for _, child in ipairs(node.children or {}) do walk(child, visit, split) end
 end
 
 local function route(request)
@@ -264,10 +265,14 @@ end
 function M.render(ctx, render, bar)
   ui.layout_owner = M
   local tree = M.tree()
-  walk(tree.root, function(node)
+  walk(tree.root, function(node, split)
     if node.kind == "window" then
+      if split and node.split_min_width then
+        split.child_min_width = math.max(split.child_min_width or 0, node.split_min_width)
+      end
       node.min_width, node.min_height = node.min_width or 12, node.min_height or 4
     elseif node.kind == "split" then
+      node.child_min_width = nil
       node.size = node.size or half_toward_second
     elseif node.kind == "tabs" then
       node.bar = nil
@@ -377,7 +382,7 @@ function M.decorate(win)
   if not tree then return end
   win.zoomed = tree.zoomed == win.group
   local parent = tree:parent(win.group)
-  if win.group ~= home_key(id) and parent == tree.root then win.independent = true end
+  win.independent = parent == tree.root and win.group ~= home_key(id)
 end
 
 function M.open(resource, opts, primary)
@@ -414,8 +419,7 @@ function M.open(resource, opts, primary)
   })
   leaf.initial, leaf.primary = opts.state or leaf.initial, primary or leaf.primary
   if opts.tab then M.opened(selected, leaf.key, false) end
-  local split = tree:parent(leaf.key, "split")
-  if split and opts.collapse_below then split.min_width = math.max(split.min_width or 0, opts.collapse_below) end
+  if opts.collapse_below then leaf.split_min_width = opts.collapse_below end
   if opts.maximized then tree.zoomed = leaf.key end
   if zoom and opts.float then
     local overlay = tree:parent(leaf.key)

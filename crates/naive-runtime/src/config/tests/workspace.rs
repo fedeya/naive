@@ -1881,6 +1881,21 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, resource);
     assert_eq!(app.terminals().len(), 1);
     assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 1);
+    let second = app.panel();
+    let split = naive_client::TerminalSplit {
+        target: second,
+        side_by_side: true,
+    };
+    let shell = app.terminals()[0].spec.clone();
+    assert_eq!(
+        app.show_terminal(shell, TerminalPlacement::Split(split)),
+        Ok(None)
+    );
+    let panes = rt.compose(&mut app, 120, 30);
+    assert_eq!(app.panel(), second);
+    assert!(panes.iter().any(|p| p.id == second));
+    assert!(!panes.iter().any(|p| p.id == first));
+    assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 1);
     app.terminal_exited(resource);
     rt.compose(&mut app, 120, 30);
     assert_eq!(app.panel(), home);
@@ -3687,6 +3702,43 @@ fn hidden_terminal_split_reveals_the_original_leaf() {
 }
 
 #[test]
+fn zoom_ignores_drag_input_from_a_hidden_divider() {
+    use naive_client::WindowAction::DragDivider;
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    rt.compose(&mut app, 61, 24);
+    rt.run_action(
+        &mut app,
+        "naive.eval",
+        "run",
+        "naive.windows.split('right')",
+    )
+    .unwrap();
+    rt.compose(&mut app, 61, 24);
+    let x = 30;
+    let handle = app.divider_at(x, 3).unwrap();
+    rt.try_window_action(&mut app, DragDivider(handle, x + 5, 3))
+        .unwrap();
+    rt.compose(&mut app, 61, 24);
+    assert_eq!(app.divider_at(x + 5, 3), Some(handle));
+    rt.run_action(&mut app, "naive.eval", "run", "naive.windows.zoom()")
+        .unwrap();
+    rt.compose(&mut app, 61, 24);
+    assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 1);
+    assert!(app.divider_at(x + 5, 3).is_none());
+    rt.try_window_action(&mut app, DragDivider(handle, x - 5, 3))
+        .unwrap();
+    rt.run_action(&mut app, "naive.eval", "run", "naive.windows.zoom()")
+        .unwrap();
+    rt.compose(&mut app, 61, 24);
+    assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 2);
+    assert!(app.divider_at(x + 5, 3).is_some());
+    assert!(app.divider_at(x - 5, 3).is_none());
+    assert_eq!(app.notice(), None);
+}
+
+#[test]
 fn ipc_zoom_uses_the_migrated_split_and_reports_failure_without_a_split() {
     use naive_client::{TerminalPlacement, TerminalSpec, TerminalSplit};
     let mut rt = parse("").unwrap().runtime;
@@ -3709,6 +3761,13 @@ fn ipc_zoom_uses_the_migrated_split_and_reports_failure_without_a_split() {
     .unwrap();
     let shell = app.panel();
     rt.compose(&mut app, 120, 26);
+    rt.run_action(
+        &mut app,
+        "naive.eval",
+        "run",
+        "assert(naive.windows.current().independent == false)",
+    )
+    .unwrap();
     for zoom in [true, false] {
         rt.try_zoom(&mut app).unwrap();
         let panes = rt.compose(&mut app, 120, 26);

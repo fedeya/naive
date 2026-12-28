@@ -711,7 +711,7 @@ local function measure(node, ctx, opts)
       plan.height = a.height + b.height + 1
     end
   end
-  plan.width = math.max(plan.width, node.min_width or 1)
+  plan.width = math.max(plan.width, node.min_width or 1, node.child_min_width or 1)
   return plan
 end
 

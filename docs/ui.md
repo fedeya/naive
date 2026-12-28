@@ -1557,7 +1557,7 @@ ui.root(function(ctx)
 end)
 ```
 
-`render(win, visible)` runs once per visible window in tree order. `win:view()` calls the resource provider. Each window has a stable `id`, a `resource`, its `uri`, a `focused` flag, a local `state` table and its available `width` and `height`. The second argument lists those same windows, including `win`. The [conversation renderer](../runtime/lua/naive/defaults/conversation.lua) uses it with `ctx.last_conversation` to choose one composer for each visible session. Each leaf also reports `zoomed`, and conversations expose `following`, `cursor` and `selection_start`.
+`render(win, visible)` runs once per visible window in tree order. `win:view()` calls the resource provider. Each window has a stable `id`, a `resource`, its `uri`, a `focused` flag, a local `state` table and its available `width` and `height`. The second argument lists those same windows, including `win`. The [conversation renderer](../runtime/lua/naive/defaults/conversation.lua) uses it with `ctx.last_conversation` to choose one composer for each visible session. The bundled Lua tree also reports `zoomed`. Standalone `ui.windows` mounts may omit it. Conversations expose `following`, `cursor` and `selection_start`.
 
 Call `win:view()` once per window to render its provider. Inside the provider’s `render(win)`, you can call `win:view(document)` once to give a document of the same resource the window’s focus identity. Calling `win:view()` recursively is an error. Surround it with ordinary rows, columns, text, documents and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and draft keys remain workspace-wide. Give each session’s draft a distinct key. Use `projection` for a custom transcript projection.
 
@@ -1565,7 +1565,7 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 
 | Function | Result |
 |---|---|
-| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). `anchor_item` is the one-based item index, and zero for the prompt. `anchor_key` is the key of a [block that a plugin added](transcript.md#compose-an-item-from-blocks). A block that belongs to the turn rather than to an item has no `anchor_item`. |
+| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and optional `zoomed` flag. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). `anchor_item` is the one-based item index, and zero for the prompt. `anchor_key` is the key of a [block that a plugin added](transcript.md#compose-an-item-from-blocks). A block that belongs to the turn rather than to an item has no `anchor_item`. |
 | `naive.windows.split("right")` or `split("down")` | Duplicate the focused plugin or conversation view in the bundled tree. |
 | `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
 | `naive.windows.swap()` | Exchange the children of the nearest split, keeping proportional shares with their panes. |
@@ -1629,7 +1629,7 @@ Choose a right split (default), `split = "down"`, `tab = true` or `replace = id`
 | `windows.visible(id)` | Whether this window was visible on the last draw. |
 | `windows.resource(key)` | Current resource of the window named by the key. |
 
-Use `windows.close(id)` to close a particular bundled view, including a hidden one. Set `collapse_below` in columns on open to raise the minimum width of the enclosing split.
+Use `windows.close(id)` to close a particular bundled view, including a hidden one. Set `collapse_below` in columns on open to raise the minimum width of the nearest enclosing split while the view belongs to it.
 
 ### Shared read-only documents
 

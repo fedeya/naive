@@ -234,22 +234,20 @@ impl App {
         let (target, _) = self
             .terminal_target(split.target)
             .ok_or("Focus a window first")?;
-        if let Some(view) = self.window_leaves().into_iter().find(|view| {
+        let mut views = self.window_leaves();
+        views.retain(|view| {
             self.panels
                 .window(view.id)
                 .is_some_and(|v| v.resource == resource)
-                && (view.visible
-                    || self
-                        .handles_split
-                        .as_ref()
-                        .is_some_and(|handler| handler(target, Some(view.group))))
-        }) {
-            if view.visible {
-                self.focus_panel(view.id);
-            } else {
-                let (id, key) = (view.id, view.group.to_owned());
-                self.resume_leaf(id, key);
-            }
+        });
+        if let Some(view) = views.iter().find(|view| view.visible) {
+            self.focus_panel(view.id);
+            return Ok(None);
+        }
+        if let Some(handler) = &self.handles_split
+            && let Some(view) = views.iter().find(|view| handler(target, Some(view.group)))
+        {
+            self.resume_leaf(view.id, view.group.to_owned());
             return Ok(None);
         }
         let (key, bounds) = self.terminal_slot(split)?;
