@@ -84,7 +84,8 @@ local function build_invocation(cmd, kind, source, ctx)
     return cmd, source
   end
   if kind == "mmdr" then
-    return { cmd, "-i", "-", "-o", "-", "-e", "svg" }, with_theme(source, colors)
+    local theme = colors and not colors.dark and "default" or "dark"
+    return { cmd, "-i", "-", "-e", "svg", "-t", theme }, with_theme(source, colors)
   end
   if kind == "bm" then
     local theme = colors and not colors.dark and "github-light" or "github-dark"

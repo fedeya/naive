@@ -234,7 +234,7 @@ t.it("renders Mermaid through external CLIs with theme injection and falls back 
 
   assert(ok_img and ok_img.image and ok_img.image.width == 160)
   t.eq("Mermaid diagram", ok_img.alt)
-  t.eq({ "/bin/mmdr", "-i", "-", "-o", "-", "-e", "svg" }, calls[1].argv)
+  t.eq({ "/bin/mmdr", "-i", "-", "-e", "svg", "-t", "dark" }, calls[1].argv)
   assert(calls[1].stdin:find("%%{init:", 1, true))
   assert(calls[1].stdin:find("#1a1b26", 1, true))
   assert(kept_init and kept_init.image)
