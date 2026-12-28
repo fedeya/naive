@@ -35,7 +35,7 @@ local function clean(spans)
   for i, span in ipairs(spans or {}) do
     result[i] = {
       text = span.text:gsub("%c", " "),
-      display = span.display,
+      display = span.display and span.display:gsub("%c", " "),
       style = span.style,
       bold = span.bold,
       italic = span.italic,
@@ -60,6 +60,9 @@ local function clip(spans, room)
     local size = cells(span[field])
     if size > room then
       span[field] = naive.str.truncate(span[field], room)
+      if span.display and cells(span.display) == 0 then
+        break
+      end
     end
     result[#result + 1], room = span, room - size
   end

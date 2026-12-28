@@ -60,6 +60,20 @@ case("display spans keep their source through clipping and refresh", function(ap
   app:lua("assert(naive.registers.get().text == '- [x]')")
 end)
 
+case("a wide display has one cell left after the label", function(app)
+  app:lua([[
+    jobs = { { id = "task", text = { ui.span("Task "), { text = "status", display = "界" } } } }
+    ui.root(function()
+      return ui.row { ui.row {width=7, view:document(jobs, {key="jobs"})}, ui.scroll {key="notes", text=""} }
+    end)
+  ]])
+  assert(app:screen():find("Task …", 1, true), app:screen())
+  app:feed("gg$vy")
+  app:lua("assert(naive.registers.get().text == 'status')")
+  app:lua([[jobs[1].text = { { text = "status", display = "A\tB" } }; ui.redraw()]])
+  assert(app:screen():find("A B", 1, true), app:screen())
+end)
+
 local MUTATE = [[
   local row = jobs[1]
   row.text[1].text, row.copy, row.note = "After", "After", "After"
