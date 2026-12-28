@@ -5,10 +5,7 @@ local function map(mode, keys, rhs, opts)
   naive.keymap.set(mode, keys, rhs, opts)
 end
 
-local modal = require("naive.modal")
 local registers = require("naive.defaults.registers")
-local spec = modal.workspace.spec
-spec.visual.x = "ignore"
 
 local function messages(kind)
   return function(turns)
@@ -36,9 +33,10 @@ objects.object("is", messages(), { all = true, desc = "Loaded session" })
 objects.object("ia", messages("message"), { desc = "Answer" })
 objects.object("ip", messages("prompt"), { desc = "Prompt" })
 objects.object("id", messages("edit"), { output = true, desc = "Diff" })
-spec.read = spec.objects.it
-spec.put, spec.copied = registers.put, registers.yanked
-modal.text.copied = spec.copied
+local function put(before)
+  local value = naive.registers.get()
+  if value then registers.put(value, before, 1) else naive.notify("Empty register") end
+end
 
-map("n", "<leader>yP", function() modal.workspace:feed("P") end, { desc = "Prepend to draft" })
-map("n", "<leader>yp", function() modal.workspace:feed("p") end, { desc = "Append to draft" })
+map("n", "<leader>yP", function() put(true) end, { desc = "Prepend to draft" })
+map("n", "<leader>yp", function() put(false) end, { desc = "Append to draft" })

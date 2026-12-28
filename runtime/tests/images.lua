@@ -364,11 +364,7 @@ projected:lua([[
     local image = assert(naive.image.decode(gif))
     local lines = naive.ui.image_rows(image, 39, 10, { width = 10, height = 24 })
     naive.ui.root(function()
-      return naive.ui.list {
-        key = "preview", items = { { id = "image" } }, row_height = #lines,
-        render = function() return lines end,
-        on_activate = function() end,
-      }
+      return naive.ui.row{naive.ui.text(lines),naive.ui.input{key="focus",width=1,on_submit=function() end}}
     end)
   end)
 ]])
@@ -389,14 +385,13 @@ pair:lua([[
   local line = { ui.span("|  |  |"), graphics = {
     { column = 1, pixels = strip.pixels }, { column = 4, pixels = strip.pixels },
   } }
+  local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},"pair")
+  b:replace{{id="both",lines={{id="row",text=""}}}}
+  naive.keymap.set("n","<CR>",function(c) clicked=c.column or -1 end,{buffer=b,target="item"})
   ui.root(function()
     return ui.row {
       ui.text({ line }, { width = 10 }),
-      ui.list {
-        key = "pair", items = { { id = "both" } },
-        render = function() return { line } end,
-        on_activate = function(item, column) clicked = column or -1 return item.id end,
-      },
+      ui.document{key="pair",buffer=b,activate_on_click=true,decorate=function() return {suffix=line,graphics=line.graphics} end},
     }
   end)
 ]])

@@ -160,8 +160,8 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `[s` / `]s` | Move to the previous or next session row of the [sidebar](projects.md#the-sidebar), skipping what is folded. |
 | `[p` / `]p` | Unfold the previous or next project in the sidebar without leaving the session. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline when the completion menu is closed and `Esc` keeps focus in the prompt in normal mode. |
-| `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft, move by display row. In the session list, move by session. |
-| `Ctrl-u` / `Ctrl-d` | Move up or down a quarter page in the transcript or half a page in the session list. |
+| `j` / `k`, `gj` / `gk` | Move by display row or logical line. Use `{` and `}` for conversation blocks. |
+| `Ctrl-u` / `Ctrl-d` | Move up or down half a page. |
 | `Ctrl-b` / `Ctrl-f` | Move up or down a full page in the transcript or session list. |
 | `↑` / `↓` | Move the cursor by display row, with the same stops as `k` and `j`. The mouse wheel scrolls the transcript while editing too. |
 | Drag with the mouse | [Copy text](ui.md#copy-text) from any pane or dialog to the clipboard. |
@@ -207,10 +207,10 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `<prefix>d`, `:quit`, `:qa` | [Detach this terminal](server.md). In standalone mode these exit Naive. |
 | `<leader>wc`, `:q`, `:close` | Close the focused split. The last window stays open. |
 | `[t` / `]t` | Move the turn cursor backward or forward. |
-| `v` / `V` | Select turns. Extend with `j`, `k`, `gg` or `G`, swap ends with `o`, copy with `y` or cancel with `Esc`. |
+| `v` / `V` / `Ctrl-v` | Select characters, lines or a block. Swap ends with `o`, copy with `y` or cancel with `Esc`. |
 | `yy` | Copy the current logical line. |
 | `yit` / `vit` then `y`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](ui.md#conversation-objects) and the [clipboard](ui.md#copy-text). |
-| `p` / `P` | Append or prepend the copy to the draft without sending. Try `"ayia`, switch sessions, then `"ap`. |
+| `<leader>yp` / `<leader>yP` | Append or prepend the unnamed register to the draft. Plain `p` and `P` are idle in read-only documents. |
 | `G` / `End` | Resume live output in this window. |
 
 Each session remembers its splits while the workspace runs. After it stops, SQLite restores one reading position per session. The [Lua window API](ui.md#conversation-windows) also supports custom layouts. Run `cargo run --locked -- --config examples/windows.lua` to try the [plan and output example](../examples/windows.lua).

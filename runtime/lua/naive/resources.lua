@@ -278,15 +278,18 @@ return function(lent, request)
     reading(win)
     local render = specs[win.resource].spec.render
     win.view = function(_, document)
-      assert(render, "call win:view() once per window")
-      local draw = render
-      win.view, render = nil, nil
+      assert(win.view and (document or render), "call win:view() once per window")
       if document then
         assert(document.kind == "document" and document.buffer.resource == win.resource, "expected a document of this resource")
+        win.view = nil
         document._window = win.id
         return document
       end
-      return draw(win)
+      local draw = render
+      render = nil
+      local node = draw(win)
+      win.view = nil
+      return node
     end
   end
 

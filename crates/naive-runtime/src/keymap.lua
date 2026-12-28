@@ -46,8 +46,8 @@ local function map(mode, keys, command, opts)
     local batch = startup or assert(host.pending(), "set keymaps in init.lua or an action callback")
     assert(#modes > 0, "expected at least one mode")
     local scope = opts and opts.scope
-    assert(not scope or scope == "draft" or scope == "conversation" or scope == "list",
-           "expected draft, conversation or list scope")
+    assert(not scope or scope == "draft",
+           "expected draft scope")
     local expr = opts and opts.expr == true or false
     assert(not expr or type(command) == "function", "expr mappings require a function")
 

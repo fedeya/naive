@@ -8,10 +8,10 @@ app:lua([[
   function check(id, item, line, anchor)
     local win = naive.windows.current()
     assert(win.id == id and win.primary == list)
-    local selection = naive.ui.selection()
-    local at = selection.all[selection.cursor]
+    local selection = naive.ui.document_state(naive.ui.cursor().list)
+    local at = selection.cursor
     assert(at.item == item and at.line == line, at.item .. "/" .. at.line)
-    assert((selection.anchor and selection.all[selection.anchor].line) == anchor)
+    assert((selection.anchor and selection.anchor.line) == anchor)
   end
   check(first, "d7", "title")
 ]])
@@ -122,7 +122,7 @@ slots:lua([[
 slots:feed("X")
 slots:lua([[assert(last[2] == "b" and last[3] == page); switch = true]])
 slots:feed("<C-l>")
-slots:lua([[assert(naive.ui.selection().items[1].item == "i100"); switch = false]])
+slots:lua([[assert(naive.ui.document_state(naive.ui.cursor().list).cursor.item == "i100"); switch = false]])
 slots:feed("X")
 slots:lua([[assert(last[2] == "a" and last[3] == "i2")]])
 slots:feed("GX")
@@ -165,11 +165,8 @@ for _, failure in ipairs { "Duplicate", "bad row" } do
         local ui = naive.ui
         return ui.column {
           ui.document { key = "foreign", buffer = buffer },
-          ui.list {
-            key = failure == "Duplicate" and "foreign" or "footer", height = 1,
-            items = { { id = 1 } }, on_activate = function() end,
-            render = function() assert(not failure, "bad row"); return "Status" end,
-          },
+          ui.document { key = failure == "Duplicate" and "foreign" or "footer", height = 1,
+            buffer=buffer, decorate=function() assert(not failure,"bad row") end },
         }
       end,
     }
@@ -188,18 +185,23 @@ for _, failure in ipairs { "Duplicate", "bad row" } do
   end
   broken(([[
     assert(disposed == 0 and naive.resources.visible(resource))
-    saved = assert(naive.ui.selection())
-    assert(saved.text(saved.items) == "Decision one")
+    savedkey=naive.ui.cursor().list
+    assert(naive.ui.document_action(savedkey,function(ctx)
+      saved=ctx.document
+      local a,z=saved:item_bounds("one")
+      assert(saved:slice(a,z)=="Decision one")
+    end))
     failure = %q
   ]]):format(failure))
   pcall(client.feed, client, "X")
   broken([[
-    assert(not naive.ui.selection(saved.list) and not saved.text(saved.items))
+    assert(not naive.ui.document_state(savedkey) and not pcall(saved.item_bounds,saved,'one'))
     assert(calls == 1 and disposed == 0)
   ]])
   client:lua("failure = nil")
   broken([[
-    assert(not saved.text(saved.items))
+    assert(not pcall(saved.item_bounds,saved,'one'))
+    saved=nil
     naive.ui.compose = function() error("broken root") end
   ]], "broken root")
   broken("naive.windows.close(second)", "broken root")
@@ -243,16 +245,15 @@ root:lua([[
     assert(not layout_error, "layout failed")
     return ui.row {
       ui.document { key="a",buffer=a }, ui.document { key="b",buffer=b },
-      ui.list { key="unrelated",width=10,items={{id=1}},on_activate=function() end,
-        render=function() assert(not row_error, "row failed"); return "Other" end },
+      ui.document { key="unrelated",width=10,buffer=a,decorate=function() assert(not row_error,"row failed") end },
     }
   end)
   function check()
     assert(disposed == 0)
     for _, k in ipairs {"a","b"} do
-      local s = assert(ui.selection(k))
-      assert(s.all[s.cursor].item == "i15" and s.all[s.cursor].line == "title")
-      assert(s.all[s.cursor+1].item == "i16")
+      local s = assert(ui.document_state(k))
+      assert(s.cursor.item == "i15" and s.cursor.line == "title")
+      assert(ui.document_action(k,function(ctx) assert(ctx.reader:folded("i15") and ctx.document:next_item(ctx.cursor,1).item=="i16") end))
     end
   end
 ]])
@@ -262,15 +263,15 @@ for _, x in ipairs { 2, 48 } do
 end
 root:lua("check(); assert(hits == 2)")
 root:resize(20, 6)
-root:lua("assert(not naive.ui.selection('a') and disposed == 0)")
+root:lua("assert(not naive.ui.document_state('a') and disposed == 0)")
 root:resize(100, 25)
 root:lua("check()")
 for _, flag in ipairs { "layout_error", "row_error" } do
-  local ok, err = pcall(root.lua, root, "saved = naive.ui.selection('a'); "..flag.." = true")
+  local ok, err = pcall(root.lua, root, "assert(naive.ui.document_action('a',function(c) saved=c.document end)); "..flag.." = true")
   assert(not ok and tostring(err):find("failed"), tostring(err))
   pcall(root.feed, root, "<leader>Z")
-  root:lua("assert(hits == 2 and not naive.ui.selection('b') and not saved.text(saved.items)); "..flag.." = false")
-  root:lua("check(); assert(not saved.text(saved.items))")
+  root:lua("assert(hits == 2 and not naive.ui.document_state('b') and not pcall(saved.item_bounds,saved,'one')); "..flag.." = false")
+  root:lua("check(); assert(not pcall(saved.item_bounds,saved,'one'))")
 end
 root:lua("removed = true")
 root:wait(50)
@@ -339,8 +340,7 @@ for i = 1, 6 do wheel:scroll(2, 2, "down") end
 wheel:feed("X")
 wheel:lua([[
   assert(tonumber(top:sub(2)) > 3 and cursor=="r3" and anchor=="r1")
-  local s = naive.ui.selection()
-  assert(s.text(s.items) == "Row 1\nRow 2\nRow 3")
+  assert(naive.ui.document_action(naive.ui.cursor().list,function(c) assert(c.reader:copy() == "Row 1\nRow 2\nRow 3") end))
 ]])
 wheel:feed("<Esc>gg")
 wheel:scroll(2,2,"down")
@@ -395,16 +395,16 @@ for _, at in ipairs { {x,y-2}, {x,y-1}, {x,y+h}, {x,y+h+1}, {x-1,y}, {x+w,y} } d
   assert(layers:inspect().focused == upper, layers:screen())
   layers:lua([[
     assert(naive.windows.current().floating)
-    assert(naive.ui.selection("@window:"..lower..":body").cursor==1)
+    assert(naive.ui.document_state("@window:"..lower..":body").cursor.item=="entry1")
   ]])
 end
 layers:drag(x,y+1,x+4,y+1)
 layers:wait(20)
 assert(layers:inspect().clipboard == "Event")
 layers:lua([[
-  local s = naive.ui.selection()
+  local s = naive.ui.document_state(naive.ui.cursor().list)
   assert(not s.anchor and naive.registers.get().text == "Event")
-  assert(not naive.ui.selection("@window:"..lower..":body").anchor)
+  assert(not naive.ui.document_state("@window:"..lower..":body").anchor)
 ]])
 layers:lua([[upper = naive.windows.current().id; naive.windows.focus(lower)]])
 layers:lua([[
@@ -443,7 +443,7 @@ wrap:resize(40, 10)
 wrap:feed("X")
 wrap:lua([[assert(top == 180 and cursor == 240 and anchor == 180)]])
 wrap:feed("<Esc>gj")
-wrap:lua([[assert(naive.ui.selection().items[1].item == "b")]])
+wrap:lua([[assert(naive.ui.document_state(naive.ui.cursor().list).cursor.item == "b")]])
 wrap:feed("gkX")
 wrap:lua([[assert(cursor == 240 and not anchor)]])
 
@@ -451,10 +451,9 @@ local vim = naive.headless.new { width = 136, height = 28 }
 vim:open("/work/reader")
 vim:feed("<Esc><leader>D^viw")
 vim:lua([[
-  local s = naive.ui.selection()
-  assert(s.text(s.items) == "Keep")
+  assert(naive.ui.document_action(naive.ui.cursor().list,function(c) assert(c.reader:copy() == "Keep") end))
   function expect_register(text, kind, name)
-    local value = assert(require("naive.objects").get(name))
+    local value = assert(naive.registers.get(name))
     assert(value.text == text and value.kind == kind, value.kind .. "/" .. value.text)
   end
 ]])
@@ -542,7 +541,7 @@ wrap:lua([[assert(cursor==225)]])
 wrap:feed("kX")
 wrap:lua([[assert(cursor==120)]])
 wrap:feed("ygj")
-wrap:lua([[assert(require("naive.objects").get().text == ("界"):rep(35))]])
+wrap:lua([[assert(naive.registers.get().text == ("界"):rep(35))]])
 
 local themes = naive.headless.new { width = 136, height = 28 }
 themes:open("/work/colors")
@@ -651,7 +650,7 @@ local search = draft_with("a b c\na dzefzgh")
 for keys, char in pairs { ["fbfzj0;"] = "z", ["fbfzj$,"] = "z", ["fbtzj0;"] = "d", ["fbtzj$,"] = "g" } do
   for _, app in ipairs { vim, search } do
     app:feed("gg0" .. keys .. "vy")
-    app:lua(("local r = require('naive.objects').get(); assert(r.text == %q, r.text)"):format(char))
+    app:lua(("local r = naive.registers.get(); assert(r.text == %q, r.text)"):format(char))
   end
 end
 
@@ -708,7 +707,7 @@ local edited = draft_with(source)
 for _, client in ipairs { edited, vim } do
   local function yank(keys, expected)
     client:feed(keys)
-    client:lua(("local r = require('naive.objects').get(); assert(r.text == %q, r.text)"):format(expected))
+    client:lua(("local r = naive.registers.get(); assert(r.text == %q, r.text)"):format(expected))
   end
   yank("gg0f(vi(y", "é")
   yank("gg0f)ya(", "(é)")
@@ -737,7 +736,7 @@ end
 
 local function check_register(client, text, kind)
   client:lua(([[
-    local r = require("naive.objects").get()
+    local r = naive.registers.get()
     assert(r.text == %q and r.kind == %q, r.kind .. " " .. r.text)
   ]]):format(text, kind))
 end

@@ -17,11 +17,8 @@ use crate::{
     Appearance,
     editor::Editors,
     input::{Hits, Scroll, WHEEL, wheel_steps},
-    transcript::Transcripts,
 };
-use naive_client::{
-    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Setup, Status,
-};
+use naive_client::{App, Binding, Command, Mode, Panel, PanelId, Panels, Setup};
 
 #[derive(Default)]
 pub struct Options {
@@ -33,7 +30,6 @@ pub fn render(
     frame: &mut Frame,
     app: &mut App,
     editors: &mut Editors,
-    transcripts: &mut Transcripts,
     options: Options,
     layout: &mut impl Workspace,
     children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
@@ -56,15 +52,7 @@ pub fn render(
         return hits;
     }
 
-    let overlays = workspace(
-        frame,
-        app,
-        layout,
-        editors,
-        children,
-        &mut hits,
-        transcripts,
-    );
+    let overlays = workspace(frame, app, layout, editors, children, &mut hits);
     for i in 0..hits.panels.len() {
         let (id, area) = hits.panels[i];
         if let Some(live) = app.window_terminal(id)
@@ -405,7 +393,6 @@ fn workspace(
     editors: &mut Editors,
     children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
     hits: &mut Hits,
-    transcripts: &mut Transcripts,
 ) -> Vec<(naive_ui::Pane, Rect)> {
     let mut overlays = Vec::new();
     let palette = &Palette(layout.theme());
@@ -426,7 +413,6 @@ fn workspace(
     let mut badge = None;
     let mut has_header = false;
     let mut visual = app.visual_selection().then_some(" VISUAL ");
-    let mut conversations = Vec::new();
     for pane in panes {
         let id = pane.id;
         let bounds = pane.bounds;
@@ -505,8 +491,21 @@ fn workspace(
                 (pane, area),
                 &mut visual,
             );
-        } else if id == app.panels.native_transcript() || app.panels.window(id).is_some() {
-            conversations.push((id, area));
+        } else if app.panels.window(id).is_some()
+            && let Some(session) = app.window_session(id)
+            && let Some(setup) = &session.setup
+        {
+            if matches!(setup, Setup::Failed(_)) {
+                hits.enter.push((id, Command::SubmitDraft(session.id)));
+            }
+            frame.render_widget(
+                Paragraph::new(setup_lines(palette, setup))
+                    .wrap(ratatui::widgets::Wrap { trim: false }),
+                area.inner(Margin::new(2, 0)),
+            );
+        } else if id == app.panels.native_transcript() {
+            hits.interrupt = app.interrupt_target().map(Command::Interrupt);
+            emergency_history(frame, palette, app, hits, area);
         } else if id == app.panels.native_prompt() {
             let view = InputView {
                 border: true,
@@ -539,20 +538,6 @@ fn workspace(
             );
         }
     }
-    for (id, content) in conversations {
-        if app.current().is_some() {
-            transcript(frame, app, layout, content, id, hits, transcripts);
-        } else {
-            welcome(palette, frame, content);
-            hits.targets.push((content, Command::NewSession));
-        }
-    }
-    transcripts.finish_frame(app.previous_session());
-    for (window, session, at_end) in std::mem::take(&mut hits.settled) {
-        if app.settle_window(window, session, at_end) {
-            hits.redraw_after(std::time::Duration::ZERO);
-        }
-    }
     if let Some(area) = badge {
         mode_badge(palette, frame, app, area, visual);
     }
@@ -570,6 +555,49 @@ fn workspace(
     overlays
 }
 
+fn emergency_history(frame: &mut Frame, palette: &Palette, app: &App, hits: &mut Hits, area: Rect) {
+    let Some(session) = app.current() else { return };
+    let mut rows = area.rows().rev();
+    if let Some(turn) = session.active_turn()
+        && let Some(row) = rows.next()
+    {
+        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        let state = if turn.status == naive_client::Status::Sending {
+            "Sending"
+        } else {
+            "Running"
+        };
+        let label = match hits.interrupt {
+            None => state.into(),
+            Some(_) if area.width < 30 => "Ctrl-a x interrupt".into(),
+            Some(_) => format!("{state} · Ctrl-a x interrupt"),
+        };
+        let status = Line::from(vec![
+            spinner[frame.count() % spinner.len()].fg(palette.fg("accent")),
+            " ".into(),
+            label.into(),
+        ]);
+        frame.render_widget(status, row);
+        hits.redraw_after(std::time::Duration::from_millis(120));
+    }
+    let lines = session.turns.iter().rev().flat_map(|turn| {
+        let items = turn
+            .items
+            .iter()
+            .rev()
+            .flat_map(|item| item.text.lines().rev().chain(item.info.title.lines().rev()));
+        items.map(Line::from).chain(
+            turn.prompt
+                .lines()
+                .rev()
+                .map(|line| Line::from(line).fg(palette.fg("accent"))),
+        )
+    });
+    for (row, line) in rows.zip(lines) {
+        frame.render_widget(line, row);
+    }
+}
+
 fn widget(
     palette: &Palette,
     frame: &mut Frame,
@@ -582,8 +610,6 @@ fn widget(
     let id = pane.id;
     if let Some(doc) = &pane.document {
         crate::document::draw(frame, id, doc, area, hits, palette);
-    } else if let Some(list) = &pane.list {
-        crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
     } else if let Some(panel) = app.panels.get(id) {
         if let Some(view) = &pane.input {
             if view.vim && id == app.panel() {
@@ -638,96 +664,6 @@ fn widget(
                 hits.bindings.push((id, Binding::Down, scroll.down.clone()));
                 hits.scrolls.push((id, scroll));
             }
-        }
-    }
-}
-
-fn transcript(
-    frame: &mut Frame,
-    app: &App,
-    layout: &mut impl Workspace,
-    content: Rect,
-    id: PanelId,
-    hits: &mut Hits,
-    transcripts: &mut Transcripts,
-) {
-    let palette = &Palette(layout.theme());
-    let Some(current) = app.window_session(id) else {
-        return;
-    };
-    if app.current().is_none_or(|s| s.id != current.id) {
-        hits.targets.push((content, Command::FocusPanel(id)));
-        if current.latest().is_some() {
-            transcripts.draw(frame, content, app, id, hits, layout);
-        } else {
-            frame.render_widget("  Open conversation".fg(palette.fg("muted")), content);
-        }
-        return;
-    }
-    if let Some(turn) = current.latest() {
-        hits.interrupt = app.interrupt_target().map(Command::Interrupt);
-        let alert = match &turn.status {
-            Status::Finished(Outcome::Failed(reason)) => Some(reason.as_str()),
-            _ => turn.notice.as_deref(),
-        };
-        let alert_rows = match alert {
-            Some(_) if turn.active() => 1,
-            Some(_) => 2,
-            None => 0,
-        };
-        let footer = layout.transcript_footer(
-            app,
-            id,
-            content.width,
-            content.height.saturating_sub(alert_rows),
-        );
-        let [history, message_area, footer_area] = Layout::vertical([
-            Fill(1),
-            Length(alert_rows),
-            Length(footer.lines.len() as u16),
-        ])
-        .areas(content);
-        if let Some(scroll) = transcripts.draw(frame, history, app, id, hits, layout) {
-            hits.scrolls.push((id, scroll));
-        }
-        if let Some(message) = alert {
-            let safe = message.replace(char::is_control, " ");
-            frame.render_widget(
-                Paragraph::new(format!("  {safe}"))
-                    .fg(palette.fg("warning"))
-                    .wrap(ratatui::widgets::Wrap { trim: false }),
-                message_area,
-            );
-        }
-        styled_text(frame, palette, hits, id, footer_area, &footer);
-    } else if let Some(setup) = &current.setup {
-        if matches!(setup, Setup::Failed(_)) {
-            hits.enter.push((id, Command::SubmitDraft(current.id)));
-        }
-        frame.render_widget(
-            Paragraph::new(setup_lines(palette, setup))
-                .wrap(ratatui::widgets::Wrap { trim: false }),
-            content.inner(Margin::new(2, 0)),
-        );
-    } else {
-        match &current.history {
-            History::Loading => {
-                frame.render_widget("  Loading history…".fg(palette.fg("muted")), content)
-            }
-            History::Failed(reason) => {
-                hits.enter.push((id, Command::Focus(current.id)));
-                let message = format!(
-                    "Could not load history. Press Enter to retry.\n{}",
-                    reason.replace(char::is_control, " ")
-                );
-                frame.render_widget(
-                    Paragraph::new(message)
-                        .wrap(ratatui::widgets::Wrap { trim: false })
-                        .fg(palette.fg("warning")),
-                    content.inner(Margin::new(2, 0)),
-                );
-            }
-            _ => welcome(palette, frame, content),
         }
     }
 }
@@ -850,17 +786,6 @@ fn setup_lines<'a>(palette: &Palette, setup: &'a Setup) -> Vec<Line<'a>> {
     lines.extend(detail.map(|text| Line::from(format!("  {text}")).fg(palette.fg("text"))));
     lines.extend([Line::default(), Line::from(hint).fg(palette.fg("muted"))]);
     lines
-}
-
-fn welcome(palette: &Palette, frame: &mut Frame, area: Rect) {
-    let text = vec![
-        Line::from("the terminal is dead.").fg(palette.fg("muted")),
-        Line::from("yet here you are.").fg(palette.fg("accent")),
-    ];
-    frame.render_widget(
-        Paragraph::new(text).centered(),
-        area.centered(Fill(1), Length(2)),
-    );
 }
 
 fn field(
@@ -1059,7 +984,6 @@ pub(super) mod tests {
             frame,
             app,
             &mut editors,
-            &mut Transcripts::default(),
             Options {
                 appearance,
                 ..Default::default()
@@ -1157,7 +1081,6 @@ pub(super) mod tests {
                         frame,
                         &mut app,
                         &mut editors,
-                        &mut Transcripts::default(),
                         Options::default(),
                         &mut runtime,
                         &mut Default::default(),
@@ -1265,11 +1188,12 @@ pub(super) mod tests {
             &file,
             r#"
             local ui = naive.ui
+            local resource = naive.resources.create { render = function() end }
             local function line(text) return { { ui.span(text), background = "panel" } } end
             local function list(key, opts)
               return ui.column {
                 ui.text(line("Heading"), opts),
-                ui.list { key = key, items = { { id = 1 } }, render = function() return line("Row") end, on_activate = print },
+                require("naive.ui.rows").view(resource,key):document({{id="row",text={ui.span("Row")}}},{key=key}),
               }
             end
             ui.root(function() return ui.row {
@@ -1542,15 +1466,20 @@ pub(super) mod tests {
             &file,
             r#"
             local ui = naive.ui
+            local resource=naive.resources.create{render=function()end}
             require("naive.defaults").setup { sidebar = function(ctx)
               if ctx.width >= 100 then
                 ctx.sessions[1], ctx.sessions[2] = ctx.sessions[2], ctx.sessions[1]
               end
-              return ui.list {
-                key = "review", items = ctx.sessions,
-                row_height = 2, render = function() return { "Review", "API" } end,
-                on_activate = function(item) naive.sessions.focus(item.id) end,
-              }
+              local b=naive.buffers.get_or_create(resource, "review")
+              local rows={}
+              for i,s in ipairs(ctx.sessions) do rows[i]={id=tostring(s.id),lines={{id="a",text="Review"},{id="b",text="API"}}} end
+              return ui.document{key="review",buffer=b,activate_on_click=true,prepare=function()
+                if b.revision==0 then
+                  naive.keymap.set("n","<CR>",function(c) naive.sessions.focus(tonumber(c.target.item)) end,{buffer=b,target="item"})
+                end
+                b:replace(rows)
+              end}
             end }
         "#,
         )
@@ -1569,7 +1498,10 @@ pub(super) mod tests {
         let original = frame_hits(&mut app, 100, &mut runtime);
         let panel = original.panels[0].0;
         runtime.update(&mut app, Msg::Command(Command::FocusPanel(panel)));
-        send(&mut runtime, &mut app, &original, key(KeyCode::Char('j')));
+        for _ in 0..2 {
+            let hits = frame_hits(&mut app, 100, &mut runtime);
+            send(&mut runtime, &mut app, &hits, key(KeyCode::Char('j')));
+        }
         let swapped = frame_hits(&mut app, 90, &mut runtime);
         assert_eq!(app.panel(), panel);
         assert_eq!(app.current().unwrap().id, second);
@@ -1707,7 +1639,6 @@ pub(super) mod tests {
                         frame,
                         app,
                         &mut editors,
-                        &mut Transcripts::default(),
                         Options::default(),
                         &mut config.runtime,
                         &mut Default::default(),
@@ -1732,6 +1663,7 @@ pub(super) mod tests {
         step(&mut app, key(Char('b')));
         let panels = step(&mut app, key(Char('i')));
         assert_eq!(panels[0].1, Rect::new(0, 0, 100, 1));
+        assert_eq!(panels[1].1, Rect::new(0, 1, 100, 14));
         assert_eq!(panels[2].1, Rect::new(0, 15, 100, 1));
         assert!(app.field_focused());
         step(&mut app, Event::Paste("alpha".into()));
@@ -1800,7 +1732,7 @@ pub(super) mod tests {
             native_id: "thread".into(),
         });
         let (mut app, _) = App::restore(state);
-        assert_eq!(app.sessions()[0].history, History::Unloaded);
+        assert_eq!(app.sessions()[0].history, naive_client::History::Unloaded);
         let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
         terminal
             .draw(|frame| {

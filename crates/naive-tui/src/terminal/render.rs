@@ -100,8 +100,6 @@ impl Shot {
             .map(|&(y, join)| crate::selection::TextLine {
                 area: Rect::new(area.x, area.y + y, area.width, 1),
                 join: Some(" ".repeat(join)),
-                tabs: Vec::new(),
-                cell: None,
             })
             .collect()
     }

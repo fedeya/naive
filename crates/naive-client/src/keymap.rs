@@ -3,7 +3,7 @@
 use crate::{App, Command, Direction};
 use std::rc::Rc;
 
-use crate::modal::{self, Modal, Mode, Op, Surface};
+use crate::modal::{self, Modal, Mode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Binding {
@@ -442,7 +442,6 @@ impl Keymap {
 pub struct PendingKeys {
     sequence: String,
     global: bool,
-    modal: bool,
     stream: Option<Box<dyn modal::TextStream>>,
     list: Option<(crate::PanelId, Option<i64>)>,
 }
@@ -480,7 +479,6 @@ impl PendingKeys {
 
     pub fn clear(&mut self) {
         self.global = false;
-        self.modal = false;
         self.stream = None;
         self.list = None;
         self.sequence.clear();
@@ -560,69 +558,8 @@ impl PendingKeys {
                 }
             }
         }
-        if !self.global
-            && (self.sequence.is_empty() || self.list.is_some())
-            && let Some(list) = app.panels.get(panel).and_then(|p| p.list.as_ref())
-            && let shortcuts = if selecting {
-                &list.visual_keys
-            } else {
-                &list.shortcuts
-            }
-            && !shortcuts.is_empty()
-        {
-            self.sequence.push(ch);
-            if shortcuts.contains(&self.sequence) {
-                let keys = std::mem::take(&mut self.sequence);
-                self.clear();
-                return Some(Command::ListKey(panel, keys, list.document));
-            }
-            if shortcuts.iter().any(|k| k.starts_with(&self.sequence)) {
-                self.list = Some(current);
-                return None;
-            }
-            self.sequence.pop();
-            if self.list.is_some() && current.1.is_none() {
-                return binding(self.push(map, ch)?);
-            }
-        }
         if ch == '\t' {
             return None;
-        }
-        if self.sequence.is_empty() {
-            let explicit = map.bindings.iter().any(|m| {
-                m.keys
-                    .sequence(false)
-                    .is_some_and(|keys| keys.starts_with(ch))
-            });
-            self.modal = current.1.is_none()
-                && (selecting || (!explicit && ch != map.leader()))
-                && map.modal.is_some();
-        }
-        if self.modal {
-            let engine = map.modal.as_ref()?;
-            let surface = if app.focused_list().is_some() {
-                Surface::List
-            } else {
-                Surface::Workspace
-            };
-            let result = modal::feed(&mut self.sequence, ch, |keys| {
-                engine.parse(surface, keys, Mode::indexed(selecting))
-            });
-            match result {
-                Ok(Some(cmd)) if matches!(cmd.action, Op::Pending(_)) => return None,
-                Ok(Some(cmd)) => {
-                    self.clear();
-                    if cmd.action == Op::Cancel {
-                        return Some(Command::Normal);
-                    }
-                    return Some(Command::Modal(cmd, None));
-                }
-                Err(error) => {
-                    self.clear();
-                    return Some(Command::ModalError(error));
-                }
-                Ok(None) => self.clear(),
-            }
         }
         binding(self.push(map, ch)?)
     }

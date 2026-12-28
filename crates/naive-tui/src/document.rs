@@ -1,5 +1,8 @@
-use crate::{input::Hits, palette::Palette};
-use naive_client::{Command, PanelId};
+use crate::{
+    input::{Hits, Scroll, WHEEL, wheel_steps},
+    palette::Palette,
+};
+use naive_client::{Binding, Command, PanelId};
 use naive_ui::DocumentView;
 use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
 
@@ -13,23 +16,10 @@ pub fn draw(
 ) {
     let background = view.background.as_deref().unwrap_or("panel");
     frame.render_widget(Block::new().bg(palette.bg(background)), area);
-    let Some(nav) = &view.navigation else { return };
-    hits.bindings.push((
-        panel,
-        naive_client::Binding::ToggleFold,
-        Command::ListKey(panel, "za".into(), Some(view.generation)),
-    ));
-    if view.searching {
-        hits.escape.push((
-            panel,
-            Command::ListKey(panel, "<Esc>".into(), Some(view.generation)),
-        ));
+    if view.selected.is_none() {
+        return;
     }
-    crate::list::navigation(hits, panel, nav, area, 1, Some(view.generation));
-    if let Some((_, scroll)) = hits.scrolls.last_mut() {
-        let key = |keys: &str| Command::ListKey(panel, keys.into(), Some(view.generation));
-        (scroll.up, scroll.down) = (key("<Up>"), key("<Down>"));
-    }
+    navigation(hits, panel, area, view.generation, view.searching);
     let area = area.inner(ratatui::layout::Margin::new(view.margin, 0));
     let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
@@ -109,5 +99,74 @@ pub fn draw(
         hits.targets
             .push((rect, Command::Activate(panel, Some(row.key.clone()))));
         hits.documents.push((panel, rect, row.geometry.clone()));
+    }
+}
+
+fn navigation(hits: &mut Hits, panel: PanelId, area: Rect, generation: i64, searching: bool) {
+    let key = |keys: &str| Command::ListKey(panel, keys.into(), Some(generation));
+    hits.enter.push((panel, key("<CR>")));
+    if searching {
+        hits.escape.push((panel, key("<Esc>")));
+    }
+    for (binding, keys) in [
+        (Binding::ToggleFold, "za"),
+        (Binding::Up, "k"),
+        (Binding::Down, "j"),
+        (Binding::FirstBlock, "gg"),
+        (Binding::ScrollUp, "<C-u>"),
+        (Binding::ScrollDown, "<C-d>"),
+        (Binding::PageUp, "<C-b>"),
+        (Binding::PageDown, "<C-f>"),
+    ] {
+        hits.bindings.push((panel, binding, key(keys)));
+    }
+    let wheel = |direction: isize| {
+        wheel_steps(area.height)
+            .map(|n| Command::ScrollList(panel, direction * (n * WHEEL) as isize))
+            .collect()
+    };
+    hits.scrolls.push((
+        panel,
+        Scroll {
+            area,
+            up: key("<Up>"),
+            down: key("<Down>"),
+            wheel_up: wheel(-1),
+            wheel_down: wheel(1),
+            end: key("G"),
+        },
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documents_move_through_their_grammar() {
+        let panel = naive_client::App::default().panels.prompt();
+        let mut hits = Hits::default();
+        navigation(&mut hits, panel, Rect::new(0, 0, 40, 6), 7, true);
+        let key = |keys: &str| Command::ListKey(panel, keys.into(), Some(7));
+        let (_, scroll) = hits.scrolls.remove(0);
+        assert_eq!(
+            [scroll.up, scroll.down, scroll.end],
+            ["<Up>", "<Down>", "G"].map(key)
+        );
+        assert!(hits.bindings.contains(&(panel, Binding::Up, key("k"))));
+        assert!(hits.bindings.contains(&(panel, Binding::Down, key("j"))));
+        assert!(
+            hits.bindings
+                .contains(&(panel, Binding::FirstBlock, key("gg")))
+        );
+        assert_eq!(hits.escape, [(panel, key("<Esc>"))]);
+        assert_eq!(
+            scroll.wheel_up,
+            [-3, -6].map(|n| Command::ScrollList(panel, n))
+        );
+        assert_eq!(
+            scroll.wheel_down,
+            [3, 6].map(|n| Command::ScrollList(panel, n))
+        );
     }
 }

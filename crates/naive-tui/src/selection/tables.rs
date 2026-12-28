@@ -1,9 +1,10 @@
 //! Copy between the same two places of a table at any width, through the real
 //! formatter, transcript and pointer events.
 use super::*;
-use crate::{Hits, transcript::Transcripts};
+use crate::Hits;
 use crossterm::event::{KeyModifiers, MouseEvent};
 use naive_client::{Action, AgentEvent, App, Change, Effect, Msg};
+use naive_ui::Workspace;
 use ratatui::{Terminal, backend::TestBackend};
 
 const AREA: Rect = Rect::new(0, 0, 90, 140);
@@ -34,35 +35,52 @@ impl Reply {
             },
         )));
         let source = naive_runtime::config::Source::Bundled;
-        let ui = source.load().unwrap().runtime;
+        let config = source.load().unwrap();
+        app.keymap = config.keymap;
+        let ui = config.runtime;
         Self { app, ui }
     }
 
-    fn draw(&self, width: u16) -> Shot {
+    fn draw(&mut self, width: u16) -> Shot<'_> {
         let region = Rect { width, ..AREA };
         let mut hits = Hits::default();
         let mut terminal = Terminal::new(TestBackend::new(AREA.width, AREA.height)).unwrap();
         terminal
             .draw(|frame| {
-                let window = self.app.panels.transcript();
-                Transcripts::default().draw(frame, region, &self.app, window, &mut hits, &self.ui);
+                let palette = crate::palette::Palette(self.ui.theme());
+                let panes = self.ui.compose(&mut self.app, width, AREA.height);
+                let pane = panes
+                    .iter()
+                    .find(|p| p.document.is_some() && self.app.panels.window(p.id).is_some())
+                    .unwrap();
+                hits.panels.push((pane.id, region));
+                crate::document::draw(
+                    frame,
+                    pane.id,
+                    pane.document.as_ref().unwrap(),
+                    region,
+                    &mut hits,
+                    &palette,
+                );
             })
             .unwrap();
         Shot {
             region,
             buffer: terminal.backend().buffer().clone(),
-            lines: hits.lines,
+            hits,
+            reply: self,
         }
     }
 }
 
-struct Shot {
+struct Shot<'a> {
     region: Rect,
     buffer: Buffer,
-    lines: Vec<TextLine>,
+    hits: Hits,
+    reply: &'a mut Reply,
 }
 
-impl Shot {
+impl Shot<'_> {
     /// The only cell of the screen with this symbol.
     fn find(&self, symbol: &str) -> Position {
         let found = self.region.positions();
@@ -72,7 +90,7 @@ impl Shot {
         first
     }
 
-    fn copy(&self, from: Position, to: Position) -> String {
+    fn copy(&mut self, from: Position, to: Position) -> String {
         let event = |kind| {
             Event::Mouse(MouseEvent {
                 kind,
@@ -81,12 +99,36 @@ impl Shot {
                 modifiers: KeyModifiers::NONE,
             })
         };
-        let mut press = Press::new(from, self.region, None, &self.buffer, &self.lines);
-        press.follow(&event(MouseEventKind::Drag(MouseButton::Left)));
-        match press.follow(&event(MouseEventKind::Up(MouseButton::Left))) {
-            Follow::Run(Command::SelectText(text)) => text,
-            _ => self.buffer[from].symbol().into(),
+        if from == to {
+            return self.buffer[from].symbol().into();
         }
+        let Reply { app, ui } = self.reply;
+        let panes = ui.compose(app, self.region.width, AREA.height);
+        let pane = panes
+            .iter()
+            .find(|p| p.id == self.hits.panels[0].0)
+            .unwrap();
+        let view = pane.document.as_ref().unwrap();
+        for ((_, _, hit), row) in self.hits.documents.iter_mut().zip(&view.rows) {
+            *hit = row.geometry.clone();
+        }
+        let mut press = Gesture::document(&self.hits, from, self.region, &mut None).unwrap();
+        press.follow(&event(MouseEventKind::Drag(MouseButton::Left)), &self.hits);
+        let Follow::Run(cmd @ Command::SelectDocument(..)) =
+            press.follow(&event(MouseEventKind::Up(MouseButton::Left)), &self.hits)
+        else {
+            panic!()
+        };
+        let Reply { app, ui } = self.reply;
+        ui.update(app, Msg::Command(cmd));
+        ui.run_action(
+            app,
+            "naive.eval",
+            "run",
+            "print(naive.registers.get().text)",
+        )
+        .unwrap()
+        .1
     }
 }
 
@@ -109,11 +151,7 @@ fn between(rows: &[Vec<&str>], from: &str, to: &str) -> String {
     for (r, row) in rows.iter().enumerate().take(last + 1).skip(first) {
         let mut cells = vec![];
         for (c, text) in row.iter().enumerate() {
-            let inside = if left == right {
-                c == left
-            } else {
-                ((first, left)..=(last, right)).contains(&(r, c))
-            };
+            let inside = ((first, left)..=(last, right)).contains(&(r, c));
             if inside {
                 let to = if (r, c) == (last, right) {
                     end + symbol.len()
@@ -194,11 +232,11 @@ fn the_same_places_copy_the_same_cells_at_any_width() {
         lines.extend(body.iter().map(|cells| row(cells)));
         let rest = if prefix == "- " { "  " } else { prefix };
         let table = format!("Before.\n\n{prefix}{}\nAfter.", lines.join(rest));
-        let reply = Reply::new(&table);
+        let mut reply = Reply::new(&table);
         for width in [11, 14, 20, 27, 36, 44, 60, 90] {
-            let shot = reply.draw(width);
-            lists += usize::from(!shot.lines.iter().any(|line| {
-                let y = line.area.y;
+            let mut shot = reply.draw(width);
+            lists += usize::from(!shot.region.rows().any(|line| {
+                let y = line.y;
                 (0..width).any(|x| shot.buffer[(x, y)].symbol() == "┌")
             }));
             let places: Vec<_> = symbols.iter().map(|symbol| shot.find(symbol)).collect();

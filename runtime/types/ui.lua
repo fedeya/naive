@@ -78,7 +78,7 @@
 ---@field resource? Naive.WindowResource
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
----@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"split"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
+---@field kind "row"|"column"|"text"|"surface"|"document"|"input"|"split"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
 ---@field key? string
 ---@field title? string
 
@@ -100,9 +100,9 @@
 ---@field context? "turn"|"turn_footer" Use turn_footer to size text below a conversation document to the returned lines.
 ---@field key? string
 ---@field title? string
----@field format? Naive.TextFormat|"shell"|"search"|"code" Transcripts only. Plain text by default.
+---@field format? Naive.TextFormat|"shell"|"search"|"code" In a conversation projection. Plain text by default.
 ---@field language? string With `code`, a language or file extension.
----@field guide? Naive.Style Transcripts only. Draw a line of this color beside the text.
+---@field guide? Naive.Style In a conversation projection. Draw a line of this color beside the text.
 ---@field scroll? boolean
 ---@field wrap? boolean Floats only.
 ---@field offset? integer Rows hidden above the view. Floats only.
@@ -147,7 +147,7 @@
 ---@field height integer
 
 ---@class Naive.WindowLeaf: Naive.ResourceView
----@field view fun(self: Naive.WindowLeaf, document?: Naive.Node): Naive.Node Mount the provider once.
+---@field view fun(self: Naive.WindowLeaf, document?: Naive.Node): Naive.Node Render the provider once. Its renderer can bind one document of this resource.
 
 ---@alias Naive.WindowRenderer fun(win: Naive.WindowLeaf, visible: Naive.WindowLeaf[]): Naive.Node
 
@@ -187,58 +187,6 @@
 ---@field conceal? fun(text: string): {start: integer, finish: integer, text?: string}[]? Display replacements with zero-based, end-exclusive byte offsets.
 ---@field on_submit fun(text: string): "consume"? Return "consume" to clear a handled draft.
 
----@class Naive.RowState
----@field selected boolean
----@field marked boolean Inside the visual selection.
----@field active boolean
----@field focused boolean
----@field width integer
-
----@class Naive.ListRows
----@field [integer] Naive.Line
----@field background? Naive.Background
-
----@class Naive.List<T>: Naive.Size
----@field key string
----@field title? string
----@field heading? string
----@field button? string
----@field on_button? fun()
----@field row_height? integer
----@field active? Naive.Id
----@field follow_active? boolean
----@field items T[] Each item needs a unique string or integer id.
----@field render fun(item: T, state: Naive.RowState): Naive.Lines|Naive.ListRows
----@field on_activate fun(item: T, column?: integer): Naive.Id? Return an item ID to focus the list and select that row.
----@field keys? table<string, fun(item: T?): Naive.Id?> Focused list actions may return a cursor target.
----@field copy? fun(items: T[]): string? Text for a yank. Defaults to the rendered rows.
-
----@class Naive.ListSelection
----@field list string
----@field cursor integer Position of the cursor in `all`.
----@field anchor? integer Position of the other end while selecting.
----@field items table[] Selected items in display order, or the item under the cursor.
----@field all table[]
----@field text fun(items: table[]): string? What a yank of these items copies.
-
----@class Naive.BufferItem
----@field id Naive.Id
----@field line Naive.StyledLine
----@field fold? Naive.Id
----@field parent? Naive.Id
-
----@class Naive.Buffer
----@field [integer] Naive.BufferItem
----@field line fun(self: Naive.Buffer, line: Naive.Line, item?: table): Naive.BufferItem
----@field append fun(self: Naive.Buffer, lines: Naive.Line[])
----@field fold fun(self: Naive.Buffer, id: Naive.Id, header: Naive.Line, build: fun(buf: Naive.Buffer)): Naive.BufferItem
----@field open fun(self: Naive.Buffer, id: Naive.Id): boolean
----@field toggle fun(self: Naive.Buffer, id: Naive.Id): Naive.Id
----@field mark fun(self: Naive.Buffer, name: string, item: Naive.BufferItem)
----@field resolve fun(self: Naive.Buffer, name: string): Naive.Id?
----@field map fun(self: Naive.Buffer, keys: string, action: fun(item: Naive.BufferItem?): Naive.Id?)
----@field view fun(self: Naive.Buffer, opts: table): Naive.Node
-
 ---@class Naive.Context
 ---@field width integer
 ---@field height integer
@@ -257,7 +205,7 @@
 ---@field selected table<string, Naive.WindowResource> Selected resource in each tree.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
 ---@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
----@field surfaces {header: integer, mode: integer, statusline: integer, transcript: integer, prompt?: integer}
+---@field surfaces {header: integer, mode: integer, statusline: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
 ---@field visual boolean
@@ -542,7 +490,6 @@
 ---@field text fun(text: Naive.Lines|Naive.TextRenderer|Naive.TranscriptFooter, opts?: Naive.TextOptions): Naive.Node
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer, cell?: Naive.CellSize): Naive.StyledLine[] Fit to the reader's cell size. Omit cell for the 1:2 text aspect.
 ---@field html fun(html: string, width: integer?, opts?: {logical?: boolean}): Naive.StyledLine[] Render local HTML without fetching resources.
----@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
 ---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean, actions?: Naive.TranscriptAction[]}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(patch: string|Naive.DiffLine[], width: integer?, opts?: {path?: string, language?: string, numbers?: boolean, logical?: boolean}): Naive.DiffRow[]
@@ -564,26 +511,16 @@
 ---@field field fun(spec: Naive.Field): Naive.Node
 local ui = {}
 
----@generic T
----@param spec Naive.List<T>
----@return Naive.Node
-function ui.list(spec) end
-
----The cursor of the named list or the focused list.
+---Frame-local row handles for a named or focused document. Use document_state for logical positions.
 ---@param list? string
 ---@return {list: string, id?: Naive.Id, anchor?: Naive.Id}?
 function ui.cursor(list) end
 
----Focus a mounted list and select an item on the next draw.
+---Focus a document and select a displayed row on the next draw.
 ---@param list string
 ---@param id Naive.Id
 ---@param anchor? Naive.Id Select from this item. Omit it to end a selection.
 function ui.set_cursor(list, id, anchor) end
-
----The selection in the named list or the focused list.
----@param list? string
----@return Naive.ListSelection?
-function ui.selection(list) end
 
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))

@@ -420,7 +420,7 @@ fn update_waits_for_each_process_before_requesting_restart() {
 }
 
 #[test]
-fn binary_output_can_be_decoded_and_drawn_in_lists_and_workspace_text() {
+fn binary_output_can_be_decoded_and_shared_between_workspace_panes() {
     use naive_ui::Workspace;
     let (mut runtime, mut app, key) = setup(
         r#"
@@ -431,14 +431,12 @@ fn binary_output_can_be_decoded_and_drawn_in_lists_and_workspace_text() {
             local lines = ui.image_rows(naive.image.decode(result.stdout), 4, 2)
             assert(#lines == 2)
             lines[1][1] = ui.span("  ")
+            local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},"images")
+            b:replace{{id="a",lines={{id="1",text="  "},{id="2",text=""}}}}
             ui.root(function()
               return ui.row {
                 ui.text(lines),
-                ui.list {
-                  key = "images", row_height = 2, items = { { id = "pic" } },
-                  render = function() return lines end,
-                  on_activate = function() end,
-                }
+                ui.document{key="images",buffer=b,decorate=function(pos) return lines[tonumber(pos.line)] end}
               }
             end)
           end)
@@ -471,12 +469,12 @@ fn binary_output_can_be_decoded_and_drawn_in_lists_and_workspace_text() {
     }
     let panes = runtime.compose(&mut app, 40, 8);
     let lines = &panes[0].text.as_ref().unwrap().lines;
-    let list = &panes[1].list.as_ref().unwrap().rows[0].lines;
-    assert_eq!(list[0].spans[0].text, "  ");
+    let list = &panes[1].document.as_ref().unwrap().rows;
+    assert_eq!(list[0].line.spans[0].text, "  ");
     for index in 0..2 {
         let (column, text) = &lines[index].graphics[0];
         assert_eq!(*column, if index == 0 { 2 } else { 0 });
-        let row = &list[index].graphics[0].1;
+        let row = &list[index].line.graphics[0].1;
         assert!(std::sync::Arc::ptr_eq(text, row));
         assert_eq!(row.index as usize, index);
         assert_eq!(row.cells.len(), 4);

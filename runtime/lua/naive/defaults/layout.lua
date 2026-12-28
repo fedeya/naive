@@ -56,7 +56,7 @@ return function(ctx, components, window)
       if state and state.reading then state.reading(win) end
       local growth = math.max(0, ctx.height - (state and state.screen_height or ctx.height))
       win.following = read.follow or read.rows <= read.height + growth
-      if win.following then win.cursor, win.selection_start = nil, nil end
+      if win.following and not read.anchor then win.cursor = nil end
     end
   end
   status = components.statusline and components.statusline(ctx, workspace and "workspace" or nil)
