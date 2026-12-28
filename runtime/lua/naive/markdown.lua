@@ -1,11 +1,11 @@
 local ui = require("naive.ui")
 local color = require("naive.ui.color")
-local async_cache = require("naive.ui.cache")
 
 local M = naive.markdown
 M.blocks = M.blocks or {}
 
-local listeners, by_graphic = {}, {}
+local cache, recent, listeners, by_graphic = {}, {}, {}, {}
+local running, generation, limit = 0, 0, 64
 
 local function normalize_language(language)
   assert(type(language) == "string" and language ~= "", "expected a fenced block language")
@@ -102,36 +102,76 @@ local function notify(language, key)
   end
 end
 
-local cache = async_cache.new {
-  limit = 64,
-  concurrency = 2,
-  load = function(_, spec)
-    if M.blocks[spec.language] ~= spec.renderer then
-      return nil
+local function evict(key, entry)
+  if entry and entry.result and entry.result.image and entry.result.image.graphic then
+    by_graphic[entry.result.image.graphic] = nil
+  end
+  cache[key] = nil
+end
+
+local function remember(key)
+  recent[#recent + 1] = key
+  if #recent <= limit then
+    return
+  end
+  local keep = {}
+  for _, id in ipairs(recent) do
+    local entry = cache[id]
+    if entry and generation - entry.used <= 2 then
+      keep[#keep + 1] = id
+    else
+      evict(id, entry)
     end
-    local result = spec.renderer(spec.source, {
-      language = spec.language,
-      colors = spec.colors,
-      scheme = naive.colorscheme(),
-    })
-    return normalize_result(result)
-  end,
-  on_done = function(key, result, spec)
-    if result and result.image and type(result.image.graphic) == "string" then
-      by_graphic[result.image.graphic] = result.image
+  end
+  recent = keep
+  generation = generation + 1
+end
+
+local function drop_language(language)
+  local prefix = language .. "\0"
+  for key, entry in pairs(cache) do
+    if key:sub(1, #prefix) == prefix then
+      evict(key, entry)
     end
-    if naive.transcript and naive.transcript.invalidate then
-      naive.transcript.invalidate()
+  end
+end
+
+local request, pending = ui.loader(function(key, spec)
+  if cache[key] or running >= 2 then
+    return
+  end
+  if M.blocks[spec.language] ~= spec.renderer then
+    return
+  end
+  local entry = { used = generation, done = false }
+  cache[key] = entry
+  running = running + 1
+  local ok, result = pcall(spec.renderer, spec.source, {
+    language = spec.language,
+    colors = spec.colors,
+    scheme = naive.colorscheme(),
+  })
+  running = running - 1
+  if cache[key] ~= entry then
+    return
+  end
+  if ok then
+    local normalized = normalize_result(result)
+    if normalized then
+      entry.result = normalized
+      if normalized.image and type(normalized.image.graphic) == "string" then
+        by_graphic[normalized.image.graphic] = normalized.image
+      end
     end
-    notify(spec.language, key)
-    ui.redraw()
-  end,
-  on_evict = function(_, result)
-    if result and result.image and type(result.image.graphic) == "string" then
-      by_graphic[result.image.graphic] = nil
-    end
-  end,
-}
+  end
+  entry.done = true
+  remember(key)
+  if naive.transcript and naive.transcript.invalidate then
+    naive.transcript.invalidate()
+  end
+  notify(spec.language, key)
+  ui.redraw()
+end, 2)
 
 ---@param language string
 ---@param renderer? Naive.FencedBlockRenderer
@@ -141,10 +181,7 @@ function M.register(language, renderer)
   assert(renderer == nil or type(renderer) == "function", "expected a fenced block renderer or nil")
   local previous = M.blocks[lang]
   M.blocks[lang] = renderer
-  local prefix = lang .. "\0"
-  cache.delete_where(function(key)
-    return key:sub(1, #prefix) == prefix
-  end)
+  drop_language(lang)
   if naive.transcript and naive.transcript.invalidate then
     naive.transcript.invalidate()
   end
@@ -163,8 +200,7 @@ function M.on_change(fn)
 end
 
 function M.clear()
-  cache.clear()
-  by_graphic = {}
+  cache, recent, by_graphic = {}, {}, {}
   if naive.transcript and naive.transcript.invalidate then
     naive.transcript.invalidate()
   end
@@ -180,7 +216,12 @@ function M.lookup(language, source)
     return nil
   end
   local _, theme_key = palette()
-  return (cache.get(lang .. "\0" .. theme_key .. "\0" .. source))
+  local entry = cache[lang .. "\0" .. theme_key .. "\0" .. source]
+  if not entry then
+    return nil
+  end
+  entry.used = generation
+  return entry.done and entry.result or nil
 end
 
 ---@param language string
@@ -193,10 +234,16 @@ function M.resolve(language, source)
     return nil
   end
   local colors, theme_key = palette()
-  return cache.resolve(
-    lang .. "\0" .. theme_key .. "\0" .. source,
-    { language = lang, source = source, renderer = renderer, colors = colors }
-  )
+  local key = lang .. "\0" .. theme_key .. "\0" .. source
+  local entry = cache[key]
+  if entry then
+    entry.used = generation
+    return entry.done and entry.result or nil
+  end
+  if running < 2 and not pending(key) then
+    request(key, { language = lang, source = source, renderer = renderer, colors = colors })
+  end
+  return nil
 end
 
 ---@param graphic string
