@@ -569,7 +569,7 @@ function ui.select(items, opts, choose) end
 ---@field format Naive.TextFormat|"shell"|"search"|"code"|"image"
 ---@field thumbnail? Naive.Thumbnail Required for images.
 ---@field value? string Action for a click on the image.
----@field images? {offset?: integer, url?: string, thumbnail: Naive.Thumbnail, value?: string}[] Match a Markdown image or link by offset or URL.
+---@field images? {offset?: integer, url?: string, thumbnail: Naive.Thumbnail, value?: string}[] Match by offset or URL. Unmatched and unreferenced previews follow the message.
 ---@field columns? integer Maximum image width in cells.
 ---@field rows? integer Maximum image height in cells.
 ---@field language? string For code, a language or file extension.
@@ -655,19 +655,10 @@ function ui.select(items, opts, choose) end
 ---@field block userdata Opaque prepared block.
 ---@field source fun(): string Original Markdown for this block.
 
----@alias Naive.MarkdownRenderer fun(block: Naive.TranscriptMarkdownBlock, ctx: Naive.ItemView): Naive.DocumentItem?
+---@class Naive.MarkdownOverride: Naive.DocumentItem
+---@field images? table<string|integer, Naive.Thumbnail> Thumbnails keyed by media ID, local to this replacement.
 
----@class Naive.TranscriptBlocks
----@field prompt Naive.MessageStyle
----@field message Naive.MessageStyle
----@field paragraph? Naive.MarkdownRenderer
----@field heading? Naive.MarkdownRenderer
----@field code? Naive.MarkdownRenderer
----@field quote? Naive.MarkdownRenderer
----@field list? Naive.MarkdownRenderer
----@field table? Naive.MarkdownRenderer
----@field rule? Naive.MarkdownRenderer
----@field html? Naive.MarkdownRenderer
+---@alias Naive.MarkdownRenderer fun(block: Naive.TranscriptMarkdownBlock, ctx: Naive.ItemView): Naive.MarkdownOverride?
 
 ---@class Naive.Transcript
 ---@field actions? fun(kind: "message"|"prompt", text: string): Naive.TranscriptAction[]
@@ -678,7 +669,8 @@ function ui.select(items, opts, choose) end
 ---@field invalidate fun() Refresh all projections after changing a captured value.
 ---@field progress table<string, Naive.Line> Activity labels by progress key. Omit a key to hide its label.
 ---@field spinner? Naive.Spinner Shown during a turn. Set to nil to hide it.
----@field blocks Naive.TranscriptBlocks Optional Markdown overrides alongside message styles. Return nil to keep the prepared item.
+---@field blocks {prompt: Naive.MessageStyle, message: Naive.MessageStyle}
+---@field markdown table<Naive.MarkdownKind, Naive.MarkdownRenderer> Return nil to keep the prepared block. A failed override keeps it with a warning.
 ---@field gutter integer Columns on each side of tools and thinking blocks.
 ---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?
 ---@field renderers table<string, Naive.TranscriptRenderer>

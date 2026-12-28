@@ -321,10 +321,10 @@ Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code,
 
 ## Override a Markdown block
 
-Set a function on `naive.transcript.blocks` for any top-level `paragraph`, `heading`, `code`, `quote`, `list`, `table`, `rule` or `html` block. The existing `prompt` and `message` entries still configure styles.
+Set a function on `naive.transcript.markdown` for any top-level `paragraph`, `heading`, `code`, `quote`, `list`, `table`, `rule` or `html` block. Use `naive.transcript.blocks` only for `prompt` and `message` styles.
 
 ```lua
-naive.transcript.blocks.heading = function(block, ctx)
+naive.transcript.markdown.heading = function(block, ctx)
   local title = block.source():match("^# +([^\n]+)")
   if not title then return nil end
   return {
@@ -334,7 +334,25 @@ naive.transcript.blocks.heading = function(block, ctx)
 end
 ```
 
-The callback receives the stable `id`, `kind`, opaque prepared `block`, zero-based `start_byte`, exclusive `end_byte` and a lazy `source()` for the original Markdown slice. The item context includes `session`, `width`, `columns` and `text()`. Return an eager [document item](ui.md#media-lines) or `nil` to keep the native result. Conversation keeps the block ID, parent and default gap. Only inserted or updated blocks of a configured kind call Lua. Other blocks retain the worker's prepared layout. Call `naive.transcript.invalidate()` after changing a callback or its external state.
+The callback receives the stable `id`, `kind`, opaque prepared `block`, zero-based `start_byte`, exclusive `end_byte` and a lazy `source()` for the original Markdown slice. The item context includes `session`, `width`, `columns` and `text()`. Return an eager [document item](ui.md#media-lines) or `nil` to keep the native result. Conversation keeps the block ID, parent and default gap. Only inserted or updated blocks of a configured kind call Lua. If a callback throws or returns an invalid item, Conversation shows a warning beside the original block and continues processing the reply. Other blocks retain the worker's prepared layout. Call `naive.transcript.invalidate()` after changing a callback or its external state.
+
+Supply an `images` map on the returned item to draw custom media. Each key is the string or integer `media.id` of a line or table preview. The map belongs to this block alone. An ID of `1` can safely coexist with the first attachment in the reply. Prepare the thumbnail outside the renderer.
+
+```lua
+naive.transcript.markdown.code = function(block)
+  if not chart or not block.source():match("^```chart") then return nil end
+  return {
+    id = block.id,
+    images = { chart = chart },
+    lines = {
+      { id = "plot", media = {
+        id = "chart", alt = "Weekly totals",
+        width_px = chart.width, height_px = chart.height, max_rows = 10,
+      } },
+    },
+  }
+end
+```
 
 ## Image previews
 
@@ -411,7 +429,9 @@ The source refers to the measured file version in this workspace. A missing, rep
 
 The [bundled worker](../runtime/lua/naive/backends/images.lua) uses [`naive.system`](backends.md#processes) to capture the first frame from FFmpeg, then passes the PNG bytes to `naive.thumbnail`. Lua keeps up to eight frames of at most 1 MiB each per worker. A change to the file size or modification time invalidates the cached frame.
 
-A worker can override `naive.message_data(text, cwd, restored)` to change how final replies and restored messages without metadata acquire images. The third argument is true for history. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry pairs an `offset` or destination `url` with a `thumbnail`. The history renderer limits Markdown previews to 12 rows. It passes the specs into the Markdown worker and paints the resulting `pos.media` slots with `ui.image_rows(image, slot, cell)`, just as it does for a tool's `line.media`. See the [document API](ui.md#media-lines). A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target. For a video placeholder (`thumbnail.source.video`), the renderer uses `naive.system` with `stdin_path` to supply a seekable file to FFmpeg and passes the resulting PNG bytes to `naive.image.decode`.
+A worker can override `naive.message_data(text, cwd, restored)` to change how final replies and restored messages without metadata acquire images. The third argument is true for history. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry supplies a `thumbnail` and can select a reference by `offset` or destination `url`. Conversation appends entries without a selector and entries with no matching reference after the message in their original order. A standalone image with no explicit `value` keeps its Markdown destination while the preview loads, provided links are enabled.
+
+The history renderer limits embedded Markdown previews to 12 rows. It passes the specs into the Markdown worker and paints the resulting `pos.media` slots with `ui.image_rows(image, slot, cell)`, just as it does for a tool's `line.media`. See the [document API](ui.md#media-lines). A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target. For a video placeholder (`thumbnail.source.video`), the renderer uses `naive.system` with `stdin_path` to supply a seekable file to FFmpeg and passes the resulting PNG bytes to `naive.image.decode`.
 
 A custom body renderer can also show an image for another kind of item, such as a chart from a test report.
 

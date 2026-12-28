@@ -149,6 +149,7 @@ pub struct ResolvedBlock {
     above: Drawn,
     heading: bool,
     events: Vec<Placed>,
+    automatic_links: bool,
     actions: Vec<TextAction>,
 }
 
@@ -164,6 +165,7 @@ fn placement(above: &Drawn, heading: bool, width: Option<usize>) -> Above {
 
 impl ResolvedBlock {
     pub fn clear_actions(&mut self) {
+        self.automatic_links = false;
         self.actions.clear();
     }
 
@@ -267,8 +269,16 @@ impl ResolvedBlock {
                     if let Some(spec) = spec {
                         let pure = matches!(event, Event::Start(Tag::Image { .. }))
                             && (cell.is_none() || cell == self.source.get(range.clone()));
+                        let mut spec = spec.clone();
+                        if cell.is_none()
+                            && self.automatic_links
+                            && spec.action.is_none()
+                            && !dest_url.is_empty()
+                        {
+                            spec.action = Some(Arc::from(dest_url.as_ref()));
+                        }
                         found.push(super::MatchedMedia {
-                            spec: spec.clone(),
+                            spec,
                             row,
                             col,
                             pure,
@@ -473,6 +483,7 @@ impl MarkdownBlocks {
             above: block.above.clone(),
             heading: block.heading,
             events,
+            automatic_links: true,
             actions,
         }
     }
@@ -1052,6 +1063,28 @@ mod tests {
             let id = (i < 2).then_some(crate::MediaId::Integer((i + 1) as i64));
             assert_eq!(row.media.as_ref().unwrap().id, id);
         }
+    }
+
+    #[test]
+    fn standalone_media_respects_explicit_actions_and_disabled_links() {
+        let md = "![shot](restored.png)";
+        let mut block = MarkdownBlocks::new(md).resolved(0);
+        let mut specs = [crate::MarkdownMedia {
+            id: None,
+            url: None,
+            offset: Some(md.len()),
+            size: (160, 90),
+            bounds: (48, 10),
+            action: None,
+        }];
+        let action = |block: &ResolvedBlock, specs: &[crate::MarkdownMedia]| {
+            block.markdown_media(specs).pop().unwrap().spec.action
+        };
+        assert_eq!(action(&block, &specs).as_deref(), Some("restored.png"));
+        block.clear_actions();
+        assert!(action(&block, &specs).is_none());
+        specs[0].action = Some("open".into());
+        assert_eq!(action(&block, &specs).as_deref(), Some("open"));
     }
 
     #[test]

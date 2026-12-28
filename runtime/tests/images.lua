@@ -18,15 +18,13 @@ reader:lua([[
         graphic = tostring(index), width = 1500, height = 4,
         columns = 1, rows = 1, rgba = "AAAA/w==",
       }
-      entries[index] = { url = index .. ".png", thumbnail = image }
+      entries[index] = { offset = index, thumbnail = image }
     end
     return { format = "markdown", images = entries, columns = 88, rows = 22 }
   end
 ]])
 reader:submit("Inspect")
-local refs = {}
-for i = 1, 129 do refs[i] = ("![preview](%d.png)"):format(i) end
-reader:notify("reply", { session = 1, text = table.concat(refs, "\n") })
+reader:notify("reply", { session = 1, text = ("a"):rep(129) .. " ![Before](one%20shot.png)" })
 reader:lua('assert(missing["129"] and missing["1"] == nil)')
 reader:feed("<Esc>gg")
 reader:lua('assert(missing["1"] and missing["129"] == nil)')

@@ -4,7 +4,7 @@ use super::{
     table::TableBlock,
     *,
 };
-use naive_ui::{BlockKind, MarkdownBlocks, TextRow};
+use naive_ui::{BlockKind, MarkdownBlocks, MediaId, TextRow};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
@@ -12,6 +12,7 @@ struct Patch {
     inserted: Vec<(usize, Item)>,
     updated: Vec<Item>,
     removed: Vec<String>,
+    unmatched: Vec<MediaId>,
 }
 
 fn line(index: usize, row: TextRow) -> SourceLine {
@@ -124,6 +125,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
 #[derive(Default)]
 struct Options {
     media: Vec<naive_ui::MarkdownMedia>,
+    placements: HashMap<Arc<str>, Vec<MediaId>>,
     disable_links: bool,
     defer_layout: bool,
     gap: u8,
@@ -137,7 +139,7 @@ fn project(
     width: usize,
     text: &str,
     resize: bool,
-    opts: &Options,
+    opts: &mut Options,
     target: &std::sync::Weak<AtomicUsize>,
 ) -> Result<Patch> {
     let mut delta = blocks.append(text);
@@ -202,7 +204,7 @@ fn project(
             target.clone(),
         )
     };
-    Ok(Patch {
+    let mut patch = Patch {
         inserted: delta
             .inserted
             .into_iter()
@@ -214,13 +216,65 @@ fn project(
             .map(prepare)
             .collect::<Result<_>>()?,
         removed: delta.removed.into_iter().map(id).collect(),
-    })
+        unmatched: vec![],
+    };
+    opts.track_media(&mut patch);
+    Ok(patch)
+}
+
+impl Options {
+    fn track_media(&mut self, patch: &mut Patch) {
+        if self.media.is_empty() {
+            return;
+        }
+        for id in &patch.removed {
+            self.placements.remove(id.as_str());
+        }
+        for item in patch
+            .updated
+            .iter()
+            .chain(patch.inserted.iter().map(|(_, item)| item))
+        {
+            if !item.has_media {
+                self.placements.remove(&item.id);
+                continue;
+            }
+            let ids = match &item.table {
+                Some(table) => table
+                    .media
+                    .iter()
+                    .filter_map(|m| m.spec.id.clone())
+                    .collect(),
+                None => item
+                    .lines
+                    .iter()
+                    .filter_map(|l| l.media.as_ref()?.id.clone())
+                    .collect(),
+            };
+            self.placements.insert(Arc::clone(&item.id), ids);
+        }
+        let placed: HashSet<_> = self.placements.values().flatten().collect();
+        patch.unmatched = self
+            .media
+            .iter()
+            .filter_map(|m| m.id.as_ref())
+            .filter(|id| !placed.contains(id))
+            .cloned()
+            .collect();
+    }
 }
 
 impl Patch {
     fn lua(self, lua: &Lua, index: usize) -> Result<Table> {
         let ops = lua.create_table()?;
         let wrap = |item: Item| store::prepared(lua, Rc::new(item));
+        if !self.unmatched.is_empty() {
+            let missing = lua.create_table()?;
+            for id in self.unmatched {
+                missing.set(store::media_id(lua, &id)?, true)?;
+            }
+            ops.set("unmatched_media", missing)?;
+        }
         if !self.removed.is_empty() {
             ops.set("removed", self.removed)?;
         }
@@ -392,10 +446,17 @@ impl Stream {
                     let resized = previous != width || opts.extra != extra;
                     opts.extra = extra;
                     previous = width;
-                    let reply =
-                        project(&mut blocks, &prefix, width, &text, resized, &opts, &pending)
-                            .map(|p| (serial, p))
-                            .map_err(|e| e.to_string());
+                    let reply = project(
+                        &mut blocks,
+                        &prefix,
+                        width,
+                        &text,
+                        resized,
+                        &mut opts,
+                        &pending,
+                    )
+                    .map(|p| (serial, p))
+                    .map_err(|e| e.to_string());
                     let failed = reply.is_err();
                     if tx.send(reply).is_err() || failed {
                         break;
@@ -489,7 +550,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
                 width.max(1).into(),
                 &text,
                 false,
-                &options,
+                &mut options,
                 &Arc::downgrade(&target),
             )?
             .lua(lua, 1)
@@ -533,7 +594,7 @@ mod tests {
                 width,
                 md,
                 false,
-                &Options::default(),
+                &mut Options::default(),
                 &Default::default(),
             )?;
             let item = Rc::new(patch.inserted.into_iter().next().unwrap().1);
@@ -629,14 +690,23 @@ mod tests {
         )?;
         stream.append("π\n![chart](".into())?;
         let (_, first) = stream.replies.recv().unwrap().unwrap();
+        assert_eq!(first.unmatched, [MediaId::Integer(7)]);
         let id = first.inserted[0].1.id.clone();
         stream.append("chart.png)".into())?;
         let (_, next) = stream.replies.recv().unwrap().unwrap();
+        assert!(next.unmatched.is_empty());
         let row = &next.updated[0];
+        assert_eq!(
+            row.lines[1].media.as_ref().unwrap().action.as_deref(),
+            Some("chart.png")
+        );
         assert_eq!(row.id, id);
         assert!(row.has_media);
         assert_eq!(&*row.lines[1].media.as_ref().unwrap().alt, "chart");
         let ops = next.lua(&lua, 1)?;
+        stream.append("\n\nLater".into())?;
+        let (_, added) = stream.replies.recv().unwrap().unwrap();
+        assert!(added.unmatched.is_empty());
         lua.load(r#"local b=(...).updated[1]
             assert(b.kind=="paragraph" and b.start_byte==0 and b.end_byte==#"π\n![chart](chart.png)")"#).call(ops)
     }
@@ -704,7 +774,7 @@ mod tests {
                 80,
                 &md,
                 false,
-                &Options::default(),
+                &mut Options::default(),
                 &Default::default(),
             )?;
             let item = &patch.inserted[0].1;

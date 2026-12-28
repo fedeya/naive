@@ -373,6 +373,7 @@
 ---@field preview? Naive.Span Suffix on a folded one-row preview.
 
 ---@class Naive.DocumentPatch
+---@field unmatched_media? table<string|integer, boolean> Markdown media IDs with no match in the full input so far. Omitted when empty.
 ---@field updated? Naive.DocumentItem[]
 ---@field removed? string[]
 ---@field moved? {id: string, index?: integer}[]

@@ -92,11 +92,11 @@ local long = reply(
     started = true
     return worker(opts)
   end
-  naive.transcript.blocks.heading = function(block)
+  naive.transcript.markdown.heading = function(block)
     assert(block.kind == "heading" and block.source():match("^# Hello"))
     heading = true
   end
-  naive.transcript.blocks.code = function(block,ctx)
+  naive.transcript.markdown.code = function(block,ctx)
     assert(started and block.id and block.block and block.kind == "code" and ctx.session == 1)
     assert(block.source():match("Original") and block.end_byte - block.start_byte == #block.source())
     calls = (calls or 0) + 1

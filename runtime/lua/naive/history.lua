@@ -275,9 +275,16 @@ local function suspend(state)
   state.suspended = true
 end
 
-local function override(state, block, ctx)
-  local render = naive.transcript.blocks[block.kind]
-  if type(render) ~= "function" then return block end
+local function diagnostic(err)
+  local ok, reason = pcall(tostring, err)
+  local message = ok and reason:match("^[^\r\n]*"):gsub("^.-:%d+: ", "")
+  if not message or message == "" or not utf8.len(message) then
+    message = "Invalid transcript item"
+  end
+  return { id = "error", text = "Lua · " .. message, style = "warning" }
+end
+
+local function render_override(state, block, ctx, render)
   local function source()
     return ctx.text():sub(block.start_byte + 1, block.end_byte)
   end
@@ -285,13 +292,53 @@ local function override(state, block, ctx)
     id = block.id, kind = block.kind, block = block.block, source = source,
     start_byte = block.start_byte, end_byte = block.end_byte,
   }, ctx)
-  if not item then return block end
-  item.id, item.parent = block.id, block.parent
-  item.gap = item.gap or block.gap
-  local ready = naive.buffers.prepare_item(item)
+  if item == nil then return block end
+  assert(type(item) == "table", "Expected a Markdown document item")
+  local images = item.images or {}
+  for _, image in pairs(images) do
+    assert(type(image) == "table" and type(image.rgba) == "string", "Expected a thumbnail")
+  end
+  if item.background then
+    assert(type(item.background) == "string" and utf8.len(item.background), "Expected a highlight name")
+  end
+  if item.extend then
+    assert(math.type(item.extend) == "integer" and item.extend >= 0, "Expected a nonnegative margin")
+  end
+  local actions = {}
+  local function prepare(variant)
+    assert(not variant.deferred, "Expected a loaded Markdown item")
+    variant.id, variant.parent = block.id, block.parent
+    variant.gap = variant.gap or block.gap
+    local ready = naive.buffers.prepare_item(variant)
+    for _, line in ipairs(variant.lines or {}) do
+      if line.media and line.media.action then actions[line.media.action] = true end
+    end
+    for _, spec in ipairs(variant.media or {}) do
+      if spec.action then actions[spec.action] = true end
+    end
+    return ready
+  end
+  local ready = prepare(item)
+  if item.by_width then
+    ready.by_width = {}
+    for width, variant in pairs(item.by_width) do
+      assert(math.type(width) == "integer" and width > 0, "Expected a positive width")
+      ready.by_width[width] = prepare(variant)
+    end
+  end
   ready.start_byte, ready.end_byte = block.start_byte, block.end_byte
   ready.background, ready.extend = item.background, item.extend
+  ready.custom, ready.thumbnails, ready.media_actions = true, images, actions
   return ready
+end
+
+local function override(state, block, ctx)
+  local render = naive.transcript.markdown[block.kind]
+  if not render then return block end
+  local ok, result = pcall(render_override, state, block, ctx, render)
+  if ok then return result end
+  block.warning = diagnostic(result)
+  return block
 end
 
 local function apply(rows, patch, state, ctx)
@@ -313,11 +360,12 @@ local function apply(rows, patch, state, ctx)
   for _, op in ipairs(patch.inserted or {}) do
     table.insert(rows, op.index, ctx and override(state, op.item, ctx) or op.item)
   end
+  return patch.unmatched_media
 end
 
 local function previews(body)
-  if not body.images then return end
-  local media = { specs = {}, images = {}, actions = {} }
+  if not body.images or #body.images == 0 then return end
+  local media = { specs = {}, images = {}, actions = {}, entries = body.images }
   for i, entry in ipairs(body.images) do
     local offset = math.type(entry.offset) == "integer" and entry.offset > 0 and entry.offset or nil
     local url = type(entry.url) == "string" and entry.url ~= "" and entry.url or nil
@@ -332,7 +380,7 @@ local function previews(body)
       }
     end
   end
-  if #media.specs > 0 then return media end
+  return media
 end
 
 local function same_media(a, b)
@@ -405,7 +453,7 @@ local function markdown(state, t, item, key, parent, gap, media, ctx)
       local text = ctx and ctx.text() or table.concat(item.chunks)
       opts.actions = api.actions and state.draw(api.actions, item.kind, text)
       job.rows = {}
-      apply(job.rows, naive.buffers.markdown_blocks(text, opts), state, ctx)
+      job.unmatched = apply(job.rows, naive.buffers.markdown_blocks(text, opts), state, ctx)
       job.bytes, job.gap = item.bytes, gap
     end
   elseif not job.complete or job.complete ~= state.sizes or job.bytes ~= item.bytes then
@@ -441,7 +489,7 @@ local function markdown(state, t, item, key, parent, gap, media, ctx)
       if job.reset then
         job.rows, job.reset = {}, false
       end
-      apply(job.rows, patch, state, ctx)
+      job.unmatched = apply(job.rows, patch, state, ctx)
     end
     if not done then
       t.pending = true
@@ -450,7 +498,10 @@ local function markdown(state, t, item, key, parent, gap, media, ctx)
       job.complete, job.bytes = state.sizes, item.bytes
     end
   end
-  if not job.reset then job.previews = media end
+  if not job.reset then
+    if media then media.unmatched = job.unmatched end
+    job.previews = media
+  end
   return job.rows, job.previews
 end
 
@@ -523,15 +574,6 @@ local function single_line(line, clip, marker)
     end
   end
   return spans
-end
-
-local function diagnostic(err)
-  local ok, reason = pcall(tostring, err)
-  local message = ok and reason:match("^[^\r\n]*"):gsub("^.-:%d+: ", "")
-  if not message or message == "" or not utf8.len(message) then
-    message = "Invalid transcript item"
-  end
-  return { id = "error", text = "Lua · " .. message, style = "warning" }
 end
 
 local function prepend(line, first, rest)
@@ -889,7 +931,7 @@ local function project(state, t, original, group, order)
         return visit(blocks, parent, key .. "/", true)
       end
     end
-    local style = type(api.blocks[kind]) == "table" and api.blocks[kind] or {}
+    local style = api.blocks[kind] or {}
     if not parent then
       gap = math.max(after, style.before or 0)
       if #t.rows == 0 and t.index == 1 then
@@ -1002,13 +1044,18 @@ local function project(state, t, original, group, order)
       end
     end
     local empty = item.bytes == 0 or (item.foldable and item.bytes <= 2 and read():match("^\r?\n$"))
+    local entries, unmatched = body.images
     if not empty then
       if format == "markdown" then
-        local ctx = not original and state.custom_blocks and v or nil
+        local ctx = not original and next(api.markdown) and v or nil
         if ctx then t.sensitive = true end
         local rows, pictures = markdown(state, t, item, key, parent, gap, previews(body), ctx)
+        entries, unmatched = pictures and pictures.entries, pictures and pictures.unmatched
         for _, row in ipairs(rows) do
-          if pictures then
+          if row.warning then
+            add { id = row.id .. "/warning", parent = parent, lines = { row.warning } }
+          end
+          if pictures and not row.custom then
             row.thumbnails, row.media_actions = pictures.images, pictures.actions
           end
           add(row)
@@ -1061,9 +1108,11 @@ local function project(state, t, original, group, order)
     elseif item.foldable and not (body.images and body.images[1]) then
       text(key, parent, "No output", "muted", "muted")
     end
-    if format ~= "markdown" and body.images then
-      for i, entry in ipairs(body.images) do
-        media(key .. "/image/" .. i, parent, entry, body)
+    if entries then
+      for i, entry in ipairs(entries) do
+        if format ~= "markdown" or empty or (entry.url == nil and entry.offset == nil) or (unmatched and unmatched[i]) then
+          media(key .. "/image/" .. i, parent, entry, body)
+        end
       end
     end
   end
@@ -1531,13 +1580,6 @@ local function sync(state, widths, views, sizes, version)
   local width = table.remove(widths)
   local api = naive.transcript
   local changed = state.version ~= version or state.actions ~= api.actions or state.suspended
-  state.custom_blocks = false
-  for _, render in pairs(api.blocks) do
-    if type(render) == "function" then
-      state.custom_blocks = true
-      break
-    end
-  end
   local resized = state.sizes ~= sizes
   state.suspended = nil
   state.sizes = sizes

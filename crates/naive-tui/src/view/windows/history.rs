@@ -166,8 +166,7 @@ fn older_images_fill_the_space_above_the_latest_turn() {
         ));
         assert_eq!(draw(&mut app).0, before);
         let mut info = ItemInfo::message(ItemStatus::Completed);
-        let markdown = "![Sample](palette.png)";
-        info.data = serde_json::json!({"images": [{"offset": markdown.len(),
+        info.data = serde_json::json!({"images": [{"offset": 6,
             "thumbnail": {"columns": 1, "rows": 1, "width":1,"height":2,"rgba": "/wAA/w=="}}]})
         .into();
         app.update(Msg::Agent(AgentEvent::History {
@@ -182,7 +181,7 @@ fn older_images_fill_the_space_above_the_latest_turn() {
                 items: vec![ItemSnapshot {
                     id: "palette".into(),
                     info,
-                    text: Some(markdown.into()),
+                    text: Some("Sample".into()),
                 }],
                 outcome: Outcome::Completed,
             }]),
