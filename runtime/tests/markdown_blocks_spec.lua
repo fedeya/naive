@@ -525,3 +525,22 @@ t.it("preserves the comment filter owner for nested fence source inside compacte
   t.eq(true, mounted.filter(raw_id))
   markdown.register("card", prev)
 end)
+
+t.it("markdown find_image keeps a shared graphic while another cached block still uses it", function(app)
+  local shared = { graphic = "shared-graphic-hash", width = 100, height = 40 }
+  local prev_a = markdown.register("langa", function()
+    return { image = shared }
+  end)
+  local prev_b = markdown.register("langb", function()
+    return { image = shared }
+  end)
+  run_async(app, function()
+    markdown.resolve("langa", "same")
+    markdown.resolve("langb", "same")
+  end)
+  t.eq(shared, markdown.find_image("shared-graphic-hash"))
+  markdown.register("langa", prev_a)
+  t.eq(shared, markdown.find_image("shared-graphic-hash"))
+  markdown.register("langb", prev_b)
+  t.eq(nil, markdown.find_image("shared-graphic-hash"))
+end)

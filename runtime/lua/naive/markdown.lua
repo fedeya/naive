@@ -4,7 +4,7 @@ local color = require("naive.ui.color")
 local M = naive.markdown
 M.blocks = M.blocks or {}
 
-local cache, recent, listeners, by_graphic = {}, {}, {}, {}
+local cache, recent, listeners = {}, {}, {}
 local running, generation, limit = 0, 0, 64
 
 local function normalize_language(language)
@@ -102,13 +102,6 @@ local function notify(language, key)
   end
 end
 
-local function evict(key, entry)
-  if entry and entry.result and entry.result.image and entry.result.image.graphic then
-    by_graphic[entry.result.image.graphic] = nil
-  end
-  cache[key] = nil
-end
-
 local function remember(key)
   recent[#recent + 1] = key
   if #recent <= limit then
@@ -120,7 +113,7 @@ local function remember(key)
     if entry and generation - entry.used <= 2 then
       keep[#keep + 1] = id
     else
-      evict(id, entry)
+      cache[id] = nil
     end
   end
   recent = keep
@@ -129,9 +122,9 @@ end
 
 local function drop_language(language)
   local prefix = language .. "\0"
-  for key, entry in pairs(cache) do
+  for key in pairs(cache) do
     if key:sub(1, #prefix) == prefix then
-      evict(key, entry)
+      cache[key] = nil
     end
   end
 end
@@ -156,13 +149,7 @@ local request, pending = ui.loader(function(key, spec)
     return
   end
   if ok then
-    local normalized = normalize_result(result)
-    if normalized then
-      entry.result = normalized
-      if normalized.image and type(normalized.image.graphic) == "string" then
-        by_graphic[normalized.image.graphic] = normalized.image
-      end
-    end
+    entry.result = normalize_result(result)
   end
   entry.done = true
   remember(key)
@@ -200,7 +187,7 @@ function M.on_change(fn)
 end
 
 function M.clear()
-  cache, recent, by_graphic = {}, {}, {}
+  cache, recent = {}, {}
   if naive.transcript and naive.transcript.invalidate then
     naive.transcript.invalidate()
   end
@@ -249,7 +236,12 @@ end
 ---@param graphic string
 ---@return Naive.Thumbnail?
 function M.find_image(graphic)
-  return by_graphic[graphic]
+  for _, entry in pairs(cache) do
+    local image = entry.done and entry.result and entry.result.image
+    if image and image.graphic == graphic then
+      return image
+    end
+  end
 end
 
 if ui.highlight and ui.highlight.on_change then
