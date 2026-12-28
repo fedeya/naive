@@ -922,6 +922,7 @@
 ---@field id? integer Block sequence number within a rendered Markdown or HTML fragment.
 ---@field language string Lowercased language tag of the fenced code block.
 ---@field text string Raw code block source without the closing newline.
+---@field indent? integer Leading prefix columns when nested inside a list or quote.
 
 ---@class Naive.FencedBlockContext
 ---@field language string Lowercased language tag.

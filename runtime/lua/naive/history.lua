@@ -777,12 +777,12 @@ local function project(state, t, original, group, order)
     end
     variants(heading(width), heading)
   end
-  local function media(key, parent, entry, body, guide, top)
+  local function media(key, parent, entry, body, guide, top, column)
     local image = entry.thumbnail
     local spec = {
       width_px = image.width or image.columns,
       height_px = image.height or image.rows,
-      column = guide and 3 or 0,
+      column = column or (guide and 3 or 0),
       max_columns = body.columns or 48,
       max_rows = body.rows or 10,
       alt = entry.alt or "[image]",
@@ -965,14 +965,28 @@ local function project(state, t, original, group, order)
             return false
           end
           local top = first and gap or 1
+          local indent = block.indent or 0
+          local pad = indent > 0 and string.rep(" ", indent) or ""
           if rendered.image then
             media(row.id .. "/rendered", parent, {
               thumbnail = rendered.image,
               value = images_mod.action(rendered.image),
               alt = rendered.alt or block.language,
-            }, { columns = 88, rows = 22 }, false, top)
+            }, { columns = 88, rows = 22 }, false, top, indent)
           elseif rendered.lines then
-            local styled = formatted(row.id .. "/rendered", parent, rendered.lines)
+            local content = rendered.lines
+            if indent > 0 then
+              content = {}
+              for n, rline in ipairs(rendered.lines) do
+                local copy = { ui.span(pad) }
+                for k, part in ipairs(rline) do
+                  copy[k + 1] = part
+                end
+                copy.background = rline.background
+                content[n] = copy
+              end
+            end
+            local styled = formatted(row.id .. "/rendered", parent, content)
             styled.gap = top
             add(styled)
           else
@@ -982,12 +996,18 @@ local function project(state, t, original, group, order)
           local header = formatted(fold_id, parent, { { ui.span(block.language, "muted") } })
           header.foldable, header.folded, header.gap = true, true, 0
           header.gutter = {
-            open = ui.span("▾ ", "muted"),
-            closed = ui.span("▸ ", "muted"),
-            leaf = ui.span("▸ ", "muted"),
+            open = ui.span(pad .. "▾ ", "muted"),
+            closed = ui.span(pad .. "▸ ", "muted"),
+            leaf = ui.span(pad .. "▸ ", "muted"),
           }
           add(header)
           local raw = formatted(row.id .. "/raw", fold_id, block.text, nil, "muted", "code", block.language)
+          if indent > 0 then
+            local lead = ui.span(pad)
+            for _, rline in ipairs(raw.lines) do
+              prepend(rline, lead, lead)
+            end
+          end
           raw.gap = 0
           add(raw)
           return true
@@ -1941,7 +1961,9 @@ return function(area, opts)
     local reading = ui.document_state(win:key("naive.history"))
     if reading and not reading.follow and reading.rows > reading.height then
       turn.follow = function()
-        if not published then return end
+        if not published then
+          return
+        end
         ui.document_action(win:key("naive.history"), function(ctx)
           ctx.reader:follow(true)
         end)

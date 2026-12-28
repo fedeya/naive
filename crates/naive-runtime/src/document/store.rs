@@ -195,9 +195,13 @@ pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
     t.set("parent", item.parent.as_deref())?;
     t.set("code", item.code)?;
     if let Some(block) = &item.code_block {
-        let meta = lua.create_table_with_capacity(0, 2)?;
+        let meta = lua.create_table_with_capacity(0, 3)?;
         meta.raw_set("language", &*block.language)?;
         meta.raw_set("text", &*block.text)?;
+        let indent = item.lines.first().map_or(0, |line| width(&line.prefix));
+        if indent > 0 {
+            meta.raw_set("indent", indent)?;
+        }
         t.set("code_block", meta)?;
     }
     t.set("end_byte", item.end_byte)?;

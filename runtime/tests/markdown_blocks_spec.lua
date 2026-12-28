@@ -158,7 +158,7 @@ t.it("renders registered Mermaid images and custom text blocks in PR review with
     if item.fit and item.media and item.media.alt == "Mermaid diagram" then
       diagram = item
     end
-    if item.fold and item.fold:match("^fence:") then
+    if item.fold and item.fold:find("fence:", 1, true) then
       local label = ""
       for _, part in ipairs(item.line) do
         label = label .. part.text
@@ -366,7 +366,7 @@ t.it("retries fenced blocks that exceeded the loader concurrency cap on the next
   markdown.register("card", prev_card)
 end)
 
-t.it("does not attach fenced code_block metadata to composite lists or blockquotes", function()
+t.it("splits nested fenced blocks inside lists and blockquotes while preserving surrounding text", function()
   local nested = table.concat({
     "- before",
     "",
@@ -385,10 +385,17 @@ t.it("does not attach fenced code_block metadata to composite lists or blockquot
     "> ```",
   }, "\n")
   local patch = naive.buffers.markdown_blocks(nested, { prefix = "n/", width = 60 })
-  assert(#(patch.inserted or {}) >= 2)
-  for _, op in ipairs(patch.inserted or {}) do
-    t.eq(nil, op.item.code_block)
-  end
+  local items = patch.inserted or {}
+  t.eq(5, #items)
+  t.eq(nil, items[1].item.code_block)
+  t.eq("mermaid", items[2].item.code_block.language)
+  t.eq("flowchart LR\n  A --> B", items[2].item.code_block.text)
+  assert((items[2].item.code_block.indent or 0) > 0)
+  t.eq(nil, items[3].item.code_block)
+  t.eq(nil, items[4].item.code_block)
+  t.eq("mermaid", items[5].item.code_block.language)
+  t.eq("flowchart LR\n  C --> D", items[5].item.code_block.text)
+  assert((items[5].item.code_block.indent or 0) > 0)
 end)
 
 t.it("tracks unregistered fenced languages in PR documents and normalizes string lines", function(app)

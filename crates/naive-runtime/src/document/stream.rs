@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use naive_ui::{BlockKind, MarkdownBlocks, TextRow};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
@@ -95,8 +96,22 @@ struct Options {
     extra: Vec<usize>,
     actions: Option<Vec<TextAction>>,
 }
+fn sub_id(prefix: &str, block_id: u64, segment: usize) -> String {
+    if segment == 0 {
+        format!("{prefix}{block_id}")
+    } else {
+        format!("{prefix}{block_id}/s{segment}")
+    }
+}
+
+#[derive(Default)]
+struct Projection {
+    blocks: MarkdownBlocks,
+    segments: HashMap<u64, usize>,
+}
+
 fn project(
-    blocks: &mut MarkdownBlocks,
+    state: &mut Projection,
     prefix: &str,
     width: usize,
     text: &str,
@@ -104,14 +119,15 @@ fn project(
     opts: &Options,
     target: &std::sync::Weak<AtomicUsize>,
 ) -> Result<Patch> {
+    let blocks = &mut state.blocks;
+    let segments = &mut state.segments;
     let mut delta = blocks.append(text);
     if resize {
         delta.updated = (0..blocks.blocks().len())
             .filter(|i| delta.inserted.binary_search(i).is_err())
             .collect();
     }
-    let id = |n| format!("{prefix}{n}");
-    let prepare = |i: usize| {
+    let prepare = |i: usize| -> Result<Vec<Item>> {
         let block = &blocks.blocks()[i];
         let mut resolved = blocks.resolved(i);
         if opts.disable_links {
@@ -127,37 +143,108 @@ fn project(
         } else {
             u8::from(resolved.leading_gap(Some(width)))
         };
-        let mut code_block = None;
-        let (table, lines) = if block.kind == BlockKind::Table || resolved.is_nested_table() {
+        if block.kind == BlockKind::Table || resolved.is_nested_table() {
             let (table, lines) = TableBlock::from_source("", Some(resolved))?;
-            (Some(Box::new(table)), lines)
-        } else {
-            let raw = resolved.lines();
-            let skip = usize::from(resolved.leading_gap(None));
-            if block.kind == BlockKind::Code {
-                code_block = raw.iter().skip(skip).find_map(|row| row.code_block.clone());
-            }
-            let mut lines: Vec<_> = raw
-                .into_iter()
-                .skip(skip)
-                .enumerate()
-                .map(|(i, r)| line(i, r))
+            return Ok(vec![Part::prepare(
+                Item {
+                    id: sub_id(prefix, block.id, 0).into(),
+                    parent: opts.parent.clone(),
+                    gap,
+                    end_byte: block.range.end,
+                    code: false,
+                    code_block: None,
+                    words: true,
+                    table: Some(Box::new(table)),
+                    lines,
+                    ..Default::default()
+                },
+                width,
+                &opts.extra,
+                opts.defer_layout,
+                block.revision,
+                target.clone(),
+            )?]);
+        }
+        let raw = resolved.lines();
+        let skip = usize::from(resolved.leading_gap(None));
+        let slice = &raw[skip..];
+        let has_nested_fence =
+            block.kind != BlockKind::Code && slice.iter().any(|row| row.code_block.is_some());
+        if has_nested_fence {
+            let groups: Vec<&[TextRow]> = slice
+                .chunk_by(|a, b| {
+                    a.code_block.as_ref().map(Arc::as_ptr) == b.code_block.as_ref().map(Arc::as_ptr)
+                })
                 .collect();
-            if lines.is_empty() {
-                lines.push(line(0, TextRow::default()));
+            let total = groups.len();
+            let mut items = Vec::with_capacity(total);
+            let mut prev_end = resolved.base.min(block.range.end);
+            for seg in 0..total {
+                let group = groups[seg];
+                let code_block = group[0].code_block.clone();
+                let is_code = code_block.is_some();
+                let end_byte = if seg + 1 == total {
+                    block.range.end
+                } else {
+                    groups[seg + 1]
+                        .iter()
+                        .find_map(|row| {
+                            (row.offset > 0).then(|| resolved.base.saturating_add(row.offset - 1))
+                        })
+                        .unwrap_or(prev_end)
+                        .clamp(prev_end, block.range.end)
+                };
+                prev_end = end_byte;
+                let lines = group
+                    .iter()
+                    .cloned()
+                    .enumerate()
+                    .map(|(n, row)| line(n, row))
+                    .collect();
+                items.push(Part::prepare(
+                    Item {
+                        id: sub_id(prefix, block.id, seg).into(),
+                        parent: opts.parent.clone(),
+                        gap: if seg == 0 { gap } else { 0 },
+                        end_byte,
+                        code: is_code,
+                        code_block,
+                        words: !is_code,
+                        table: None,
+                        lines,
+                        ..Default::default()
+                    },
+                    width,
+                    &opts.extra,
+                    opts.defer_layout,
+                    block.revision,
+                    target.clone(),
+                )?);
             }
-            (None, lines)
-        };
-        Part::prepare(
+            return Ok(items);
+        }
+        let code_block = (block.kind == BlockKind::Code)
+            .then(|| slice.iter().find_map(|row| row.code_block.clone()))
+            .flatten();
+        let mut lines: Vec<_> = raw
+            .into_iter()
+            .skip(skip)
+            .enumerate()
+            .map(|(n, row)| line(n, row))
+            .collect();
+        if lines.is_empty() {
+            lines.push(line(0, TextRow::default()));
+        }
+        Ok(vec![Part::prepare(
             Item {
-                id: id(block.id).into(),
+                id: sub_id(prefix, block.id, 0).into(),
                 parent: opts.parent.clone(),
                 gap,
                 end_byte: block.range.end,
                 code: block.kind == BlockKind::Code,
                 code_block,
                 words: block.kind != BlockKind::Code,
-                table,
+                table: None,
                 lines,
                 ..Default::default()
             },
@@ -166,20 +253,51 @@ fn project(
             opts.defer_layout,
             block.revision,
             target.clone(),
-        )
+        )?])
     };
+    let mut removed = Vec::new();
+    for block_id in delta.removed {
+        let count = segments.remove(&block_id).unwrap_or(1);
+        for seg in 0..count {
+            removed.push(sub_id(prefix, block_id, seg));
+        }
+    }
+    let mut inserted = Vec::new();
+    let mut updated = Vec::new();
+    let mut offset = 0usize;
+    for i in 0..blocks.blocks().len() {
+        let block_id = blocks.blocks()[i].id;
+        if delta.inserted.binary_search(&i).is_ok() {
+            let items = prepare(i)?;
+            let count = items.len();
+            segments.insert(block_id, count);
+            for (seg, item) in items.into_iter().enumerate() {
+                inserted.push((offset + seg, item));
+            }
+            offset += count;
+        } else if delta.updated.binary_search(&i).is_ok() {
+            let items = prepare(i)?;
+            let new_count = items.len();
+            let old_count = segments.insert(block_id, new_count).unwrap_or(1);
+            for (seg, item) in items.into_iter().enumerate() {
+                if seg < old_count {
+                    updated.push(item);
+                } else {
+                    inserted.push((offset + seg, item));
+                }
+            }
+            for seg in new_count..old_count {
+                removed.push(sub_id(prefix, block_id, seg));
+            }
+            offset += new_count;
+        } else {
+            offset += segments.get(&block_id).copied().unwrap_or(1);
+        }
+    }
     Ok(Patch {
-        inserted: delta
-            .inserted
-            .into_iter()
-            .map(|i| Ok((i, prepare(i)?)))
-            .collect::<Result<_>>()?,
-        updated: delta
-            .updated
-            .into_iter()
-            .map(prepare)
-            .collect::<Result<_>>()?,
-        removed: delta.removed.into_iter().map(id).collect(),
+        inserted,
+        updated,
+        removed,
     })
 }
 
@@ -328,7 +446,7 @@ impl Stream {
         std::thread::Builder::new()
             .name("markdown".into())
             .spawn(move || {
-                let mut blocks = MarkdownBlocks::default();
+                let mut state = Projection::default();
                 let mut previous = width;
                 let mut opts = Options {
                     defer_layout,
@@ -357,7 +475,7 @@ impl Stream {
                     opts.extra = extra;
                     previous = width;
                     let reply =
-                        project(&mut blocks, &prefix, width, &text, resized, &opts, &pending)
+                        project(&mut state, &prefix, width, &text, resized, &opts, &pending)
                             .map(|p| (serial, p))
                             .map_err(|e| e.to_string());
                     let failed = reply.is_err();
@@ -447,7 +565,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
             let width: u16 = opts.get("width")?;
             let target = Arc::new(AtomicUsize::new(width.into()));
             project(
-                &mut MarkdownBlocks::default(),
+                &mut Projection::default(),
                 &opts.get::<String>("prefix")?,
                 width.max(1).into(),
                 &text,
@@ -490,7 +608,7 @@ mod tests {
     fn code_wraps_at_cells_and_nested_markers_keep_their_tones() -> Result<()> {
         let build = |md: &str, width| {
             let patch = project(
-                &mut MarkdownBlocks::default(),
+                &mut Projection::default(),
                 "m",
                 width,
                 md,
@@ -525,6 +643,60 @@ mod tests {
                     .any(|s| s.text.contains('┬'))
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn nested_fenced_blocks_split_and_stream_without_losing_surrounding_text() -> Result<()> {
+        let mut state = Projection::default();
+        let opts = Options::default();
+        let target = std::sync::Weak::new();
+        let mut items: Vec<Item> = Vec::new();
+        let apply = |items: &mut Vec<Item>, patch: Patch| {
+            let removed: std::collections::HashSet<_> = patch.removed.into_iter().collect();
+            let mut updated: HashMap<_, _> = patch
+                .updated
+                .into_iter()
+                .map(|item| (item.id.to_string(), item))
+                .collect();
+            items.retain(|item| !removed.contains(item.id.as_ref()));
+            for item in items.iter_mut() {
+                if let Some(next) = updated.remove(item.id.as_ref()) {
+                    *item = next;
+                }
+            }
+            for (index, item) in patch.inserted {
+                items.insert(index, item);
+            }
+        };
+
+        let p1 = project(&mut state, "m/", 60, "- before\n", false, &opts, &target)?;
+        apply(&mut items, p1);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].code_block.is_none());
+
+        let p2 = project(
+            &mut state,
+            "m/",
+            60,
+            "\n  ```mermaid\n  flowchart LR\n    A --> B\n  ```\n",
+            false,
+            &opts,
+            &target,
+        )?;
+        apply(&mut items, p2);
+        assert_eq!(items.len(), 2);
+        assert!(items[0].code_block.is_none());
+        let fence = items[1].code_block.as_ref().expect("nested fence segment");
+        assert_eq!(&*fence.language, "mermaid");
+        assert_eq!(&*fence.text, "flowchart LR\n  A --> B");
+
+        let p3 = project(&mut state, "m/", 60, "\n- after\n", false, &opts, &target)?;
+        apply(&mut items, p3);
+        assert_eq!(items.len(), 3);
+        assert!(items[0].lines.iter().any(|l| l.text.contains("before")));
+        assert_eq!(&*items[1].code_block.as_ref().unwrap().language, "mermaid");
+        assert!(items[2].lines.iter().any(|l| l.text.contains("after")));
         Ok(())
     }
 
@@ -584,9 +756,9 @@ mod tests {
             format!("{definition}\n\n{table}"),
         ] {
             let (full, expected) = TableBlock::from_source(&md, None)?;
-            let mut blocks = MarkdownBlocks::default();
+            let mut state = Projection::default();
             let patch = project(
-                &mut blocks,
+                &mut state,
                 "msg:",
                 80,
                 &md,

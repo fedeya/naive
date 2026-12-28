@@ -1,96 +1,88 @@
 local ui = require("naive.ui")
+local async_cache = require("naive.ui.cache")
 local M = {}
-
-local previews, recent, running = {}, {}, 0
-local generation = 0
-
-local function remember(key)
-  recent[#recent + 1] = key
-  if #recent > 128 then
-    local keep = {}
-    for _, id in ipairs(recent) do
-      if generation - previews[id].used <= 2 then
-        keep[#keep + 1] = id
-      else
-        previews[id] = nil
-      end
-    end
-    recent = keep
-  end
-  generation = generation + 1
-end
-
-local function cached(thumbnail)
-  if not thumbnail.source then return thumbnail end
-  local entry = previews[thumbnail.source.key]
-  if entry and entry.done then return entry.image end
-  return thumbnail
-end
 
 local sources = setmetatable({}, { __mode = "v" })
 local visible, attempted, loading = {}, {}, {}
+local repairing = 0
 
 local repair = ui.loader(function(key)
-  if not visible[key] or attempted[key] or loading[key] or running >= 2 then return end
+  if not visible[key] or attempted[key] or loading[key] or repairing >= 2 then
+    return
+  end
   local present, retained = naive.image.cached(key)
   local source = sources[key]
-  if present or not (retained or source) then return end
-  running = running + 1
+  if present or not (retained or source) then
+    return
+  end
+  repairing = repairing + 1
   attempted[key], loading[key] = true, true
-  local image = retained and naive.image.decode({ graphic = key })
-  if not image and source then naive.image.decode(source) end
+  local image = retained and naive.image.decode { graphic = key }
+  if not image and source then
+    naive.image.decode(source)
+  end
   loading[key] = nil
-  running = running - 1
+  repairing = repairing - 1
   ui.redraw()
 end, 2)
 
 function naive.image.on_missing(rows)
   visible = rows
   for key in pairs(attempted) do
-    if rows[key] == nil then attempted[key] = nil end
+    if rows[key] == nil then
+      attempted[key] = nil
+    end
   end
   for key, missing in pairs(rows) do
-    if missing and not attempted[key] and not loading[key] and running < 2 then
+    if missing and not attempted[key] and not loading[key] and repairing < 2 then
       local present, retained = naive.image.cached(key)
-      if not present and (retained or sources[key]) then repair(key) end
+      if not present and (retained or sources[key]) then
+        repair(key)
+      end
     end
   end
 end
 
-local request = ui.loader(function(key, thumbnail)
-  if previews[key] or running >= 2 then return end
-  local source = thumbnail.source
-  running = running + 1
-  local entry = { used = generation }
-  previews[key] = entry
-  if source.video then
-    local bytes = require("naive.video").frame(source.path, key)
-    if bytes then entry.image = naive.image.decode(bytes) end
-  else
+local previews = async_cache.new {
+  limit = 128,
+  concurrency = 2,
+  load = function(key, thumbnail)
+    local source = thumbnail.source
+    if source.video then
+      local bytes = require("naive.video").frame(source.path, key)
+      local image = bytes and naive.image.decode(bytes)
+      return image and { image = image } or nil
+    end
     local image = naive.image.decode(source)
     if image and image.width == thumbnail.width and image.height == thumbnail.height then
-      entry.image = image
       if image.graphic then
-        entry.source = source
         sources[image.graphic] = source
       end
+      return { image = image, source = source }
     end
+  end,
+  on_done = function()
+    naive.transcript.invalidate()
+    ui.redraw()
+  end,
+}
+
+local function cached(thumbnail)
+  if not thumbnail.source then
+    return thumbnail
   end
-  entry.done = true
-  remember(key)
-  running = running - 1
-  naive.transcript.invalidate()
-  ui.redraw()
-end, 2)
+  local value, found, done = previews.get(thumbnail.source.key)
+  if found and done then
+    return value and value.image or nil
+  end
+  return thumbnail
+end
 
 function M.resolve(thumbnail)
-  if not thumbnail.source then return thumbnail end
-  local key = thumbnail.source.key
-  if previews[key] then
-    previews[key].used = generation
-  elseif running < 2 then
-    request(key, thumbnail)
+  if not thumbnail.source then
+    return thumbnail
   end
+  previews.resolve(thumbnail.source.key, thumbnail)
   return cached(thumbnail)
 end
 
@@ -102,11 +94,17 @@ local function collect(turns)
   local images, positions = {}, {}
   local last
   local function add(thumbnail)
-    if type(thumbnail) ~= "table" then return end
+    if type(thumbnail) ~= "table" then
+      return
+    end
     thumbnail = cached(thumbnail)
-    if not thumbnail then return end
+    if not thumbnail then
+      return
+    end
     local key = thumbnail.graphic or (thumbnail.source and thumbnail.source.key)
-    if not key then return end
+    if not key then
+      return
+    end
     if not positions[key] then
       images[#images + 1] = thumbnail
       positions[key] = #images
@@ -119,7 +117,9 @@ local function collect(turns)
       add(data.thumbnail)
       if (item.kind == "message" or data.thumbnail) and type(data.images) == "table" then
         for _, image in ipairs(data.images) do
-          if type(image) == "table" and not image.video then add(image.thumbnail) end
+          if type(image) == "table" and not image.video then
+            add(image.thumbnail)
+          end
         end
       end
     end
@@ -129,9 +129,13 @@ end
 
 function M.open(key)
   local session = naive.windows.session()
-  if session == 0 then return naive.notify("Open a session first") end
+  if session == 0 then
+    return naive.notify("Open a session first")
+  end
   local turns = naive.sessions.turns(session)
-  if not turns then return naive.notify("History unavailable") end
+  if not turns then
+    return naive.notify("History unavailable")
+  end
   local images, positions, last = collect(turns)
   if key and not positions[key] then
     local rendered = require("naive.markdown").find_image(key)
@@ -140,8 +144,12 @@ function M.open(key)
       positions[key] = #images
     end
   end
-  if #images == 0 then return naive.notify("No images in this session") end
-  if key and not positions[key] then return naive.notify("Image unavailable") end
+  if #images == 0 then
+    return naive.notify("No images in this session")
+  end
+  if key and not positions[key] then
+    return naive.notify("Image unavailable")
+  end
   return M.show(images, key and positions[key] or last)
 end
 
@@ -150,8 +158,12 @@ M.wheel = 1.1
 
 local function quality(image, shown)
   local w, h = naive.image.resolution(shown)
-  if not w then return "Samples only" end
-  if w >= image.width and h >= image.height then return end
+  if not w then
+    return "Samples only"
+  end
+  if w >= image.width and h >= image.height then
+    return
+  end
   return ("Reduced to %d×%d"):format(w, h)
 end
 
@@ -182,10 +194,14 @@ function M.show(images, index)
   end
 
   local function set_zoom(value, from_x, from_y)
-    if not cell then return end
+    if not cell then
+      return
+    end
     local image, old = images[index], zoom or fit()
     local target = supported(math.max(value, 1 / math.max(image.width, image.height)))
-    if value > old and target <= old then return end
+    if value > old and target <= old then
+      return
+    end
     zoom = target
     local shift = 1 / old - 1 / zoom
     move(x + (from_x or 0) * shift / image.width, y + (from_y or 0) * shift / image.height)
@@ -197,15 +213,21 @@ function M.show(images, index)
 
   local function step(direction)
     return function()
-      if not cell then return end
+      if not cell then
+        return
+      end
       local now = zoom or fit()
       local first, last = 1, #M.presets
-      if direction < 0 then first, last = last, first end
+      if direction < 0 then
+        first, last = last, first
+      end
       local next_scale = now * M.wheel ^ direction
       for i = first, last, direction do
         local preset = M.presets[i]
         if (preset - now) * direction > 0 and not same_scale(now, preset) then
-          if i == first and (preset - next_scale) * direction > 0 then break end
+          if i == first and (preset - next_scale) * direction > 0 then
+            break
+          end
           return set_zoom(preset)
         end
       end
@@ -214,7 +236,9 @@ function M.show(images, index)
   end
 
   local function pan(by_columns, by_rows)
-    if not cell or not zoom then return end
+    if not cell or not zoom then
+      return
+    end
     local image = images[index]
     move(x + by_columns * cell.width / (zoom * image.width), y + by_rows * cell.height / (zoom * image.height))
   end
@@ -224,7 +248,9 @@ function M.show(images, index)
   end
 
   local function release()
-    if original then original.graphic:release() end
+    if original then
+      original.graphic:release()
+    end
     original, original_index = nil, nil
   end
 
@@ -241,7 +267,9 @@ function M.show(images, index)
         naive.sleep(10)
       else
         images[wanted] = preview
-        if not cell then break end
+        if not cell then
+          break
+        end
         local image = naive.image.original(preview)
         local source = sources[preview.graphic]
         if not image and source and index == wanted and not naive.image.cached(preview.graphic) then
@@ -262,12 +290,16 @@ function M.show(images, index)
   end
 
   local function start()
-    if not loading then loading = naive.task.spawn(load) end
+    if not loading then
+      loading = naive.task.spawn(load)
+    end
   end
 
   local function browse(by)
     local target = math.max(1, math.min(#images, index + by))
-    if target == index then return end
+    if target == index then
+      return
+    end
     index, zoom, x, y = target, nil, 0.5, 0.5
     start()
   end
@@ -287,31 +319,57 @@ function M.show(images, index)
 
   local function sideways(direction)
     return function()
-      if overflows() then pan(direction * columns / 8, 0) else browse(direction) end
+      if overflows() then
+        pan(direction * columns / 8, 0)
+      else
+        browse(direction)
+      end
     end
   end
   local function vertical(direction)
-    return function() pan(0, direction * rows / 8) end
+    return function()
+      pan(0, direction * rows / 8)
+    end
   end
 
   local left, right, up, down = sideways(-1), sideways(1), vertical(-1), vertical(1)
   spec = {
-    mode = "normal", on_close = stop,
-    keys = { n = {
-      q = close, ["<Esc>"] = close,
-      h = left, ["<Left>"] = left, l = right, ["<Right>"] = right,
-      k = up, ["<Up>"] = up, j = down, ["<Down>"] = down,
-      ["0"] = function()
-        if cell then zoom, x, y = nil, 0.5, 0.5 end
-      end,
-      ["1"] = function() set_zoom(1) end,
-      ["2"] = function() set_zoom(2) end,
-      ["+"] = step(1), ["="] = step(1), ["-"] = step(-1),
-    } },
+    mode = "normal",
+    on_close = stop,
+    keys = {
+      n = {
+        q = close,
+        ["<Esc>"] = close,
+        h = left,
+        ["<Left>"] = left,
+        l = right,
+        ["<Right>"] = right,
+        k = up,
+        ["<Up>"] = up,
+        j = down,
+        ["<Down>"] = down,
+        ["0"] = function()
+          if cell then
+            zoom, x, y = nil, 0.5, 0.5
+          end
+        end,
+        ["1"] = function()
+          set_zoom(1)
+        end,
+        ["2"] = function()
+          set_zoom(2)
+        end,
+        ["+"] = step(1),
+        ["="] = step(1),
+        ["-"] = step(-1),
+      },
+    },
     render = function(ctx)
       local image = images[index]
       columns, rows, cell = math.max(1, ctx.width - 2), math.max(1, ctx.height - 2), ctx.cell
-      if cell and zoom then move(x, y) end
+      if cell and zoom then
+        move(x, y)
+      end
       local scale = cell and (zoom or fit())
       local size = ("%d×%d"):format(image.width, image.height)
       if scale then
@@ -320,38 +378,59 @@ function M.show(images, index)
       end
       local detail = cell and original_index == index and quality(image, original or image)
       local hints = {}
-      if cell then hints[#hints + 1] = "scroll + - zoom   0 fit   1 100%   2 200%" end
+      if cell then
+        hints[#hints + 1] = "scroll + - zoom   0 fit   1 100%   2 200%"
+      end
       if overflows() then
         hints[#hints + 1] = "drag hjkl move"
       elseif #images > 1 then
         hints[#hints + 1] = "← → browse"
       end
       hints[#hints + 1] = "Esc close"
-      local function footer() return " " .. table.concat(hints, "   ") .. " " end
-      if detail then table.insert(hints, 1, detail) end
+      local function footer()
+        return " " .. table.concat(hints, "   ") .. " "
+      end
+      if detail then
+        table.insert(hints, 1, detail)
+      end
       local first_key = detail and 2 or 1
-      while #hints > first_key and utf8.len(footer()) > columns do table.remove(hints, first_key) end
-      if detail and utf8.len(footer()) > columns then hints[2] = "Esc" end
+      while #hints > first_key and utf8.len(footer()) > columns do
+        table.remove(hints, first_key)
+      end
+      if detail and utf8.len(footer()) > columns then
+        hints[2] = "Esc"
+      end
       if detail and utf8.len(footer()) > columns then
         hints[1] = detail:match("^%S+")
-        if utf8.len(footer()) > columns then hints[1] = "Low" end
+        if utf8.len(footer()) > columns then
+          hints[1] = "Low"
+        end
       end
       return {
-        width = ctx.width, height = ctx.height,
+        width = ctx.width,
+        height = ctx.height,
         view = ui.card {
-          width = ctx.width, height = ctx.height,
+          width = ctx.width,
+          height = ctx.height,
           ui.image {
             thumbnail = original_index == index and original or image,
-            zoom = cell and zoom, x = cell and x, y = cell and y,
+            zoom = cell and zoom,
+            x = cell and x,
+            y = cell and y,
             on_scroll = function(steps, at)
-              if not cell then return end
+              if not cell then
+                return
+              end
               local now = zoom or fit()
               local value = now * M.wheel ^ -steps
-              if same_scale(value, 1) or (now - 1) * (value - 1) < 0 then value = 1 end
-              set_zoom(value,
-                (at.x - at.width / 2) * cell.width, (at.y - at.height / 2) * cell.height)
+              if same_scale(value, 1) or (now - 1) * (value - 1) < 0 then
+                value = 1
+              end
+              set_zoom(value, (at.x - at.width / 2) * cell.width, (at.y - at.height / 2) * cell.height)
             end,
-            on_drag = function(by_columns, by_rows) pan(-by_columns, -by_rows) end,
+            on_drag = function(by_columns, by_rows)
+              pan(-by_columns, -by_rows)
+            end,
           },
           title = #images > 1 and ("Image %d/%d"):format(index, #images) or "Image",
           status = size,
