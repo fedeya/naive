@@ -364,6 +364,17 @@ fn partial_and_coalesced_frames_with_raw_image_bytes() {
 }
 
 #[test]
+fn relation_queries_without_a_page_use_the_first_one() {
+    let query = json!({"turns":[ID],"sessions":[],"direction":"both","kind":null});
+    let query: naive_core::RelationQuery = serde_json::from_value(query).unwrap();
+    let expected = naive_core::RelationQuery {
+        turns: vec![naive_core::Uuid::nil()],
+        ..Default::default()
+    };
+    assert_eq!(query, expected);
+}
+
+#[test]
 fn a_full_page_of_the_largest_relations_fits_in_one_frame() {
     use naive_core::{NewRelation, RelationQuery, TurnRelation, Uuid};
     let nested = (1..NewRelation::MAX_DEPTH).fold(json!(["x"]), |inner, _| json!([inner]));

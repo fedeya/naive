@@ -2245,6 +2245,60 @@ fn complete_literal_search_replies_without_loading_the_transcript() {
 }
 
 #[test]
+fn a_followed_turn_with_another_provider_index_reports_its_end() {
+    use naive_client::{Outcome, RunId, StoredPage, Turn};
+    let (mut rt, mut app, _) = restored(2);
+    rt.lua
+        .load(
+            r#"
+            ended = {}
+            for _, name in ipairs({ "session.finish", "session.idle" }) do
+              naive.on(name, function(event) table.insert(ended, name .. " " .. event.turn_uuid) end)
+            end
+            "#,
+        )
+        .exec()
+        .unwrap();
+    let session = app.sessions()[0].id;
+    assert_eq!(loading(run(&mut rt, &mut app, Command::Focus(session))), 1);
+    let past = |index| {
+        let turn = HistoricalTurn {
+            prompt: "old".into(),
+            outcome: Outcome::Completed,
+            items: vec![],
+            provider_change: None,
+            native_turn_id: None,
+            duration_ms: None,
+        };
+        Turn::historical(RunId { session, index }, turn)
+    };
+    let page = StoredPage {
+        join_index: Some(5),
+        recovered: None,
+        session,
+        turns: vec![past(0), past(1)],
+        before: None,
+        failed: None,
+    };
+    rt.update(&mut app, Msg::Stored(page));
+    let followed = RunId { session, index: 5 };
+    for change in [
+        Change::Joined(conversation(1), "outside".into()),
+        Change::Finished(Outcome::Completed),
+    ] {
+        rt.update(&mut app, Msg::Agent(AgentEvent::turn(followed, change)));
+    }
+    settle(&mut rt, &mut app);
+    let turns = &app.sessions()[0].turns;
+    let turn = turns.last().unwrap();
+    assert_eq!((turns.len(), turn.id.index, turn.active()), (3, 2, false));
+    assert_eq!(
+        rt.lua.globals().get::<Vec<String>>("ended").unwrap(),
+        ["session.finish", "session.idle"].map(|name| format!("{name} {}", turn.uuid))
+    );
+}
+
+#[test]
 fn turn_relations_reach_lua_and_fail_for_mounts_and_lost_storage() {
     use naive_client::{RelationDirection, RelationQuery, RelationRequest, TurnRelation, Uuid};
     let (mut rt, mut app, _) = restored(2);

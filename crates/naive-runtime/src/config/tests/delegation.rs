@@ -1,4 +1,4 @@
-use super::sessions::{catalog, composer, message, settle_relations};
+use super::sessions::{catalog, composer, message, settle, settle_relations};
 use super::*;
 use naive_client::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, Outcome, RunId, SessionId,
@@ -592,6 +592,40 @@ fn a_new_session_retries_its_relation_when_its_only_turn_ends() {
     team.finish(first.run, "Done");
     team.settle();
     assert_eq!(team.source(first.run.session), None);
+    let turn = team.turn;
+    assert_eq!(team.related(), [(turn, first.run, "delegated")]);
+}
+
+#[test]
+fn a_turn_that_ends_during_a_save_retries_it_once_if_it_fails() {
+    let mut team = Team::new("");
+    let (_, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    let child = first.run.session;
+    team.start(first.run);
+    let [Effect::Relations(token, _)] = settle(&mut team.rt, &mut team.app)[..] else {
+        panic!("expected a relation")
+    };
+    team.finish(first.run, "Done");
+    assert_eq!(settle(&mut team.rt, &mut team.app), []);
+    let locked = || Err("database is locked".to_owned());
+    let effect = team
+        .rt
+        .update(&mut team.app, Msg::Related(token, locked()))
+        .effect;
+    let Effect::Relations(token, naive_client::RelationRequest::Save(again)) = effect else {
+        panic!("{effect:?}")
+    };
+    assert_eq!(again.to, team.uuid(first.run));
+    let effect = team
+        .rt
+        .update(&mut team.app, Msg::Related(token, locked()))
+        .effect;
+    assert_eq!(effect, Effect::None, "waits for another turn");
+    assert_eq!(settle(&mut team.rt, &mut team.app), []);
+    assert!(team.source(child).is_some());
+    team.prompt(child, "More");
+    team.settle();
+    assert_eq!(team.source(child), None);
     let turn = team.turn;
     assert_eq!(team.related(), [(turn, first.run, "delegated")]);
 }

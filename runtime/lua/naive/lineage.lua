@@ -35,12 +35,13 @@ local function first(session)
   end
 end
 
----@type table<Naive.SessionId, true>
-local saving = {}
+---@type table<Naive.SessionId, true>, table<Naive.SessionId, true>
+local saving, retry = {}, {}
 local uuid = ":(" .. ("[%x-]"):rep(36) .. ")"
 
 ---Relate the first turn to the source. The link then names both turns until
----the relation is saved, so that a retry cannot take a later turn.
+---the relation is saved, so that a retry cannot take a later turn. An event
+---that arrives during a save tries once more if that save fails.
 ---@param event Naive.SessionEvent
 local function relate(event)
   local id = event.session.id
@@ -49,7 +50,11 @@ local function relate(event)
     return session and session.links[source], session
   end
   local link, session = waiting()
-  if not link or saving[id] then
+  if not link then
+    return
+  end
+  if saving[id] then
+    retry[id] = true
     return
   end
   local kind, from, to = link:match("^(.+)" .. uuid .. uuid .. "$")
@@ -64,9 +69,15 @@ local function relate(event)
   end
   saving[id] = true
   naive.sessions.relate_turns({ from = from, to = to, kind = kind }, function(saved, reason)
-    saving[id] = nil
-    if (saved or reason == "Unknown turn") and waiting() == link then
+    local again = retry[id]
+    saving[id], retry[id] = nil, nil
+    if waiting() ~= link then
+      return
+    end
+    if saved or reason == "Unknown turn" then
       naive.sessions.set_link(id, source)
+    elseif again then
+      relate(event)
     end
   end)
 end

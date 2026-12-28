@@ -220,10 +220,9 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(SessionId, SessionEvent<'static>)
     };
     let index = run.session.index();
     let active = || {
-        app.sessions()
-            .get(index)?
-            .active_turn()
-            .filter(|turn| turn.id == *run)
+        let session = app.sessions().get(index)?;
+        let run = session.local_run(*run);
+        session.active_turn().filter(|turn| turn.id == run)
     };
     match change {
         Change::Finished(outcome) => {

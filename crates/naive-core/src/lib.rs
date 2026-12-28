@@ -208,13 +208,19 @@ pub struct RelationQuery {
     pub sessions: Vec<Uuid>,
     pub direction: RelationDirection,
     pub kind: Option<String>,
+    #[serde(default = "RelationQuery::default_limit")]
     pub limit: usize,
+    #[serde(default)]
     pub offset: i64,
 }
 
 impl RelationQuery {
     /// A page of this many relations with the largest data fits in one frame.
     pub const MAX_LIMIT: usize = 500;
+
+    fn default_limit() -> usize {
+        200
+    }
 }
 
 impl Default for RelationQuery {
@@ -224,7 +230,7 @@ impl Default for RelationQuery {
             sessions: vec![],
             direction: RelationDirection::default(),
             kind: None,
-            limit: 200,
+            limit: Self::default_limit(),
             offset: 0,
         }
     }
