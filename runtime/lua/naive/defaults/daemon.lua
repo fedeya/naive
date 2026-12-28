@@ -1,3 +1,4 @@
+require("naive.backfill")
 require("naive.handoff")
 require("naive.idle")
 require("naive.moves")

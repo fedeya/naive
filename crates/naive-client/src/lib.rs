@@ -336,6 +336,8 @@ pub enum Effect {
     },
     /// Start this backend early, so its options are known before the first prompt.
     Connect(String, Option<String>),
+    Sync(SessionId),
+    Backfill(Option<SessionId>),
     Discover(u64),
     Open(u64, PathBuf),
     Terminal(TerminalSpec, TerminalPlacement),
@@ -346,6 +348,9 @@ pub enum Msg {
     /// Drain work queued by a host callback.
     Wake,
     Command(Command),
+    HistorySynced(SessionId, Result<usize, String>),
+    Incomplete(Result<Vec<(Uuid, String)>, String>),
+    Backfilled(Result<bool, String>),
     Discovered(u64, Vec<PathBuf>),
     /// From a process that Lua started.
     Process(u64, ProcessEvent),
@@ -665,6 +670,7 @@ impl App {
                         ..
                     })
                     | Msg::Agent(AgentEvent::History { result: Ok(_), .. })
+                    | Msg::HistorySynced(_, Ok(1..))
                     | Msg::Stored(_)
                     | Msg::Disconnected(..)
             );
@@ -677,7 +683,11 @@ impl App {
                 self.view.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
             }
-            Msg::Wake | Msg::Terminal(_) => Effect::None,
+            Msg::HistorySynced(id, _) => {
+                self.workspace_mut().set_syncing(id, false);
+                self.refresh_history()
+            }
+            Msg::Incomplete(_) | Msg::Backfilled(_) | Msg::Wake | Msg::Terminal(_) => Effect::None,
             Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
             Msg::Net(id, event) => Effect::Ui(UiEvent::Net(id, event)),
@@ -834,7 +844,14 @@ impl App {
             }
             Msg::StorageFailed => {
                 self.storage_failed = true;
-                Effect::None
+                for i in 0..self.sessions().len() {
+                    let s = &self.sessions()[i];
+                    if s.syncing {
+                        let id = s.id;
+                        self.workspace_mut().set_syncing(id, false)
+                    }
+                }
+                self.refresh_history()
             }
             Msg::BackendCapabilities(provider, capabilities) => {
                 self.projection
@@ -1291,6 +1308,53 @@ impl App {
     /// A live snapshot can replace only the history of a single writable thread.
     pub fn focus_live(&mut self, id: SessionId) -> Effect {
         self.resume_thread(id, self.view.active != Some(id))
+    }
+
+    pub fn history_available(&self, provider: &str) -> Result<(), String> {
+        let catalog = &self.projection.local;
+        if let Some(reason) = catalog.offline.get(provider) {
+            return Err(reason.clone());
+        }
+        if catalog
+            .capabilities
+            .get(provider)
+            .is_some_and(|c| !c.history)
+        {
+            return Err(format!("{provider} does not support history"));
+        }
+        Ok(())
+    }
+
+    pub fn sync_target(&self, id: SessionId) -> Result<&ConversationRef, String> {
+        let s = self.workspace().get(id).ok_or("Unknown session")?;
+        if s.host.is_some() {
+            return Err("Sync is only available for local sessions".into());
+        }
+        if s.busy() || s.queued() || s.loading_older || s.history == History::Loading {
+            return Err("Session is busy".into());
+        }
+        let conversation = s
+            .conversation
+            .as_ref()
+            .filter(|c| !c.native_id.is_empty())
+            .ok_or("Session has no saved conversation")?;
+        if self.storage_failed() {
+            return Err("Local history storage is unavailable".into());
+        }
+        if self.read_only(id) {
+            return Err("Session is read-only in this window".into());
+        }
+        self.history_available(&conversation.provider)?;
+        Ok(conversation)
+    }
+
+    pub fn begin_sync(&mut self, id: SessionId) -> Result<ConversationRef, String> {
+        let conversation = self.sync_target(id)?.clone();
+        if !self.claim(id) {
+            return Err("Session is read-only in this window".into());
+        }
+        self.workspace_mut().set_syncing(id, true);
+        Ok(conversation)
     }
 
     pub fn follow_history(&mut self, id: SessionId) -> Effect {
