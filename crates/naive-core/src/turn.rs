@@ -53,9 +53,13 @@ impl HistoricalTurn {
         if let (Some(a), Some(b)) = (id, &self.native_turn_id) {
             return a == b;
         }
-        let (source, text) = Origin::detach(self.prompt.clone());
-        source.is_none_or(|source| Some(&source) == origin)
-            && original_prompt(&text).unwrap_or(&text) == prompt
+        let source = Prompt::decode(self.prompt.clone());
+        source.origin.is_none_or(|source| Some(&source) == origin) && source.text == prompt
+    }
+
+    /// The prompt as the user or a plugin wrote it.
+    pub fn text(&self) -> String {
+        Prompt::decode(self.prompt.clone()).text
     }
 }
 
@@ -87,14 +91,29 @@ impl Submission {
             self.text
         );
     }
-
-    pub fn handoff_context(&self) -> Option<&str> {
-        Some(unframe(&self.text, "context")?.0)
-    }
 }
 
-pub(crate) fn original_prompt(text: &str) -> Option<&str> {
-    Some(unframe(text, "context")?.1)
+/// A prompt without the frames that Naive has sent before it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Prompt {
+    pub origin: Option<Origin>,
+    pub handoff_context: Option<String>,
+    pub text: String,
+}
+
+impl Prompt {
+    pub fn decode(text: String) -> Self {
+        let (origin, text) = Origin::detach(text);
+        let (handoff_context, text) = match unframe(&text, "context") {
+            Some((context, prompt)) => (Some(context.to_owned()), prompt.to_owned()),
+            None => (None, text),
+        };
+        Self {
+            origin,
+            handoff_context,
+            text,
+        }
+    }
 }
 
 /// Split a frame that starts the text from what follows it.
@@ -404,13 +423,8 @@ impl Turn {
     }
 
     pub fn historical(id: RunId, source: HistoricalTurn) -> Self {
-        let (origin, prompt) = Origin::detach(source.prompt);
-        let prompt = original_prompt(&prompt)
-            .map(str::to_owned)
-            .unwrap_or(prompt);
-        let mut turn = Self::new(id, prompt, None);
+        let mut turn = Self::framed(id, source.prompt);
         turn.items.reserve(source.items.len());
-        turn.origin = origin;
         turn.prompt_status = ItemStatus::Completed;
         for mut snapshot in source.items {
             if snapshot.info.kind == "prompt"
@@ -427,6 +441,14 @@ impl Turn {
         turn.finish(source.outcome, source.duration_ms);
         turn.provider_change = source.provider_change;
         turn.native_turn_id = source.native_turn_id;
+        turn
+    }
+
+    pub(crate) fn framed(id: RunId, prompt: String) -> Self {
+        let prompt = Prompt::decode(prompt);
+        let mut turn = Self::new(id, prompt.text, None);
+        turn.origin = prompt.origin;
+        turn.handoff_context = prompt.handoff_context;
         turn
     }
 
@@ -826,10 +848,11 @@ impl Session {
             {
                 return false;
             }
-            let (origin, prompt) = Origin::detach(prompt);
-            self.push_prompt(Some(prompt));
+            let prompt = Prompt::decode(prompt);
+            self.push_prompt(Some(prompt.text));
             let turn = self.turns.last_mut().unwrap();
-            turn.origin = origin;
+            turn.origin = prompt.origin;
+            turn.handoff_context = prompt.handoff_context;
             turn.status = Status::Running;
             turn.prompt_status = ItemStatus::Completed;
             return true;

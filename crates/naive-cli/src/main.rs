@@ -424,7 +424,7 @@ async fn event_loop(
             _ => None,
         };
         if shared {
-            connections.hub.before(app, &msg);
+            connections.hub.before(app, &mut msg);
         }
         let update = runtime.update(app, msg);
         if command && app.float().is_none() && !matches!(update.effect, Effect::Quit) {

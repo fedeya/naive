@@ -116,11 +116,11 @@ impl Session {
 }
 impl LiveTurn {
     pub fn submitted(provider: String, submission: &Submission) -> Self {
-        let prompt = crate::turn::original_prompt(&submission.text).unwrap_or(&submission.text);
-        let mut turn = Turn::new(submission.run, prompt.into(), None);
+        let mut turn = Turn::framed(submission.run, submission.text.clone());
         turn.uuid = submission.turn_uuid;
-        turn.origin = submission.origin.clone();
-        turn.handoff_context = submission.handoff_context().map(str::to_owned);
+        if submission.origin.is_some() {
+            turn.origin.clone_from(&submission.origin);
+        }
         turn.draft_revision = submission.from_draft.then_some(0);
         turn.status = Status::Sending;
         turn.progress = Some("sending".into());
@@ -135,9 +135,7 @@ impl LiveTurn {
 
     /// A turn that was already running when a client asked to follow it.
     pub fn joined(run: RunId, conversation: ConversationRef, prompt: String) -> Self {
-        let (origin, prompt) = crate::Origin::detach(prompt);
-        let mut turn = Turn::new(run, prompt, None);
-        turn.origin = origin;
+        let mut turn = Turn::framed(run, prompt);
         turn.accept();
         Self {
             activity: None,
@@ -167,6 +165,10 @@ impl LiveTurn {
 
     pub fn run(&self) -> RunId {
         self.turn.id
+    }
+
+    pub fn elapsed_ms(&self) -> Option<u64> {
+        self.turn.elapsed_ms()
     }
 
     /// Record what a client asked of this turn.
@@ -433,7 +435,8 @@ impl Workspace {
             .and_then(|s| s.turns.last_mut())
             .filter(|t| t.id == submission.run)
         {
-            turn.handoff_context = submission.handoff_context().map(str::to_owned);
+            turn.handoff_context =
+                crate::turn::Prompt::decode(submission.text.clone()).handoff_context;
         }
     }
 
@@ -584,6 +587,42 @@ mod tests {
             let elapsed = ws.get(id).unwrap().turns[0].duration_ms;
             assert_eq!(elapsed.is_some(), known);
             assert!(elapsed.is_none_or(|ms| (154_000..200_000).contains(&ms)));
+        }
+    }
+
+    #[test]
+    fn a_clock_that_moved_back_gives_no_duration() {
+        let (_, mut live) = running();
+        live.turn.started_at = live.turn.started_at.map(|at| at + 3_600_000);
+        live.apply(Change::Finished(Outcome::Completed));
+        assert_eq!(live.elapsed_ms(), None);
+    }
+
+    #[test]
+    fn every_way_to_receive_a_prompt_removes_the_same_frames() {
+        let origin = crate::Origin(serde_json::json!({ "kind": "report" }));
+        let mut ws = Workspace::default();
+        let id = ws.create("/work".into());
+        let mut submission = ws.follow_up(id, "Fix it".into(), None).unwrap();
+        submission.attach_context("notes");
+        submission.text = origin.attach(&submission.text);
+        let framed = submission.text.clone();
+
+        let (mut joined, id) = restored("", Some(reference()));
+        history(&mut joined, id, vec![]);
+        let run = RunId::session(id);
+        let change = Change::Joined(reference(), framed.clone());
+        assert!(joined.apply(AgentEvent::turn(run, change)));
+
+        for turn in [
+            Turn::historical(run, past(&framed, Outcome::Completed)),
+            LiveTurn::joined(run, reference(), framed).turn,
+            LiveTurn::submitted("local".into(), &submission).turn,
+            joined.get(id).unwrap().turns[0].clone(),
+        ] {
+            assert_eq!(turn.prompt, "Fix it");
+            assert_eq!(turn.origin.as_ref(), Some(&origin));
+            assert_eq!(turn.handoff_context.as_deref(), Some("notes"));
         }
     }
 

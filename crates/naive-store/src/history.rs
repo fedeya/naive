@@ -654,16 +654,51 @@ impl Store {
 pub struct Orphan {
     pub conversation: ConversationRef,
     pub turn: Turn,
+    earlier: Earlier,
+}
+
+/// The stored turns that the provider can still show in place of an orphan.
+/// They follow the last completed turn with a different prompt, because the
+/// provider certainly recorded that one.
+#[derive(sqlx::FromRow)]
+struct Earlier {
+    anchor: Option<String>,
+    turns: i64,
+    copies: i64,
 }
 
 impl Orphan {
-    pub fn reconcile(mut self, uuid: Uuid, history: Vec<HistoricalTurn>) -> Boundary {
-        if let Some(source) = history
-            .into_iter()
-            .rev()
-            .find(|h| self.turn.matches_history(h))
+    /// Enough recent turns to tell a new copy of the prompt from a stored one.
+    pub fn limit(&self) -> usize {
+        self.earlier.turns as usize + 1
+    }
+
+    fn find(&self, history: &[HistoricalTurn]) -> Option<usize> {
+        if let Some(id) = &self.turn.native_turn_id
+            && let Some(index) = history
+                .iter()
+                .rposition(|h| h.native_turn_id.as_ref() == Some(id))
         {
-            let restored = Turn::historical(self.turn.id, source);
+            return Some(index);
+        }
+        let last = history.len().checked_sub(1)?;
+        if !self.turn.matches_history(&history[last]) {
+            return None;
+        }
+        let recent = &history[history.len().saturating_sub(self.limit())..];
+        let copies = recent
+            .iter()
+            .rev()
+            .map(HistoricalTurn::text)
+            .take_while(|text| Some(text) != self.earlier.anchor.as_ref())
+            .filter(|text| *text == self.turn.prompt)
+            .count();
+        (copies > self.earlier.copies as usize).then_some(last)
+    }
+
+    pub fn reconcile(mut self, uuid: Uuid, mut history: Vec<HistoricalTurn>) -> Boundary {
+        if let Some(index) = self.find(&history) {
+            let restored = Turn::historical(self.turn.id, history.swap_remove(index));
             self.turn.items = restored.items;
             self.turn.status = restored.status;
             self.turn.duration_ms = restored.duration_ms;
@@ -692,8 +727,8 @@ impl Store {
     }
 
     pub async fn orphan(&mut self, uuid: Uuid, session: SessionId) -> Result<Option<Orphan>> {
-        let row = sqlx::query_as::<_, (Uuid, Option<String>, String, Option<String>, String, String)>(
-            "SELECT t.uuid,t.native_turn_id,t.prompt,t.origin_json,c.provider,c.native_id
+        let row = sqlx::query_as::<_, (i64, Uuid, Option<String>, String, Option<String>, String, String)>(
+            "SELECT t.id,t.uuid,t.native_turn_id,t.prompt,t.origin_json,c.provider,c.native_id
              FROM sessions s JOIN turns t ON t.id=(
                  SELECT id FROM turns WHERE session_id=s.id AND superseded_at IS NULL AND seq>0 ORDER BY seq DESC LIMIT 1
              ) JOIN conversations c ON c.id=t.conversation_id
@@ -702,12 +737,29 @@ impl Store {
         .bind(uuid)
         .fetch_optional(&mut self.connection)
         .await?;
-        let Some((key, native_turn_id, prompt, origin, provider, native_id)) = row else {
+        let Some((id, key, native_turn_id, prompt, origin, provider, native_id)) = row else {
             return Ok(None);
         };
         if self.locks.busy(uuid) || self.locks.reserved(uuid) {
             return Ok(None);
         }
+        let earlier = sqlx::query_as(
+            "WITH earlier AS (
+                 SELECT e.seq,e.prompt,e.status,e.prompt=t.prompt AS copy
+                 FROM turns t JOIN turns e ON e.session_id=t.session_id
+                 AND e.conversation_id=t.conversation_id AND e.seq<t.seq
+                 WHERE t.id=? AND e.superseded_at IS NULL
+             ), anchor AS (
+                 SELECT seq,prompt FROM earlier
+                 WHERE NOT copy AND status='completed' ORDER BY seq DESC LIMIT 1
+             )
+             SELECT (SELECT prompt FROM anchor) AS anchor,
+             count(*) AS turns,coalesce(sum(copy),0) AS copies FROM earlier
+             WHERE NOT EXISTS (SELECT 1 FROM anchor WHERE anchor.seq>=earlier.seq)",
+        )
+        .bind(id)
+        .fetch_one(&mut self.connection)
+        .await?;
         let mut turn = Turn::stored(
             RunId::session(session),
             HistoricalTurn {
@@ -730,6 +782,7 @@ impl Store {
                 native_id,
             },
             turn,
+            earlier,
         }))
     }
 

@@ -397,7 +397,7 @@ async fn competing_steers_restore_the_losing_draft_before_new_typing() {
     }
     host.hub.before(
         &daemon,
-        &Msg::Agent(AgentEvent::turn(run, Change::Steered(Ok(())))),
+        &mut Msg::Agent(AgentEvent::turn(run, Change::Steered(Ok(())))),
     );
     for (peer, v, draft) in [(1, &mut a, "new"), (2, &mut b, "loser\n\nnew")] {
         host.deliver(peer, v);
@@ -425,10 +425,10 @@ async fn a_viewer_that_joins_late_receives_the_elapsed_time_of_the_owner() {
     viewer
         .client
         .snapshot(&mut viewer.app, serde_json::from_slice(&wire).unwrap());
-    host.hub.before(
-        &daemon,
-        &Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
-    );
+    let mut finished = Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
+    host.hub.before(&daemon, &mut finished);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    daemon.update(finished);
     host.deliver(1, &mut viewer);
     let turn = viewer.app.sessions()[0].latest().unwrap();
     assert_eq!(
@@ -436,6 +436,10 @@ async fn a_viewer_that_joins_late_receives_the_elapsed_time_of_the_owner() {
         naive_client::Status::Finished(Outcome::Completed)
     );
     assert!(turn.duration_ms.is_some());
+    assert_eq!(
+        turn.duration_ms,
+        daemon.current().unwrap().latest().unwrap().duration_ms
+    );
 }
 
 #[test]

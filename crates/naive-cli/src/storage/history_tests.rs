@@ -1011,3 +1011,110 @@ async fn an_orphan_with_an_origin_recovers_from_a_clean_provider_prompt() {
     );
     assert_eq!(turn.handoff_context.as_deref(), Some("Earlier notes"));
 }
+
+/// Store earlier turns, lose the last one and recover it from a provider page.
+async fn recover(
+    earlier: &[(&str, Outcome)],
+    origins: [Option<&str>; 2],
+    page: &[(&str, &str)],
+) -> (usize, Status, Vec<String>) {
+    let origin = |kind: Option<&str>| kind.map(|k| Origin(serde_json::json!({ "kind": k })));
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    local.app.open("/work".into());
+    let (id, uuid) = local.app.current().map(|s| (s.id, s.uuid)).unwrap();
+    local
+        .app
+        .workspace_mut()
+        .set_backend(id, "opencode".into(), false);
+    let turns = earlier
+        .iter()
+        .map(|(prompt, outcome)| (*prompt, origins[0], Some(outcome)))
+        .chain([("Continue", origins[1], None)]);
+    for (prompt, kind, outcome) in turns {
+        let Effect::Agent(Action::Submit(submission)) =
+            local.app.submit_shared(id, prompt.into(), origin(kind))
+        else {
+            panic!()
+        };
+        let run = submission.run;
+        step(&mut local, run, Change::Started(thread("opencode")));
+        if let Some(outcome) = outcome {
+            step(&mut local, run, Change::Finished(outcome.clone()));
+        }
+    }
+    close(local).await;
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.load().await.unwrap();
+    let orphan = db.orphan(uuid, id).await.unwrap().unwrap();
+    let limit = orphan.limit();
+    let history = page
+        .iter()
+        .map(|(prompt, answer)| {
+            let mut turn = past(prompt);
+            turn.items.push(ItemSnapshot {
+                id: "answer".into(),
+                info: ItemInfo::message(ItemStatus::Completed),
+                text: Some((*answer).into()),
+            });
+            turn
+        })
+        .collect();
+    db.recover(orphan.reconcile(uuid, history))
+        .await
+        .unwrap()
+        .unwrap();
+    let (page, _) = db.history(uuid, id, i64::MAX, 0).await.unwrap();
+    let turn = page.turns.last().unwrap();
+    assert_eq!(turn.origin, origin(origins[1]));
+    let answers = turn.items.iter().map(|i| i.text.clone()).collect();
+    (limit, turn.status.clone(), answers)
+}
+
+#[tokio::test]
+async fn an_orphan_never_takes_the_answer_of_an_earlier_copy_of_its_prompt() {
+    let done = Outcome::Completed;
+    let lost = (Status::Finished(Outcome::Interrupted), vec![]);
+    let found = (Status::Finished(done.clone()), vec!["new".to_owned()]);
+    for origins in [[None, Some("wait")], [Some("report"), Some("wait")]] {
+        let copies = [("Start", done.clone()), ("Continue", done.clone())];
+        for (page, expected) in [
+            (vec![("Start", "s"), ("Continue", "old")], &lost),
+            (vec![("Continue", "old"), ("Continue", "new")], &found),
+            (
+                vec![("Continue", "older"), ("Start", "s"), ("Continue", "old")],
+                &lost,
+            ),
+            (vec![("Continue", "old")], &lost),
+            (vec![], &lost),
+        ] {
+            let (limit, status, answers) = recover(&copies, origins, &page).await;
+            assert_eq!(limit, 2);
+            assert_eq!(&(status, answers), expected, "{origins:?} {page:?}");
+        }
+    }
+
+    let unseen = [
+        ("Start", done.clone()),
+        ("Continue", done.clone()),
+        ("Other", Outcome::Failed("offline".into())),
+    ];
+    for (page, expected) in [
+        (
+            vec![("Continue", "older"), ("Start", "s"), ("Continue", "old")],
+            &lost,
+        ),
+        (
+            vec![("Start", "s"), ("Continue", "old"), ("Continue", "new")],
+            &found,
+        ),
+        (
+            vec![("Continue", "old"), ("Other", "o"), ("Continue", "new")],
+            &found,
+        ),
+    ] {
+        let (limit, status, answers) = recover(&unseen, [None, Some("wait")], &page).await;
+        assert_eq!(limit, 3);
+        assert_eq!(&(status, answers), expected, "{page:?}");
+    }
+}

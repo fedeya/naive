@@ -11,6 +11,9 @@ use serde_json::Value;
 pub const VERSION: u32 = 10;
 
 /// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
+/// Versions before 10 ignore the origin of a steer and deliver only its text.
+/// Such a host cannot give the origin back if the workspace restarts again
+/// before that turn ends.
 pub fn compatible(version: u32) -> bool {
     version == VERSION || (VERSION == 10 && matches!(version, 3..=9))
 }
