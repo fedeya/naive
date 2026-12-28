@@ -263,8 +263,8 @@ impl Prepared {
         let turn = &self.change.turn;
         let id = sqlx::query_scalar(
             "INSERT INTO turns(uuid,session_id,seq,conversation_id,
-                 native_turn_id,prompt,origin_json,status,started_at)
-                 VALUES(?,?,?,?,?,?,?,'running',?)
+                 native_turn_id,prompt,handoff_context,origin_json,status,started_at)
+                 VALUES(?,?,?,?,?,?,?,?,'running',?)
                  RETURNING id",
         )
         .bind(turn.uuid)
@@ -273,8 +273,9 @@ impl Prepared {
         .bind(conversation)
         .bind(&turn.native_turn_id)
         .bind(&turn.prompt)
+        .bind(&turn.handoff_context)
         .bind(turn.origin.as_ref().map(|o| o.0.to_string()))
-        .bind(self.change.at)
+        .bind(turn.started_at.or(self.change.at))
         .fetch_one(&mut *db)
         .await?;
         self.finish(db, id).await
@@ -357,6 +358,7 @@ struct Row {
     conversation_id: i64,
     provider: String,
     prompt: String,
+    handoff_context: Option<String>,
     origin_json: Option<String>,
     uuid: Uuid,
     native_turn_id: Option<String>,
@@ -441,7 +443,7 @@ impl Store {
         };
         let mut rows = sqlx::query_as::<_, Row>(
             "SELECT t.id,t.seq,t.conversation_id,c.provider,t.prompt,
-                 t.origin_json,t.uuid,t.native_turn_id,t.status,t.error,t.duration_ms
+                 t.handoff_context,t.origin_json,t.uuid,t.native_turn_id,t.status,t.error,t.duration_ms
                  FROM turns t
                  JOIN conversations c ON c.id=t.conversation_id
                  WHERE t.session_id=? AND t.superseded_at IS NULL
@@ -561,6 +563,7 @@ impl Store {
                     origin,
                 );
                 turn.uuid = row.uuid;
+                turn.handoff_context = row.handoff_context;
                 if let Some((id, provider)) = previous
                     && id != row.conversation_id
                 {

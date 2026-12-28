@@ -410,6 +410,34 @@ async fn competing_steers_restore_the_losing_draft_before_new_typing() {
     }
 }
 
+#[tokio::test]
+async fn a_viewer_that_joins_late_receives_the_elapsed_time_of_the_owner() {
+    let (mut daemon, run) = running();
+    let mut host = Host::new();
+    let uuid = daemon.current().unwrap().uuid;
+    let mut viewer = Viewer::new();
+    let _connection = host.join(&mut daemon, 1).await;
+    let peer = host.hub.peers.get_mut(&1).unwrap();
+    peer.sessions.insert(uuid, 0);
+    viewer.summary(&daemon);
+    let snapshot = session_snapshot(daemon.current().unwrap(), &daemon.default_backend);
+    let wire = serde_json::to_vec(&snapshot).unwrap();
+    viewer
+        .client
+        .snapshot(&mut viewer.app, serde_json::from_slice(&wire).unwrap());
+    host.hub.before(
+        &daemon,
+        &Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
+    );
+    host.deliver(1, &mut viewer);
+    let turn = viewer.app.sessions()[0].latest().unwrap();
+    assert_eq!(
+        turn.status,
+        naive_client::Status::Finished(Outcome::Completed)
+    );
+    assert!(turn.duration_ms.is_some());
+}
+
 #[test]
 fn prefetch_tracks_and_releases_non_visible_subscriptions() {
     let finished = || {

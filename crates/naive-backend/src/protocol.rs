@@ -896,7 +896,7 @@ impl Protocol {
                     ))?;
                 }
             }
-            Action::Steer { run, text } => {
+            Action::Steer { run, text, .. } => {
                 let Some(handle) = self.runs.get(&run) else {
                     return Ok(vec![]);
                 };

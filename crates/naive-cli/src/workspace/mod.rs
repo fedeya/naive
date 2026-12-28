@@ -211,7 +211,21 @@ impl Hub {
                 if matches!(event, AgentEvent::History { .. }) {
                     return;
                 }
-                let event = E::AgentEvent(s.uuid, event.clone());
+                let mut event = event.clone();
+                if let AgentEvent::Turn {
+                    run,
+                    change: naive_client::Change::Finished(_),
+                    duration_ms: duration_ms @ None,
+                    ..
+                } = &mut event
+                {
+                    let run = s.local_run(*run);
+                    *duration_ms = s
+                        .active_turn()
+                        .filter(|t| t.id == run)
+                        .and_then(|t| t.elapsed_ms());
+                }
+                let event = E::AgentEvent(s.uuid, event);
                 let keys = services::images(&event);
                 for (&peer, p) in &mut self.peers {
                     let Some(count) = p.sessions.get_mut(&s.uuid) else {

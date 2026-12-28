@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, AgentEvent, Change, ConversationRef, HistoricalTurn, Outcome, RunId, Session,
-    SessionId, Status, Submission, Turn, Uuid, Workspace, turn::original_prompt,
+    SessionId, Status, Submission, Turn, Uuid, Workspace,
 };
 
 /// Local slots for the sessions of another process. An ID never changes hands.
@@ -36,7 +36,8 @@ pub struct LiveTurn {
 }
 
 /// A subscriber never owns the sender's draft recovery markers. Strip them
-/// both on construction and on decode, including for pending steering.
+/// both on construction and on decode, including for pending steering. Its
+/// clock can also differ, so the owner reports the elapsed time instead.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(from = "LiveTurn")]
 pub struct SharedLiveTurn(LiveTurn);
@@ -44,6 +45,8 @@ pub struct SharedLiveTurn(LiveTurn);
 impl From<LiveTurn> for SharedLiveTurn {
     fn from(mut live: LiveTurn) -> Self {
         live.turn.draft_revision = None;
+        live.turn.handoff_context = None;
+        live.turn.started_at = None;
         if let Some((revision, _)) = &mut live.turn.steering {
             *revision = None;
         }
@@ -113,11 +116,11 @@ impl Session {
 }
 impl LiveTurn {
     pub fn submitted(provider: String, submission: &Submission) -> Self {
-        let (_, text) = crate::Origin::detach(submission.text.clone());
-        let prompt = original_prompt(&text).unwrap_or(&text);
+        let prompt = crate::turn::original_prompt(&submission.text).unwrap_or(&submission.text);
         let mut turn = Turn::new(submission.run, prompt.into(), None);
         turn.uuid = submission.turn_uuid;
         turn.origin = submission.origin.clone();
+        turn.handoff_context = submission.handoff_context().map(str::to_owned);
         turn.draft_revision = submission.from_draft.then_some(0);
         turn.status = Status::Sending;
         turn.progress = Some("sending".into());
@@ -169,10 +172,9 @@ impl LiveTurn {
     /// Record what a client asked of this turn.
     pub fn request(&mut self, action: &Action) {
         match action {
-            Action::Steer { text, .. } => {
-                let (origin, text) = crate::Origin::detach(text.clone());
-                self.turn
-                    .steer(text, origin.as_ref(), origin.is_none().then_some(0));
+            Action::Steer { text, origin, .. } => {
+                let revision = origin.is_none().then_some(0);
+                self.turn.steer(text.clone(), origin.as_ref(), revision);
             }
             Action::Respond(response) => {
                 for request in &mut self.turn.requests {
@@ -341,9 +343,14 @@ impl Session {
         if let Some(reference) = conversation {
             let known = self.conversation.as_ref() == Some(&reference);
             let updated_at = self.updated_at;
-            let started = self.turns[run.index].started;
+            let Turn {
+                started,
+                started_at,
+                ..
+            } = self.turns[run.index];
             self.apply(run, Change::Started(reference), None);
             self.turns[run.index].started = started;
+            self.turns[run.index].started_at = started_at;
             if known {
                 self.updated_at = updated_at;
             }
@@ -415,6 +422,18 @@ impl Workspace {
             s.turns.pop();
             s.history_revision += 1;
             s.revision += 1;
+        }
+    }
+
+    /// Keep the context that the agent receives with a prompt apart from it.
+    pub fn record_handoff(&mut self, submission: &Submission) {
+        if let Some(turn) = self
+            .sessions
+            .get_mut(submission.run.session.0)
+            .and_then(|s| s.turns.last_mut())
+            .filter(|t| t.id == submission.run)
+        {
+            turn.handoff_context = submission.handoff_context().map(str::to_owned);
         }
     }
 
@@ -553,6 +572,56 @@ mod tests {
     }
 
     #[test]
+    fn a_reconnected_turn_is_timed_from_its_acceptance() {
+        for known in [true, false] {
+            let (_, mut live) = running();
+            let started_at = live.turn.started_at.unwrap() - 154_000;
+            live.turn.started_at = known.then_some(started_at);
+            assert!(live.turn.started.is_none());
+            let (mut ws, id) = restored("", Some(reference()));
+            let run = ws.adopt(id, live).unwrap();
+            ws.apply(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
+            let elapsed = ws.get(id).unwrap().turns[0].duration_ms;
+            assert_eq!(elapsed.is_some(), known);
+            assert!(elapsed.is_none_or(|ms| (154_000..200_000).contains(&ms)));
+        }
+    }
+
+    #[test]
+    fn a_viewer_receives_neither_the_handoff_nor_the_clock_of_the_owner() {
+        let (_, mut live) = running();
+        live.turn.handoff_context = Some("notes".into());
+        let shared = SharedLiveTurn::from(live);
+        assert_eq!(shared.live().turn.handoff_context, None);
+        assert_eq!(shared.live().turn.started_at, None);
+    }
+
+    #[test]
+    fn a_partial_copy_without_an_origin_is_still_the_running_turn() {
+        let origin = |kind: &str| crate::Origin(serde_json::json!({ "kind": kind }));
+        let framed = |kind| origin(kind).attach("Fix it");
+        for (copy, turns) in [
+            ("Fix it".to_owned(), 1),
+            (framed("report"), 1),
+            (framed("other"), 2),
+            ("Another".into(), 2),
+        ] {
+            let (_, mut live) = running();
+            live.turn.origin = Some(origin("report"));
+            let (mut ws, id) = restored("", Some(reference()));
+            let run = ws.adopt(id, live).unwrap();
+            history(&mut ws, id, vec![past(&copy, Outcome::Interrupted)]);
+            let session = ws.get(id).unwrap();
+            assert_eq!(session.turns.len(), turns, "{copy}");
+            assert_eq!(session.active_turn().unwrap().id, run);
+            assert_eq!(
+                session.active_turn().unwrap().origin,
+                Some(origin("report"))
+            );
+        }
+    }
+
+    #[test]
     fn an_adopted_turn_keeps_streaming_and_accepts_the_pending_answer() {
         let (_, live) = running();
         let (mut ws, id) = restored("Next idea", Some(reference()));
@@ -592,7 +661,7 @@ mod tests {
         }
         let session = ws.get(id).unwrap();
         assert_eq!(session.turns[1].items[0].text, "Looking again");
-        assert_eq!(session.turns[1].duration_ms, None);
+        assert!(session.turns[1].duration_ms.is_some());
         assert!(session.summary.unread() && !session.outdated());
     }
 
@@ -701,6 +770,7 @@ mod tests {
         live.request(&Action::Steer {
             run: live.run(),
             text: "Faster".into(),
+            origin: None,
         });
         let (mut ws, id) = restored("Faster", Some(reference()));
         let run = ws.adopt(id, live).unwrap();
