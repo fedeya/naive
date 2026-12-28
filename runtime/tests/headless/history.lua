@@ -396,3 +396,35 @@ rules:lua([[
   local text = naive.registers.get().text
   assert(text:find("Before", 1, true) and text:find("After", 1, true) and not text:find("─", 1, true), text)
 ]])
+
+local links = naive.headless.new { width = 90, height = 24 }
+links:open("/work/links")
+links:lua([[
+  naive.g.hide_sidebar = true
+  opened = {}
+  require("naive.links").register(function(link, pos)
+    opened[#opened + 1] = link .. (pos and pos.line and (":" .. pos.line) or "")
+    return true
+  end)
+]])
+links:submit("Check src/main.rs:42 first")
+links:notify("reply", {
+  session = 1,
+  text = "Read [the guide](https://example.org/guide) or visit https://example.org/plain today.\n\n- [x] See [checklist link](https://example.org/check)",
+})
+links:feed("<Esc><C-k>gg")
+links:feed("gx")
+assert(links:screen():find("No link under cursor", 1, true), links:screen())
+links:feed("fsgx")
+links:lua([[assert(opened[#opened] == "./src/main.rs:42", tostring(opened[#opened]))]])
+links:feed("/the guide<CR>gx")
+links:lua([[assert(opened[#opened] == "https://example.org/guide", tostring(opened[#opened]))]])
+links:feed("/checklist link<CR>gx")
+links:lua([[assert(opened[#opened] == "https://example.org/check", tostring(opened[#opened]))]])
+links:feed("/https://example.org/plain<CR>viWgx")
+links:lua([[assert(opened[#opened] == "https://example.org/plain", tostring(opened[#opened]))]])
+links:lua([[assert(not naive.ui.document_state("@window:" .. naive.windows.current().id .. ":naive.history").anchor)]])
+links:feed("<C-j>iOpen https://example.org/draft now<Esc>0fhgx")
+links:lua([[assert(opened[#opened] == "https://example.org/draft", tostring(opened[#opened]))]])
+links:feed("0gx")
+assert(links:screen():find("No link under cursor", 1, true), links:screen())
