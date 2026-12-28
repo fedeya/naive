@@ -739,6 +739,7 @@ if naive.role == "daemon" then
   hooks.toggle = function() end
 else
   naive.tabs = require("naive.tabpages")
+  naive.locations = require("naive.locations")
 end
 
 ---@param direction Naive.Split

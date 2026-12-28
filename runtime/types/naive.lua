@@ -796,6 +796,19 @@
 ---@field buffer Naive.Document
 ---@field cancelled? boolean Skip the remaining listeners and the rest of the mapping.
 
+---@class Naive.JumpEvent
+---@field location Naive.Location Origin location recorded before moving elsewhere.
+---@field cancelled? boolean Stop remaining listeners.
+
+---@class Naive.Locations
+---@field current fun(opts?: {session?: Naive.Session, window?: Naive.Window, doc?: table, tab?: string|false, ctx?: Naive.DocumentAction}): Naive.Location?
+---@field same fun(a?: Naive.Location, b?: Naive.Location): boolean
+---@field valid fun(loc?: Naive.Location): boolean
+---@field describe fun(loc: Naive.Location, session?: Naive.Session, win?: Naive.Window): string, string?
+---@field mark fun(loc?: Naive.Location): boolean Dispatch a `jump` event with this origin (or the current location).
+---@field jump fun(loc: Naive.Location): boolean Navigate to a location without triggering re-entrant `jump` events.
+---@field navigating fun(): boolean Whether `jump` is currently restoring a saved location.
+
 ---@class Naive.SelectionEvent
 ---@field text string Wrapped rows are joined and line numbers are left out.
 
@@ -921,6 +934,7 @@
 ---@field try_action fun(callback: function): boolean, unknown, boolean
 ---@field after_action fun(callback: fun())
 ---@field tabs Naive.Tabs
+---@field locations Naive.Locations
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
 ---@field agent {ask: (fun(opts: Naive.AskOptions): unknown, string?), default: (fun(): string), defaults: {agent?: string, models: table<string, string>, timeout: integer}, providers: table<string, fun(question: Naive.Question): unknown, string?>} Ask an installed agent one question from a suspendable action.

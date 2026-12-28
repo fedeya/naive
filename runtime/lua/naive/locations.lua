@@ -381,6 +381,41 @@ local function select_tab(session_id, tab)
   return false
 end
 
+local navigating = 0
+
+---@param fn fun(): ...
+---@return ...
+local function while_navigating(fn)
+  navigating = navigating + 1
+  local ok, result = pcall(fn)
+  navigating = navigating - 1
+  if not ok then
+    error(result, 0)
+  end
+  return result
+end
+
+---Whether `naive.locations.jump` is currently restoring a saved location.
+---@return boolean
+function M.navigating()
+  return navigating > 0
+end
+
+---Record a jump origin by dispatching the `"jump"` event. Defaults to the current location.
+---@param loc? Naive.Location
+---@return boolean
+function M.mark(loc)
+  if navigating > 0 then
+    return false
+  end
+  loc = loc or M.current()
+  if not loc then
+    return false
+  end
+  local event = naive.dispatch("jump", { location = loc })
+  return event.cancelled ~= true
+end
+
 ---Navigate to a location, restoring session, tab, window and document position.
 ---@param loc Naive.Location
 ---@return boolean
@@ -392,7 +427,9 @@ function M.jump(loc)
   local token = jump_token
 
   if loc.focus then
-    return loc.focus(loc) ~= false
+    return while_navigating(function()
+      return loc.focus(loc) ~= false
+    end)
   end
 
   local target_session = resolve_session(loc)
@@ -406,40 +443,42 @@ function M.jump(loc)
     if token ~= jump_token then
       return
     end
-    if target_session and loc.tab ~= nil then
-      if select_tab(target_session.id, loc.tab) and tries < 20 then
+    while_navigating(function()
+      if target_session and loc.tab ~= nil then
+        if select_tab(target_session.id, loc.tab) and tries < 20 then
+          return naive.defer(16, function()
+            finish(tries + 1)
+          end)
+        end
+      end
+      local win = resolve_window(loc)
+      local rebind = false
+      if win then
+        local focused = naive.windows.current()
+        if not focused or focused.id ~= win.id or not win.visible then
+          naive.windows.focus(win.id)
+        end
+      elseif loc.window then
+        local holder = naive.windows.get(loc.window)
+        local shown = resolve_resource_session(loc) or target_session
+        if holder and shown and holder.resource.kind == "conversation" and holder.uri ~= shown.conversation.uri then
+          naive.windows.set_resource(holder.id, shown.conversation)
+          naive.windows.focus(holder.id)
+          rebind = true
+        end
+      end
+      if rebind and tries < 20 then
         return naive.defer(16, function()
           finish(tries + 1)
         end)
       end
-    end
-    local win = resolve_window(loc)
-    local rebind = false
-    if win then
-      local focused = naive.windows.current()
-      if not focused or focused.id ~= win.id or not win.visible then
-        naive.windows.focus(win.id)
+      local _, retry = restore_document(loc, target_session)
+      if retry and tries < 20 then
+        naive.defer(16, function()
+          finish(tries + 1)
+        end)
       end
-    elseif loc.window then
-      local holder = naive.windows.get(loc.window)
-      local shown = resolve_resource_session(loc) or target_session
-      if holder and shown and holder.resource.kind == "conversation" and holder.uri ~= shown.conversation.uri then
-        naive.windows.set_resource(holder.id, shown.conversation)
-        naive.windows.focus(holder.id)
-        rebind = true
-      end
-    end
-    if rebind and tries < 20 then
-      return naive.defer(16, function()
-        finish(tries + 1)
-      end)
-    end
-    local _, retry = restore_document(loc, target_session)
-    if retry and tries < 20 then
-      naive.defer(16, function()
-        finish(tries + 1)
-      end)
-    end
+    end)
   end
 
   if switch_session then

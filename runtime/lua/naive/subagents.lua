@@ -90,7 +90,7 @@ end
 local function display(session, direction, origin)
   local windows = naive.windows
   local win = origin and windows.get(origin) or windows.current()
-  require("naive.jumplist").push()
+  naive.locations.mark()
   if direction == "tab" then
     windows.open(session.conversation, { tab = true })
   elseif direction then
@@ -111,7 +111,7 @@ function M.focus(session, origin)
   local parent = win and naive.windows.find { group = win.group, resource = session.conversation }
   parent = parent or naive.windows.find { resource = session.conversation }
   if parent then
-    require("naive.jumplist").push()
+    naive.locations.mark()
     return naive.windows.focus(parent.id)
   end
   display(session, nil, origin)

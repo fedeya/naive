@@ -1,6 +1,4 @@
 local ui = require("naive.ui")
-local jumplist = require("naive.jumplist")
-local locations = require("naive.locations")
 local M = {}
 local searches = setmetatable({}, { __mode = "k" })
 
@@ -80,7 +78,7 @@ end
 local function open(ctx, backward)
   local id, count, extend = ctx.reader.id, ctx.count, ctx.mode == "x"
   local origin = ctx.reader:save()
-  local jump_origin = ctx.mode == "n" and locations.current({ ctx = ctx }) or nil
+  local jump_origin = ctx.mode == "n" and naive.locations.current({ ctx = ctx }) or nil
   local previous = last(ctx)
   local state = { top = ctx.top }
 
@@ -139,7 +137,7 @@ local function open(ctx, backward)
     local match = now.document:find(query, { from = from, backward = backward, count = count })
     if match then
       if jump_origin and (not from or match.item ~= from.item or match.line ~= from.line) then
-        jumplist.push(jump_origin)
+        naive.locations.mark(jump_origin)
       end
       land(now, query, match, extend)
     end
@@ -166,7 +164,7 @@ local function again(ctx, reverse)
   end
   if match then
     if ctx.mode == "n" and (not ctx.cursor or match.item ~= ctx.cursor.item or match.line ~= ctx.cursor.line) then
-      jumplist.push(locations.current({ ctx = ctx }))
+      naive.locations.mark(naive.locations.current({ ctx = ctx }))
     end
     land(ctx, previous.query, match, ctx.mode == "x")
   end

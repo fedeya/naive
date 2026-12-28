@@ -187,4 +187,32 @@ t.describe("Jumplist", function()
     t.eq(true, probe.valid)
     t.eq({ 5, 4, 5 }, probe.visited)
   end)
+
+  t.it(
+    "dispatches jump events through naive.locations.mark and lets a plugin replace the bundled jumplist",
+    function(app)
+      app:open("/a")
+      _G._jump_events = {}
+      lua(
+        app,
+        [[
+      local seen = _G._jump_events
+      naive.on("jump", function(event)
+        seen[#seen + 1] = event.location.label
+      end)
+      naive.locations.mark({ label = "First", uri = "custom://first", focus = function() return true end })
+      seen.bundled_before = #require("naive.jumplist").list()
+      naive.group("jumplist"):clear()
+      naive.locations.mark({ label = "Second", uri = "custom://second", focus = function() return true end })
+      seen.bundled_after = #require("naive.jumplist").list()
+      ]]
+      )
+      local seen = _G._jump_events
+      _G._jump_events = nil
+      t.eq("First", seen[1])
+      t.eq("Second", seen[2])
+      t.eq(1, seen.bundled_before)
+      t.eq(1, seen.bundled_after)
+    end
+  )
 end)

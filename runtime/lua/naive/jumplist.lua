@@ -1,4 +1,4 @@
-local locations = require("naive.locations")
+local locations = naive.locations or require("naive.locations")
 
 local M = {}
 
@@ -9,7 +9,6 @@ local entries = {}
 local index = 1
 local active
 local suppress
-local active_navigation = 0
 
 local function prune()
   local kept, next_index = {}, 1
@@ -45,14 +44,14 @@ end
 ---Whether the jumplist is currently restoring a saved location.
 ---@return boolean
 function M.navigating()
-  return active_navigation > 0
+  return locations.navigating()
 end
 
 ---Record a jump origin before moving elsewhere. Defaults to the current location.
 ---@param loc? Naive.Location
 ---@return boolean
 function M.push(loc)
-  if active_navigation > 0 then
+  if locations.navigating() then
     return false
   end
   loc = loc or locations.current()
@@ -83,12 +82,7 @@ local function travel(loc)
       end
     end)
   end
-  active_navigation = active_navigation + 1
-  local ok, jumped = pcall(locations.jump, loc)
-  active_navigation = active_navigation - 1
-  if not ok then
-    error(jumped, 0)
-  end
+  local jumped = locations.jump(loc)
   if jumped and target_session then
     active = { session = target_session.id, uuid = target_session.uuid }
   end
@@ -250,6 +244,11 @@ if naive.role ~= "daemon" then
     active = { session = current.id, uuid = current.uuid }
   end
   local group = naive.group("jumplist", { clear = true, role = "client" })
+  group:on("jump", function(event)
+    if event.location then
+      M.push(event.location)
+    end
+  end, { desc = "Record jump origins" })
   group:on("session.enter", function(event)
     local entered = event.session
     if suppress == entered.id then

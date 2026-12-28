@@ -601,7 +601,7 @@ end)
 - `naive.sessions.load(id, done)` reads the recent turns of a saved conversation without focusing it, then calls `done`, even if that failed.
 - `naive.sessions.set_stage(id, name)` records [where a session is in your workflow](#session-stages). `naive.sessions.delete(id)` forgets a session without asking. One callback can change several sessions. If one is in use by another Naive window or, for a deletion, still working, the callback stops there and the status line says why.
 - Use `naive.ui.document_state(key)` for the cursor, anchor, mount `key` and host `window` of a published document. Omit `key` for the focused document, or pass a window ID to inspect that window's presented document. `naive.ui.cursor()` exposes the focused mount key in `list` and transient row handles in `id` and `anchor`. These handles can change after reflow. Use logical positions and `ctx.reader:move(position)` for navigation.
-- Use `require("naive.locations")` (`current()`, `same(a, b)`, `valid(loc)`, `describe(loc)`, `jump(loc)`) to capture and restore session, tab, window and document positions, and `require("naive.jumplist")` (`push(loc?)`, `back(count?)`, `forward(count?)`, `goto_index(i)`, `list()`, `clear()`, `pick()`) to participate in `<C-o>` / `<C-i>` and `:jumps`.
+- Use `naive.locations` (`current()`, `same(a, b)`, `valid(loc)`, `describe(loc)`, `mark(loc?)`, `jump(loc)`, `navigating()`) to capture, mark and restore session, tab, window and document positions. `naive.locations.mark()` dispatches a synchronous `"jump"` event that `require("naive.jumplist")` (`push(loc?)`, `back(count?)`, `forward(count?)`, `goto_index(i)`, `list()`, `clear()`, `pick()`) listens to under `naive.group("jumplist")`. Clear that group with `naive.group("jumplist"):clear()` to replace the bundled jumplist while still receiving every jump from search, history, tabs, subagents and plugins.
 - [`naive.notify(content, opts)`](#notifications) sends text or a view to the installed notification provider.
 
 ### Notifications
@@ -866,6 +866,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `terminal.notification` | `terminal`, `title`, `body` | A program requests a desktop notification with OSC 9 or OSC 777. Treat both strings as untrusted text. The title can be empty. |
 | `selection.finish` | `text` | The mouse button is released after [dragging over text](#copy-text) outside a shared document. |
 | `yank` | `text`, `kind`, `register`, `partial`, `session`, `buffer` | A [yank](#registers) stored its text in a register. A cancelled yank, a deletion and `naive.registers.set` emit nothing. |
+| `jump` | `location`, `cancelled` | Dispatched synchronously by `naive.locations.mark()` before a navigation jump (search, turn jump, tab switch, subagent or plugin). Set `event.cancelled = true` to stop remaining listeners. |
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
 | `backend.options` | `backend` | The named backend published its option catalog. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
