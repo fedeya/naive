@@ -152,14 +152,39 @@ t.it("uses verified complete local hits directly and still prefers session metad
   naive.sessions.search = function(query, opts, done)
     t.eq({ sessions[3].uuid }, opts.sessions)
     return done({ matches = {
-      { uuid = sessions[3].uuid, snippet = "Quoted " .. query, history_complete = true, offset = 47 },
+      { uuid = sessions[3].uuid, snippet = "Quoted " .. query, history_complete = true, offset = query == "direct" and 47 or 0 },
     } })
   end
   naive.sessions.turns = function() error("unexpected history scan") end
-  local hit = call("search_sessions", { query = "direct" }).sessions[1]
+  t.eq(0, call("search_sessions", { query = "latest" }).sessions[1].offset)
+  local hit = call("search_sessions", { query = "direct", cursor = sessions[3].uuid .. ":47" }).sessions[1]
   t.eq("Quoted direct", hit.snippet)
   t.eq(47, hit.offset)
   t.eq("title", call("search_sessions", { query = "task" }).sessions[1].match)
+end)
+
+t.it("checks only newer turns for a literal substring before using the indexed hit", function()
+  local call, sessions, turns = fixture()
+  turns[1].prompt = "foo"
+  naive.sessions.search = function(_, _, done)
+    return done({ matches = {
+      { uuid = sessions[3].uuid, snippet = "foo", history_complete = true, offset = 1 },
+    } })
+  end
+  local read = naive.sessions.turns
+  naive.sessions.turns = function(id, opts)
+    if opts.through then
+      t.eq(2, opts.through)
+      t.eq(1, opts.last)
+    end
+    return read(id, opts)
+  end
+  turns[2].prompt = "barfoobaz"
+  local row = call("search_sessions", { query = "foo" }).sessions[1]
+  t.eq(0, row.offset)
+  t.eq("barfoobaz", row.snippet)
+  turns[2].prompt = "different"
+  t.eq(1, call("search_sessions", { query = "foo" }).sessions[1].offset)
 end)
 
 t.it("scans pages for incomplete, nonliteral, missing and failed index results", function()

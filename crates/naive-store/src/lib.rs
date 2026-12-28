@@ -41,6 +41,7 @@ pub fn data_dir() -> io::Result<PathBuf> {
 
 pub struct Store {
     connection: SqliteConnection,
+    search: SearchReader,
     blobs: PathBuf,
     media: Option<Media>,
     locks: Locks,
@@ -123,6 +124,7 @@ impl Store {
         };
         Ok(Self {
             connection,
+            search: SearchReader::new(&path),
             locks: Locks::new(dir)?,
             blobs: dir.join("blobs"),
             media: None,

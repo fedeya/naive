@@ -664,8 +664,8 @@ impl Client {
                     .copied()
                     .unwrap_or_else(|| action.run().map_or(0, |r| r.index));
                 let request = match action {
-                    Action::LoadHistory { cursor, follow, .. } => {
-                        if cursor.is_some() {
+                    Action::LoadHistory { follow, .. } => {
+                        if app.sessions()[id.index()].loading_older {
                             C::LoadOlder(session)
                         } else if !follow && self.loading(session) {
                             return Ok(());
@@ -898,14 +898,15 @@ impl Client {
                         _,
                     ) => {
                         if let Some(id) = app.session_by_uuid(session)
-                            && let Some(conversation) =
-                                app.sessions()[id.index()].conversation.clone()
+                            && app.sessions()[id.index()].loading_older
                         {
-                            return Ok(Msg::Agent(AgentEvent::History {
+                            return Ok(Msg::Stored(naive_client::StoredPage {
                                 session: id,
-                                conversation,
-                                older: has_older.then(|| "daemon".into()),
-                                result: Ok(turns),
+                                turns: turns.into_iter().map(|turn| turn.into_turn(id)).collect(),
+                                before: has_older.then_some(0),
+                                recovered: None,
+                                join_index: None,
+                                failed: None,
                             }));
                         }
                     }

@@ -452,7 +452,7 @@ t.it("leaves split keys alone for ordinary selectors", function(app)
   assert(app:dialog())
 end)
 
-t.it("history ignores stale results after edits and close and loads to the selected offset", function()
+t.it("history ignores stale results after edits and close and finds the turn by UUID after a new arrival in a shell tab", function()
   local callbacks, timer, filter, choose, visible = {}
   local sessions = {
     { id = 1, uuid = "here", root = "/here", active = true },
@@ -466,7 +466,7 @@ t.it("history ignores stale results after edits and close and loads to the selec
     filter, choose = opts.filter, done
     source(function(rows) visible = rows end)
   end
-  local hit = { session = 2, uuid = "there", snippet = "New\ntext", offset = 4 }
+  local hit = { session = 2, uuid = "there", turn_uuid = "match", snippet = "New\ntext", offset = 4 }
   local function search(text)
     t.eq({}, filter(visible, text))
     timer()
@@ -486,6 +486,26 @@ t.it("history ignores stale results after edits and close and loads to the selec
   open()
   search("text")({ matches = { hit } })
   local jumped
+  local shell, chat = {}, {}
+  local current = shell
+  sessions[2].conversation = chat
+  sessions[2].loaded_turns = 2
+  naive.windows.current = function() return { resource = current } end
+  naive.windows.find = function(opts)
+    assert(opts.resource == chat)
+    return { id = 17 }
+  end
+  naive.windows.focus = function(id)
+    t.eq(17, id)
+    current = chat
+  end
+  naive.sessions.turns = function(_, opts)
+    if sessions[2].loaded_turns == 2 then
+      return { { uuid = "latest", index = 1 }, { uuid = "running", index = 2 } }
+    end
+    t.eq(5, opts.through)
+    return { { uuid = "match", index = 2 }, { uuid = "wrong", index = 3 } }
+  end
   naive.sessions.focus = function(id)
     t.eq(2, id)
     sessions[1].active, sessions[2].active = false, true
@@ -493,12 +513,14 @@ t.it("history ignores stale results after edits and close and loads to the selec
   naive.sessions.load = function(_, done) done() end
   naive.sessions.load_older = function(id, count, done)
     t.eq(2, id)
-    t.eq(4, count)
-    sessions[2].loaded_turns = 6
+    t.eq(10, count)
+    sessions[2].loaded_turns = 7
     done(true)
   end
   naive.windows.set_turn = function(index) jumped = index end
   choose(visible[1])
+  timer()
+  assert(current == chat)
   timer()
   timer()
   t.eq(2, jumped)

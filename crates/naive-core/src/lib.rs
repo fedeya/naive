@@ -663,15 +663,29 @@ impl Workspace {
     }
 
     pub fn replace_history(&mut self, id: SessionId, turns: Vec<HistoricalTurn>, older: bool) {
+        self.replace_turns(
+            id,
+            turns
+                .into_iter()
+                .map(|t| Turn::historical(RunId::session(id), t)),
+            older,
+        )
+    }
+
+    pub fn replace_turns(&mut self, id: SessionId, turns: impl Iterator<Item = Turn>, older: bool) {
         let s = &mut self.sessions[id.0];
-        let mut next = Vec::with_capacity(turns.len());
-        for (index, t) in turns.into_iter().enumerate() {
-            let mut turn = Turn::historical(RunId { session: id, index }, t);
-            s.stamp_turn(&mut turn);
-            next.push(turn);
-        }
-        s.turns = next;
-        s.cursor.older = older.then(|| "daemon".into());
+        s.turns = turns
+            .enumerate()
+            .map(|(index, mut turn)| {
+                turn.id = RunId { session: id, index };
+                s.stamp_turn(&mut turn);
+                turn
+            })
+            .collect();
+        s.cursor = HistoryCursor {
+            older: older.then(|| "daemon".into()),
+            ..Default::default()
+        };
         s.history = History::Ready;
         s.loading_older = false;
         s.seen_activity = s.activity;

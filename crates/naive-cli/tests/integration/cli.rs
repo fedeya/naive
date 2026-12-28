@@ -1924,9 +1924,10 @@ with sqlite3.connect("data/naive.db") as db:
                 agent.dir().join("lua/shell.lua"),
                 r#"
               return { connect = function()
-                return { submit = function(run)
+                return { submit = function(run, text)
                   run:started("thread")
-                  run:final("answer", "Archived migration plan")
+                  local later = ("Progress line\n"):rep(48) .. "Later reply"
+                  run:final("answer", text == "Review storage" and "Archived migration plan" or later)
                   run:finish("completed")
                 end }
               end }
@@ -1948,6 +1949,15 @@ with sqlite3.connect("data/naive.db") as db:
             wait_visible(&client, &mut grid, "Archived migration plan");
             client.send("\x1b");
             wait_visible(&client, &mut grid, "NORMAL");
+            if standalone {
+                client.send(":lua naive.sessions.follow_up(1, 'another turn')\r");
+                wait_visible(&client, &mut grid, "Later reply");
+                wait_hidden(&client, &mut grid, "Archived migration plan");
+            }
+            client.send(" t");
+            wait_visible(&client, &mut grid, "TERMINAL");
+            client.send("\x1b[24~");
+            wait_visible(&client, &mut grid, "NORMAL");
             client.send(":search\r");
             wait_visible(&client, &mut grid, "Type to search local history");
             client.paste("missing");
@@ -1955,8 +1965,25 @@ with sqlite3.connect("data/naive.db") as db:
             client.send("\x15");
             client.paste("migr");
             wait_visible(&client, &mut grid, "1/1");
+            if !standalone {
+                let mut observer = agent.open();
+                let mut second = screen();
+                wait_visible(&observer, &mut second, "Archived migration plan");
+                observer.send(":lua naive.sessions.follow_up(1, 'another turn')\r");
+                wait_visible(&observer, &mut second, "Later reply");
+            }
             client.send("\r");
-            wait_visible(&client, &mut grid, "NORMAL");
+            wait_screen(
+                &client,
+                &mut grid,
+                "first answer in the conversation",
+                |text| {
+                    !text.contains("Saved turns")
+                        && text.contains("Archived migration plan")
+                        && text.contains("another turn")
+                        && !text.contains("Later reply")
+                },
+            );
         }
     }
 

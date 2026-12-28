@@ -2111,6 +2111,7 @@ async fn history_search_migrates_v17_and_quotes_user_input() {
         "NOT",
         "OR",
         "AND",
+        "De\u{301}cision",
         "continuation",
     ] {
         assert!(
@@ -2147,4 +2148,78 @@ async fn history_search_migrates_v17_and_quotes_user_input() {
         q.sessions = Some(scope);
         assert!(db.search_turns(q).await.unwrap().matches.is_empty());
     }
+    sqlx::query("DELETE FROM turns WHERE id=1")
+        .execute(&mut db.connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT rowid FROM turns_fts")
+            .fetch_all(&mut db.connection)
+            .await
+            .unwrap(),
+        [2]
+    );
+}
+
+#[tokio::test]
+async fn search_keeps_recent_matches_ahead_of_late_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let state = two_projects();
+    db.save(&SavedState::default(), &state).await.unwrap();
+    let (app, _) = App::restore(db.load().await.unwrap());
+    let s = &app.sessions()[0];
+    let thread = s.conversation.clone().unwrap();
+    let make = |q| naive_client::Turn::historical(RunId::session(s.id), external(q, None));
+    let latest = make("match today");
+    let uuid = latest.uuid;
+    db.save_history(
+        &state,
+        &state,
+        vec![Boundary::imported(s.uuid, thread.clone(), latest)],
+    )
+    .await
+    .unwrap();
+    db.backfill(
+        s.uuid,
+        thread,
+        0,
+        None,
+        (0..150).map(|_| make("match before")).collect(),
+    )
+    .await
+    .unwrap();
+    let mut query = search("match");
+    query.limit = 100;
+    let page = db.search_turns(query).await.unwrap();
+    assert!(page.has_more);
+    assert_eq!(page.matches.len(), 100);
+    assert_eq!(page.matches[0].turn_uuid, uuid);
+    for (offset, hit) in page.matches.iter().enumerate() {
+        assert_eq!(hit.offset, offset as i64);
+    }
+}
+
+#[tokio::test]
+async fn search_repetitive_bodies_on_a_full_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.save(&SavedState::default(), &two_projects())
+        .await
+        .unwrap();
+    sqlx::raw_sql("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<100)
+        INSERT INTO turns(uuid,session_id,seq,prompt,status) SELECT randomblob(16),0,x,'question','completed' FROM n;
+        INSERT INTO turns_fts(rowid,prompt,body) SELECT id,prompt,replace(hex(zeroblob(8192)),'0','the ') FROM turns;")
+        .execute(&mut db.connection).await.unwrap();
+    let mut query = search("the");
+    query.limit = 100;
+    let start = std::time::Instant::now();
+    let page = db.search_turns(query).await.unwrap();
+    eprintln!("100 × 64 KiB search: {:?}", start.elapsed());
+    assert_eq!(page.matches.len(), 100);
+    assert!(
+        page.matches
+            .iter()
+            .all(|hit| hit.match_in == "body" && hit.snippet.contains("the"))
+    );
 }

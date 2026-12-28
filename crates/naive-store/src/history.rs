@@ -1,4 +1,5 @@
 mod search;
+pub use search::SearchReader;
 mod sync;
 use super::{Store, blobs};
 use naive_client::{

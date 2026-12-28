@@ -1182,6 +1182,14 @@ mod tests {
                     R::Older { turns, .. } if older && !added => turns,
                     _ => panic!("wrong history reply"),
                 };
+                for turn in &turns {
+                    assert!(
+                        app.sessions()[id.index()]
+                            .turns
+                            .iter()
+                            .any(|t| Some(t.uuid) == turn.uuid && t.prompt == turn.history.prompt)
+                    );
+                }
                 let expected = match (older, added) {
                     (false, false) => vec!["saved"],
                     (false, true) => vec!["saved", "new"],
@@ -1189,7 +1197,10 @@ mod tests {
                     (true, true) => vec!["earlier", "saved", "new"],
                 };
                 assert_eq!(
-                    turns.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(),
+                    turns
+                        .iter()
+                        .map(|t| t.history.prompt.as_str())
+                        .collect::<Vec<_>>(),
                     expected
                 );
             }

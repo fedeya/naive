@@ -224,27 +224,25 @@ register("search_sessions", "Find other Naive sessions by literal text in titles
       return advance()
     end
     local hit = indexed[s.uuid]
-    if hit and hit.offset >= skip then
-      row.snippet = hit.snippet
-      row.match, row.offset = "chat", hit.offset
+    local function chat(text, offset)
+      row.snippet, row.match, row.offset = text, "chat", offset
       result.sessions[#result.sessions + 1] = row
       return advance()
     end
-    return page(s, skip, 4, function(turns, more)
+    if hit and hit.offset == skip then return chat(hit.snippet, skip) end
+    local count = hit and hit.offset > skip and math.min(4, hit.offset - skip) or 4
+    return page(s, skip, count, function(turns, more)
       if not turns then
         result.unavailable = result.unavailable + 1
         return advance()
       end
       for i = #turns, 1, -1 do
-        row.snippet = snippet(turns[i], query)
-        if row.snippet then
-          row.match, row.offset = "chat", skip + #turns - i
-          result.sessions[#result.sessions + 1] = row
-          return advance()
-        end
+        local text = snippet(turns[i], query)
+        if text then return chat(text, skip + #turns - i) end
       end
-      if not more then return advance() end
       skip = skip + #turns
+      if hit and hit.offset == skip then return chat(hit.snippet, skip) end
+      if not more then return advance() end
       return scan()
     end)
   end

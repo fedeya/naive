@@ -40,10 +40,6 @@ struct Read {
 }
 
 enum Job {
-    Search(
-        naive_client::TurnSearch,
-        tokio::sync::oneshot::Sender<Result<naive_client::SearchPage, String>>,
-    ),
     Import(Box<imports::Work>),
     Save(Snapshot),
     Align(
@@ -77,26 +73,6 @@ pub struct Saves {
 }
 
 impl Saves {
-    pub fn search(
-        &self,
-        token: Uuid,
-        query: naive_client::TurnSearch,
-    ) -> impl Future<Output = Msg> + use<> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if !self.jobs.is_closed() {
-            self.push(Job::Search(query, tx));
-        } else {
-            drop(tx);
-        }
-        async move {
-            Msg::Searched(
-                token,
-                rx.await
-                    .unwrap_or_else(|_| Err("Local history storage is unavailable".into())),
-            )
-        }
-    }
-
     fn push(&self, job: Job) {
         self.jobs.send_modify(|queue| {
             let jobs = queue.get_mut().unwrap_or_else(|e| e.into_inner());
@@ -532,6 +508,7 @@ pub struct LocalWorkspace {
     pub app: App,
     pub first: Command,
     pub saves: Saves,
+    pub search: naive_store::SearchReader,
     pub synced: Synced,
     pub writer: JoinHandle<io::Result<()>>,
 }
@@ -567,8 +544,10 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
     let state = Arc::new(app.saved_state());
     let (jobs, rx) = watch::channel(Mutex::new(Vec::new()));
     let (tx, synced) = mpsc::unbounded_channel();
+    let search = store.search_reader();
     let writer = tokio::spawn(write(store, state, rx, tx));
     Ok(LocalWorkspace {
+        search,
         app,
         first,
         saves: Saves {
@@ -613,9 +592,6 @@ async fn write(
         );
         for job in jobs {
             match job {
-                Job::Search(query, tx) => {
-                    let _ = tx.send(store.search_turns(query).await.map_err(|e| e.to_string()));
-                }
                 Job::Import(work) => {
                     let event = work.run(&mut store).await;
                     let _ = tx.send(SyncEvent::Import(Box::new(event)));

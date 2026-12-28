@@ -2167,7 +2167,7 @@ fn complete_literal_search_replies_without_loading_the_transcript() {
         text: "search".into(),
     });
     assert!(matches!(app.dispatch(Command::Submit), Effect::Agent(_)));
-    let args = serde_json::json!({"query":"old prompt","all_projects":true});
+    let args = serde_json::json!({"query":"old prompt","all_projects":true,"cursor": format!("{target}:47")});
     let crate::ToolReply::Later(read) = rt
         .call_tool(&mut app, caller, "search_sessions", args)
         .unwrap()

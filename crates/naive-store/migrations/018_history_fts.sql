@@ -15,4 +15,9 @@ BEGIN
     DELETE FROM turns_fts WHERE rowid=OLD.id;
 END;
 
+CREATE TRIGGER turns_fts_delete AFTER DELETE ON turns
+BEGIN
+    DELETE FROM turns_fts WHERE rowid=OLD.id;
+END;
+
 PRAGMA user_version = 18;

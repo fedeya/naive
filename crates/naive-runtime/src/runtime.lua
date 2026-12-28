@@ -898,6 +898,12 @@ function naive.sessions.load(id, done)
   tasks.wait(load)
 end
 
+---@overload fun(query: string, done: Naive.SearchCallback)
+---@param query string
+---@param opts? Naive.SearchOptions
+---@param done? Naive.SearchCallback
+---@return Naive.SearchPage? page
+---@return string? reason
 function naive.sessions.search(query, opts, done)
   if type(opts) == "function" then done, opts = opts, nil end
   opts = opts or {}

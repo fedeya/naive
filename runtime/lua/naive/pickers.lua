@@ -110,14 +110,26 @@ end
 local function open_hit(hit)
   local id = hit.session
   naive.sessions.focus(id)
+  local seen, revealed = 0, false
   local function locate()
     local active = naive.sessions.list({ active = true })[1]
     if not active or active.uuid ~= hit.uuid then return end
-    local index = active.loaded_turns - hit.offset
-    if index > 0 then
-      naive.windows.set_turn(index)
-    elseif active.has_older then
-      naive.sessions.load_older(id, math.min(32, 1 - index), function(changed)
+    local current = naive.windows.current()
+    if not current or current.resource ~= active.conversation then
+      if revealed then return end
+      revealed = true
+      local win = naive.windows.find({ resource = active.conversation })
+      if win then naive.windows.focus(win.id) else naive.tabs.agent() end
+      return naive.defer(16, locate)
+    end
+    local count = active.loaded_turns - seen
+    if count <= 0 then return end
+    for _, turn in ipairs(naive.sessions.turns(id, { through = count, items = 0 }) or {}) do
+      if turn.uuid == hit.turn_uuid then return naive.windows.set_turn(turn.index) end
+    end
+    if active.has_older then
+      seen = active.loaded_turns
+      naive.sessions.load_older(id, 10, function(changed)
         if changed then naive.defer(16, locate) end
       end)
     end
@@ -138,7 +150,7 @@ function M.search()
     local request = generation
     naive.sessions.search(query, { limit = 100 }, function(page, reason)
       if request ~= generation then return end
-      local rows, labels, activity = {}, {}, {}
+      local rows, labels = {}, {}
       for _, hit in ipairs(page and page.matches or {}) do
         if hit.session then
           local label = labels[hit.session]
@@ -148,7 +160,6 @@ function M.search()
               label = conversation.title(s)
               if not current or s.root ~= current.root then label = label .. " · " .. s.project end
               labels[hit.session] = label
-              activity[hit.session] = s.updated_at
             end
           end
           if label then
@@ -158,11 +169,6 @@ function M.search()
           end
         end
       end
-      table.sort(rows, function(a, b)
-        if a.session == b.session then return a.offset < b.offset end
-        if activity[a.session] == activity[b.session] then return a.session > b.session end
-        return activity[a.session] > activity[b.session]
-      end)
       opts.empty = reason or "No matching turns."
       publish(rows)
     end)
