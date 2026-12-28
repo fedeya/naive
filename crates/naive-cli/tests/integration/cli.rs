@@ -165,7 +165,7 @@ mod attached {
         child: Box<dyn Child + Send + Sync>,
         input: Box<dyn Write + Send>,
         output: Receiver<Vec<u8>>,
-        _master: Box<dyn MasterPty + Send>,
+        master: Box<dyn MasterPty + Send>,
     }
 
     impl Terminal {
@@ -209,7 +209,7 @@ mod attached {
                 child,
                 input: pty.master.take_writer().unwrap(),
                 output,
-                _master: pty.master,
+                master: pty.master,
             }
         }
 
@@ -218,10 +218,12 @@ mod attached {
             self.input.flush().unwrap();
         }
 
-        fn open_project(&mut self) {
-            self.wait("alpha");
+        fn open_project(&mut self) -> ghostty_vt::Terminal {
+            let mut grid = screen_with(self.master.get_size().unwrap().cols);
+            wait_visible(self, &mut grid, "alpha");
             self.send("\r");
-            self.wait("Write a message");
+            wait_visible(self, &mut grid, "Write a message");
+            grid
         }
 
         fn paste(&mut self, text: &str) {
@@ -511,9 +513,9 @@ exec /bin/sh -c "$4"
 
         /// Start a turn and return the PID of its process.
         fn begin(&self, terminal: &mut Terminal) -> String {
-            terminal.open_project();
+            let mut grid = terminal.open_project();
             terminal.paste("hello agent");
-            terminal.wait("hello agent");
+            wait_visible(terminal, &mut grid, "hello agent");
             terminal.send("\r");
             Self::pid(terminal, "begin-")
         }
@@ -974,7 +976,7 @@ exec /bin/sh -c "$4"
     fn restored(mut nested: Terminal) {
         assert!(nested.child.wait().unwrap().success());
         use nix::sys::termios::LocalFlags;
-        let flags = nested._master.get_termios().unwrap().local_flags;
+        let flags = nested.master.get_termios().unwrap().local_flags;
         assert!(
             flags.contains(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG),
             "{flags:?}"
@@ -1560,8 +1562,12 @@ exec /bin/sh -c "$4"
     }
 
     fn screen() -> ghostty_vt::Terminal {
+        screen_with(100)
+    }
+
+    fn screen_with(cols: u16) -> ghostty_vt::Terminal {
         ghostty_vt::Terminal::new(TerminalOptions {
-            cols: 100,
+            cols,
             rows: 24,
             ..Default::default()
         })
@@ -2216,7 +2222,7 @@ with sqlite3.connect("data/naive.db") as db:
             100,
             &["--config", "config.lua", "--standalone"],
         );
-        standalone.wait("read only");
+        wait_visible(&standalone, &mut screen(), "read only");
         standalone.send(":quit\r");
         standalone.child.wait().unwrap();
 
@@ -2269,7 +2275,7 @@ with sqlite3.connect("data/naive.db") as db:
         }
         let resume = Resume(host);
         let mut reopened = agent.open();
-        reopened.wait("read only");
+        wait_visible(&reopened, &mut screen(), "read only");
         assert!(agent.stop(false).contains("--force"));
         assert!(Agent::alive(&pid));
         assert_eq!(agent.stop(true).trim(), "Naive stopped");
