@@ -70,6 +70,7 @@ pub enum Setup {
 #[derive(Debug, Default)]
 pub struct SessionLocal {
     committed: Option<Uuid>,
+    pub syncing: bool,
     joined: Option<(usize, usize)>,
     next_turn_key: u64,
     pub draft: String,
@@ -254,7 +255,9 @@ impl Session {
 
     /// Whether work is in progress that a deletion would leave behind.
     pub fn busy(&self) -> bool {
-        self.active_turn().is_some() || matches!(self.setup, Some(Setup::Running { .. }))
+        self.syncing
+            || self.active_turn().is_some()
+            || matches!(self.setup, Some(Setup::Running { .. }))
     }
 
     /// Sessions that run in different directories can share a project.
@@ -303,6 +306,9 @@ impl Session {
     }
 
     fn segment_ref(&self, index: usize) -> Option<&ConversationRef> {
+        if index > self.previous_conversations.len() {
+            return None;
+        }
         self.previous_conversations
             .get(index)
             .map(|segment| &segment.conversation)
@@ -1069,7 +1075,7 @@ impl Workspace {
 
     pub fn load_older_page(&mut self, id: SessionId, limit: usize) -> Option<Action> {
         let s = self.sessions.get_mut(id.0)?;
-        if s.history != History::Ready || s.loading_older || s.outdated() {
+        if s.syncing || s.history != History::Ready || s.loading_older || s.outdated() {
             return None;
         }
         let action = s.read_page(s.older_page()?.0, limit.clamp(1, HISTORY_PAGE))?;
@@ -1093,7 +1099,9 @@ impl Workspace {
 
     pub fn load_recent(&mut self, id: SessionId, initial: usize) -> Option<Action> {
         let session = self.sessions.get_mut(id.0)?;
-        if !matches!(session.history, History::Failed(_)) && !session.outdated() {
+        if session.syncing
+            || (!matches!(session.history, History::Failed(_)) && !session.outdated())
+        {
             return None;
         }
         session.conversation.as_ref()?;
@@ -1116,6 +1124,37 @@ impl Workspace {
         session.revision += 1;
         session.seen_activity = session.activity;
         session.remaining_history()
+    }
+
+    pub fn set_syncing(&mut self, id: SessionId, syncing: bool) {
+        self.sessions[id.0].local.syncing = syncing;
+    }
+
+    pub fn append_history(
+        &mut self,
+        id: SessionId,
+        mut turns: Vec<Turn>,
+        activity: usize,
+        at: i64,
+    ) {
+        let s = &mut self.sessions[id.0];
+        let Some(last) = turns.last() else { return };
+        s.local.committed = Some(last.uuid);
+        if let Status::Finished(outcome) = &last.status {
+            s.summary.result = Some(outcome.into());
+        }
+        s.summary.completed_at = at;
+        s.updated_at = s.updated_at.max(at);
+        if s.history == History::Ready && !s.outdated() {
+            for (i, t) in turns.iter_mut().enumerate() {
+                t.id.index = s.turns.len() + i;
+            }
+            s.turns.extend(turns);
+            s.seen_activity = activity;
+            s.history_revision += 1;
+        }
+        s.activity = activity;
+        s.revision += 1;
     }
 
     pub fn remember_committed(&mut self, committed: &std::collections::HashMap<Uuid, Uuid>) {

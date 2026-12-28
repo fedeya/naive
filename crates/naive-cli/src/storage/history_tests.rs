@@ -815,6 +815,82 @@ async fn a_second_client_only_previews_provider_pages_until_the_running_turn_is_
 }
 
 #[tokio::test]
+async fn ambiguous_history_stays_readable_without_advancing_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let (id, _) = local
+        .app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                conversation: Some(thread("codex")),
+                background: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let uuid = local.app.sessions()[id.index()].uuid;
+    local.saves.queue(&local.app);
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    let live = LiveTurn::joined(RunId::session(id), thread("codex"), "go".into());
+    let run = local.app.adopt(id, live).unwrap();
+    local.saves.adopted(&local.app);
+    finish(&mut local, run);
+    close(local).await;
+
+    let mut local = open(dir.path()).await.unwrap();
+    let mut loads = Loads::default();
+    let request = local.app.workspace_mut().load_recent(id, 1).unwrap();
+    page(&mut local, &mut loads, request, &[]).await;
+    let request = local.app.workspace_mut().load_older_page(id, 2).unwrap();
+    page(
+        &mut local,
+        &mut loads,
+        request,
+        &[("codex", None, "go|mid|go", Some("before"))],
+    )
+    .await;
+    let s = &local.app.sessions()[id.index()];
+    assert!(!s.older_failed);
+    assert_eq!(
+        s.turns
+            .iter()
+            .map(|t| t.prompt.as_str())
+            .collect::<Vec<_>>(),
+        ["go", "mid", "go"]
+    );
+    assert!(s.has_older());
+    let request = local.app.workspace_mut().load_older(id).unwrap();
+    page(
+        &mut local,
+        &mut loads,
+        request,
+        &[("codex", Some("before"), "first", None)],
+    )
+    .await;
+    let s = &local.app.sessions()[id.index()];
+    assert_eq!(s.turns[0].prompt, "first");
+    assert!(!s.has_older());
+    close(local).await;
+    let mut store = Store::open(dir.path()).await.unwrap();
+    let (page, cursor) = store.history(uuid, id, i64::MAX, 0).await.unwrap();
+    assert_eq!(page.turns.len(), 1);
+    assert_eq!(cursor.unwrap().next, 0);
+    let (raw, b) = store.backfill_state(uuid).await.unwrap().unwrap();
+    let work = imports::Work::Align(
+        (uuid, raw, b),
+        Some(thread("codex")),
+        (vec![past("go"), past("mid"), past("go")], None),
+    );
+    assert!(matches!(
+        work.run(&mut store).await,
+        imports::Event::Saved(Err(_))
+    ));
+}
+
+#[tokio::test]
 async fn overlap_never_jumps_over_an_unrelated_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let mut local = open(dir.path()).await.unwrap();
@@ -1185,4 +1261,251 @@ async fn an_orphan_never_takes_the_answer_of_an_earlier_copy_of_its_prompt() {
         page.turns.last().unwrap().status,
         Status::Finished(Outcome::Interrupted)
     );
+}
+
+fn readers(dir: &Path) -> Imports {
+    std::fs::write(dir.join("provider.lua"),r#"
+      return { capabilities = { history = true }, connect = function()
+        return { submit = function() end, history = function(id, done, cursor, limit, _, follow)
+          assert(not follow and limit > 0)
+          if id == "claude-thread" then return done(nil, "Missing JSONL") end
+          if cursor then
+            assert(cursor == "past")
+            return done({{ prompt = "local", items = {}, status = "completed" }})
+          end
+          done({{ prompt = "external", items = {}, status = "completed", native_turn_id = "ext" }}, nil, "past")
+        end }
+      end }
+    "#).unwrap();
+    provider_readers(dir)
+}
+
+fn provider_readers(dir: &Path) -> Imports {
+    Imports::new(
+        ["claude", "codex"]
+            .into_iter()
+            .map(|name| {
+                serde_json::from_value(serde_json::json!({
+                    "name":name,"module":"provider","dirs":[],"path":dir.join("?.lua"),"flags":{}
+                }))
+                .unwrap()
+            })
+            .collect(),
+    )
+}
+
+async fn advance_import(local: &mut LocalWorkspace, imports: &mut Imports) -> imports::Event {
+    tokio::time::timeout(Duration::from_secs(5),async{
+        loop {
+            tokio::select!{
+                Some(event)=local.synced.recv()=>if let SyncEvent::Import(event)=event{return *event},
+                event=imports.next()=>return event
+            }
+        }
+    }).await.unwrap()
+}
+
+async fn sync_external(
+    local: &mut LocalWorkspace,
+    imports: &mut Imports,
+    id: SessionId,
+) -> Result<usize, String> {
+    imports.sync(&mut local.app, &local.saves, id)?;
+    loop {
+        let event = advance_import(local, imports).await;
+        if let Some(msg) = imports.handle(&mut local.app, &local.saves, &Loads::default(), event) {
+            let Msg::HistorySynced(target, ref result) = msg else {
+                panic!("unexpected sync result")
+            };
+            assert_eq!(target, id);
+            let result = result.clone();
+            local.app.update(msg);
+            assert!(imports.tasks_idle());
+            return result;
+        }
+    }
+}
+
+#[tokio::test]
+async fn sync_uses_claude_history_with_changed_status_and_split_steer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    let run = start(&mut local, id, "claude", "first").run();
+    step(
+        &mut local,
+        run,
+        Change::Finished(Outcome::Failed("timeout".into())),
+    );
+    let run = start(&mut local, id, "claude", "second").run();
+    let mut info = ItemInfo::message(ItemStatus::Completed);
+    info.kind = "prompt".into();
+    step(
+        &mut local,
+        run,
+        Change::Item(ItemSnapshot {
+            id: "steer".into(),
+            info,
+            text: Some("also".into()),
+        }),
+    );
+    finish(&mut local, run);
+    let path = dir.path().join("claude.jsonl");
+    std::fs::write(
+        dir.path().join("provider.lua"),
+        format!(
+            r#"
+        local history = require("naive.backends.claude.history")
+        return {{ capabilities = {{ history = true }}, connect = function()
+          return {{ submit = function() end, history = function(_, done, cursor, limit)
+            done(history.read([[{}]], cursor, limit))
+          end }}
+        end }}
+    "#,
+            path.display()
+        ),
+    )
+    .unwrap();
+    let mut imports = provider_readers(dir.path());
+    let mut jsonl = String::new();
+    for prompt in ["first", "second", "also", "outside"] {
+        jsonl.push_str(&format!(r#"{{"type":"user","uuid":"u{prompt}","message":{{"content":"{prompt}"}}}}
+{{"type":"assistant","uuid":"a{prompt}","message":{{"id":"m{prompt}","content":[{{"type":"text","text":"answer"}}]}}}}
+"#));
+        if prompt == "also" {
+            std::fs::write(&path, &jsonl).unwrap();
+            assert_eq!(sync_external(&mut local, &mut imports, id).await, Ok(0));
+        }
+    }
+    std::fs::write(&path, &jsonl).unwrap();
+    assert_eq!(sync_external(&mut local, &mut imports, id).await, Ok(1));
+    assert_eq!(sync_external(&mut local, &mut imports, id).await, Ok(0));
+    let s = local.app.current().unwrap();
+    assert_eq!(s.turns.len(), 3);
+    assert_eq!(s.turns[2].prompt, "outside");
+    imports.close().await;
+    close(local).await;
+}
+
+#[tokio::test]
+async fn sync_reads_back_to_the_saved_tail_and_updates_the_open_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let mut imports = readers(dir.path());
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    assert!(
+        imports
+            .sync(&mut local.app, &local.saves, id)
+            .unwrap_err()
+            .contains("saved")
+    );
+    let run = start(&mut local, id, "codex", "local").run();
+    assert!(
+        imports
+            .sync(&mut local.app, &local.saves, id)
+            .unwrap_err()
+            .contains("busy")
+    );
+    finish(&mut local, run);
+    for n in [1, 0] {
+        assert_eq!(sync_external(&mut local, &mut imports, id).await, Ok(n));
+        let s = local.app.current().unwrap();
+        assert_eq!(s.turns.len(), 2);
+        assert_eq!(s.turns[1].prompt, "external");
+        assert_eq!(s.activity, 2);
+        assert!(!s.busy());
+    }
+    let mut other = open(dir.path()).await.unwrap();
+    assert!(
+        imports
+            .sync(&mut other.app, &other.saves, id)
+            .unwrap_err()
+            .contains("read-only")
+    );
+    close(other).await;
+    imports.close().await;
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
+    page(&mut local, &mut Loads::default(), request, &[]).await;
+    assert_eq!(local.app.current().unwrap().turns.len(), 2);
+    close(local).await;
+}
+
+#[tokio::test]
+async fn background_reports_failure_and_saves_one_page_per_request() {
+    use imports::Event;
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    for provider in ["claude", "codex"] {
+        local
+            .app
+            .create_shared(
+                "/work".into(),
+                NewSession {
+                    conversation: Some(thread(provider)),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+    }
+    local.saves.queue(&local.app);
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    let mut imports = readers(dir.path());
+    let loads = Loads::default();
+    for (index, pages) in [(0, 2), (1, 4), (1, 4)] {
+        let id = local.app.sessions()[index].id;
+        assert!(
+            imports
+                .backfill(&local.app, &local.saves, &loads, Some(id))
+                .is_none()
+        );
+        for step in 0..pages {
+            let event = advance_import(&mut local, &mut imports).await;
+            match (step, &event) {
+                (0, Event::Picked(Some((uuid, ..)))) => {
+                    assert_eq!(*uuid, local.app.sessions()[index].uuid)
+                }
+                (1, Event::Read(_, _, Err(e))) if index == 0 => {
+                    assert!(e.contains("Missing JSONL"))
+                }
+                (1, Event::Read(_, _, Ok(_))) if index == 1 => {}
+                (2, Event::Aligned(..)) => {}
+                (3, Event::Saved(Ok(true))) => {}
+                _ => panic!("unexpected background step {step}"),
+            }
+            let msg = imports.handle(&mut local.app, &local.saves, &loads, event);
+            if step == pages - 1 {
+                let Some(Msg::Backfilled(result)) = msg else {
+                    panic!("missing backfill reply")
+                };
+                if index == 0 {
+                    assert!(result.unwrap_err().contains("Missing JSONL"))
+                } else {
+                    assert_eq!(result, Ok(true))
+                }
+                assert!(imports.tasks_idle());
+            } else {
+                assert!(msg.is_none())
+            }
+        }
+    }
+    let s = &local.app.sessions()[1];
+    assert!(s.turns.is_empty());
+    let id = s.id;
+    let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
+    assert!(matches!(
+        imports.backfill(&local.app, &local.saves, &loads, Some(id)),
+        Some(Msg::Backfilled(Ok(false)))
+    ));
+    page(&mut local, &mut Loads::default(), request, &[]).await;
+    let s = &local.app.sessions()[1];
+    assert_eq!(s.turns.len(), 2);
+    assert!(!s.has_older());
+    imports.close().await;
+    close(local).await;
 }

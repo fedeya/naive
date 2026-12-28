@@ -2,7 +2,7 @@
 
 Run Codex, Claude Code, OpenCode and Antigravity in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
 
-Naive [saves sessions](persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own conversation when you send the first prompt. [Choose the agent](#choose-an-agent) and its [model, reasoning and permissions](#model-reasoning-and-permissions) for each one. The agent keeps the conversation history. Run `:import` to [continue sessions](projects.md#import-sessions) from Codex, Claude Code, OpenCode or T3 Code.
+Naive [saves sessions](persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own conversation when you send the first prompt. [Choose the agent](#choose-an-agent) and its [model, reasoning and permissions](#model-reasoning-and-permissions) for each one. Naive copies older history into SQLite in the background, starting with Claude Code. Run `:import` to [continue sessions](projects.md#import-sessions) from Codex, Claude Code, OpenCode or T3 Code.
 
 Codex, Claude Code, OpenCode and Antigravity can [use Naive tools and instructions](agent-tools.md) configured in Lua. Ask an agent to [find a previous session or read its replies](agent-tools.md#session-history). Searches default to the current project. Type `:tools` or `:instructions` to inspect the available tools and guidance. Keep [skills](agent-tools.md#share-skills) in one place and every agent can use them.
 
@@ -91,6 +91,10 @@ Programs in a terminal can [show images](terminal.md#show-images-in-a-terminal) 
 5. Leave an unsent draft. Press `Ctrl-a d` to detach or run `:quit` in normal mode. Run `naive` again to check the draft, conversation, and previous session.
 
 Ask Codex to read a file in your project. The [transcript](transcript.md) shows what ran and whether it succeeded. Failed commands include a short output preview. Reopening the session loads the command records retained by Codex.
+
+### Sync a conversation
+
+After continuing a conversation in an external CLI, run `:sync` in its idle local session. Naive checks the active provider conversation and appends new turns without replacing saved replies. Only the window with write access can sync. If Naive cannot identify the saved tail within 64 pages, it reports the problem and leaves the saved turns intact. Providers without stable turn IDs may need to return the entire conversation.
 
 ## Agent sounds
 
