@@ -4,8 +4,10 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const CAP: usize = 64 << 10;
 
-pub(super) fn prefix(text: &str) -> &str {
-    &text[..text.floor_char_boundary(CAP)]
+pub(super) fn prefix(text: &str) -> String {
+    let mut prompt = String::new();
+    append(&mut prompt, text);
+    prompt
 }
 
 pub(super) fn append(body: &mut String, text: &str) {
@@ -15,7 +17,18 @@ pub(super) fn append(body: &mut String, text: &str) {
     if !body.is_empty() {
         body.push('\n');
     }
-    body.push_str(&text[..text.floor_char_boundary(CAP - body.len())]);
+    let remaining = CAP - body.len();
+    let prefix = &text[..text.floor_char_boundary(remaining)];
+    if prefix.is_ascii() {
+        body.push_str(prefix);
+        return;
+    }
+    for c in prefix.nfc() {
+        if body.len() + c.len_utf8() > CAP {
+            break;
+        }
+        body.push(c);
+    }
 }
 
 #[derive(Clone)]
@@ -43,8 +56,10 @@ fn fold(text: &str) -> String {
 }
 
 fn location(text: &str, words: &[String]) -> Option<usize> {
-    let mut start = 0;
+    let mut end = 0;
     for token in text.split_inclusive(separator) {
+        end += token.len();
+        let token = token.trim_start_matches(is_combining_mark);
         if token.starts_with(char::is_alphanumeric) {
             let matches = if token.is_ascii() {
                 words.iter().any(|word| {
@@ -57,10 +72,9 @@ fn location(text: &str, words: &[String]) -> Option<usize> {
                 words.iter().any(|word| normalized.starts_with(word))
             };
             if matches {
-                return Some(start);
+                return Some(end - token.len());
             }
         }
-        start += token.len();
     }
     None
 }
@@ -102,6 +116,7 @@ impl SearchReader {
         let normalized = search.query.nfc().collect::<String>();
         let words = normalized
             .split(separator)
+            .map(|word| word.trim_start_matches(is_combining_mark))
             .filter(|w| w.starts_with(char::is_alphanumeric))
             .take(64)
             .collect::<Vec<_>>();

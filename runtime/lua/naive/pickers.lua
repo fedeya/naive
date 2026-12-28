@@ -123,16 +123,16 @@ local function open_hit(hit)
       return naive.defer(16, locate)
     end
     local count = active.loaded_turns - seen
-    if count <= 0 then return end
-    for _, turn in ipairs(naive.sessions.turns(id, { through = count, items = 0 }) or {}) do
-      if turn.uuid == hit.turn_uuid then return naive.windows.set_turn(turn.index) end
+    if count > 0 then
+      for _, turn in ipairs(naive.sessions.turns(id, { through = count, items = 0 }) or {}) do
+        if turn.uuid == hit.turn_uuid then return naive.windows.set_turn(turn.index) end
+      end
     end
-    if active.has_older then
-      seen = active.loaded_turns
-      naive.sessions.load_older(id, 10, function(changed)
-        if changed then naive.defer(16, locate) end
-      end)
-    end
+    if not active.has_older or count <= 0 then return naive.notify("Could not find the selected turn") end
+    seen = active.loaded_turns
+    naive.sessions.load_older(id, 10, function()
+      naive.defer(16, locate)
+    end)
   end
   naive.sessions.load(id, function() naive.defer(16, locate) end)
 end

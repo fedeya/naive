@@ -211,3 +211,21 @@ t.it("continues from a result limit across projects", function()
   local next = call("search_sessions", { query = "task", all_projects = true, cursor = assert(first.next_cursor) })
   t.eq("Task 2", next.sessions[1].title)
 end)
+
+t.it("keeps a verified literal hit if the newer history page is unavailable", function()
+  local call, sessions = fixture()
+  naive.sessions.search = function(_, _, done)
+    return done({ matches = {
+      { uuid = sessions[3].uuid, snippet = "saved answer", history_complete = true, offset = 2 },
+    } })
+  end
+  naive.sessions.turns = function() end
+  naive.sessions.load = function(_, done) return done() end
+  local result = call("search_sessions", { query = "answer" })
+  t.eq(0, result.unavailable)
+  t.eq("saved answer", result.sessions[1].snippet)
+  t.eq(2, result.sessions[1].offset)
+  local past = call("search_sessions", { query = "answer", cursor = sessions[3].uuid .. ":3" })
+  t.eq(1, past.unavailable)
+  t.eq(0, #past.sessions)
+end)

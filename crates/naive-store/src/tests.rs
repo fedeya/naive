@@ -2223,3 +2223,44 @@ async fn search_repetitive_bodies_on_a_full_page() {
             .all(|hit| hit.match_in == "body" && hit.snippet.contains("the"))
     );
 }
+
+#[tokio::test]
+async fn search_normalizes_indexed_text_and_skips_leading_variation_selectors() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Turn};
+    use unicode_normalization::UnicodeNormalization;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let state = two_projects();
+    db.save(&SavedState::default(), &state).await.unwrap();
+    let (app, _) = App::restore(db.load().await.unwrap());
+    let s = &app.sessions()[0];
+    let korean = "한국".nfd().collect::<String>();
+    let mut history = external(&format!("⚠️Warning Việt Nam {korean}"), None);
+    history.items.push(ItemSnapshot {
+        id: "reply".into(),
+        info: ItemInfo::message(ItemStatus::Completed),
+        text: Some("がんばる".nfd().collect()),
+    });
+    db.backfill(
+        s.uuid,
+        s.conversation.clone().unwrap(),
+        0,
+        None,
+        vec![Turn::historical(RunId::session(s.id), history)],
+    )
+    .await
+    .unwrap();
+    for query in ["Viet", &korean, "⚠️Warning", "Warning", "がんばる"] {
+        let page = db.search_turns(search(query)).await.unwrap();
+        assert_eq!(page.matches.len(), 1, "{query}");
+        let hit = &page.matches[0];
+        if query == "がんばる" {
+            assert_eq!(hit.match_in, "body");
+            assert_eq!(hit.snippet, "がんばる");
+        } else {
+            assert_eq!(hit.match_in, "prompt", "{query}");
+            assert_eq!(hit.snippet, "⚠️Warning Việt Nam 한국");
+        }
+    }
+}

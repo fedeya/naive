@@ -525,3 +525,27 @@ t.it("history ignores stale results after edits and close and finds the turn by 
   timer()
   t.eq(2, jumped)
 end)
+
+t.it("reports a missing search result after the last page", function()
+  local chat, notice = {}
+  local session = { id = 1, uuid = "here", conversation = chat, active = true, loaded_turns = 1, has_older = true }
+  naive.sessions.list = t.session_list({ session })
+  naive.sessions.focus = function() end
+  naive.sessions.load = function(_, done) done() end
+  naive.sessions.turns = function() return { { uuid = "other", index = 1 } } end
+  naive.sessions.load_older = function(_, _, done)
+    t.eq(nil, notice)
+    session.loaded_turns, session.has_older = 2, false
+    done(true, false)
+  end
+  naive.windows.current = function() return { resource = chat } end
+  naive.windows.set_turn = function() error("unexpected jump") end
+  naive.notify = function(text) notice = text end
+  naive.defer = function(_, fn) fn() end
+  naive.cancel_timer = function() end
+  naive.ui.select = function(_, _, choose)
+    choose({ session = 1, uuid = "here", turn_uuid = "missing" })
+  end
+  require("naive.pickers").search()
+  t.eq("Could not find the selected turn", notice)
+end)

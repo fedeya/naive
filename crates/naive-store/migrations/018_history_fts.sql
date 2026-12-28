@@ -1,4 +1,4 @@
-CREATE VIRTUAL TABLE turns_fts USING fts5(prompt, body, tokenize='unicode61');
+CREATE VIRTUAL TABLE turns_fts USING fts5(prompt, body, tokenize='unicode61 remove_diacritics 2');
 
 INSERT INTO turns_fts(rowid, prompt, body)
 SELECT t.id, substr(t.prompt, 1, 16384), coalesce((

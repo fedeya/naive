@@ -233,6 +233,7 @@ register("search_sessions", "Find other Naive sessions by literal text in titles
     local count = hit and hit.offset > skip and math.min(4, hit.offset - skip) or 4
     return page(s, skip, count, function(turns, more)
       if not turns then
+        if hit and hit.offset >= skip then return chat(hit.snippet, hit.offset) end
         result.unavailable = result.unavailable + 1
         return advance()
       end
