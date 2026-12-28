@@ -127,14 +127,17 @@ fn project(
         } else {
             u8::from(resolved.leading_gap(Some(width)))
         };
+        let mut code_block = None;
         let (table, lines) = if block.kind == BlockKind::Table || resolved.is_nested_table() {
             let (table, lines) = TableBlock::from_source("", Some(resolved))?;
             (Some(Box::new(table)), lines)
         } else {
-            let mut lines: Vec<_> = resolved
-                .lines()
+            let raw = resolved.lines();
+            let skip = usize::from(resolved.leading_gap(None));
+            code_block = raw.iter().skip(skip).find_map(|row| row.code_block.clone());
+            let mut lines: Vec<_> = raw
                 .into_iter()
-                .skip(usize::from(resolved.leading_gap(None)))
+                .skip(skip)
                 .enumerate()
                 .map(|(i, r)| line(i, r))
                 .collect();
@@ -150,6 +153,7 @@ fn project(
                 gap,
                 end_byte: block.range.end,
                 code: block.kind == BlockKind::Code,
+                code_block,
                 words: block.kind != BlockKind::Code,
                 table,
                 lines,

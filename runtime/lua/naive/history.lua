@@ -292,7 +292,7 @@ local function apply(rows, patch)
   end
 end
 
-local function markdown(state, t, item, key, parent, add, gap, images)
+local function markdown(state, t, item, key, parent, add, gap, images, fence)
   local api = naive.transcript
   local opts = {
     disable_links = not api.actions,
@@ -345,8 +345,10 @@ local function markdown(state, t, item, key, parent, add, gap, images)
   elseif not job.complete or job.complete ~= state.sizes or job.bytes ~= item.bytes then
     if not job.stream and state.active >= 4 then
       t.pending = true
-      for _, row in ipairs(job.rows) do
-        add(row)
+      for index, row in ipairs(job.rows) do
+        if not (fence and fence(row, item.status ~= "running" or index < #job.rows, index == 1)) then
+          add(row)
+        end
         images(row.end_byte)
       end
       return
@@ -389,8 +391,10 @@ local function markdown(state, t, item, key, parent, add, gap, images)
     end
   end
   local rows = job.rows
-  for _, row in ipairs(rows) do
-    add(row)
+  for index, row in ipairs(rows) do
+    if not (fence and fence(row, item.status ~= "running" or index < #rows, index == 1)) then
+      add(row)
+    end
     images(row.end_byte)
   end
 end
@@ -773,7 +777,7 @@ local function project(state, t, original, group, order)
     end
     variants(heading(width), heading)
   end
-  local function media(key, parent, entry, body, guide)
+  local function media(key, parent, entry, body, guide, top)
     local image = entry.thumbnail
     local spec = {
       width_px = image.width or image.columns,
@@ -788,7 +792,7 @@ local function project(state, t, original, group, order)
     if guide then
       guided(line, "muted", false)
     end
-    add { id = key, parent = parent, foldable = false, lines = { line }, image = image }
+    add { id = key, parent = parent, foldable = false, gap = top, lines = { line }, image = image }
   end
   local visit
   local function source(item, parent, composed)
@@ -949,7 +953,46 @@ local function project(state, t, original, group, order)
     local empty = item.bytes == 0 or (item.foldable and item.bytes <= 2 and read():match("^\r?\n$"))
     if not empty then
       if format == "markdown" then
-        markdown(state, t, item, key, parent, add, gap, images)
+        local md = require("naive.markdown")
+        local images_mod = require("naive.images")
+        local function fence(row, settled, first)
+          local block = row.code_block
+          if not block or not settled or not md.blocks[block.language] then
+            return false
+          end
+          local rendered = md.resolve(block.language, block.text)
+          if not rendered then
+            return false
+          end
+          local top = first and gap or 1
+          if rendered.image then
+            media(row.id .. "/rendered", parent, {
+              thumbnail = rendered.image,
+              value = images_mod.action(rendered.image),
+              alt = rendered.alt or block.language,
+            }, { columns = 88, rows = 22 }, false, top)
+          elseif rendered.lines then
+            local styled = formatted(row.id .. "/rendered", parent, rendered.lines)
+            styled.gap = top
+            add(styled)
+          else
+            return false
+          end
+          local fold_id = row.id .. "/source"
+          local header = formatted(fold_id, parent, { { ui.span(block.language, "muted") } })
+          header.foldable, header.folded, header.gap = true, true, 0
+          header.gutter = {
+            open = ui.span("▾ ", "muted"),
+            closed = ui.span("▸ ", "muted"),
+            leaf = ui.span("▸ ", "muted"),
+          }
+          add(header)
+          local raw = formatted(row.id .. "/raw", fold_id, block.text, nil, "muted", "code", block.language)
+          raw.gap = 0
+          add(raw)
+          return true
+        end
+        markdown(state, t, item, key, parent, add, gap, images, fence)
       else
         local guide = parent and format ~= "diff" and "muted" or nil
         local function resolve()

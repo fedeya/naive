@@ -12,7 +12,7 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor, DraftLayout};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    BlockDelta, BlockKind, CellPosition, CellText, Cells, DiffLine, Graphic, HtmlRows,
+    BlockDelta, BlockKind, CellPosition, CellText, Cells, CodeBlock, DiffLine, Graphic, HtmlRows,
     MarkdownBlock, MarkdownBlocks, PixelRow, Pixels, ResolvedBlock, Section, TAB, TextAction,
     TextFormat, TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_lines,
     html_rows, parse_diff,

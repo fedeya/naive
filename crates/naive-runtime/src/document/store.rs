@@ -91,6 +91,7 @@ pub(super) struct Item {
     pub padding_top: u8,
     pub padding_bottom: u8,
     pub code: bool,
+    pub code_block: Option<Arc<naive_ui::CodeBlock>>,
     pub end_byte: usize,
     pub expanded: Option<Box<SourceLine>>,
     pub words: bool,
@@ -118,6 +119,7 @@ impl Item {
             padding_top: _,
             padding_bottom: _,
             code,
+            code_block,
             expanded,
             words,
             preview,
@@ -132,6 +134,7 @@ impl Item {
             && *folded == other.folded
             && *foldable == other.foldable
             && *code == other.code
+            && *code_block == other.code_block
             && *expanded == other.expanded
             && *words == other.words
             && *preview == other.preview
@@ -191,6 +194,12 @@ pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
     t.set("id", &*item.id)?;
     t.set("parent", item.parent.as_deref())?;
     t.set("code", item.code)?;
+    if let Some(block) = &item.code_block {
+        let meta = lua.create_table_with_capacity(0, 2)?;
+        meta.raw_set("language", &*block.language)?;
+        meta.raw_set("text", &*block.text)?;
+        t.set("code_block", meta)?;
+    }
     t.set("end_byte", item.end_byte)?;
     t.set("line_count", item.lines.len())?;
     t.set("block", Block(item))?;
@@ -268,6 +277,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             padding_top,
             padding_bottom,
             code: false,
+            code_block: None,
             end_byte: 0,
             expanded: None,
             id: id.into(),
@@ -412,6 +422,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
     Ok(Rc::new(Item {
         ready: None,
         code: false,
+        code_block: None,
         deferred: 0,
         end_byte: 0,
         expanded,

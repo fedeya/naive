@@ -7,6 +7,7 @@ local bind
 local diff = require("naive.review.diff")
 local dialogs = require("naive.review.dialogs")
 local images = require("naive.review.images")
+local markdown = require("naive.markdown")
 local order = require("naive.review.order")
 local M = {}
 local resources, windows = naive.resources, naive.windows
@@ -406,9 +407,20 @@ local function review(uri)
         bind(model, buffer, key)
       end
       document.get(model)
+      local unwatch_fences = markdown.on_change(function(language)
+        local dirty = false
+        for tab, doc in pairs(model.documents) do
+          if not language or doc.fences[language] then
+            model.documents[tab] = nil
+            dirty = true
+          end
+        end
+        if dirty then invalidate(model) end
+      end)
       resource:on("visible", function() if model.expired then refresh(model) end end)
       resource:on("dispose", function()
         model.closed, model.waiting = true, nil
+        unwatch_fences()
         naive.cancel_timer(model.expire)
         naive.cancel_timer(model.refresh)
         local pending = model.pending.threads

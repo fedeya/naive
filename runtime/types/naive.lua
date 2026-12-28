@@ -898,7 +898,7 @@
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
 ---@field syntax {search: fun(text: string): Naive.StyledLine[], shell: fun(text: string, width?: integer): Naive.StyledLine[], highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
----@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
+---@field markdown Naive.Markdown
 ---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript
 ---@field remote Naive.Remote
@@ -917,6 +917,33 @@
 ---@field cancel_timer fun(callback: fun()) Cancel the pending timer for this callback.
 ---@field defer fun(ms: integer, callback: fun(), keep_alive?: boolean) Run once after a delay. Reusing a callback resets its timer. Optionally keep a detached server running.
 ---@field system (fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult)|(fun(command: string[], opts: Naive.ProcessOptions?, on_exit: fun(result: Naive.ProcessResult)): Naive.Process) Wait for exit or pass a callback for a process handle.
+
+---@class Naive.CodeBlock
+---@field id? integer Block sequence number within a rendered Markdown or HTML fragment.
+---@field language string Lowercased language tag of the fenced code block.
+---@field text string Raw code block source without the closing newline.
+
+---@class Naive.FencedBlockContext
+---@field language string Lowercased language tag.
+---@field colors {dark: boolean, background: string, surface: string, panel: string, text: string, muted: string, border: string, accent: string, info: string, special: string} Active palette hex colors.
+---@field scheme? string Active colorscheme name.
+
+---@class Naive.FencedBlockResult
+---@field image? Naive.Thumbnail Inline image to display in place of the fenced block.
+---@field alt? string Accessible label for the rendered image.
+---@field lines? Naive.Line[] Styled text lines to display in place of the fenced block.
+
+---@alias Naive.FencedBlockRenderer fun(source: string, ctx: Naive.FencedBlockContext): Naive.FencedBlockResult?
+
+---@class Naive.Markdown
+---@field layout fun(text: string, width?: integer, tail?: integer, logical?: boolean, actions?: Naive.TranscriptAction[]): Naive.StyledLine[]
+---@field blocks table<string, Naive.FencedBlockRenderer>
+---@field register fun(language: string, renderer?: Naive.FencedBlockRenderer): Naive.FencedBlockRenderer?
+---@field on_change fun(listener: fun(language?: string, key?: string)): fun()
+---@field clear fun()
+---@field lookup fun(language: string, source: string): Naive.FencedBlockResult?
+---@field resolve fun(language: string, source: string): Naive.FencedBlockResult?
+---@field find_image fun(graphic: string): Naive.Thumbnail?
 
 ---@class Naive.ImageSource
 ---@field video? boolean The bundled renderer extracts a frame before decoding.

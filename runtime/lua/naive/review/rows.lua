@@ -2,6 +2,7 @@ local diff = require("naive.review.diff")
 local order = require("naive.review.order")
 local ui = require("naive.ui")
 local checks = require("naive.review.checks")
+local markdown = require("naive.markdown")
 local timestamp = require("naive.timestamp")
 local compact = require("naive.review.bots")
 local span = ui.span
@@ -439,10 +440,81 @@ return function(pr)
     if #lines == 0 then add("No description.", "muted") end
     buffer:append(lines)
   end
+  local function expand_fences()
+    local blocks = markdown.blocks
+    if not blocks or not next(blocks) then return end
+    local out, i = {}, 1
+    while i <= #buffer do
+      local item = buffer[i]
+      local block = item.line and item.line.code_block
+      if block and blocks[block.language] then
+        local j = i
+        while j < #buffer
+          and buffer[j + 1].line
+          and buffer[j + 1].line.code_block == block
+          and buffer[j + 1].parent == item.parent
+        do
+          j = j + 1
+        end
+        local rendered = markdown.lookup(block.language, block.text)
+        if rendered and (rendered.lines or (rendered.image and pr.gallery)) then
+          local fold_id = "fence:" .. item.id
+          local indent = item.line.indent
+          if rendered.image then
+            out[#out + 1] = {
+              id = "diagram:" .. item.id,
+              parent = item.parent, full = item.full, thread = item.thread, file = item.file, hunk = item.hunk,
+              line = { indent = indent }, code_block = block,
+              rendered_image = { image = rendered.image, alt = rendered.alt or block.language },
+            }
+          else
+            for n, rline in ipairs(rendered.lines) do
+              local copy = {}
+              for k, part in ipairs(rline) do copy[k] = part end
+              copy.background = rline.background
+              if indent then
+                copy.indent = indent
+                table.insert(copy, 1, span(indent, "muted"))
+              end
+              out[#out + 1] = {
+                id = "fence-line:" .. item.id .. ":" .. n,
+                parent = item.parent, full = item.full, thread = item.thread, file = item.file, hunk = item.hunk,
+                line = copy, code_block = n == 1 and block or nil,
+              }
+            end
+          end
+          local toggle = { span("▾ " .. block.language, "muted") }
+          if indent then
+            toggle.indent = indent
+            table.insert(toggle, 1, span(indent, "muted"))
+          end
+          out[#out + 1] = {
+            id = fold_id, fold = fold_id,
+            parent = item.parent, full = item.full, thread = item.thread, file = item.file, hunk = item.hunk,
+            line = toggle,
+          }
+          for k = i, j do
+            local raw = buffer[k]
+            raw.parent = fold_id
+            out[#out + 1] = raw
+          end
+        else
+          item.code_block = block
+          for k = i, j do out[#out + 1] = buffer[k] end
+        end
+        i = j + 1
+      else
+        out[#out + 1] = item
+        i = i + 1
+      end
+    end
+    for k = 1, math.max(#buffer, #out) do buffer[k] = out[k] end
+  end
+  expand_fences()
   local illustrated = false
   for _, item in ipairs(buffer) do
-    if item.line.images then illustrated = true end
-    if not item.source then table.insert(item.line, 1, span(" ")) end
+    if item.line.images or item.rendered_image then illustrated = true end
+    if not item.source and not item.rendered_image then table.insert(item.line, 1, span(" ")) end
   end
   if illustrated and pr.gallery then pr.gallery.insert(buffer) end
   return buffer

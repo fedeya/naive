@@ -1,6 +1,15 @@
 local t = require("test")
 local rows = require("naive.review.rows")
 local diff = require("naive.review.diff")
+local run_action, run_timers
+naive.keymap.set("n", "W", function()
+  if run_action then run_action() end
+end)
+naive.keymap.set("n", "Y", function()
+  local ready = run_timers
+  run_timers = {}
+  for _, done in ipairs(ready) do done() end
+end)
 
 t.it("places each discussion after its whole source line on the correct side of a patch", function()
   local path = "src/main.lua"
@@ -471,13 +480,49 @@ t.it("limits image requests to GitHub assets and rejects untrusted redirects", f
   local item = { line = { images = {
     "file:///etc/passwd", "https://github.com.evil.test/user-attachments/assets/123",
     "https://user-images.githubusercontent.com@localhost/x", "https://img.shields.io/badge/P1-orange",
-    "https://github.com/user-attachments/assets/123\nurl = bad", "https://raw.githubusercontent.com/demo/app/main/logo.svg",
+    "https://github.com/user-attachments/assets/123\nurl = bad",
     "https://github.com/user-attachments/assets/123",
   } } }
   gallery.load(item)
   gallery.load(item)
   t.eq(1, calls)
   t.eq(1, #gallery.insert({ item }, 54))
+end)
+
+t.it("fetches and decodes GitHub SVG assets in pull requests", function(app)
+  local svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12" fill="#336699"/></svg>'
+  local changed = 0
+  run_timers = {}
+  local prev_defer = naive.defer
+  naive.defer = function(_, done) run_timers[#run_timers + 1] = done end
+  local gallery = require("naive.review.images").new(function(key)
+    if key then changed = changed + 1 end
+  end)
+  naive.net.request = function(url, opts, done)
+    t.eq("https://raw.githubusercontent.com/demo/app/main/logo.svg", url)
+    t.eq("GET", opts.method)
+    done({ status = 200, headers = {}, body = svg })
+  end
+  local item = {
+    id = "svg-row",
+    line = {
+      images = { "https://raw.githubusercontent.com/demo/app/main/logo.svg" },
+      image_alts = { "Logo" },
+    },
+  }
+  run_action = function() gallery.load(item) end
+  app:feed("W")
+  local deadline = os.clock() + 5
+  while #run_timers > 0 and os.clock() < deadline do
+    app:feed("Y")
+  end
+  naive.defer = prev_defer
+  local inserted = gallery.insert({ item }, 54)
+  t.eq(1, changed)
+  t.eq(2, #inserted)
+  t.eq("Logo", inserted[2].media.alt)
+  t.eq(48, inserted[2].media.width_px)
+  t.eq(24, inserted[2].media.height_px)
 end)
 
 t.it("bounds concurrent previews, cancels on close and ignores late downloads", function()

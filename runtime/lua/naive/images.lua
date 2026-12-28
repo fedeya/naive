@@ -133,6 +133,13 @@ function M.open(key)
   local turns = naive.sessions.turns(session)
   if not turns then return naive.notify("History unavailable") end
   local images, positions, last = collect(turns)
+  if key and not positions[key] then
+    local rendered = require("naive.markdown").find_image(key)
+    if rendered then
+      images[#images + 1] = rendered
+      positions[key] = #images
+    end
+  end
   if #images == 0 then return naive.notify("No images in this session") end
   if key and not positions[key] then return naive.notify("Image unavailable") end
   return M.show(images, key and positions[key] or last)

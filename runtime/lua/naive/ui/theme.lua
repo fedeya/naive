@@ -6,7 +6,7 @@ local aliases = {
   catppuccin = "catppuccin-mocha", tokyonight = "tokyonight-night",
 }
 local M = {}
-local defaults, active, resolved, publish = {}, nil, {}, nil
+local defaults, active, resolved, publish, listeners = {}, nil, {}, nil, {}
 
 local function copy(t)
   local result = {}
@@ -79,9 +79,21 @@ local function resolve(state, plugins)
 end
 
 local function apply(state, plugins)
+  local previous = active
   local next_groups = resolve(state, plugins)
   if publish then publish(next_groups) end
   active, defaults, resolved = state, plugins, next_groups
+  if previous then
+    local snapshot = {}
+    for fn in pairs(listeners) do snapshot[#snapshot + 1] = fn end
+    for _, fn in ipairs(snapshot) do fn(active.name) end
+  end
+end
+
+function M.on_change(fn)
+  assert(type(fn) == "function", "expected a listener")
+  listeners[fn] = true
+  return function() listeners[fn] = nil end
 end
 
 function M._attach(callback)
