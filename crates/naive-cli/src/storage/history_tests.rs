@@ -815,6 +815,82 @@ async fn a_second_client_only_previews_provider_pages_until_the_running_turn_is_
 }
 
 #[tokio::test]
+async fn ambiguous_history_stays_readable_without_advancing_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let (id, _) = local
+        .app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                conversation: Some(thread("codex")),
+                background: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let uuid = local.app.sessions()[id.index()].uuid;
+    local.saves.queue(&local.app);
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    let live = LiveTurn::joined(RunId::session(id), thread("codex"), "go".into());
+    let run = local.app.adopt(id, live).unwrap();
+    local.saves.adopted(&local.app);
+    finish(&mut local, run);
+    close(local).await;
+
+    let mut local = open(dir.path()).await.unwrap();
+    let mut loads = Loads::default();
+    let request = local.app.workspace_mut().load_recent(id, 1).unwrap();
+    page(&mut local, &mut loads, request, &[]).await;
+    let request = local.app.workspace_mut().load_older_page(id, 2).unwrap();
+    page(
+        &mut local,
+        &mut loads,
+        request,
+        &[("codex", None, "go|mid|go", Some("before"))],
+    )
+    .await;
+    let s = &local.app.sessions()[id.index()];
+    assert!(!s.older_failed);
+    assert_eq!(
+        s.turns
+            .iter()
+            .map(|t| t.prompt.as_str())
+            .collect::<Vec<_>>(),
+        ["go", "mid", "go"]
+    );
+    assert!(s.has_older());
+    let request = local.app.workspace_mut().load_older(id).unwrap();
+    page(
+        &mut local,
+        &mut loads,
+        request,
+        &[("codex", Some("before"), "first", None)],
+    )
+    .await;
+    let s = &local.app.sessions()[id.index()];
+    assert_eq!(s.turns[0].prompt, "first");
+    assert!(!s.has_older());
+    close(local).await;
+    let mut store = Store::open(dir.path()).await.unwrap();
+    let (page, cursor) = store.history(uuid, id, i64::MAX, 0).await.unwrap();
+    assert_eq!(page.turns.len(), 1);
+    assert_eq!(cursor.unwrap().next, 0);
+    let (raw, b) = store.backfill_state(uuid).await.unwrap().unwrap();
+    let work = imports::Work::Align(
+        (uuid, raw, b),
+        Some(thread("codex")),
+        (vec![past("go"), past("mid"), past("go")], None),
+    );
+    assert!(matches!(
+        work.run(&mut store).await,
+        imports::Event::Saved(Err(_))
+    ));
+}
+
+#[tokio::test]
 async fn overlap_never_jumps_over_an_unrelated_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let mut local = open(dir.path()).await.unwrap();

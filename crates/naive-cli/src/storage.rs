@@ -631,11 +631,11 @@ async fn write(
                 }
                 Job::Align(mut load, thread, mut history, older) => {
                     match store
-                        .trim_native(load.read.uuid, thread.as_ref(), &mut history)
+                        .align_native(load.read.uuid, thread.as_ref(), &mut history)
                         .await
                     {
-                        Ok(running) => {
-                            load.transient |= running;
+                        Ok(alignment) => {
+                            load.transient |= alignment != naive_store::HistoryAlignment::Aligned;
                             load.aligned = Some((history, older));
                         }
                         Err(e) => {

@@ -413,6 +413,13 @@ impl StoredItem {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub enum HistoryAlignment {
+    Aligned,
+    Running,
+    Ambiguous,
+}
+
 pub struct Backfill {
     pub cursor: HistoryCursor,
     pub next: i64,
@@ -861,14 +868,26 @@ impl Store {
         Ok(Some((activity as usize, at)))
     }
 
-    /// Leave only the pages preceding the stored turns, excluding any external suffix.
-    /// A running tail makes the returned page provisional even for other clients.
     pub async fn trim_native(
         &mut self,
         uuid: Uuid,
         head: Option<&ConversationRef>,
         page: &mut Vec<HistoricalTurn>,
     ) -> Result<bool> {
+        match self.align_native(uuid, head, page).await? {
+            HistoryAlignment::Aligned => Ok(false),
+            HistoryAlignment::Running => Ok(true),
+            HistoryAlignment::Ambiguous => Err(Error::Protocol("Ambiguous history overlap".into())),
+        }
+    }
+
+    /// Only an aligned page may be archived. Other pages are for display alone.
+    pub async fn align_native(
+        &mut self,
+        uuid: Uuid,
+        head: Option<&ConversationRef>,
+        page: &mut Vec<HistoricalTurn>,
+    ) -> Result<HistoryAlignment> {
         let mut tx = self.connection.begin().await?;
         let (running, incomplete): (bool, bool) = sqlx::query_as(
             "SELECT EXISTS (SELECT 1 FROM turns t WHERE t.session_id=s.id
@@ -878,9 +897,14 @@ impl Store {
         .bind(uuid)
         .fetch_one(&mut *tx)
         .await?;
+        let mut alignment = if running {
+            HistoryAlignment::Running
+        } else {
+            HistoryAlignment::Aligned
+        };
         let Some(conversation) = head else {
             tx.commit().await?;
-            return Ok(running);
+            return Ok(alignment);
         };
         let keys = sqlx::query_as::<_, (Option<String>, String, Option<String>, bool)>(
             "SELECT t.native_turn_id,t.prompt,t.origin_json,t.status='running' FROM turns t
@@ -920,15 +944,15 @@ impl Store {
                         .iter()
                         .any(|h| h.matches_prompt(None, &prompt, origin.as_ref()))
                 {
-                    return Err(Error::Protocol("Ambiguous history overlap".into()));
+                    alignment = HistoryAlignment::Ambiguous;
                 }
                 page.pop();
                 aligned = true;
             } else {
-                let mut matches = page
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, h)| h.matches_prompt(native.as_deref(), &prompt, origin.as_ref()));
+                let mut matches =
+                    page.iter().enumerate().rev().filter(|(_, h)| {
+                        h.matches_prompt(native.as_deref(), &prompt, origin.as_ref())
+                    });
                 if let Some((i, _)) = matches.next() {
                     if aligned && native.is_none() {
                         if incomplete {
@@ -937,7 +961,7 @@ impl Store {
                         break;
                     }
                     if matches.next().is_some() {
-                        return Err(Error::Protocol("Ambiguous history overlap".into()));
+                        alignment = HistoryAlignment::Ambiguous;
                     }
                     page.truncate(i);
                     aligned = true;
@@ -950,6 +974,6 @@ impl Store {
             ));
         }
         page.extend(live);
-        Ok(running)
+        Ok(alignment)
     }
 }
