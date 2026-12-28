@@ -1008,7 +1008,7 @@ local function project(state, t, original, group, order)
               prepend(rline, lead, lead)
             end
           end
-          raw.gap = 0
+          raw.gap, raw.end_byte = 0, row.end_byte
           add(raw)
           return true
         end
