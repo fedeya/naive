@@ -40,7 +40,36 @@ const MAX_SVG_PIXELS: f64 = 16_000_000.0;
 
 fn fonts() -> &'static resvg::usvg::FontdbResolver {
     static FONTS: OnceLock<resvg::usvg::FontdbResolver> = OnceLock::new();
-    FONTS.get_or_init(resvg::usvg::FontdbResolver::system)
+    FONTS.get_or_init(|| {
+        resvg::usvg::FontdbResolver::new(|| {
+            let mut db = resvg::usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            let fallback = db
+                .faces()
+                .next()
+                .and_then(|face| face.families.first())
+                .map(|(name, _)| name.clone());
+            if let Some(fallback) = fallback {
+                let missing = |db: &resvg::usvg::fontdb::Database, family| {
+                    db.query(&resvg::usvg::fontdb::Query {
+                        families: &[family],
+                        ..Default::default()
+                    })
+                    .is_none()
+                };
+                if missing(&db, resvg::usvg::fontdb::Family::SansSerif) {
+                    db.set_sans_serif_family(fallback.clone());
+                }
+                if missing(&db, resvg::usvg::fontdb::Family::Serif) {
+                    db.set_serif_family(fallback.clone());
+                }
+                if missing(&db, resvg::usvg::fontdb::Family::Monospace) {
+                    db.set_monospace_family(fallback);
+                }
+            }
+            db
+        })
+    })
 }
 
 fn looks_like_svg(bytes: &[u8]) -> bool {
@@ -77,6 +106,7 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
 fn decode_svg(bytes: &[u8]) -> Option<DynamicImage> {
     let options = resvg::usvg::Options {
         resources_dir: None,
+        font_family: "sans-serif".to_owned(),
         ..Default::default()
     };
     let mut resolvers = resvg::usvg::Resolvers {

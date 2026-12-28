@@ -34,13 +34,17 @@ local function palette()
     special = hex("special", "fg", dark and "#bb9af7" or "#7c3aed"),
   }
   local key = table.concat({
+    tostring(naive.colorscheme() or ""),
+    colors.dark and "1" or "0",
     colors.background,
     colors.surface,
+    colors.panel,
     colors.text,
     colors.muted,
     colors.border,
     colors.accent,
     colors.info,
+    colors.special,
   }, ",")
   return colors, key
 end

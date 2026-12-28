@@ -328,6 +328,20 @@ t.it("re-renders fenced blocks with updated palette colors when the colorscheme 
   end)
   assert(notified > before_switch)
   t.eq({ true, false }, seen)
+  local panel_colors = {}
+  markdown.register("mermaid", function(_, ctx)
+    panel_colors[#panel_colors + 1] = ctx.colors.panel
+    return { lines = { ctx.colors.panel } }
+  end)
+  run_async(app, function()
+    naive.colorscheme("naive", { overrides = { panel = { bg = "#111111" } } })
+    markdown.resolve("mermaid", "graph LR\n  A-->B")
+  end)
+  run_async(app, function()
+    naive.colorscheme("naive", { overrides = { panel = { bg = "#222222" } } })
+    markdown.resolve("mermaid", "graph LR\n  A-->B")
+  end)
+  t.eq({ "#111111", "#222222" }, panel_colors)
   naive.colorscheme(prev_scheme)
   unwatch()
   markdown.register("mermaid", prev_mermaid)
