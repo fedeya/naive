@@ -14,7 +14,7 @@ app:notify("append", { text = "See [report](https://example.org)." })
 app:notify("finish", {})
 app:submit("More")
 app:notify("append", { text = ("more text\n"):rep(50) .. "live" })
-app:feed("<Esc><C-k>G<leader>wv")
+app:feed("<Esc><C-k>G<C-w>v")
 app:lua([[naive.windows.resize_cells("right",18)]])
 app:feed("gg]iza")
 app:lua([[

@@ -10,7 +10,7 @@ const ONE_PROJECT: &str = "require('naive.sessions').group = function() return '
 /// Saved sessions called "task 1" and so on. The last one has focus.
 fn restored(count: usize) -> (Runtime, App, Command) {
     let config = parse(ONE_PROJECT).unwrap();
-    let key = leader_callback(&config.keymap, 's');
+    let key = window_key(&config.keymap, "<prefix>s");
     let sessions = (1..=count).map(|n| SavedSession {
         directory: format!("/work/project-{n}").into(),
         project: None,
@@ -408,7 +408,7 @@ fn active(app: &App) -> usize {
 fn organized() -> (Runtime, App, [Command; 3]) {
     let map = parse("").unwrap().keymap;
     let next = window_key(&map, "]s");
-    let actions = [leader_callback(&map, 'd'), leader_callback(&map, 'D'), next];
+    let actions = [window_key(&map, "gs"), window_key(&map, "gD"), next];
     let (mut runtime, mut app, _) = restored(4);
     let id = app.sessions()[1].id;
     run(&mut runtime, &mut app, Command::Focus(id));

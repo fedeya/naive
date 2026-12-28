@@ -227,6 +227,7 @@
 ---@field composer fun(): Naive.Node?
 
 ---@class Naive.Components
+---@field leader? boolean Set false to remove bundled `<leader>` mappings.
 ---@field conversation? fun(ctx: Naive.ConversationContext, parts: Naive.Parts): Naive.Node
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false

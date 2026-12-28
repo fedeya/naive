@@ -33,7 +33,7 @@ naive.backends.register("echo", "backends.echo")
 naive.g.backend = "echo"
 ```
 
-Create a **new session** with `<leader>n` and send a prompt. Echo replies locally. Remove the second line to return to the bundled default, and use `<leader>ag` to choose Echo for a single session. Keep the registration while you still want to open Echo sessions.
+Create a **new session** with `<leader>n` and send a prompt. Echo replies locally. Remove the second line to return to the bundled default, and use `gag` to choose Echo for a single session. Keep the registration while you still want to open Echo sessions.
 
 The first argument is a stable ID containing ASCII letters, digits, underscores or hyphens. The second is a Lua module name. Naive resolves it through `require` on the worker, so a configuration callback never crosses Lua states. Registrations run after the [defaults](../runtime/lua/naive/defaults/backends.lua). Reusing an ID replaces its implementation for **all** conversations under that ID. Use a distinct ID for incompatible services or accounts.
 
@@ -257,7 +257,7 @@ Codex and Claude Code accept one answer per question. Both map option numbers ba
 
 Naive enables `features.default_mode_request_user_input` when starting or resuming a Codex thread unless the Codex settings report it as disabled. This lets Codex ask questions outside plan mode. Secret questions are unsupported.
 
-The default `<leader>ay` and `n` shortcuts select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
+The default `gay` and `gan` shortcuts select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
 
 ### Processes
 

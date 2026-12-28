@@ -171,7 +171,7 @@ check("header width", function()
     { id = "build", title = "Run  cargo build", status = "failed", data = { exit_code = 101 }, text = "line 1\nline 2" }
   )
   assert(app:screen():find("exit 101", 1, true))
-  app:feed("<Esc><C-k><leader>wv")
+  app:feed("<Esc><C-k><C-w>v")
   local _, count = app:screen():gsub("exit 101", "")
   assert(count == 2, app:screen())
 end)
@@ -240,7 +240,7 @@ check("window identity", function()
    return {ui.text("view "..v.window,{key="window"})}
  end
  ]])
-  app:feed("<Esc><C-k><leader>wv")
+  app:feed("<Esc><C-k><C-w>v")
   local a, b = app:screen():match("view (%d+).*view (%d+)")
   assert(a and b and a ~= b)
 end)
