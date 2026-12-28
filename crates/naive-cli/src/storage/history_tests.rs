@@ -1117,4 +1117,17 @@ async fn an_orphan_never_takes_the_answer_of_an_earlier_copy_of_its_prompt() {
         assert_eq!(limit, 3);
         assert_eq!(&(status, answers), expected, "{page:?}");
     }
+
+    let retry = [
+        ("Start", done.clone()),
+        ("Continue", Outcome::Failed("offline".into())),
+    ];
+    let (limit, status, answers) = recover(
+        &retry,
+        [None, Some("wait")],
+        &[("Start", "s"), ("Continue", "new")],
+    )
+    .await;
+    assert_eq!(limit, 2);
+    assert_eq!(&(status, answers), &found);
 }
