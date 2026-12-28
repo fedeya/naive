@@ -43,7 +43,7 @@ pub fn images(event: &E) -> Vec<String> {
             result: Ok(R::Older { turns, .. }),
             ..
         } => {
-            for item in turns.iter().flat_map(|t| &t.items) {
+            for item in turns.iter().flat_map(|t| &t.history.items) {
                 collect(&item.info.data, &mut keys)
             }
         }
@@ -55,7 +55,7 @@ pub fn images(event: &E) -> Vec<String> {
         _ => {}
     }
     fn snapshot_images(snapshot: &SessionSnapshot, keys: &mut Vec<String>) {
-        for item in snapshot.turns.iter().flat_map(|t| &t.items) {
+        for item in snapshot.turns.iter().flat_map(|t| &t.history.items) {
             collect(&item.info.data, keys)
         }
         if let Some(live) = &snapshot.live {
