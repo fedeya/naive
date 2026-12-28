@@ -120,6 +120,7 @@ pub struct Runtime {
     pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
     discoveries: HashMap<u64, Function>,
+    searches: HashMap<naive_client::Uuid, (Function, Option<ToolReader>)>,
     syncing: HashMap<SessionId, Function>,
     backfill: Option<Function>,
     /// Creation callbacks for conversations waiting for their directory.
@@ -671,6 +672,7 @@ impl Runtime {
             had_pending_graphics: false,
             discovery: None,
             discoveries: HashMap::new(),
+            searches: HashMap::new(),
             syncing: HashMap::new(),
             backfill: None,
             launching: HashMap::new(),
@@ -1090,6 +1092,71 @@ impl Runtime {
         Ok(list)
     }
 
+    fn queue_search(
+        &mut self,
+        app: &mut App,
+        query: naive_client::TurnSearch,
+        done: Function,
+        tool: Option<ToolReader>,
+    ) {
+        if app.storage_failed() {
+            self.search_reply(
+                app,
+                done,
+                tool,
+                Err("Local history storage is unavailable".into()),
+            );
+        } else {
+            let token = naive_client::Uuid::now_v7();
+            self.searches.insert(token, (done, tool));
+            self.enqueue(Effect::Search(token, query));
+        }
+    }
+
+    fn search_reply(
+        &mut self,
+        app: &mut App,
+        done: Function,
+        tool: Option<ToolReader>,
+        reply: Result<Table, String>,
+    ) {
+        let Some(tool) = tool else {
+            return self.history_reply(app, done, reply);
+        };
+        if tool.expired(app) {
+            return (tool.reply)(Err("Session search expired".into()));
+        }
+        let args = match reply {
+            Ok(page) => (Some(page), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        let pending = self.invoke(app, done, true, args);
+        self.continue_tool(app, pending, tool);
+    }
+
+    fn search_page(&self, app: &App, page: &naive_client::SearchPage) -> mlua::Result<Table> {
+        let reply = self.lua.create_table()?;
+        let matches = self.lua.create_table()?;
+        for hit in &page.matches {
+            let row = self.lua.create_table()?;
+            row.set("uuid", hit.uuid.to_string())?;
+            row.set(
+                "session",
+                app.session_by_uuid(hit.uuid).map(|id| id.index() + 1),
+            )?;
+            row.set("turn_uuid", hit.turn_uuid.to_string())?;
+            row.set("seq", hit.seq)?;
+            row.set("offset", hit.offset)?;
+            row.set("match_in", hit.match_in.as_str())?;
+            row.set("snippet", hit.snippet.as_str())?;
+            row.set("history_complete", hit.history_complete)?;
+            matches.raw_push(row)?;
+        }
+        reply.set("matches", matches)?;
+        reply.set("has_more", page.has_more)?;
+        Ok(reply)
+    }
+
     fn history_reply(
         &mut self,
         app: &mut App,
@@ -1173,12 +1240,33 @@ impl Runtime {
             }
             _ => None,
         };
+        if let Msg::Searched(token, result) = &msg
+            && let Some((done, tool)) = self.searches.remove(token)
+        {
+            let reply = result
+                .as_ref()
+                .map_err(String::clone)
+                .and_then(|page| self.search_page(app, page).map_err(|e| e.to_string()));
+            self.search_reply(app, done, tool, reply);
+        }
         let mut syncs = Vec::new();
         match &msg {
             Msg::HistorySynced(id, result) => syncs.push((*id, result.clone())),
             Msg::StorageFailed => {
-                self.deferred
-                    .retain(|e| !matches!(e, Effect::Sync(_) | Effect::Backfill(_)));
+                self.deferred.retain(|e| {
+                    !matches!(
+                        e,
+                        Effect::Search(..) | Effect::Sync(_) | Effect::Backfill(_)
+                    )
+                });
+                for (_, (done, tool)) in std::mem::take(&mut self.searches) {
+                    self.search_reply(
+                        app,
+                        done,
+                        tool,
+                        Err::<Table, _>("Local history storage is unavailable".into()),
+                    );
+                }
                 for s in app
                     .sessions()
                     .iter()
@@ -1454,6 +1542,7 @@ impl Runtime {
 
     fn tool_step(&mut self, app: &mut App, step: ToolStep, tool: ToolReader) {
         match step {
+            ToolStep::Search(query, done) => self.queue_search(app, query, done, Some(tool)),
             ToolStep::History {
                 session,
                 older,
@@ -2492,6 +2581,10 @@ impl Runtime {
                 self.enqueue(scan);
             }
         }
+        if let Some(spec) = pending.get::<Option<Table>>("search")? {
+            let query = turn_search(app, &spec)?;
+            self.queue_search(app, query, spec.get("done")?, None);
+        }
         if let Some(spec) = pending.get::<Option<Table>>("backfill")? {
             let id = spec
                 .get::<Option<usize>>("id")?
@@ -2650,6 +2743,29 @@ fn project_path(spec: &Table) -> mlua::Result<Option<PathBuf>> {
         return Err(mlua::Error::runtime("A project needs an absolute path"));
     }
     Ok(project)
+}
+
+pub(crate) fn turn_search(app: &App, spec: &Table) -> mlua::Result<naive_client::TurnSearch> {
+    let sessions = spec
+        .get::<Option<Table>>("sessions")?
+        .map(|ids| {
+            ids.sequence_values::<Value>()
+                .map(|value| match value? {
+                    Value::Integer(id) => {
+                        Ok(app.sessions()[session_id(app, id as usize)?.index()].uuid)
+                    }
+                    Value::String(uuid) => uuid.to_str()?.parse().map_err(mlua::Error::external),
+                    _ => Err(mlua::Error::runtime("Expected a session ID or UUID")),
+                })
+                .collect::<mlua::Result<Vec<_>>>()
+        })
+        .transpose()?;
+    Ok(naive_client::TurnSearch {
+        query: spec.get("query")?,
+        sessions,
+        limit: spec.get("limit")?,
+        offset: spec.get("offset")?,
+    })
 }
 
 /// Lua counts sessions from one.

@@ -1230,7 +1230,7 @@ async fn history_migrates_v16_and_separates_imports_from_new_sessions() {
             .fetch_one(&mut db.connection)
             .await
             .unwrap(),
-        17
+        18
     );
     let before = db.load().await.unwrap();
     let mut after = db.load().await.unwrap();
@@ -1297,6 +1297,13 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
             .fetch_one(&mut db.connection)
             .await
             .unwrap();
+    assert!(
+        db.search_turns(search("hello"))
+            .await
+            .unwrap()
+            .matches
+            .is_empty()
+    );
     assert_eq!(version.get_version_num(), 7);
     assert_eq!((prompt.as_str(), status.as_str()), ("hello", "running"));
     assert!(at > 0);
@@ -1355,6 +1362,10 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
     let [turn] = page.turns.as_slice() else {
         panic!()
     };
+    assert_eq!(
+        db.search_turns(search("hello")).await.unwrap().matches[0].turn_uuid,
+        version
+    );
     assert_eq!(turn.duration_ms, Some(52));
     assert_eq!(turn.origin.as_ref(), Some(&origin));
     assert_eq!(
@@ -1438,6 +1449,13 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
         .execute(&mut db.connection)
         .await
         .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM turns_fts")
+            .fetch_one(&mut db.connection)
+            .await
+            .unwrap(),
+        0
+    );
     sqlx::query(insert)
         .bind(Uuid::now_v7())
         .bind(id)
@@ -1587,7 +1605,7 @@ async fn competing_backfills_do_not_claim_the_draft_or_delete_shared_text() {
     let (app, _) = App::restore(reader.load().await.unwrap());
     let mut editor = Store::open(dir.path()).await.unwrap();
     editor.load().await.unwrap();
-    let body = "shared".repeat(12000);
+    let body = format!("shared {}🍊 tail", "é".repeat(32764));
     let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
     for s in app.sessions() {
         let thread = s.conversation.as_ref().unwrap();
@@ -1636,10 +1654,32 @@ async fn competing_backfills_do_not_claim_the_draft_or_delete_shared_text() {
         assert_eq!(page.turns.len(), 1);
         assert_eq!(page.turns[0].native_turn_id.as_deref(), Some("source"));
     }
+    let hits = reader.search_turns(search("shared")).await.unwrap();
+    assert_eq!(hits.matches.len(), 2);
+    assert!(
+        hits.matches
+            .iter()
+            .all(|h| !h.history_complete && h.match_in == "body")
+    );
+    assert!(
+        reader
+            .search_turns(search("tail"))
+            .await
+            .unwrap()
+            .matches
+            .is_empty()
+    );
     for i in 0..2 {
         let before = editor.load().await.unwrap();
         state.sessions[i].deleted = true;
         editor.save(&before, &state).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM turns_fts")
+                .fetch_one(&mut reader.connection)
+                .await
+                .unwrap(),
+            1 - i as i64
+        );
         assert_eq!(reader.blobs.join(&hash).exists(), i == 0);
         if i == 0 {
             assert_eq!(blobs::read(&reader.blobs, &hash).unwrap(), body);
@@ -1703,6 +1743,14 @@ async fn sync_preserves_native_metadata_and_counts_repeated_attempts() {
             .unwrap();
         assert_eq!(turns.len(), count);
     }
+    assert_eq!(
+        db.search_turns(search("after"))
+            .await
+            .unwrap()
+            .matches
+            .len(),
+        1
+    );
     let tail = db.sync_tail(s.uuid, thread).await.unwrap();
     let (added, activity, at) = db
         .append_history(
@@ -1995,4 +2043,224 @@ async fn corrupt_cursor_only_fails_its_own_page() {
             .unwrap()
             .is_some()
     );
+}
+
+fn search(query: &str) -> naive_client::TurnSearch {
+    naive_client::TurnSearch {
+        query: query.into(),
+        sessions: None,
+        limit: 20,
+        offset: 0,
+    }
+}
+
+#[tokio::test]
+async fn history_search_migrates_v17_and_quotes_user_input() {
+    use naive_client::Uuid;
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = connect(dir.path()).await;
+    for m in MIGRATOR.iter().take_while(|m| m.version <= 17) {
+        sqlx::raw_sql(m.sql.clone())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    MIGRATOR.skip(&mut conn, Some(17)).await.unwrap();
+    let uuid = Uuid::now_v7();
+    sqlx::query("INSERT INTO sessions(id,directory,draft,uuid) VALUES(0,x'61','',?)")
+        .bind(uuid)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO turns(id,uuid,session_id,seq,prompt,status,superseded_at) VALUES
+      (1,randomblob(16),0,-2,'foo-bar src/lib.rs #275','interrupted',NULL),
+      (2,randomblob(16),0,1,'foo bar comillas a:b C++ NOT OR AND','completed',NULL),
+      (3,randomblob(16),0,2,'foo','running',NULL),
+      (4,randomblob(16),0,3,'foo','completed',1);
+      INSERT INTO turn_items(turn_id,ordinal,item_id,kind,status,title,text) VALUES
+      (1,0,'a','message','completed','','Décision éclairée'),
+      (1,1,'b','command','completed','','secret'),
+      (1,2,'c','prompt','completed','','continuation');",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT sqlite_compileoption_used('ENABLE_FTS5')")
+            .fetch_one(&mut db.connection)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM turns_fts")
+            .fetch_one(&mut db.connection)
+            .await
+            .unwrap(),
+        2
+    );
+    for q in [
+        "foo-bar",
+        "src/lib.rs",
+        "#275",
+        "\"comillas\"",
+        "a:b",
+        "C++",
+        "NOT",
+        "OR",
+        "AND",
+        "De\u{301}cision",
+        "continuation",
+    ] {
+        assert!(
+            !db.search_turns(search(q)).await.unwrap().matches.is_empty(),
+            "{q}"
+        );
+    }
+    for q in ["*", "", "  ", "secret", "\0\""] {
+        assert!(db.search_turns(search(q)).await.unwrap().matches.is_empty());
+    }
+    let hit = db
+        .search_turns(search("decision Écl"))
+        .await
+        .unwrap()
+        .matches
+        .pop()
+        .unwrap();
+    assert_eq!((hit.uuid, hit.seq, hit.offset), (uuid, -2, 2));
+    assert_eq!(hit.match_in, "body");
+    assert!(hit.snippet.contains("Décision"));
+    for (offset, seq) in [(0, 1), (1, -2)] {
+        let mut q = search("foo");
+        q.limit = 1;
+        q.offset = offset;
+        q.sessions = Some(vec![uuid]);
+        let page = db.search_turns(q).await.unwrap();
+        assert_eq!(page.matches.len(), 1);
+        assert_eq!(page.matches[0].seq, seq);
+        assert_eq!(page.matches[0].match_in, "prompt");
+        assert_eq!(page.has_more, offset == 0);
+    }
+    for scope in [vec![], vec![Uuid::now_v7()]] {
+        let mut q = search("foo");
+        q.sessions = Some(scope);
+        assert!(db.search_turns(q).await.unwrap().matches.is_empty());
+    }
+    sqlx::query("DELETE FROM turns WHERE id=1")
+        .execute(&mut db.connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT rowid FROM turns_fts")
+            .fetch_all(&mut db.connection)
+            .await
+            .unwrap(),
+        [2]
+    );
+}
+
+#[tokio::test]
+async fn search_keeps_recent_matches_ahead_of_late_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let state = two_projects();
+    db.save(&SavedState::default(), &state).await.unwrap();
+    let (app, _) = App::restore(db.load().await.unwrap());
+    let s = &app.sessions()[0];
+    let thread = s.conversation.clone().unwrap();
+    let make = |q| naive_client::Turn::historical(RunId::session(s.id), external(q, None));
+    let latest = make("match today");
+    let uuid = latest.uuid;
+    db.save_history(
+        &state,
+        &state,
+        vec![Boundary::imported(s.uuid, thread.clone(), latest)],
+    )
+    .await
+    .unwrap();
+    db.backfill(
+        s.uuid,
+        thread,
+        0,
+        None,
+        (0..150).map(|_| make("match before")).collect(),
+    )
+    .await
+    .unwrap();
+    let mut query = search("match");
+    query.limit = 100;
+    let page = db.search_turns(query).await.unwrap();
+    assert!(page.has_more);
+    assert_eq!(page.matches.len(), 100);
+    assert_eq!(page.matches[0].turn_uuid, uuid);
+    for (offset, hit) in page.matches.iter().enumerate() {
+        assert_eq!(hit.offset, offset as i64);
+    }
+}
+
+#[tokio::test]
+async fn search_repetitive_bodies_on_a_full_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.save(&SavedState::default(), &two_projects())
+        .await
+        .unwrap();
+    sqlx::raw_sql("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<100)
+        INSERT INTO turns(uuid,session_id,seq,prompt,status) SELECT randomblob(16),0,x,'question','completed' FROM n;
+        INSERT INTO turns_fts(rowid,prompt,body) SELECT id,prompt,replace(hex(zeroblob(8192)),'0','the ') FROM turns;")
+        .execute(&mut db.connection).await.unwrap();
+    let mut query = search("the");
+    query.limit = 100;
+    let start = std::time::Instant::now();
+    let page = db.search_turns(query).await.unwrap();
+    eprintln!("100 × 64 KiB search: {:?}", start.elapsed());
+    assert_eq!(page.matches.len(), 100);
+    assert!(
+        page.matches
+            .iter()
+            .all(|hit| hit.match_in == "body" && hit.snippet.contains("the"))
+    );
+}
+
+#[tokio::test]
+async fn search_normalizes_indexed_text_and_skips_leading_variation_selectors() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Turn};
+    use unicode_normalization::UnicodeNormalization;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let state = two_projects();
+    db.save(&SavedState::default(), &state).await.unwrap();
+    let (app, _) = App::restore(db.load().await.unwrap());
+    let s = &app.sessions()[0];
+    let korean = "한국".nfd().collect::<String>();
+    let mut history = external(&format!("⚠️Warning Việt Nam {korean}"), None);
+    history.items.push(ItemSnapshot {
+        id: "reply".into(),
+        info: ItemInfo::message(ItemStatus::Completed),
+        text: Some("がんばる".nfd().collect()),
+    });
+    db.backfill(
+        s.uuid,
+        s.conversation.clone().unwrap(),
+        0,
+        None,
+        vec![Turn::historical(RunId::session(s.id), history)],
+    )
+    .await
+    .unwrap();
+    for query in ["Viet", &korean, "⚠️Warning", "Warning", "がんばる"] {
+        let page = db.search_turns(search(query)).await.unwrap();
+        assert_eq!(page.matches.len(), 1, "{query}");
+        let hit = &page.matches[0];
+        if query == "がんばる" {
+            assert_eq!(hit.match_in, "body");
+            assert_eq!(hit.snippet, "がんばる");
+        } else {
+            assert_eq!(hit.match_in, "prompt", "{query}");
+            assert_eq!(hit.snippet, "⚠️Warning Việt Nam 한국");
+        }
+    }
 }

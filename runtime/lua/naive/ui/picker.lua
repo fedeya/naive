@@ -146,7 +146,7 @@ end
 function M.presets.dropdown(ctx)
   local pad, chrome = spacing(ctx)
   local y = ctx.height // 6
-  local rows = ctx.loading and 14 or math.max(1, math.min(14, ctx.total))
+  local rows = ctx.loading and 14 or math.max(1, math.min(14, ctx.total * (ctx.expanded and 2 or 1)))
   local room = fit_height(ctx, ctx.height, ctx.height - y - 1)
   local below = ctx.preview and room - chrome - 7 >= math.min(rows, 8)
   return {

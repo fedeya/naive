@@ -1,3 +1,5 @@
+mod search;
+pub use search::SearchReader;
 mod sync;
 use super::{Store, blobs};
 use naive_client::{
@@ -94,6 +96,7 @@ impl Boundary {
 
 pub(crate) struct Prepared {
     change: Boundary,
+    body: String,
     items: Vec<StoredItem>,
     links: Vec<Link>,
 }
@@ -133,10 +136,17 @@ pub(crate) async fn prepare(
             .into_iter()
             .map(|mut change| {
                 let mut items = Vec::new();
+                let mut body = String::new();
                 let mut links = Vec::new();
                 let mut keys = std::collections::BTreeSet::new();
                 if matches!(change.turn.status, Status::Finished(_)) {
                     for mut item in std::mem::take(&mut change.turn.items) {
+                        if item.info.kind == "message"
+                            || (item.info.kind == "prompt"
+                                && item.info.status == ItemStatus::Completed)
+                        {
+                            search::append(&mut body, &item.text);
+                        }
                         let truncated = item.text.len() > blobs::MAX;
                         item.text
                             .truncate(item.text.floor_char_boundary(blobs::MAX));
@@ -198,6 +208,7 @@ pub(crate) async fn prepare(
                 }
                 Ok(Prepared {
                     change,
+                    body,
                     items,
                     links,
                 })
@@ -311,6 +322,11 @@ impl Prepared {
         .bind(id)
         .execute(&mut *db)
         .await?;
+        sqlx::query("INSERT INTO turns_fts(rowid,prompt,body) SELECT id,?,? FROM turns WHERE id=? AND superseded_at IS NULL")
+            .bind(search::prefix(&turn.prompt))
+            .bind(self.body)
+            .bind(id)
+            .execute(&mut *db).await?;
         for Link { hash, bytes, kind } in self.links {
             sqlx::query(
                 "INSERT INTO blobs(hash,kind,bytes,created_at)
