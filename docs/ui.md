@@ -1644,7 +1644,7 @@ results:replace {
 - `byte` indexes the clean UTF-8 line used by slices and yanks. Tabs separate cells, including empty ones. A newline separates rows. On a cell character, `source_byte` gives the zero-based byte of that character in the original Markdown block. It stays stable through reflow. The list layout reserves a blank row for the hidden header and retains a header cursor there without painting it over a repeated label.
 - Dragging and characterwise visual selection use the same logical endpoints. Borders, padding, repeated labels and appended link addresses have no source intervals. Dragging entirely on those decorations leaves the clipboard unchanged.
 
-**Images and posters in table cells.** Pass a `media` array alongside `markdown_table`, or in the options to `naive.buffers.markdown_blocks(text, opts)` or `naive.buffers.markdown(opts)`. The stream keeps those specs for subsequent appends. Each offset counts UTF-8 bytes through the closing delimiter of an image or link in the full input. Use a nonempty string or integer ID, positive integer pixel dimensions and optional limits from 1 to 1000. The defaults are 1000 columns and 10 rows. The optional string `action` covers the fitted rectangle on every strip.
+**Images and posters in table cells.** Pass a `media` array alongside `markdown_table`, or in the options to `naive.buffers.markdown_blocks(text, opts)` or `naive.buffers.markdown(opts)`. The stream keeps those specs for subsequent appends. Each offset counts UTF-8 bytes through the closing delimiter of an image or link in the full input. Give each entry a unique nonempty string or integer ID, positive integer pixel dimensions and optional limits from 1 to 1000. The defaults are 1000 columns and 10 rows. The optional string `action` covers the fitted rectangle on every strip.
 
 ```lua
 local md = "| Preview |\n|---|\n| ![Result](result.png) |"
@@ -1670,7 +1670,7 @@ local function decorate(pos, width, cell)
 end
 ```
 
-Pass `decorate` and `on_link` to `ui.document`. Each prepared table with matches exposes `claimed_media`, an array of IDs. Only unclaimed references need separate media lines. The table keeps its images when it switches to labeled records. An image alone replaces the visible label in its cell while retaining the alt text for search and copy. Captions and ordinary link text appear above the preview.
+Pass `decorate` and `on_link` to `ui.document`. Each prepared table with matches exposes `claimed_media`, an array of IDs. Only unclaimed references need separate media lines. The table keeps its images when it switches to labeled records. An image alone replaces the visible label in its cell while retaining the alt text for search and copy. An empty alt label still provides a cursor stop without adding text to the copied row. Captions and ordinary link text appear above the preview.
 
 Each `pos.media` slot gives the original ID, a zero-based inner `column`, fitted `width` and `height` in cells, and a one-based strip `row`. Pass the slot's effective `max_columns` and `max_rows` to `ui.image_rows` to avoid rounding the fit twice. Cache strips per image, fitted size and pixel cell dimensions during a frame.
 

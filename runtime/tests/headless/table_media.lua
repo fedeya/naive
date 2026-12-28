@@ -14,6 +14,11 @@ app:lua([[
         thumbnail = { width = 160, height = 90, columns = 1, rows = 1, rgba = i == 1 and "/wAA/w==" or "AAD//w==" },
       }
     end
+    if text:find("Invalid offsets",1,true) then
+      for _, offset in ipairs { 0, 1.5, math.huge } do
+        images[#images+1] = {offset=offset,thumbnail=images[1].thumbnail}
+      end
+    end
     return { format = "markdown", images = images, rows = 5 }
   end
 ]])
@@ -58,7 +63,12 @@ copies(clean)
 app:lua("assert(not clicked)")
 app:feed("G0<CR>")
 clicked(1)
-app:feed("l")
+for _, p in ipairs { { 4, 5 }, { 2, 7 }, { 23, 7 }, { 10, 6 }, { 10, 12 } } do
+  app:feed("G0")
+  app:click(p[1], p[2])
+  app:lua("assert(not clicked, clicked)")
+end
+app:feed("G0l")
 cursor(2, 1)
 app:feed("h")
 cursor(2, 0)
@@ -108,3 +118,22 @@ for _ = 1, 60 do
   app:wait(20)
 end
 wide()
+
+app:submit("Empty labels")
+reply("| Left | Right |\n|---|---|\n| ![](a.jpg) | ![](b.jpg) |")
+app:feed("<Esc><C-k>G0gx")
+clicked(1)
+app:feed("l<CR>")
+clicked(2)
+app:feed("hgx")
+clicked(1)
+app:feed("$gx")
+clicked(2)
+app:feed("yy")
+copies("\t")
+app:feed("G<C-j>")
+app:submit("Check custom offsets")
+reply("Invalid offsets\n\n" .. md)
+local custom = app:screen()
+local start = assert(custom:find("Invalid offsets", 1, true), custom)
+assert(count(custom:sub(start), "▀") == 5 * 5 * 18, custom)

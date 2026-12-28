@@ -20,7 +20,7 @@ const BAR: &str = "▎ ";
 /// A table column can break words longer than this.
 const WORD: usize = 12;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MediaId {
     Integer(i64),
     Text(Arc<str>),
@@ -38,8 +38,8 @@ pub struct TableMedia {
 #[derive(PartialEq)]
 pub struct CellMedia {
     pub spec: TableMedia,
-    pub(super) row: usize,
-    pub(super) col: usize,
+    pub row: usize,
+    pub col: usize,
     pub(super) pure: bool,
     pub source: Range<usize>,
 }
@@ -1401,12 +1401,13 @@ impl<'a> Renderer<'a> {
                     self.cell = None;
                 }
                 for (i, image) in images.enumerate() {
-                    let (_, prefix) = self.prefixes();
-                    let x = cells(&prefix);
+                    let (first_prefix, rest) = self.prefixes();
+                    let x = cells(&rest);
                     let (width, height) = image.fit(self.width.saturating_sub(x), cell_size);
                     let blank = " ".repeat(width);
                     for row in 1..=height {
-                        self.push(at, &prefix, [(blank.as_str(), TextStyle::default())], None);
+                        let prefix = if row == 1 { &first_prefix } else { &rest };
+                        self.push(at, prefix, [(blank.as_str(), TextStyle::default())], None);
                         let drawn = self.writer.rows.last_mut().unwrap();
                         drawn.cells = Some(Box::new(Cells {
                             row: number,

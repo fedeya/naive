@@ -987,6 +987,27 @@ mod tests {
     }
 
     #[test]
+    fn stacked_image_header_keeps_the_list_marker_on_the_first_strip() {
+        let md = "- | ![First](a) | Second |\n  |---|---|\n  | x | y |";
+        let block = MarkdownBlocks::new(md).resolved(0);
+        assert!(block.is_nested_table());
+        let media = block.table_media(&[crate::TableMedia {
+            id: crate::MediaId::Integer(1),
+            offset: md.find(')').unwrap() + 1,
+            size: (160, 90),
+            bounds: (48, 10),
+            action: None,
+        }]);
+        let rows = block.table_rows(18, &media, None);
+        assert!(rows[0].text.starts_with("• "), "{rows:?}");
+        assert!(rows[1].text.starts_with("  "));
+        for (i, row) in rows[..2].iter().enumerate() {
+            let slot = &row.cells.as_ref().unwrap().media[0];
+            assert_eq!((slot.column, slot.row), (2, i + 1));
+        }
+    }
+
+    #[test]
     fn table_media_fits_aligned_columns_and_stacks_below_labels() {
         let md = "π ![outside](o)\n\n| A | Centered title | Right label |\n|---|:---:|---:|\n| ![left](a) | ![middle](b) v1 | [Ver](c.mp4) |";
         let blocks = MarkdownBlocks::new(md);

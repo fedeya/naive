@@ -146,7 +146,7 @@ impl Source for Document {
                 at += 1
             }
         }
-        if at == line.end() && at > line.base {
+        if at == line.end() && at > line.base && !self.mapped_position(&line, at).unwrap_or(false) {
             self.cursor_step(at, false)
         } else {
             at
@@ -229,7 +229,7 @@ impl Source for Document {
                         if display && let Some(cells) = self.mapped_cells(index) {
                             cells
                                 .iter()
-                                .find(|(_, b)| b.contains(&(i - origin)))
+                                .find(|(_, b)| b.start == i - origin || b.contains(&(i - origin)))
                                 .map_or(0, |(cols, _)| cols.start)
                         } else {
                             let l = self.line(i);
@@ -379,6 +379,10 @@ impl Document {
         if line.text.as_bytes().get(at - line.base) != Some(&b'\t') {
             return false;
         }
+        self.mapped_position(line, at) == Some(false)
+    }
+
+    fn mapped_position(&self, line: &Located<'_>, at: usize) -> Option<bool> {
         let mapping = if self.segments.is_empty() {
             &self.mapping
         } else {
@@ -388,7 +392,7 @@ impl Document {
         };
         mapping
             .as_ref()
-            .is_some_and(|m| m.positions[at - line.shift].is_none())
+            .map(|m| m.positions[at - line.shift].is_some())
     }
 
     pub fn append(&mut self, text: String, width: usize) -> Vec<(usize, String)> {

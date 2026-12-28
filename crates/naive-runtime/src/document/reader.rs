@@ -1218,7 +1218,7 @@ impl UserData for Reader {
                     .source
                     .cells(row)
                     .into_iter()
-                    .find(|(_, bytes)| bytes.contains(&byte))
+                    .find(|(_, bytes)| bytes.start == byte || bytes.contains(&byte))
                     .and_then(|(cols, _)| {
                         line.actions.iter().find(|a| a.range.contains(&cols.start))
                     })

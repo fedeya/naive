@@ -435,7 +435,7 @@
 ---@field focusable? boolean
 
 ---@class Naive.TableMedia
----@field id string|integer Nonempty string or integer echoed in claimed_media and position.media.
+---@field id string|integer Unique nonempty string or integer echoed in claimed_media and position.media.
 ---@field offset integer Exclusive byte end of the Markdown image or link in the full input.
 ---@field width_px integer Positive source width.
 ---@field height_px integer Positive source height.

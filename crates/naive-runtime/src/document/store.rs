@@ -68,6 +68,10 @@ pub(super) fn table_media(opts: &Table) -> Result<Vec<naive_ui::TableMedia>> {
                 action: t.get::<Option<String>>("action")?.map(Into::into),
             });
         }
+        let mut ids = HashSet::with_capacity(media.len());
+        if media.iter().any(|m| !ids.insert(&m.id)) {
+            return Err(Error::runtime("duplicate table media id"));
+        }
         media.sort_by_key(|m| m.offset);
     }
     Ok(media)
@@ -291,6 +295,9 @@ pub(super) fn prepare_item(lua: &Lua, t: Table) -> Result<Table> {
 }
 
 fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
+    if t.contains_key("media")? && !t.contains_key("markdown_table")? {
+        return Err(Error::runtime("item media requires markdown_table"));
+    }
     if let Some(data) = t.raw_get::<Option<AnyUserData>>("block")? {
         let block = data.borrow::<Block>()?;
         if *block.0.id != id(&t)? || block.0.parent != t.get("parent")? {
@@ -534,6 +541,11 @@ impl Entry {
         });
         let variants = t.get::<Option<Table>>("by_width")?;
         let base = if lazy.is_some() {
+            if t.contains_key("media")? {
+                return Err(Error::runtime(
+                    "supply media on the resolved Markdown table",
+                ));
+            }
             Rc::new(Item {
                 id: id(&t)?.into(),
                 parent: t.get("parent")?,
@@ -835,6 +847,10 @@ mod tests {
                 return prepare {id="t",markdown_table=md,media={spec}}
             end
             assert(item("id","x").claimed_media[1]=="x")
+            local media = {{id=1,offset=#md-2,width_px=1,height_px=1}}
+            assert(not pcall(prepare,{id="plain",lines={{id="l",text="a"}},media=media}))
+            media[2] = media[1]
+            assert(not pcall(prepare,{id="duplicate",markdown_table=md,media=media}))
             for k,v in pairs {id="",offset=0,width_px=-1,height_px=1.5,max_rows=1001,max_columns=0} do
                 assert(not pcall(item,k,v),k)
             end

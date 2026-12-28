@@ -146,6 +146,22 @@ impl TableBlock {
             line.text
                 .extend(std::iter::repeat_n('\t', columns.saturating_sub(present)));
         }
+        for image in &block.media {
+            if block.offsets.range(image.source.clone()).next().is_some() {
+                continue;
+            }
+            let text = &lines
+                .get(image.row)
+                .ok_or_else(|| Error::runtime("missing media row"))?
+                .text;
+            let sources = &block.sources[image.row];
+            let at = text
+                .match_indices('\t')
+                .filter(|(i, _)| sources.get(*i).is_none_or(Option::is_none))
+                .nth(image.col)
+                .map_or(text.len(), |(i, _)| i);
+            block.offsets.insert(image.source.start, at..at);
+        }
         Ok((block, lines))
     }
 
