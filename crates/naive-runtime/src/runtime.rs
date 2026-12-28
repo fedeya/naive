@@ -120,6 +120,8 @@ pub struct Runtime {
     pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
     discoveries: HashMap<u64, Function>,
+    syncing: HashMap<SessionId, Function>,
+    backfill: Option<Function>,
     /// Creation callbacks for conversations waiting for their directory.
     launching: HashMap<u64, Function>,
     moving: HashMap<u64, Function>,
@@ -194,6 +196,7 @@ pub enum SessionEvent<'a> {
         untitled: bool,
     },
     Finish(LastResult),
+    Synced,
     Request(String),
     Signal(&'a serde_json::Value),
     Background,
@@ -668,6 +671,8 @@ impl Runtime {
             had_pending_graphics: false,
             discovery: None,
             discoveries: HashMap::new(),
+            syncing: HashMap::new(),
+            backfill: None,
             launching: HashMap::new(),
             moving: HashMap::new(),
             processes: HashMap::new(),
@@ -692,6 +697,11 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| mlua::Error::runtime("Pickers are only available in a client"))?
             .get(name)
+    }
+
+    pub fn storage_ready(&self) -> mlua::Result<()> {
+        let api: Table = self.lua.globals().get("naive")?;
+        api.get::<Function>("emit")?.call("storage.ready")
     }
 
     pub fn workspace_start(&self, socket: &std::path::Path) -> mlua::Result<()> {
@@ -1028,6 +1038,7 @@ impl Runtime {
             SessionEvent::Create => emit.call(("session.create", item)),
             SessionEvent::Enter => emit.call(("session.enter", item)),
             SessionEvent::Start { untitled } => emit.call(("session.start", item, untitled)),
+            SessionEvent::Synced => emit.call(("session.synced", item)),
             SessionEvent::Finish(result) => {
                 let outcome = match result {
                     LastResult::Completed => "completed",
@@ -1084,9 +1095,47 @@ impl Runtime {
             self.deferred.push_back(effect);
         }
     }
+    fn candidates(&self, app: &App, rows: &[(naive_client::Uuid, String)]) -> mlua::Result<Table> {
+        let list = self.lua.create_table()?;
+        let providers: HashMap<_, _> = rows.iter().map(|(uuid, p)| (*uuid, p)).collect();
+        for s in app.live_sessions() {
+            if s.host.is_none()
+                && let Some(provider) = providers.get(&s.uuid)
+            {
+                let id = s.id;
+                let item = self.lua.create_table()?;
+                item.raw_set("id", id.index() + 1)?;
+                item.raw_set("updated_at", s.updated_at)?;
+                item.raw_set("provider", provider.as_str())?;
+                item.raw_set("offline", app.history_available(provider).is_err())?;
+                list.raw_push(item)?;
+            }
+        }
+        Ok(list)
+    }
+
+    fn history_reply(
+        &mut self,
+        app: &mut App,
+        done: Function,
+        result: Result<impl mlua::IntoLua, String>,
+    ) {
+        let args = match result {
+            Ok(value) => (Some(value), None),
+            Err(e) => (None, Some(e)),
+        };
+        match self.call(app, done, args) {
+            Ok(effect) => self.enqueue(effect),
+            Err(e) => app.notify(format!("Lua · {e}")),
+        }
+    }
+
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
-        let background_callback = matches!(msg, Msg::Timer | Msg::Process(..) | Msg::Net(..));
+        let background_callback = matches!(
+            msg,
+            Msg::Timer | Msg::Process(..) | Msg::Net(..) | Msg::Incomplete(_) | Msg::Backfilled(_)
+        );
         let revision = self.scene.revision;
         if !background_callback {
             self.scene.invalidate(app, &msg);
@@ -1148,7 +1197,45 @@ impl Runtime {
             }
             _ => None,
         };
+        let mut syncs = Vec::new();
+        match &msg {
+            Msg::HistorySynced(id, result) => syncs.push((*id, result.clone())),
+            Msg::StorageFailed => {
+                self.deferred
+                    .retain(|e| !matches!(e, Effect::Sync(_) | Effect::Backfill(_)));
+                for s in app
+                    .sessions()
+                    .iter()
+                    .filter(|s| s.syncing || self.syncing.contains_key(&s.id))
+                {
+                    syncs.push((s.id, Err("Local history storage is unavailable".into())));
+                }
+            }
+            _ => {}
+        }
+        let reply = match &msg {
+            Msg::Backfilled(result) => Some(result.clone().map(Value::Boolean)),
+            Msg::Incomplete(Ok(rows)) => Some(
+                self.candidates(app, rows)
+                    .map(Value::Table)
+                    .map_err(|e| e.to_string()),
+            ),
+            Msg::Incomplete(Err(e)) => Some(Err(e.clone())),
+            Msg::StorageFailed => Some(Err("Local history storage is unavailable".into())),
+            _ => None,
+        };
         let mut update = app.update(msg);
+        if let Some(reply) = reply
+            && let Some(done) = self.backfill.take()
+        {
+            self.history_reply(app, done, reply);
+        }
+        for (id, result) in syncs {
+            self.emit_session(app, id, SessionEvent::Synced);
+            if let Some(done) = self.syncing.remove(&id) {
+                self.history_reply(app, done, result);
+            }
+        }
         if background_callback {
             update.redraw = false;
         }
@@ -2416,6 +2503,43 @@ impl Runtime {
                     app.discover()
                 };
                 self.enqueue(scan);
+            }
+        }
+        if let Some(spec) = pending.get::<Option<Table>>("backfill")? {
+            let id = spec
+                .get::<Option<usize>>("id")?
+                .map(|id| session_id(app, id))
+                .transpose()?;
+            let done = spec.get("done")?;
+            if self.backfill.is_some() || app.storage_failed() {
+                let reason = if app.storage_failed() {
+                    "Local history storage is unavailable"
+                } else {
+                    "History backfill is busy"
+                };
+                let reply = self.call(app, done, (Value::Nil, reason))?;
+                self.enqueue(reply);
+            } else {
+                self.backfill = Some(done);
+                self.enqueue(Effect::Backfill(id));
+            }
+        }
+        if let Some(spec) = pending.get::<Option<Table>>("sync")? {
+            let id = session_id(app, spec.get("id")?)?;
+            let done = spec.get("done")?;
+            let check = app.sync_target(id).and_then(|_| {
+                if self.syncing.contains_key(&id) {
+                    Err("Session is busy".into())
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(reason) = check {
+                let reply = self.call(app, done, (Value::Nil, reason))?;
+                self.enqueue(reply);
+            } else {
+                self.syncing.insert(id, done);
+                self.enqueue(Effect::Sync(id));
             }
         }
         let effect = match load {

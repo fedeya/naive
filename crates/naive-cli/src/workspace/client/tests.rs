@@ -399,7 +399,7 @@ async fn competing_steers_restore_the_losing_draft_before_new_typing() {
     }
     host.hub.before(
         &daemon,
-        &Msg::Agent(AgentEvent::turn(run, Change::Steered(Ok(())))),
+        &mut Msg::Agent(AgentEvent::turn(run, Change::Steered(Ok(())))),
     );
     for (peer, v, draft) in [(1, &mut a, "new"), (2, &mut b, "loser\n\nnew")] {
         host.deliver(peer, v);
@@ -410,6 +410,38 @@ async fn competing_steers_restore_the_losing_draft_before_new_typing() {
         assert_eq!(items[0].text, "winner");
         assert_eq!(items[0].info.status, ItemStatus::Completed);
     }
+}
+
+#[tokio::test]
+async fn a_viewer_that_joins_late_receives_the_elapsed_time_of_the_owner() {
+    let (mut daemon, run) = running();
+    let mut host = Host::new();
+    let uuid = daemon.current().unwrap().uuid;
+    let mut viewer = Viewer::new();
+    let _connection = host.join(&mut daemon, 1).await;
+    let peer = host.hub.peers.get_mut(&1).unwrap();
+    peer.sessions.insert(uuid, 0);
+    viewer.summary(&daemon);
+    let snapshot = session_snapshot(daemon.current().unwrap(), &daemon.default_backend);
+    let wire = serde_json::to_vec(&snapshot).unwrap();
+    viewer
+        .client
+        .snapshot(&mut viewer.app, serde_json::from_slice(&wire).unwrap());
+    let mut finished = Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
+    host.hub.before(&daemon, &mut finished);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    daemon.update(finished);
+    host.deliver(1, &mut viewer);
+    let turn = viewer.app.sessions()[0].latest().unwrap();
+    assert_eq!(
+        turn.status,
+        naive_client::Status::Finished(Outcome::Completed)
+    );
+    assert!(turn.duration_ms.is_some());
+    assert_eq!(
+        turn.duration_ms,
+        daemon.current().unwrap().latest().unwrap().duration_ms
+    );
 }
 
 #[test]

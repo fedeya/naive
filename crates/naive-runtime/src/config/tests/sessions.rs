@@ -10,7 +10,7 @@ const ONE_PROJECT: &str = "require('naive.sessions').group = function() return '
 /// Saved sessions called "task 1" and so on. The last one has focus.
 fn restored(count: usize) -> (Runtime, App, Command) {
     let config = parse(ONE_PROJECT).unwrap();
-    let key = leader_callback(&config.keymap, 's');
+    let key = window_key(&config.keymap, "<prefix>s");
     let sessions = (1..=count).map(|n| SavedSession {
         directory: format!("/work/project-{n}").into(),
         project: None,
@@ -408,7 +408,7 @@ fn active(app: &App) -> usize {
 fn organized() -> (Runtime, App, [Command; 3]) {
     let map = parse("").unwrap().keymap;
     let next = window_key(&map, "]s");
-    let actions = [leader_callback(&map, 'd'), leader_callback(&map, 'D'), next];
+    let actions = [window_key(&map, "gs"), window_key(&map, "gD"), next];
     let (mut runtime, mut app, _) = restored(4);
     let id = app.sessions()[1].id;
     run(&mut runtime, &mut app, Command::Focus(id));
@@ -1573,6 +1573,10 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
             assert!(submit.text.contains("initial answer"));
             assert!(submit.text.contains("recent"));
             assert!(submit.text.ends_with("continue"));
+            let turn = app.current().unwrap().active_turn().unwrap();
+            assert_eq!(turn.prompt, "continue");
+            let context = turn.handoff_context.as_deref().unwrap();
+            assert!(context.contains("initial answer") && !context.contains("naive-context"));
         }
     }
 }
@@ -1930,7 +1934,8 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         panic!("{effects:?}")
     };
     assert_eq!(again.run.session, task.run.session);
-    assert!(again.text.ends_with("</naive-origin>\n\nFix them"));
+    assert!(again.text.ends_with("Fix them") && !again.text.contains("<naive-origin"));
+    assert_eq!(again.origin.as_ref().unwrap().0["kind"], "naive.messages");
     rt.update(
         &mut app,
         turn(again.run, Change::Started(thread("claude", "c"))),
@@ -2063,4 +2068,81 @@ fn failed_conversation_retries_on_enter() {
     run(&mut runtime, &mut app, Command::FocusPanel(panel));
     let key = Command::ListKey(panel, "<CR>".into(), Some(generation));
     assert_eq!(loading(run(&mut runtime, &mut app, key)), 1);
+}
+
+#[test]
+fn sync_command_reports_appends_noop_and_error() {
+    let (mut rt, mut app, _) = restored(1);
+    let id = app.current().unwrap().id;
+    for (result, notice) in [
+        (Ok(2), "Synced 2 turns"),
+        (Ok(0), "Already up to date"),
+        (Err("No history".into()), "No history"),
+    ] {
+        assert_eq!(command_line(&mut rt, &mut app, "sync"), Effect::Sync(id));
+        rt.update(&mut app, Msg::HistorySynced(id, result));
+        assert_eq!(notification(&rt).as_deref(), Some(notice));
+    }
+}
+
+#[test]
+fn focus_during_sync_resumes_the_deferred_history_load() {
+    for result in [Ok(0), Ok(1), Err("offline".into())] {
+        let (_, mut app, _) = restored(2);
+        let id = app.sessions()[0].id;
+        app.begin_sync(id).unwrap();
+        assert!(!matches!(
+            app.dispatch(Command::Focus(id)),
+            Effect::Agent(Action::LoadHistory { .. })
+        ));
+        assert_eq!(
+            loading(app.update(Msg::HistorySynced(id, result)).effect),
+            1
+        );
+    }
+}
+
+#[test]
+fn storage_failure_completes_pending_sync_and_unlocks_the_session() {
+    let (mut rt, mut app, _) = restored(1);
+    let id = app.current().unwrap().id;
+    assert_eq!(command_line(&mut rt, &mut app, "sync"), Effect::Sync(id));
+    app.begin_sync(id).unwrap();
+    rt.update(&mut app, Msg::StorageFailed);
+    assert!(!app.current().unwrap().busy());
+    assert!(notification(&rt).unwrap().contains("storage"));
+}
+
+#[test]
+fn daemon_backfill_dispatches_only_one_page_at_a_time() {
+    let (mut rt, mut app, _) = restored(2);
+    fn next(rt: &mut Runtime, app: &mut App) -> Effect {
+        for _ in 0..10 {
+            rt.expire_next_timer();
+            let effect = rt.update(app, Msg::Timer).effect;
+            if effect != Effect::None {
+                return effect;
+            }
+        }
+        panic!("missing backfill request")
+    }
+    rt.storage_ready().unwrap();
+    assert!(settle(&mut rt, &mut app).is_empty());
+    assert_eq!(next(&mut rt, &mut app), Effect::Backfill(None));
+    let sessions = app.sessions();
+    let (first, second) = (sessions[0].id, sessions[1].id);
+    let rows = vec![
+        (sessions[0].uuid, "codex".into()),
+        (sessions[1].uuid, "claude".into()),
+    ];
+    assert_eq!(
+        rt.update(&mut app, Msg::Incomplete(Ok(rows))).effect,
+        Effect::Backfill(Some(second))
+    );
+    assert_eq!(
+        rt.update(&mut app, Msg::Backfilled(Err("missing".into())))
+            .effect,
+        Effect::None
+    );
+    assert_eq!(next(&mut rt, &mut app), Effect::Backfill(Some(first)));
 }

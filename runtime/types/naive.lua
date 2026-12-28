@@ -4,7 +4,7 @@
 ---@alias Naive.Status "preparing"|"new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
 ---@alias Naive.Split "right"|"down"
 ---@alias Naive.SessionId integer One-based UI session ID.
----@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"|"request.decline"
+---@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"
 ---@alias Naive.Mapping function|string
 ---Chooses the action for a key before the program receives it. Return nil to pass the key through.
 ---@alias Naive.KeyExpression fun(): Naive.Mapping?
@@ -67,6 +67,12 @@
 ---@field list (fun(): Naive.Project[])|(fun(done: fun(projects: Naive.Project[]), opts?: {host?: string|boolean})) Open projects first, then every source in `require("naive.projects")`. The primary by default, a mounted computer by name, or true for all of them.
 ---@field scan (fun(): string[])|(fun(done: fun(paths: string[]), opts?: {host?: string})) Directories directly under the search roots.
 ---@field open fun(path: string, opts?: {host?: string})
+
+---@class Naive.IncompleteSession
+---@field id Naive.SessionId
+---@field provider string
+---@field updated_at integer
+---@field offline boolean
 
 ---@class Naive.Session
 ---@field conversation Naive.Conversation
@@ -184,6 +190,9 @@
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
 ---@field set_backend fun(name: string, options?: table<string,string>) Choose who answers the next prompt between turns.
+---@field incomplete fun(done?: fun(rows: Naive.IncompleteSession[]?, reason: string?)): Naive.IncompleteSession[]?, string? List incomplete local histories in the daemon.
+---@field backfill fun(id: Naive.SessionId, done?: fun(saved: boolean?, reason: string?)): boolean?, string? Archive one page in the daemon. False when deferred or complete.
+---@field sync fun(id: Naive.SessionId, done?: fun(count: integer?, reason: string?)): integer?, string? Append external turns to an idle local conversation.
 ---@field load_older fun(id: Naive.SessionId, limit: integer, done?: fun(changed: boolean, more: boolean)): boolean, boolean Wait for an earlier page. Returns whether it loaded and whether more remain.
 ---@field focus fun(id: Naive.SessionId, opts?: {follow?: boolean}) Request a live snapshot of an idle provider thread with follow.
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
@@ -322,7 +331,7 @@
 ---@field text? string Supply text, spans or media.
 ---@field spans? Naive.DocumentSpan[] Concatenated source with inline styles.
 ---@field prefix? Naive.Span|Naive.Span[] Decoration before the first display row.
----@field continuation? Naive.Span|Naive.Span[] Equal-width decoration for subsequent rows.
+---@field continuation? Naive.Span|Naive.Span[] Decoration of independent width on wrapped rows. Defaults to spaces matching the prefix.
 ---@field fill? Naive.Span One cell repeated across an empty line.
 ---@field style? Naive.Style
 
@@ -374,6 +383,8 @@
 ---@field next_item fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, count: integer): Naive.DocumentPosition?
 ---@field item_bounds fun(self: Naive.DocumentReader, item: string, count: integer): Naive.DocumentPosition?, Naive.DocumentPosition?
 ---@field slice fun(self: Naive.DocumentReader, first: Naive.DocumentPosition, last: Naive.DocumentPosition): string
+---@field link fun(self: Naive.DocumentReader, pos?: Naive.DocumentPosition): string? Action destination at pos, or at the cursor.
+---@field line fun(self: Naive.DocumentReader, pos?: Naive.DocumentPosition): string? Logical line text at pos, or at the cursor.
 ---@field advance_bytes fun(self: Naive.DocumentReader, pos: Naive.DocumentPosition, bytes: integer): Naive.DocumentPosition?
 ---@field find fun(self: Naive.DocumentReader, query: string, opts?: Naive.FindOptions): Naive.DocumentMatch? Search visible content without moving.
 
@@ -403,6 +414,7 @@
 ---@class Naive.ReaderActions
 ---@field id Naive.ReaderId
 ---@field follow fun(self: Naive.ReaderActions, enabled?: boolean): boolean
+---@field open_link fun(self: Naive.ReaderActions, pos?: Naive.DocumentPosition): boolean Invoke the document's on_link handler at pos, or at the cursor.
 ---@field jump fun(self: Naive.ReaderActions, item: string) Move to the start of an item on the next mount.
 ---@field move fun(self: Naive.ReaderActions, pos: Naive.DocumentPosition, opts?: {extend?: boolean, center?: boolean}) Extend keeps the selection. Center applies when the row is offscreen.
 ---@field highlight fun(self: Naive.ReaderActions, query?: string, opts?: Naive.HighlightOptions) Mark the matches of a query, or nil to clear them.
@@ -846,7 +858,8 @@
 ---| (fun(name: "session.before_backend_change", callback: fun(event: Naive.BackendChange), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.create"|"session.enter", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "storage.ready", callback: fun(), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.create"|"session.enter"|"session.synced", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.open_requested", callback: fun(event: Naive.TerminalOpenEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.bell", callback: fun(event: Naive.TerminalEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())

@@ -58,8 +58,8 @@ function ui.markdown(text, width, opts)
     for _, line in ipairs(lines) do
       if line.continuation then
         local tone = "muted"
-        for _, span in ipairs(line.prefix_spans or {}) do
-          if span.text:find("▎", 1, true) then
+        for _, span in ipairs(line.prefix_spans or line) do
+          if (span.display or span.text):find("▎", 1, true) then
             tone = span.style
             break
           end

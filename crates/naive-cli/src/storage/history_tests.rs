@@ -1,6 +1,7 @@
 use super::*;
 use naive_client::{
-    Effect, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus, LiveTurn, NewSession, Outcome,
+    Effect, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus, LiveTurn, NewSession, Origin,
+    Outcome,
 };
 
 fn thread(name: &str) -> ConversationRef {
@@ -814,6 +815,82 @@ async fn a_second_client_only_previews_provider_pages_until_the_running_turn_is_
 }
 
 #[tokio::test]
+async fn ambiguous_history_stays_readable_without_advancing_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let (id, _) = local
+        .app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                conversation: Some(thread("codex")),
+                background: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let uuid = local.app.sessions()[id.index()].uuid;
+    local.saves.queue(&local.app);
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    let live = LiveTurn::joined(RunId::session(id), thread("codex"), "go".into());
+    let run = local.app.adopt(id, live).unwrap();
+    local.saves.adopted(&local.app);
+    finish(&mut local, run);
+    close(local).await;
+
+    let mut local = open(dir.path()).await.unwrap();
+    let mut loads = Loads::default();
+    let request = local.app.workspace_mut().load_recent(id, 1).unwrap();
+    page(&mut local, &mut loads, request, &[]).await;
+    let request = local.app.workspace_mut().load_older_page(id, 2).unwrap();
+    page(
+        &mut local,
+        &mut loads,
+        request,
+        &[("codex", None, "go|mid|go", Some("before"))],
+    )
+    .await;
+    let s = &local.app.sessions()[id.index()];
+    assert!(!s.older_failed);
+    assert_eq!(
+        s.turns
+            .iter()
+            .map(|t| t.prompt.as_str())
+            .collect::<Vec<_>>(),
+        ["go", "mid", "go"]
+    );
+    assert!(s.has_older());
+    let request = local.app.workspace_mut().load_older(id).unwrap();
+    page(
+        &mut local,
+        &mut loads,
+        request,
+        &[("codex", Some("before"), "first", None)],
+    )
+    .await;
+    let s = &local.app.sessions()[id.index()];
+    assert_eq!(s.turns[0].prompt, "first");
+    assert!(!s.has_older());
+    close(local).await;
+    let mut store = Store::open(dir.path()).await.unwrap();
+    let (page, cursor) = store.history(uuid, id, i64::MAX, 0).await.unwrap();
+    assert_eq!(page.turns.len(), 1);
+    assert_eq!(cursor.unwrap().next, 0);
+    let (raw, b) = store.backfill_state(uuid).await.unwrap().unwrap();
+    let work = imports::Work::Align(
+        (uuid, raw, b),
+        Some(thread("codex")),
+        (vec![past("go"), past("mid"), past("go")], None),
+    );
+    assert!(matches!(
+        work.run(&mut store).await,
+        imports::Event::Saved(Err(_))
+    ));
+}
+
+#[tokio::test]
 async fn overlap_never_jumps_over_an_unrelated_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let mut local = open(dir.path()).await.unwrap();
@@ -892,4 +969,543 @@ async fn unmatched_tail_turn_still_trims_earlier_overlapping_turns() {
         .collect();
     assert_eq!(prompts, ["old", "live", "second", "third"]);
     close(reopened).await;
+}
+
+/// A prompt from a plugin that a different agent accepted after a handoff.
+async fn report(dir: &std::path::Path) -> (LocalWorkspace, SessionId, Origin, LiveTurn) {
+    let mut local = open(dir).await.unwrap();
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    let origin = Origin(serde_json::json!({"kind":"report"}));
+    local
+        .app
+        .workspace_mut()
+        .set_backend(id, "codex".into(), false);
+    let Effect::Agent(Action::Submit(mut submission)) =
+        local
+            .app
+            .submit_shared(id, "Finished".into(), Some(origin.clone()))
+    else {
+        panic!()
+    };
+    submission.attach_context("Earlier notes");
+    assert!(submission.text.starts_with("<naive-context "));
+    assert!(!submission.text.contains("<naive-origin"));
+    local.app.workspace_mut().record_handoff(&submission);
+    let mut live = LiveTurn::submitted("codex".into(), &submission);
+    let change = Change::Started(thread("codex"));
+    live.apply(change.clone());
+    step(&mut local, submission.run, change);
+    (local, id, origin, live)
+}
+
+#[tokio::test]
+async fn a_plugin_prompt_survives_a_restart_without_frames_in_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (local, id, origin, live) = report(dir.path()).await;
+    let uuid = local.app.current().unwrap().uuid;
+    close(local).await;
+
+    let mut wire = serde_json::to_value(&live).unwrap();
+    let started_at = wire["turn"]["started_at"].as_i64().unwrap();
+    wire["turn"]["started_at"] = (started_at - 154_000).into();
+    let live = serde_json::from_value(wire).unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let run = local.app.adopt(id, live).unwrap();
+    local.saves.adopted(&local.app);
+    local.app.update(Msg::BackendCapabilities(
+        "codex".into(),
+        naive_client::Capabilities {
+            history: true,
+            interrupt: true,
+            steer: true,
+            respond: true,
+        },
+    ));
+    let Effect::Agent(Action::Steer {
+        text, origin: sent, ..
+    }) = local
+        .app
+        .steer(id, "Also this".into(), Some(origin.clone()))
+    else {
+        panic!()
+    };
+    assert_eq!((text.as_str(), &sent), ("Also this", &Some(origin.clone())));
+    local
+        .app
+        .update(Msg::Agent(AgentEvent::turn(run, Change::Steered(Ok(())))));
+    finish(&mut local, run);
+    close(local).await;
+
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let (page, _) = db.history(uuid, id, i64::MAX, 0).await.unwrap();
+    let [turn] = page.turns.as_slice() else {
+        panic!()
+    };
+    assert_eq!(turn.prompt, "Finished");
+    assert_eq!(turn.origin, Some(origin.clone()));
+    assert_eq!(turn.handoff_context.as_deref(), Some("Earlier notes"));
+    assert!((154_000..200_000).contains(&turn.duration_ms.unwrap()));
+    assert_eq!(turn.items[0].text, "Also this");
+    assert_eq!(turn.items[0].info.data["origin"], origin.0);
+
+    let framed = |kind: &str| Origin(serde_json::json!({ "kind": kind })).attach("Finished");
+    for (copy, left) in [
+        ("Finished".to_owned(), 1),
+        (framed("report"), 1),
+        (framed("other"), 2),
+    ] {
+        let mut history = vec![past("older"), past(&copy)];
+        db.trim_native(uuid, Some(&thread("codex")), &mut history)
+            .await
+            .unwrap();
+        assert_eq!(history.len(), left, "{copy}");
+    }
+}
+
+#[tokio::test]
+async fn an_orphan_with_an_origin_recovers_from_a_clean_provider_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (local, id, origin, _) = report(dir.path()).await;
+    let uuid = local.app.current().unwrap().uuid;
+    close(local).await;
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.load().await.unwrap();
+    let orphan = db.orphan(uuid, id).await.unwrap().unwrap();
+    assert_eq!(orphan.turn.origin, Some(origin.clone()));
+    let mut source = past("Finished");
+    source.duration_ms = Some(52);
+    let change = orphan.reconcile(uuid, vec![past("older"), source]);
+    db.recover(change).await.unwrap().unwrap();
+    let (page, _) = db.history(uuid, id, i64::MAX, 0).await.unwrap();
+    let turn = &page.turns[0];
+    assert_eq!(turn.status, Status::Finished(Outcome::Completed));
+    assert_eq!(turn.duration_ms, Some(52));
+    assert_eq!(
+        (&turn.prompt[..], &turn.origin),
+        ("Finished", &Some(origin))
+    );
+    assert_eq!(turn.handoff_context.as_deref(), Some("Earlier notes"));
+}
+
+/// Store earlier turns, lose the last one and recover it from a provider page.
+async fn recover(
+    earlier: &[(&str, Outcome)],
+    origins: [Option<&str>; 2],
+    page: &[(&str, &str)],
+) -> (usize, Status, Vec<String>) {
+    let origin = |kind: Option<&str>| kind.map(|k| Origin(serde_json::json!({ "kind": k })));
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    local.app.open("/work".into());
+    let (id, uuid) = local.app.current().map(|s| (s.id, s.uuid)).unwrap();
+    local
+        .app
+        .workspace_mut()
+        .set_backend(id, "opencode".into(), false);
+    let turns = earlier
+        .iter()
+        .map(|(prompt, outcome)| (*prompt, origins[0], Some(outcome)))
+        .chain([("Continue", origins[1], None)]);
+    for (prompt, kind, outcome) in turns {
+        let Effect::Agent(Action::Submit(submission)) =
+            local.app.submit_shared(id, prompt.into(), origin(kind))
+        else {
+            panic!()
+        };
+        let run = submission.run;
+        step(&mut local, run, Change::Started(thread("opencode")));
+        if let Some(outcome) = outcome {
+            if *outcome == Outcome::Interrupted {
+                let change = Change::Delta {
+                    item: "answer".into(),
+                    text: "old".into(),
+                };
+                step(&mut local, run, change);
+            }
+            step(&mut local, run, Change::Finished(outcome.clone()));
+        }
+    }
+    close(local).await;
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.load().await.unwrap();
+    let orphan = db.orphan(uuid, id).await.unwrap().unwrap();
+    let limit = orphan.limit();
+    let history = page
+        .iter()
+        .map(|(prompt, answer)| {
+            let mut turn = past(prompt);
+            turn.items.push(ItemSnapshot {
+                id: "answer".into(),
+                info: ItemInfo::message(ItemStatus::Completed),
+                text: Some((*answer).into()),
+            });
+            turn
+        })
+        .collect();
+    db.recover(orphan.reconcile(uuid, history))
+        .await
+        .unwrap()
+        .unwrap();
+    let (page, _) = db.history(uuid, id, i64::MAX, 0).await.unwrap();
+    let turn = page.turns.last().unwrap();
+    assert_eq!(turn.origin, origin(origins[1]));
+    let answers = turn.items.iter().map(|i| i.text.clone()).collect();
+    (limit, turn.status.clone(), answers)
+}
+
+#[tokio::test]
+async fn an_orphan_never_takes_the_answer_of_an_earlier_copy_of_its_prompt() {
+    let done = Outcome::Completed;
+    let lost = (Status::Finished(Outcome::Interrupted), vec![]);
+    let found = (Status::Finished(done.clone()), vec!["new".to_owned()]);
+    for origins in [[None, Some("wait")], [Some("report"), Some("wait")]] {
+        let copies = [("Start", done.clone()), ("Continue", done.clone())];
+        for (page, expected) in [
+            (vec![("Start", "s"), ("Continue", "old")], &lost),
+            (vec![("Continue", "old"), ("Continue", "new")], &found),
+            (
+                vec![("Continue", "older"), ("Start", "s"), ("Continue", "old")],
+                &lost,
+            ),
+            (vec![("Continue", "old")], &lost),
+            (vec![], &lost),
+        ] {
+            let (limit, status, answers) = recover(&copies, origins, &page).await;
+            assert_eq!(limit, 2);
+            assert_eq!(&(status, answers), expected, "{origins:?} {page:?}");
+        }
+    }
+
+    let unseen = [
+        ("Start", done.clone()),
+        ("Continue", done.clone()),
+        ("Other", Outcome::Failed("offline".into())),
+    ];
+    for (page, expected) in [
+        (
+            vec![("Continue", "older"), ("Start", "s"), ("Continue", "old")],
+            &lost,
+        ),
+        (
+            vec![("Start", "s"), ("Continue", "old"), ("Continue", "new")],
+            &found,
+        ),
+        (
+            vec![("Continue", "old"), ("Other", "o"), ("Continue", "new")],
+            &found,
+        ),
+    ] {
+        let (limit, status, answers) = recover(&unseen, [None, Some("wait")], &page).await;
+        assert_eq!(limit, 3);
+        assert_eq!(&(status, answers), expected, "{page:?}");
+    }
+
+    let retry = [
+        ("Start", done.clone()),
+        ("Continue", Outcome::Failed("offline".into())),
+    ];
+    let (limit, status, answers) = recover(
+        &retry,
+        [None, Some("wait")],
+        &[("Start", "s"), ("Continue", "new")],
+    )
+    .await;
+    assert_eq!(limit, 2);
+    assert_eq!(&(status, answers), &found);
+
+    let partial = [("Start", done.clone()), ("Continue", Outcome::Interrupted)];
+    for (page, expected) in [
+        (vec![("Start", "s"), ("Continue", "old")], &lost),
+        (vec![("Continue", "old"), ("Continue", "new")], &found),
+    ] {
+        let (_, status, answers) = recover(&partial, [None, Some("wait")], &page).await;
+        assert_eq!(&(status, answers), expected, "{page:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    let uuid = local.app.current().unwrap().uuid;
+    for (prompt, outcome) in [
+        ("Start", Some(done.clone())),
+        ("Continue", Some(Outcome::Failed("old failure".into()))),
+        ("Continue", None),
+    ] {
+        let run = local
+            .app
+            .workspace_mut()
+            .follow_up(id, prompt.into(), None)
+            .unwrap()
+            .run;
+        step(&mut local, run, Change::Started(thread("opencode")));
+        if let Some(outcome) = outcome {
+            step(&mut local, run, Change::Finished(outcome));
+        }
+    }
+    close(local).await;
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.load().await.unwrap();
+    let orphan = db.orphan(uuid, id).await.unwrap().unwrap();
+    let failed = HistoricalTurn {
+        outcome: Outcome::Failed("old failure".into()),
+        ..past("Continue")
+    };
+    db.recover(orphan.reconcile(uuid, vec![past("Start"), failed]))
+        .await
+        .unwrap()
+        .unwrap();
+    let (page, _) = db.history(uuid, id, i64::MAX, 0).await.unwrap();
+    assert_eq!(
+        page.turns.last().unwrap().status,
+        Status::Finished(Outcome::Interrupted)
+    );
+}
+
+fn readers(dir: &Path) -> Imports {
+    std::fs::write(dir.join("provider.lua"),r#"
+      return { capabilities = { history = true }, connect = function()
+        return { submit = function() end, history = function(id, done, cursor, limit, _, follow)
+          assert(not follow and limit > 0)
+          if id == "claude-thread" then return done(nil, "Missing JSONL") end
+          if cursor then
+            assert(cursor == "past")
+            return done({{ prompt = "local", items = {}, status = "completed" }})
+          end
+          done({{ prompt = "external", items = {}, status = "completed", native_turn_id = "ext" }}, nil, "past")
+        end }
+      end }
+    "#).unwrap();
+    provider_readers(dir)
+}
+
+fn provider_readers(dir: &Path) -> Imports {
+    Imports::new(
+        ["claude", "codex"]
+            .into_iter()
+            .map(|name| {
+                serde_json::from_value(serde_json::json!({
+                    "name":name,"module":"provider","dirs":[],"path":dir.join("?.lua"),"flags":{}
+                }))
+                .unwrap()
+            })
+            .collect(),
+    )
+}
+
+async fn advance_import(local: &mut LocalWorkspace, imports: &mut Imports) -> imports::Event {
+    tokio::time::timeout(Duration::from_secs(5),async{
+        loop {
+            tokio::select!{
+                Some(event)=local.synced.recv()=>if let SyncEvent::Import(event)=event{return *event},
+                event=imports.next()=>return event
+            }
+        }
+    }).await.unwrap()
+}
+
+async fn sync_external(
+    local: &mut LocalWorkspace,
+    imports: &mut Imports,
+    id: SessionId,
+) -> Result<usize, String> {
+    imports.sync(&mut local.app, &local.saves, id)?;
+    loop {
+        let event = advance_import(local, imports).await;
+        if let Some(msg) = imports.handle(&mut local.app, &local.saves, &Loads::default(), event) {
+            let Msg::HistorySynced(target, ref result) = msg else {
+                panic!("unexpected sync result")
+            };
+            assert_eq!(target, id);
+            let result = result.clone();
+            local.app.update(msg);
+            assert!(imports.tasks_idle());
+            return result;
+        }
+    }
+}
+
+#[tokio::test]
+async fn sync_uses_claude_history_with_changed_status_and_split_steer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    let run = start(&mut local, id, "claude", "first").run();
+    step(
+        &mut local,
+        run,
+        Change::Finished(Outcome::Failed("timeout".into())),
+    );
+    let run = start(&mut local, id, "claude", "second").run();
+    let mut info = ItemInfo::message(ItemStatus::Completed);
+    info.kind = "prompt".into();
+    step(
+        &mut local,
+        run,
+        Change::Item(ItemSnapshot {
+            id: "steer".into(),
+            info,
+            text: Some("also".into()),
+        }),
+    );
+    finish(&mut local, run);
+    let path = dir.path().join("claude.jsonl");
+    std::fs::write(
+        dir.path().join("provider.lua"),
+        format!(
+            r#"
+        local history = require("naive.backends.claude.history")
+        return {{ capabilities = {{ history = true }}, connect = function()
+          return {{ submit = function() end, history = function(_, done, cursor, limit)
+            done(history.read([[{}]], cursor, limit))
+          end }}
+        end }}
+    "#,
+            path.display()
+        ),
+    )
+    .unwrap();
+    let mut imports = provider_readers(dir.path());
+    let mut jsonl = String::new();
+    for prompt in ["first", "second", "also", "outside"] {
+        jsonl.push_str(&format!(r#"{{"type":"user","uuid":"u{prompt}","message":{{"content":"{prompt}"}}}}
+{{"type":"assistant","uuid":"a{prompt}","message":{{"id":"m{prompt}","content":[{{"type":"text","text":"answer"}}]}}}}
+"#));
+        if prompt == "also" {
+            std::fs::write(&path, &jsonl).unwrap();
+            assert_eq!(sync_external(&mut local, &mut imports, id).await, Ok(0));
+        }
+    }
+    std::fs::write(&path, &jsonl).unwrap();
+    assert_eq!(sync_external(&mut local, &mut imports, id).await, Ok(1));
+    assert_eq!(sync_external(&mut local, &mut imports, id).await, Ok(0));
+    let s = local.app.current().unwrap();
+    assert_eq!(s.turns.len(), 3);
+    assert_eq!(s.turns[2].prompt, "outside");
+    imports.close().await;
+    close(local).await;
+}
+
+#[tokio::test]
+async fn sync_reads_back_to_the_saved_tail_and_updates_the_open_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let mut imports = readers(dir.path());
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    assert!(
+        imports
+            .sync(&mut local.app, &local.saves, id)
+            .unwrap_err()
+            .contains("saved")
+    );
+    let run = start(&mut local, id, "codex", "local").run();
+    assert!(
+        imports
+            .sync(&mut local.app, &local.saves, id)
+            .unwrap_err()
+            .contains("busy")
+    );
+    finish(&mut local, run);
+    for n in [1, 0] {
+        assert_eq!(sync_external(&mut local, &mut imports, id).await, Ok(n));
+        let s = local.app.current().unwrap();
+        assert_eq!(s.turns.len(), 2);
+        assert_eq!(s.turns[1].prompt, "external");
+        assert_eq!(s.activity, 2);
+        assert!(!s.busy());
+    }
+    let mut other = open(dir.path()).await.unwrap();
+    assert!(
+        imports
+            .sync(&mut other.app, &other.saves, id)
+            .unwrap_err()
+            .contains("read-only")
+    );
+    close(other).await;
+    imports.close().await;
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
+    page(&mut local, &mut Loads::default(), request, &[]).await;
+    assert_eq!(local.app.current().unwrap().turns.len(), 2);
+    close(local).await;
+}
+
+#[tokio::test]
+async fn background_reports_failure_and_saves_one_page_per_request() {
+    use imports::Event;
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    for provider in ["claude", "codex"] {
+        local
+            .app
+            .create_shared(
+                "/work".into(),
+                NewSession {
+                    conversation: Some(thread(provider)),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+    }
+    local.saves.queue(&local.app);
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    let mut imports = readers(dir.path());
+    let loads = Loads::default();
+    for (index, pages) in [(0, 2), (1, 4), (1, 4)] {
+        let id = local.app.sessions()[index].id;
+        assert!(
+            imports
+                .backfill(&local.app, &local.saves, &loads, Some(id))
+                .is_none()
+        );
+        for step in 0..pages {
+            let event = advance_import(&mut local, &mut imports).await;
+            match (step, &event) {
+                (0, Event::Picked(Some((uuid, ..)))) => {
+                    assert_eq!(*uuid, local.app.sessions()[index].uuid)
+                }
+                (1, Event::Read(_, _, Err(e))) if index == 0 => {
+                    assert!(e.contains("Missing JSONL"))
+                }
+                (1, Event::Read(_, _, Ok(_))) if index == 1 => {}
+                (2, Event::Aligned(..)) => {}
+                (3, Event::Saved(Ok(true))) => {}
+                _ => panic!("unexpected background step {step}"),
+            }
+            let msg = imports.handle(&mut local.app, &local.saves, &loads, event);
+            if step == pages - 1 {
+                let Some(Msg::Backfilled(result)) = msg else {
+                    panic!("missing backfill reply")
+                };
+                if index == 0 {
+                    assert!(result.unwrap_err().contains("Missing JSONL"))
+                } else {
+                    assert_eq!(result, Ok(true))
+                }
+                assert!(imports.tasks_idle());
+            } else {
+                assert!(msg.is_none())
+            }
+        }
+    }
+    let s = &local.app.sessions()[1];
+    assert!(s.turns.is_empty());
+    let id = s.id;
+    let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
+    assert!(matches!(
+        imports.backfill(&local.app, &local.saves, &loads, Some(id)),
+        Some(Msg::Backfilled(Ok(false)))
+    ));
+    page(&mut local, &mut Loads::default(), request, &[]).await;
+    let s = &local.app.sessions()[1];
+    assert_eq!(s.turns.len(), 2);
+    assert!(!s.has_older());
+    imports.close().await;
+    close(local).await;
 }

@@ -212,6 +212,13 @@ impl Preview {
                 }
             }
             match effect {
+                Effect::Backfill(_) => {
+                    queue.push_back(Msg::Backfilled(Err("No local storage".into())))
+                }
+                Effect::Sync(id) => queue.push_back(Msg::HistorySynced(
+                    id,
+                    Err("History storage is unavailable in previews".into()),
+                )),
                 Effect::Discover(id) => queue.push_back(Msg::Discovered(id, self.projects.clone())),
                 Effect::Open(id, path) => queue.push_back(Msg::Resolved(
                     id,

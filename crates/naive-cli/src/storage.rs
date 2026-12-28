@@ -18,6 +18,9 @@ use tokio::{
     time::{MissedTickBehavior, interval},
 };
 
+mod imports;
+pub use imports::Imports;
+
 const POLL: Duration = Duration::from_millis(250);
 
 struct Snapshot {
@@ -37,6 +40,7 @@ struct Read {
 }
 
 enum Job {
+    Import(Box<imports::Work>),
     Save(Snapshot),
     Align(
         Box<Load>,
@@ -228,6 +232,26 @@ pub enum Route {
     Provider(Action),
 }
 
+fn backfill_request(s: &naive_client::Session, backfill: &Backfill, left: usize) -> Option<Action> {
+    let mut action = s.backfill_request(&backfill.cursor, left);
+    if let Some(Action::LoadHistory {
+        cursor: None,
+        limit,
+        conversation,
+        ..
+    }) = &mut action
+        && *limit != 0
+    {
+        let extra = backfill
+            .native
+            .iter()
+            .find(|(p, n, _)| *p == conversation.provider && *n == conversation.native_id)
+            .map_or(0, |(_, _, n)| *n as usize);
+        *limit = limit.saturating_add(extra);
+    }
+    action
+}
+
 impl Loads {
     pub fn advance(&mut self, app: &App, saves: &Saves, mut load: Box<Load>) -> Route {
         let id = load.read.session;
@@ -284,7 +308,7 @@ impl Loads {
                 conversation: orphan.conversation.clone(),
                 directory: s.directory.clone(),
                 cursor: None,
-                limit: 1,
+                limit: orphan.limit(),
                 follow: false,
             });
         } else if load.read.follow
@@ -300,22 +324,7 @@ impl Loads {
             });
         } else if let Some(backfill) = &load.backfill {
             let left = load.read.limit.saturating_sub(load.page.turns.len());
-            action = s.backfill_request(&backfill.cursor, left);
-            if let Some(Action::LoadHistory {
-                cursor: None,
-                limit,
-                conversation,
-                ..
-            }) = &mut action
-                && *limit != 0
-            {
-                let extra = backfill
-                    .native
-                    .iter()
-                    .find(|(p, n, _)| *p == conversation.provider && *n == conversation.native_id)
-                    .map_or(0, |(_, _, n)| *n as usize);
-                *limit = limit.saturating_add(extra);
-            }
+            action = backfill_request(s, backfill, left);
         }
         if let Some(action) = action
             && let Action::LoadHistory { conversation, .. } = &action
@@ -487,6 +496,7 @@ impl Load {
 }
 
 pub enum SyncEvent {
+    Import(Box<imports::Event>),
     Rows(Vec<(i64, SavedSession)>),
     Committed(u64),
     History(Box<Load>),
@@ -579,6 +589,10 @@ async fn write(
         );
         for job in jobs {
             match job {
+                Job::Import(work) => {
+                    let event = work.run(&mut store).await;
+                    let _ = tx.send(SyncEvent::Import(Box::new(event)));
+                }
                 Job::Save(Snapshot {
                     revision,
                     state,
@@ -617,11 +631,11 @@ async fn write(
                 }
                 Job::Align(mut load, thread, mut history, older) => {
                     match store
-                        .trim_native(load.read.uuid, thread.as_ref(), &mut history)
+                        .align_native(load.read.uuid, thread.as_ref(), &mut history)
                         .await
                     {
-                        Ok(running) => {
-                            load.transient |= running;
+                        Ok(alignment) => {
+                            load.transient |= alignment != naive_store::HistoryAlignment::Aligned;
                             load.aligned = Some((history, older));
                         }
                         Err(e) => {

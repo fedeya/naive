@@ -26,13 +26,47 @@ local labels = {
 }
 
 ---@param keys string
+---@return string[]
+local function tokens(keys)
+  local list, i, len = {}, 1, #keys
+  while i <= len do
+    local tok = keys:match("^<[Cc]%-.>", i) or (keys:sub(i, i + 3) == "<CR>" and "<CR>")
+    if tok then
+      list[#list + 1] = tok
+      i = i + #tok
+    else
+      local next_i = utf8.offset(keys, 2, i) or (len + 1)
+      list[#list + 1] = keys:sub(i, next_i - 1)
+      i = next_i
+    end
+  end
+  return list
+end
+
+---@param token string
+---@return string
+local function format_token(token)
+  if token == " " then return "Space" end
+  local ctrl = token:match("^<[Cc]%-(.)>$")
+  if ctrl then return "Ctrl-" .. (ctrl == "6" and "^" or ctrl:lower()) end
+  if token == "<CR>" then return "Enter" end
+  return token
+end
+
+---@param keys string
 ---@return string
 local function display(keys)
   local parts = {}
-  for _, code in utf8.codes(keys) do
-    parts[#parts + 1] = code == 32 and "Space" or utf8.char(code)
+  for _, tok in ipairs(tokens(keys)) do
+    parts[#parts + 1] = format_token(tok)
   end
   return table.concat(parts, " ")
+end
+
+---@param keys string
+---@return string
+local function normalize_group(keys)
+  return (keys:gsub("<[Cc]%-(.)>", function(ch) return "<C-" .. (ch == "6" and "^" or ch:lower()) .. ">" end))
 end
 
 ---@param ctx Naive.KeyContext
@@ -45,7 +79,7 @@ return function(ctx)
   for keys, name in pairs(naive.g.which_key_groups or {}) do
     local normalized, count = keys:gsub("^<prefix>", "<leader>")
     if (count == 1) == ctx.global then
-      local expanded = normalized:gsub("<leader>", function() return naive.g.mapleader end)
+      local expanded = normalize_group(normalized:gsub("<leader>", function() return naive.g.mapleader end))
       groups[expanded] = name
     end
   end
@@ -59,7 +93,7 @@ return function(ctx)
   end
   local key_width, label_width = 0, 0
   for _, match in ipairs(ctx.matches) do
-    local key = utf8.char(utf8.codepoint(match.keys))
+    local key = tokens(match.keys)[1]
     if digits == 9 and key:match("^[1-9]$") then
       key = "1-9"
       match = { keys = key, desc = "Select tab" }
@@ -69,7 +103,7 @@ return function(ctx)
       local group = key ~= match.keys
       local label = labels[match.desc] or match.desc or "Lua callback"
       if group then label = "+ " .. (groups[ctx.prefix .. key] or "More") end
-      local name = key == "1-9" and key or display(key)
+      local name = key == "1-9" and key or format_token(key)
       key_width = math.max(key_width, width(name))
       label_width = math.max(label_width, width(label))
       entries[#entries + 1] = { key = key, name = name, label = label, group = group }

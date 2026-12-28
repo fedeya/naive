@@ -739,7 +739,7 @@ exec /bin/sh -c "$4"
             terminal.reopened_approval();
             assert!(Agent::alive(&pid));
         }
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut screen(), &format!("end-{pid}"));
         Agent::ends(&pid);
 
@@ -751,7 +751,7 @@ exec /bin/sh -c "$4"
         assert_eq!(Agent::parent(&next), host);
         terminal.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut screen(), &format!("end-{next}"));
     }
 
@@ -1972,6 +1972,44 @@ with sqlite3.connect("data/naive.db") as db:
     }
 
     #[test]
+    fn sync_refreshes_attached_transcripts_once() {
+        let agent = Agent::new();
+        fs::write(agent.dir().join("lua/shell.lua"),r#"
+          return { capabilities = { history = true }, connect = function()
+            return {
+              submit = function(run)
+                run:started("thread")
+                run:final("first", "local reply")
+                run:finish("completed")
+              end,
+              history = function(_, done)
+                done({
+                  { prompt = "local question", status = "completed", items = {} },
+                  { prompt = "outside", status = "completed", messages = {{ id = "two", text = "external reply" }} },
+                })
+              end,
+            }
+          end }
+        "#).unwrap();
+        let mut client = agent.open();
+        let mut grid = client.open_project();
+        client.paste("local question");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "local reply");
+        let observer = agent.open();
+        let mut other = screen();
+        wait_visible(&observer, &mut other, "local reply");
+        client.send("\x1b");
+        wait_visible(&client, &mut grid, "NORMAL");
+        client.send(":sync\r");
+        wait_visible(&client, &mut grid, "Synced 1 turn");
+        wait_visible(&client, &mut grid, "external reply");
+        wait_visible(&observer, &mut other, "external reply");
+        client.send(":sync\r");
+        wait_visible(&client, &mut grid, "Already up to date");
+    }
+
+    #[test]
     fn daemon_follows_a_native_child_and_streams_its_turn() {
         let agent = Agent::new();
         fs::write(
@@ -2246,7 +2284,7 @@ with sqlite3.connect("data/naive.db") as db:
         second.wait("accepted-revision");
         second.send("\x1b");
         second.wait("NORMAL");
-        second.send(" ay");
+        second.send("gay");
         wait_visible(&first, &mut screen(), &format!("end-{pid}"));
         wait_visible(&second, &mut screen(), &format!("end-{pid}"));
         second.send("i");
@@ -2278,7 +2316,7 @@ with sqlite3.connect("data/naive.db") as db:
         terminal.send(":restart\r");
         let mut grid = terminal.reopened_approval();
         assert!(Agent::alive(&pid));
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut grid, &format!("end-{pid}"));
         Agent::ends(&host);
         let next = Agent::follow_up(&mut terminal, grid);
@@ -2307,7 +2345,7 @@ with sqlite3.connect("data/naive.db") as db:
         let mut terminal = agent.open();
         let mut grid = screen();
         wait_visible(&terminal, &mut grid, "first-reply");
-        terminal.send(" ay");
+        terminal.send("gay");
         wait_visible(&terminal, &mut grid, &format!("end-{pid}"));
 
         Agent::follow_up(&mut terminal, grid);

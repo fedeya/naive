@@ -69,6 +69,7 @@ check(
   cell("-old").bg ~= cell("+new").bg and cell("-old").bg == cell("-before").bg and cell("+new").bg == cell("+after").bg,
   "diff backgrounds"
 )
+check(cell("▎").bg ~= cell("-before").bg and cell("▎").bg == cell("inner").bg, "quote outside code background")
 check(cell("let report").bg ~= cell("Result").bg, "report code")
 check(cell("▸ Pending").fg ~= cell("▾ Empty").fg, "status icon")
 check(not screen:find("▸ ·", 1, true), "duplicate marker")
@@ -128,7 +129,7 @@ split:submit("Split")
 split:notify("tool", { id = "separator", kind = "compaction", title = "Compacted", text = "" })
 local title = "Build  cargo test --workspace --all-targets --features preview"
 split:notify("tool", { id = "cmd", title = title, text = "ok", status = "running" })
-split:feed("<Esc><C-k><leader>wv")
+split:feed("<Esc><C-k><C-w>v")
 split:lua([[naive.windows.resize_cells("right",18)]])
 local wide = split:screen()
 assert(wide:find(title, 1, true), wide)
@@ -142,7 +143,7 @@ for _, view in ipairs { "summary", "compact" } do
   panes:feed("<Esc>:set verbosity=" .. view .. "<CR>i")
   panes:submit("Split")
   panes:notify("tool", { id = "cmd", title = title, text = "ok", status = "running" })
-  panes:feed("<Esc><C-k><leader>wv")
+  panes:feed("<Esc><C-k><C-w>v")
   panes:lua([[naive.windows.resize_cells("right",25)]])
   local headings = panes:screen()
   local _, folded = headings:gsub("1 tool call  Build", "")

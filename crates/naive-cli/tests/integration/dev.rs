@@ -54,7 +54,8 @@ fn input_resize_click_and_replay_share_the_rendered_frame() {
             .iter()
             .any(|w| w["id"] == inspect["focused"])
     );
-    assert!(run(&["keys", "<Esc><leader>s"]).contains("Sessions"));
+    assert!(run(&["keys", "<Esc><leader><leader>"]).contains("Switch"));
+    assert!(run(&["keys", "<Esc><prefix>s"]).contains("Sessions"));
     assert_eq!(run(&["fixture", &saved]), narrow);
     assert_eq!(run(&["reload"]), narrow);
 }
@@ -226,6 +227,10 @@ headless!(pointer, "runtime/tests/headless/pointer.lua");
 headless!(pane_actions, "runtime/tests/headless/pane_actions.lua");
 headless!(panes, "runtime/tests/headless/panes.lua");
 headless!(reader_input, "runtime/tests/headless/reader_input.lua");
+headless!(
+    document_display,
+    "runtime/tests/headless/document_display.lua"
+);
 headless!(document_lists, "runtime/tests/headless/document_lists.lua");
 headless!(rows, "runtime/tests/headless/rows.lua");
 headless!(worktrunk, "runtime/tests/headless/worktrunk.lua");
