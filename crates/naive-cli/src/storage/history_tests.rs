@@ -1146,4 +1146,43 @@ async fn an_orphan_never_takes_the_answer_of_an_earlier_copy_of_its_prompt() {
         let (_, status, answers) = recover(&partial, [None, Some("wait")], &page).await;
         assert_eq!(&(status, answers), expected, "{page:?}");
     }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    let uuid = local.app.current().unwrap().uuid;
+    for (prompt, outcome) in [
+        ("Start", Some(done.clone())),
+        ("Continue", Some(Outcome::Failed("old failure".into()))),
+        ("Continue", None),
+    ] {
+        let run = local
+            .app
+            .workspace_mut()
+            .follow_up(id, prompt.into(), None)
+            .unwrap()
+            .run;
+        step(&mut local, run, Change::Started(thread("opencode")));
+        if let Some(outcome) = outcome {
+            step(&mut local, run, Change::Finished(outcome));
+        }
+    }
+    close(local).await;
+    let mut db = Store::open(dir.path()).await.unwrap();
+    db.load().await.unwrap();
+    let orphan = db.orphan(uuid, id).await.unwrap().unwrap();
+    let failed = HistoricalTurn {
+        outcome: Outcome::Failed("old failure".into()),
+        ..past("Continue")
+    };
+    db.recover(orphan.reconcile(uuid, vec![past("Start"), failed]))
+        .await
+        .unwrap()
+        .unwrap();
+    let (page, _) = db.history(uuid, id, i64::MAX, 0).await.unwrap();
+    assert_eq!(
+        page.turns.last().unwrap().status,
+        Status::Finished(Outcome::Interrupted)
+    );
 }

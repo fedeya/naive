@@ -664,9 +664,14 @@ pub struct Orphan {
 struct Earlier {
     anchor: Option<String>,
     turns: i64,
+    copies: i64,
     /// Copies of the prompt that completed or left output. Others may never
     /// have reached the provider, which can also report a different outcome.
-    copies: i64,
+    answered: i64,
+}
+
+fn answered(turn: &HistoricalTurn) -> bool {
+    turn.outcome == Outcome::Completed || turn.items.iter().any(|i| i.info.kind != "prompt")
 }
 
 impl Orphan {
@@ -687,15 +692,20 @@ impl Orphan {
         if !self.turn.matches_history(&history[last]) {
             return None;
         }
+        let only_answered = answered(&history[last]);
+        let stored = if only_answered {
+            self.earlier.answered
+        } else {
+            self.earlier.copies
+        } as usize;
         let recent = &history[history.len().saturating_sub(self.limit())..];
         let copies = recent
             .iter()
             .rev()
-            .map(HistoricalTurn::text)
-            .take_while(|text| Some(text) != self.earlier.anchor.as_ref())
-            .filter(|text| *text == self.turn.prompt)
+            .take_while(|turn| Some(turn.text()) != self.earlier.anchor)
+            .filter(|turn| turn.text() == self.turn.prompt && (!only_answered || answered(turn)))
             .count();
-        (copies > self.earlier.copies as usize).then_some(last)
+        (copies > stored).then_some(last)
     }
 
     pub fn reconcile(mut self, uuid: Uuid, mut history: Vec<HistoricalTurn>) -> Boundary {
@@ -758,7 +768,8 @@ impl Store {
              )
              SELECT (SELECT prompt FROM anchor) AS anchor,
              count(*) AS turns,
-             coalesce(sum(copy AND (status='completed' OR output)),0) AS copies
+             coalesce(sum(copy),0) AS copies,
+             coalesce(sum(copy AND (status='completed' OR output)),0) AS answered
              FROM earlier
              WHERE NOT EXISTS (SELECT 1 FROM anchor WHERE anchor.seq>=earlier.seq)",
         )
