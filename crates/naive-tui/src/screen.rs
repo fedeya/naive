@@ -73,6 +73,13 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// Embedded images may need encoding or resizing before the next upload.
+    pub fn has_embedded_images(&self) -> bool {
+        self.graphics
+            .iter()
+            .any(crate::graphics::Strip::is_embedded)
+    }
+
     pub fn buffer(&self) -> &Buffer {
         if let [strip] = self.graphics.as_slice()
             && strip.deferred()
@@ -766,24 +773,22 @@ mod tests {
 
     #[test]
     fn resize_replaces_all_placements_without_losing_pixels_or_leaving_text() {
-        use crate::graphics::{Embedded, Strip};
-        use base64::{Engine, engine::general_purpose::STANDARD};
+        use crate::graphics::{Embedded, Frame, Strip};
         use ghostty_vt::{RenderState, render::ImageIterator};
-        use naive_ui::{Graphic, Pixels};
+        use naive_ui::Pixels;
 
         let mut term = emulator(24, 8);
         term.set_kitty_image_storage_limit(4 << 20).unwrap();
         term.vt_write(b"\x1b[?1049h");
         let mut state = RenderState::new().unwrap();
         let mut images = ImageIterator::new().unwrap();
-        let pixels = [255, 0, 0, 255].repeat(8 * 16);
-        let image = Arc::new(Graphic {
-            key: "tile".into(),
-            width: 8,
-            height: 16,
-            pixels: Pixels::Rgba,
-            data: STANDARD.encode(&pixels).into(),
-        });
+        let pixels = Arc::new([255, 0, 0, 255].repeat(8 * 16));
+        let image = Arc::new(Frame::new(
+            "tile".into(),
+            (8, 16),
+            Pixels::Rgba,
+            pixels.clone(),
+        ));
         let mut painter = Painter::new(Some((8, 16)));
         for (width, height, right) in [(24, 8, 21), (12, 4, 9), (18, 6, 9), (24, 8, 21)] {
             term.resize(width, height, 8, 16).unwrap();
