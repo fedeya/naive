@@ -323,7 +323,7 @@ local function collect(turns, cwd)
       positions[slot_key] = #images
     end
     local pos = positions[slot_key]
-    if not by_graphic[key] then by_graphic[key] = pos end
+    if not by_graphic[key] or slot_key == key then by_graphic[key] = pos end
     if orig_graphic and sid then by_slot[orig_graphic .. "\0" .. sid] = pos end
     if thumbnail.graphic and sid then by_slot[thumbnail.graphic .. "\0" .. sid] = pos end
     if fallback and not item_sources[pos] then item_sources[pos] = fallback end
@@ -351,7 +351,7 @@ local function collect(turns, cwd)
       end
     end
   end
-  return images, by_graphic, by_slot, last, item_sources
+  return images, positions, by_graphic, by_slot, last, item_sources
 end
 
 function M.open(key, sid)
@@ -363,10 +363,17 @@ function M.open(key, sid)
     return naive.sessions.list and naive.sessions.list({ id = session })
   end)
   local info = ok and type(list) == "table" and list[1] or nil
-  local images, by_graphic, by_slot, last, item_sources = collect(turns, info and info.cwd or nil)
+  local images, positions, by_graphic, by_slot, last, item_sources = collect(turns, info and info.cwd or nil)
   if #images == 0 then return naive.notify("No images in this session") end
-  local target = key and (sid and by_slot[key .. "\0" .. sid] or by_graphic[key]) or last
-  if key and not target then return naive.notify("Image unavailable") end
+  local target
+  if not key then
+    target = last
+  elseif sid then
+    target = by_slot[key .. "\0" .. sid]
+  else
+    target = positions[key] or by_graphic[key]
+  end
+  if not target then return naive.notify("Image unavailable") end
   return M.show(images, target, item_sources)
 end
 

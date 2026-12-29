@@ -351,6 +351,42 @@ t.it("collects unrendered image sources for :images and adopts changed hashes", 
   t.eq("unrendered-old", opened_images[1].graphic)
   t.eq({ path = "/work/unrendered/photo.png" }, opened_sources[1])
 
+  local orig_notify = naive.notify
+  local notices = {}
+  naive.notify = function(msg) notices[#notices + 1] = msg end
+  opened_index = nil
+  images.open("absent")
+  t.eq(nil, opened_index)
+  t.eq("Image unavailable", notices[1])
+  images.open("unrendered-old", "file:/work/unrendered/other.png")
+  t.eq(nil, opened_index)
+  t.eq("Image unavailable", notices[2])
+
+  naive.sessions.turns = function()
+    return { {
+      items = {
+        {
+          kind = "message",
+          text = "![Pic](photo.png)",
+          data = { images = { {
+            offset = 17, path = "/work/unrendered/photo.png",
+            thumbnail = { width = 32, height = 16, graphic = "shared-cold" },
+          } } },
+        },
+        {
+          kind = "tool",
+          status = "completed",
+          data = { thumbnail = { width = 3, height = 4, graphic = "shared-cold" } },
+        },
+      },
+    } }
+  end
+  images.open("shared-cold")
+  t.eq(2, opened_index)
+  images.open("shared-cold", "file:/work/unrendered/photo.png")
+  t.eq(1, opened_index)
+
+  naive.notify = orig_notify
   naive.windows.session = orig_win_session
   naive.sessions.turns = orig_turns
   naive.sessions.list = orig_list
