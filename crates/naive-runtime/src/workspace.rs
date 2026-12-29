@@ -280,7 +280,7 @@ impl Scene {
         let tree = parse_node(app, root, &mut seen, 0)?;
         let mut layout: Vec<_> = layout_nodes(app, tree, width, height, self.cursor)?
             .into_iter()
-            .map(|(node, bounds)| (node, bounds, None, LayoutSlot::default()))
+            .map(|(node, bounds)| (node, bounds, LayoutSlot::default()))
             .collect();
         layout.reverse();
         let mut surfaces: HashMap<_, _> = app
@@ -305,7 +305,7 @@ impl Scene {
             ..Bounds::default()
         };
         let focused = app.panels.owner(app.panel());
-        while let Some((leaf, bounds, owner, slot)) = layout.pop() {
+        let check_bounds = |bounds: Bounds| {
             if bounds.width == 0
                 || bounds.height == 0
                 || bounds.x.saturating_add(bounds.width) > width
@@ -313,20 +313,29 @@ impl Scene {
             {
                 return Err(Error::runtime("Workspace pane does not fit the viewport"));
             }
-            let mut document = None;
-            let mut styled = None;
-            let mut dims = None;
-            let mut input = None;
-            let (id, actions) = match leaf {
+            Ok(())
+        };
+        let mut ready = Vec::with_capacity(layout.len());
+        let scopes = lua.create_table()?;
+        while let Some((leaf, bounds, slot)) = layout.pop() {
+            check_bounds(bounds)?;
+            match leaf {
+                Leaf::Responsive(render, depth) => {
+                    let child = render.call::<Table>((bounds.width, bounds.height))?;
+                    let tree = parse_node(app, child, &mut seen, depth + 1)?;
+                    for (node, rect) in layout_in(app, tree, bounds, self.cursor)?.into_iter().rev()
+                    {
+                        layout.push((node, rect, slot));
+                    }
+                }
                 Leaf::Overlay(children) => {
                     let [base, front] = *children;
-                    layout.push((Leaf::Raised(Box::new(front)), bounds, None, slot));
+                    layout.push((Leaf::Raised(Box::new(front)), bounds, slot));
                     for (child, rect) in
                         layout_in(app, base, bounds, self.cursor)?.into_iter().rev()
                     {
-                        layout.push((child, rect, None, slot));
+                        layout.push((child, rect, slot));
                     }
-                    continue;
                 }
                 Leaf::Raised(front) => {
                     let area = bounds.overlay();
@@ -334,9 +343,8 @@ impl Scene {
                     for (child, rect) in
                         layout_in(app, *front, area, self.cursor)?.into_iter().rev()
                     {
-                        layout.push((child, rect, None, slot));
+                        layout.push((child, rect, slot));
                     }
-                    continue;
                 }
                 Leaf::Split {
                     key,
@@ -372,10 +380,9 @@ impl Scene {
                         for (child, rect) in
                             layout_in(app, node, area, self.cursor)?.into_iter().rev()
                         {
-                            layout.push((child, rect, None, child_slot));
+                            layout.push((child, rect, child_slot));
                         }
                     }
-                    continue;
                 }
                 Leaf::Windows {
                     resource,
@@ -385,6 +392,7 @@ impl Scene {
                     reveal,
                     render,
                     projection,
+                    scope,
                 } => {
                     ui.get::<Function>("_check_window")?.call::<()>(&resource)?;
                     let root = resource.borrow::<Resource>()?.id;
@@ -412,15 +420,52 @@ impl Scene {
                             focused_area = Some((area, window_slot.layer()));
                         }
                         let win = window_snapshot(lua, app, id, app.panels.window(id).unwrap())?;
+                        win.set("group", key.as_str())?;
                         win.set("projection", projection.as_ref())?;
                         win.set("focused", app.panels.owner(app.panel()) == id)?;
                         win.set("width", area.width)?;
                         win.set("height", area.height)?;
                         visible.raw_push(win)?;
                     }
+                    let peers = ui
+                        .get::<Function>("_prepare_windows")?
+                        .call::<Table>((&visible, &ctx, &scopes, scope))?;
+                    ready.push((
+                        Leaf::Prepared {
+                            windows,
+                            slots,
+                            render,
+                            visible,
+                            peers,
+                        },
+                        bounds,
+                        None,
+                        slot,
+                    ));
+                }
+                other => ready.push((other, bounds, None, slot)),
+            }
+        }
+        ready.reverse();
+        while let Some((leaf, bounds, owner, slot)) = ready.pop() {
+            if owner.is_some() {
+                check_bounds(bounds)?;
+            }
+            let mut document = None;
+            let mut styled = None;
+            let mut dims = None;
+            let mut input = None;
+            let (id, actions) = match leaf {
+                Leaf::Prepared {
+                    windows,
+                    slots,
+                    render,
+                    visible,
+                    peers,
+                } => {
                     let views = ui
                         .get::<Function>("_render_windows")?
-                        .call::<Table>((render, visible, &ctx))?;
+                        .call::<Table>((render, visible, peers))?;
                     for (index, ((id, area), slot)) in
                         windows.into_iter().zip(slots).enumerate().rev()
                     {
@@ -432,7 +477,7 @@ impl Scene {
                         }
                         let node = views.raw_get(index + 1)?;
                         let children = layout_window(app, node, &mut seen, id, area, self.cursor)?;
-                        layout.extend(
+                        ready.extend(
                             children
                                 .into_iter()
                                 .rev()
@@ -547,6 +592,7 @@ impl Scene {
                     input = Some(spec.view);
                     (id, Some(spec.actions))
                 }
+                _ => return Err(Error::runtime("Unresolved workspace layout")),
             };
             app.layout_panel(id, slot);
             if let Some(window) = owner.filter(|w| *w != id) {
@@ -2105,6 +2151,7 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         selected.set(key, Resource::get(lua, app, resource)?)?;
     }
     ctx.set("selected", selected)?;
+    ctx.set("focused_group", app.focused_group())?;
     let splits = lua.create_table()?;
     let collapse = lua.create_table()?;
     let zoomed = lua.create_table()?;
@@ -2168,6 +2215,14 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 }
 
 enum Leaf {
+    Responsive(Function, u8),
+    Prepared {
+        windows: Vec<(PanelId, Bounds)>,
+        slots: Vec<LayoutSlot>,
+        render: Option<Function>,
+        visible: Table,
+        peers: Table,
+    },
     Overlay(Box<[Node<Leaf>; 2]>),
     Raised(Box<Node<Leaf>>),
     Split {
@@ -2186,6 +2241,7 @@ enum Leaf {
         title: String,
         follow: Option<bool>,
         reveal: bool,
+        scope: Option<Table>,
         render: Option<Function>,
         projection: Option<Function>,
     },
@@ -2364,6 +2420,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                 View::Column(children)
             }
         }
+        "responsive" => View::Leaf(Leaf::Responsive(node.get("render")?, depth)),
         "overlay" => {
             if node.raw_len() != 2 {
                 return Err(Error::runtime("ui.overlay needs two children"));
@@ -2436,6 +2493,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                         },
                         follow: node.get("follow")?,
                         reveal: node.get("reveal")?,
+                        scope: node.get("scope")?,
                         render: node.get("render")?,
                         projection: node.get("projection")?,
                     }

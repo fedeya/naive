@@ -266,6 +266,17 @@ impl App {
         }
     }
 
+    pub fn focused_group(&self) -> Option<&str> {
+        self.view.windows.pending_group.as_deref().or_else(|| {
+            let owner = self.panels.owner(self.panel());
+            self.view
+                .windows
+                .tabs
+                .iter()
+                .find_map(|(key, group)| group.tree.contains(owner).then_some(key.as_str()))
+        })
+    }
+
     pub fn focus_group(&mut self, key: String) {
         self.view.windows.pending_group = Some(key);
     }

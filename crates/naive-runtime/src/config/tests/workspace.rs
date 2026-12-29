@@ -3157,7 +3157,9 @@ fn layout_focus_follows_the_requested_group_between_draft_and_terminal() {
             &format!("right='{key}'; naive.windows.focus_group(right)"),
         )
         .unwrap();
+        assert_eq!(app.focused_group(), Some(key));
         let panes = rt.compose(app, 101, 25);
+        assert_eq!(app.focused_group(), Some(key));
         assert_eq!(panes[0].id, left);
         let id = panes[1].id;
         assert_eq!(app.notice(), None);
@@ -3188,6 +3190,46 @@ fn layout_focus_follows_the_requested_group_between_draft_and_terminal() {
     .unwrap();
     rt.compose(&mut app, 101, 25);
     assert_eq!(app.panel(), left);
+}
+
+#[test]
+fn responsive_scope_shares_only_mounted_windows_at_the_allocated_size() {
+    let mut rt = parse(
+        r#"
+        local ui, scope = naive.ui, {}
+        ui.root(function(ctx)
+          local function pane(key, shared)
+            return ui.windows { key=key, scope=shared and scope or nil, resource=ctx.session.conversation,
+              render=function(win, visible)
+                assert(win.group==key and #visible==(shared and 2 or 1))
+                if shared then
+                  assert(visible[1].group=="left" and visible[2].group=="right")
+                  assert(visible[1].state and visible[2].state)
+                end
+                return win:view()
+              end }
+          end
+          return ui.split {key="outer",size=30,pane("other"),
+            ui.responsive(function(w,h)
+              assert(w==ctx.width-31 and h==ctx.height)
+              if w<50 then return pane("single") end
+              return ui.split {key="inner",pane("left",true),pane("right",true)}
+            end)}
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    for (width, count) in [(100, 3), (75, 2), (100, 3)] {
+        rt.compose(&mut app, width, 24);
+        assert_eq!(
+            app.window_leaves().iter().filter(|w| w.visible).count(),
+            count
+        );
+        assert_eq!(app.notice(), None);
+    }
 }
 
 #[test]
