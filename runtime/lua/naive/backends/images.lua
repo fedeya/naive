@@ -90,7 +90,9 @@ function M.message(text, cwd, restored)
         thumbnail = M.file(path, restored)
       end
       if thumbnail then
-        images[#images + 1] = { offset = link.offset, thumbnail = thumbnail, video = is_video and path }
+        images[#images + 1] = {
+          offset = link.offset, path = path, thumbnail = thumbnail, video = is_video and path,
+        }
       end
       if attempts == 8 or #images == 4 then break end
     end

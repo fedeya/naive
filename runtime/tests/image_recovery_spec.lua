@@ -133,3 +133,71 @@ t.it("retries only after leaving the viewport when visible pixels exceed cache c
   finish()
   t.eq(5, calls)
 end)
+
+t.it("repairs persisted image and video graphics from fallback sources and tracks changed hashes", function()
+  reset()
+  local video = require("naive.video")
+  local orig_frame = video.frame
+  local cached_keys, decode_calls, frame_calls, invalidations = {}, {}, {}, 0
+  naive.transcript.invalidate = function()
+    invalidations = invalidations + 1
+  end
+  naive.image.cached = function(key)
+    return cached_keys[key] == true, false
+  end
+  naive.image.decode = function(input)
+    decode_calls[#decode_calls + 1] = input
+    if type(input) == "table" and input.path == "/work/shot.png" then
+      cached_keys["persisted-img"] = true
+      return { width = 40, height = 20, graphic = "persisted-img" }
+    end
+    if input == "video-frame-v1" then
+      cached_keys["persisted-vid-new"] = true
+      return { width = 640, height = 360, graphic = "persisted-vid-new" }
+    end
+    if input == "restored-frame" then
+      cached_keys["restored-vid"] = true
+      return { width = 640, height = 360, graphic = "restored-vid" }
+    end
+  end
+  video.frame = function(path, key)
+    frame_calls[#frame_calls + 1] = { path = path, key = key }
+    if path == "/work/clip.mp4" then return "video-frame-v1" end
+    if path == "/work/restored.mp4" then return "restored-frame" end
+  end
+
+  local img = { width = 40, height = 20, graphic = "persisted-img" }
+  local vid = { width = 640, height = 360, graphic = "persisted-vid-old" }
+  assert(rawequal(img, images.resolve(img, { path = "/work/shot.png" })))
+  assert(rawequal(vid, images.resolve(vid, { path = "/work/clip.mp4", video = true })))
+
+  naive.image.on_missing { ["persisted-img"] = true }
+  t.eq(1, #pending)
+  finish()
+  t.eq(true, cached_keys["persisted-img"])
+  t.eq(0, invalidations)
+  assert(rawequal(img, images.resolve(img, { path = "/work/shot.png" })))
+
+  naive.image.on_missing { ["persisted-vid-old"] = true }
+  t.eq(1, #pending)
+  finish()
+  t.eq({ { path = "/work/clip.mp4", key = nil } }, frame_calls)
+  t.eq(1, invalidations)
+  local updated = images.resolve(vid, { path = "/work/clip.mp4", video = true })
+  t.eq("persisted-vid-new", updated.graphic)
+  t.eq("image:persisted-vid-new", images.action(updated))
+
+  local restored_source = { path = "/work/restored.mp4", key = "video:1:2:/work/restored.mp4", video = true }
+  local placeholder = { width = 640, height = 360, source = restored_source }
+  t.eq(placeholder, images.resolve(placeholder))
+  finish()
+  t.eq("restored-vid", images.resolve(placeholder).graphic)
+  cached_keys["restored-vid"] = false
+  naive.image.on_missing {}
+  naive.image.on_missing { ["restored-vid"] = true }
+  t.eq(1, #pending)
+  finish()
+  t.eq(true, cached_keys["restored-vid"])
+
+  video.frame = orig_frame
+end)

@@ -109,7 +109,7 @@ impl Layout {
     }
     /// Whether a cursor placed on this row stays on it. One on padding, a gap
     /// or a border moves to the text it belongs to.
-    fn holds(&self, row: usize) -> bool {
+    pub(super) fn holds(&self, row: usize) -> bool {
         let r = self.row(row).1;
         r.row_index.is_some()
             || self
@@ -864,7 +864,7 @@ impl Reader {
                     start = pos.row.saturating_sub(height / 2).min(last);
                 }
                 start = show(start, pos.row);
-                if (moved || targeted) && pos.row < height && pos.row == layout.source.first_row(0)
+                if (moved || targeted) && pos.row < height && (0..pos.row).all(|r| !layout.holds(r))
                 {
                     start = 0;
                 }
@@ -1828,6 +1828,95 @@ mod tests {
         "#,
         )
         .call::<()>(reader)?;
+        Ok(())
+    }
+
+    #[test]
+    fn paging_to_a_top_table_reveals_its_border_and_reaches_row_zero() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store = ...
+            local items = {
+                {
+                    id = "tbl",
+                    markdown_table = "| Left | Right |\n| --- | --- |\n| ![one](a.jpg) | ![two](b.jpg) |",
+                    media = {
+                        { id = 1, url = "a.jpg", width_px = 160, height_px = 320, max_rows = 16 },
+                        { id = 2, url = "b.jpg", width_px = 160, height_px = 320, max_rows = 16 },
+                    },
+                },
+            }
+            for i = 1, 12 do
+                items[#items + 1] = { id = "p" .. i, lines = { { id = "1", text = "line " .. i } } }
+            end
+            store:replace(items)
+        "#,
+        )
+        .call::<()>(data.clone())?;
+        let grammar = crate::modal::install(&lua, &lua.create_table()?)?;
+        let step = |r: &Reader, target: &str| -> Result<Option<Table>> {
+            let cmd = lua.create_userdata(super::Resolved(naive_client::ModalAction {
+                target: Target::Primitive(target.into()),
+                ..naive_client::ModalAction::new(Op::Move)
+            }))?;
+            super::input(&lua, &grammar, r, Value::UserData(cmd))
+        };
+        let mount_wide = |old: Option<&Reader>, wheel: isize| {
+            remount(&lua, &data, old, true, |o| {
+                o.set("width", 60)?;
+                if wheel != 0 {
+                    o.set("wheel", wheel)?;
+                }
+                Ok(())
+            })
+        };
+        let mut r = mount_wide(None, 0)?;
+        assert!(r.follow);
+        assert!(r.top.as_ref().unwrap().row > 0);
+        for _ in 0..10 {
+            let Some(res) = step(&r, "half_page_up")? else {
+                break;
+            };
+            r.pending.motion = Some(Motion {
+                cursor: Some(Point::read(res.get("cursor")?)?),
+                ..Default::default()
+            });
+            r = mount_wide(Some(&r), 0)?;
+        }
+        assert_eq!(r.top.as_ref().unwrap().row, 0);
+        assert_eq!(cursor(&r), 1);
+
+        r = mount_wide(Some(&r), 1)?;
+        assert_eq!(r.top.as_ref().unwrap().row, 1);
+        let res = step(&r, "half_page_up")?.expect("top reveal");
+        r.pending.motion = Some(Motion {
+            cursor: Some(Point::read(res.get("cursor")?)?),
+            ..Default::default()
+        });
+        r = mount_wide(Some(&r), 0)?;
+        assert_eq!(r.top.as_ref().unwrap().row, 0);
+
+        for _ in 0..10 {
+            let Some(res) = step(&r, "half_page_down")? else {
+                break;
+            };
+            if res.get::<Option<bool>>("follow")? == Some(true) {
+                r.pending.follow = Some(true);
+            }
+            if let Some(c) = res.get::<Option<Table>>("cursor")? {
+                r.pending.motion = Some(Motion {
+                    cursor: Some(Point::read(c)?),
+                    ..Default::default()
+                });
+            }
+            r = mount_wide(Some(&r), 0)?;
+            if r.follow {
+                break;
+            }
+        }
+        assert!(r.follow);
         Ok(())
     }
 }

@@ -527,4 +527,67 @@ t.describe("Image previews", function()
     transcript.formats.tool = "text"
     t.eq(nil, transcript.bodies.tool(item, view))
   end)
+
+  t.it("recovers persisted message image sources from path, video, and legacy offsets", function()
+    local images = require("naive.images")
+    local video = require("naive.video")
+    local orig_frame = video.frame
+    local orig_sessions_list = naive.sessions.list
+    local orig_cached = naive.image.cached
+    local orig_decode = naive.image.decode
+    local orig_defer = naive.defer
+    local pending, decoded, frames = {}, {}, {}
+
+    naive.defer = function(_, run) pending[#pending + 1] = run end
+    naive.sessions.list = function(filter)
+      t.eq(7, filter.id)
+      return { { id = 7, cwd = "/work/project" } }
+    end
+    naive.image.cached = function() return false, false end
+    naive.image.decode = function(input)
+      decoded[#decoded + 1] = input
+      return type(input) == "table" and { graphic = input.path } or { graphic = input }
+    end
+    video.frame = function(path, key)
+      frames[#frames + 1] = { path = path, key = key }
+      return "frame:" .. path
+    end
+
+    local text = "![Video](clip.mp4) ![Saved](/abs/saved.png) ![Legacy](media/legacy%20shot.jpg)"
+    local vid_off = assert(text:find(")", 1, true))
+    local saved_off = assert(text:find(")", vid_off + 1, true))
+    local legacy_off = assert(text:find(")", saved_off + 1, true))
+    local item = {
+      kind = "message",
+      data = {
+        images = {
+          { offset = vid_off, thumbnail = { graphic = "g-vid" }, video = "/work/project/clip.mp4" },
+          { offset = saved_off, path = "/abs/saved.png", thumbnail = { graphic = "g-saved" } },
+          { offset = legacy_off, thumbnail = { graphic = "g-legacy" } },
+        },
+      },
+    }
+    local body = transcript.bodies.message(item, {
+      session = 7,
+      text = function() return text end,
+    })
+    t.eq(3, #body.images)
+    naive.image.on_missing {}
+    for _, key in ipairs { "g-vid", "g-saved", "g-legacy" } do
+      naive.image.on_missing { [key] = true }
+      t.eq(1, #pending)
+      table.remove(pending, 1)()
+    end
+    t.eq({ { path = "/work/project/clip.mp4", key = nil } }, frames)
+    t.eq("frame:/work/project/clip.mp4", decoded[1])
+    t.eq({ path = "/abs/saved.png" }, decoded[2])
+    t.eq({ path = "/work/project/media/legacy shot.jpg" }, decoded[3])
+
+    video.frame = orig_frame
+    naive.sessions.list = orig_sessions_list
+    naive.image.cached = orig_cached
+    naive.image.decode = orig_decode
+    naive.defer = orig_defer
+    naive.image.on_missing {}
+  end)
 end)

@@ -130,6 +130,23 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
                     out.set("find", format!("{dir}{arg}"))?;
                     return Ok(Some(out));
                 }
+                if cmd.action == Op::Move
+                    && matches!(
+                        cmd.target.primitive(),
+                        "up" | "row_up" | "page_up" | "half_page_up" | "first"
+                    )
+                    && reader.top.as_ref().is_some_and(|t| t.row > 0)
+                {
+                    let row = c.display_row.unwrap_or_else(|| doc.position(at).0);
+                    if row < reader.height && (0..row).all(|r| !reader.layout.holds(r)) {
+                        out.set("cursor", position(at, c.display_row)?)?;
+                        if let Some((display, goal)) = reader.state.goal {
+                            out.set("goal", goal)?;
+                            out.set("display", display)?;
+                        }
+                        return Ok(Some(out));
+                    }
+                }
                 if !vertical || !reader.resumes() {
                     return Ok(None);
                 }
@@ -204,7 +221,10 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
                     out.set("reveal_line", true)?;
                 }
                 let row = c.display_row.unwrap_or_else(|| doc.position(c.at).0);
-                if vertical && c.at > at && reader.resumes() && doc.last_stop(row, reader.height) {
+                let advanced = c.at > at
+                    || c.display_row
+                        .is_some_and(|r| reader.state.cursor.as_ref().is_some_and(|p| r > p.row));
+                if vertical && advanced && reader.resumes() && doc.last_stop(row, reader.height) {
                     out.set("follow", true)?;
                 }
             }
