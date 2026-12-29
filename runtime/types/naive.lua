@@ -243,15 +243,15 @@
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
 ---@field set_backend fun(name: string, options?: table<string,string>) Choose who answers the next prompt between turns.
----@field incomplete fun(done?: fun(rows: Naive.IncompleteSession[]?, reason: string?)): Naive.IncompleteSession[]?, string? List incomplete local histories in the daemon.
----@field backfill fun(id: Naive.SessionId, done?: fun(saved: boolean?, reason: string?)): boolean?, string? Archive one page in the daemon. False when deferred or complete.
----@field sync fun(id: Naive.SessionId, done?: fun(count: integer?, reason: string?)): integer?, string? Append external turns to an idle local conversation.
+---@field incomplete fun(done?: fun(rows: Naive.IncompleteSession[]?, reason: string?)): Naive.IncompleteSession[]?, string? List incomplete local histories in the daemon, skipping missing and unsupported readers detected by backfill.
+---@field backfill fun(id: Naive.SessionId, done?: fun(saved: boolean?, reason: string?)): boolean?, string? Archive one page in the daemon. False when deferred, skipped or complete.
+---@field sync fun(id: Naive.SessionId, done?: fun(count: integer?, reason: string?)): integer?, string? Append external turns to an idle local conversation. Requires provider history.
 ---@field load_older fun(id: Naive.SessionId, limit: integer, done?: fun(changed: boolean, more: boolean)): boolean, boolean Wait for an earlier page. Returns whether it loaded and whether more remain.
----@field focus fun(id: Naive.SessionId, opts?: {follow?: boolean}) Request a live snapshot of an idle provider thread with follow.
+---@field focus fun(id: Naive.SessionId, opts?: {follow?: boolean}) Set follow to request a live snapshot of an idle thread. Live snapshots require provider history.
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
 ---@field set_title fun(id: Naive.SessionId, title: string): string Rename with a single line of up to 80 characters. Returns the title as stored.
----@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.
+---@field delete fun(id: Naive.SessionId) Delete a session and its local archive. Provider records and project files stay in place.
 ---@field follow_up fun(id: Naive.SessionId, text: string, opts?: {origin?: Naive.Origin}) Send without changing focus or draft. Requires a loaded, idle conversation.
 ---@field steer fun(id: Naive.SessionId, text: string, opts?: {origin?: Naive.Origin}) Add to the running turn without changing focus or draft. Requires steerable.
 ---@field interrupt fun(id?: Naive.SessionId): boolean Whether an interrupt was requested for the active turn of this session, or of the current one.
