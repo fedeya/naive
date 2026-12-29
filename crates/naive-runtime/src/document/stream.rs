@@ -234,6 +234,7 @@ fn project(
                 })
                 .collect();
             let total = groups.len();
+            let root_id: Arc<str> = sub_id(prefix, block.id, 0).into();
             let mut items = Vec::with_capacity(total);
             let mut prev_end = resolved.base.min(block.range.end);
             for seg in 0..total {
@@ -261,11 +262,17 @@ fn project(
                 let has_media = lines.iter().any(|l| l.media.is_some());
                 items.push(Part::prepare(
                     Item {
-                        id: sub_id(prefix, block.id, seg).into(),
+                        id: if seg == 0 {
+                            Arc::clone(&root_id)
+                        } else {
+                            sub_id(prefix, block.id, seg).into()
+                        },
                         parent: opts.parent.clone(),
                         gap: if seg == 0 { gap } else { 0 },
                         start_byte,
-                        kind: None,
+                        kind: (seg == 0).then_some(block.kind),
+                        group: (seg > 0).then(|| Arc::clone(&root_id)),
+                        group_end_byte: (seg == 0 && total > 1).then_some(block.range.end),
                         end_byte,
                         code: is_code,
                         code_block,

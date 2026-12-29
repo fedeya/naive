@@ -181,6 +181,8 @@ pub(super) struct Item {
     pub padding_bottom: u8,
     pub code: bool,
     pub code_block: Option<Arc<naive_ui::CodeBlock>>,
+    pub group: Option<Arc<str>>,
+    pub group_end_byte: Option<usize>,
     pub kind: Option<naive_ui::BlockKind>,
     pub start_byte: usize,
     pub end_byte: usize,
@@ -213,6 +215,8 @@ impl Item {
             padding_bottom: _,
             code,
             code_block,
+            group: _,
+            group_end_byte: _,
             expanded,
             words,
             preview,
@@ -325,6 +329,12 @@ pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
         t.set("start_byte", item.start_byte)?;
         t.set("gap", item.gap)?;
     }
+    if let Some(group) = &item.group {
+        t.set("group", &**group)?;
+    }
+    if let Some(end) = item.group_end_byte {
+        t.set("group_end_byte", end)?;
+    }
     t.set("block", Block(item))?;
     Ok(t)
 }
@@ -406,6 +416,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             padding_bottom,
             code: false,
             code_block: None,
+            group: None,
+            group_end_byte: None,
             kind: None,
             start_byte: 0,
             end_byte: 0,
@@ -542,6 +554,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         ready: None,
         code: false,
         code_block: None,
+        group: None,
+        group_end_byte: None,
         deferred: 0,
         kind: None,
         start_byte: 0,

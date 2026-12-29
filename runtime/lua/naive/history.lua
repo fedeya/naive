@@ -300,8 +300,9 @@ local function dimension(value)
 end
 
 local function render_override(state, block, ctx, render)
+  local end_byte = block.group_end_byte or block.end_byte
   local function source()
-    return ctx.text():sub(block.start_byte + 1, block.end_byte)
+    return ctx.text():sub(block.start_byte + 1, end_byte)
   end
   local item = state.draw(render, {
     id = block.id,
@@ -309,7 +310,7 @@ local function render_override(state, block, ctx, render)
     block = block.block,
     source = source,
     start_byte = block.start_byte,
-    end_byte = block.end_byte,
+    end_byte = end_byte,
   }, ctx)
   if item == nil then
     return block
@@ -356,7 +357,7 @@ local function render_override(state, block, ctx, render)
       ready.by_width[width] = prepare(variant)
     end
   end
-  ready.start_byte, ready.end_byte = block.start_byte, block.end_byte
+  ready.start_byte, ready.end_byte = block.start_byte, end_byte
   ready.background, ready.extend = item.background, item.extend
   ready.custom, ready.thumbnails, ready.media_actions = true, images, actions
   return ready
@@ -1176,15 +1177,21 @@ local function project(state, t, original, group, order)
           add(raw)
           return true
         end
+        local suppressed = {}
         for index, row in ipairs(rows) do
-          if row.warning then
-            add { id = row.id .. "/warning", parent = parent, lines = { row.warning } }
-          end
-          if not fence(row, item.status ~= "running" or index < #rows, index == 1) then
-            if pictures and not row.custom then
-              row.thumbnails, row.media_actions = pictures.images, pictures.actions
+          if not (row.group and suppressed[row.group]) then
+            if row.custom then
+              suppressed[row.id] = true
             end
-            add(row)
+            if row.warning then
+              add { id = row.id .. "/warning", parent = parent, lines = { row.warning } }
+            end
+            if not fence(row, item.status ~= "running" or index < #rows, index == 1) then
+              if pictures and not row.custom then
+                row.thumbnails, row.media_actions = pictures.images, pictures.actions
+              end
+              add(row)
+            end
           end
         end
       else
