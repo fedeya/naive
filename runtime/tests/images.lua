@@ -571,14 +571,18 @@ do
     naive.windows.session = function() return 1 end
     dedup_turns = { { items = { {
       kind = "message",
-      text = "![One](one%20shot.png) ![Two](two.PNG)",
+      text = "![First](distinct.png) ![Two](one%20shot.png) ![Three](two.PNG)",
       data = { images = {
         {
-          offset = 22, path = "one shot.png",
+          offset = 22, path = "distinct.png",
           thumbnail = { graphic = "deadbeef03", width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
         },
         {
-          offset = 38, path = "two.PNG",
+          offset = 45, path = "one shot.png",
+          thumbnail = { graphic = "deadbeef03", width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
+        },
+        {
+          offset = 63, path = "two.PNG",
           thumbnail = { graphic = "deadbeef03", width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
         },
       } },
@@ -586,26 +590,120 @@ do
     naive.sessions.turns = function() return dedup_turns end
   ]])
   dedup:feed(":images<CR>")
-  local two_up = false
+  local three_up = false
   for _ = 1, 60 do
     local _, layers = dedup:native()
-    if dedup:screen():find("Image 2/2", 1, true) and #layers == 1 then
-      two_up = true
+    if dedup:screen():find("Image 3/3", 1, true) and #layers == 1 then
+      three_up = true
       break
     end
     dedup:wait(25)
   end
-  assert(two_up, "Expected both cold entries before recovery\n" .. dedup:screen())
+  assert(three_up, "Expected three cold entries before recovery\n" .. dedup:screen())
   dedup:feed("h")
   local merged = false
   for _ = 1, 60 do
-    local s = dedup:screen()
-    if s:find("Esc close", 1, true) and not s:find("1/2", 1, true) and not s:find("2/2", 1, true) then
+    local _, layers = dedup:native()
+    if dedup:screen():find("Image 2/2", 1, true) and #layers == 1 then
       merged = true
       break
     end
     dedup:wait(25)
   end
-  assert(merged, "Expected identical recovered files to deduplicate\n" .. dedup:screen())
+  assert(merged, "Expected identical recovered files to deduplicate to 2/2\n" .. dedup:screen())
+  dedup:feed("h")
+  local reached_first = false
+  for _ = 1, 60 do
+    local _, layers = dedup:native()
+    if dedup:screen():find("Image 1/2", 1, true) and dedup:screen():find("1×2", 1, true) and #layers == 1 then
+      reached_first = true
+      break
+    end
+    dedup:wait(25)
+  end
+  assert(reached_first, "Expected third image browse to recover first slot\n" .. dedup:screen())
+  dedup:feed("<Esc>")
+
+  local isolated = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
+  isolated:open("screens")
+  isolated:lua([[
+    naive.windows.session = function() return 1 end
+    naive.sessions.turns = function()
+      return { { items = {
+        {
+          kind = "message",
+          text = "![File](one%20shot.png)",
+          data = { images = { {
+            offset = 23, path = "one shot.png",
+            thumbnail = { graphic = "deadbeef04", width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
+          } } },
+        },
+        {
+          kind = "tool",
+          status = "completed",
+          data = {
+            thumbnail = { graphic = "deadbeef04", width = 3, height = 4, columns = 1, rows = 1, rgba = "AAAA/w==" },
+          },
+        },
+      } } }
+    end
+  ]])
+  isolated:feed(":images<CR>")
+  isolated:wait(150)
+  local iso_screen, iso_layers = isolated:screen(), select(2, isolated:native())
+  assert(
+    iso_screen:find("Image 2/2", 1, true) and iso_screen:find("3×4", 1, true) and #iso_layers == 0,
+    iso_screen
+  )
+  isolated:feed("<Esc>")
+
+  local cold_click = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
+  cold_click:open("screens")
+  cold_click:lua([[
+    naive.g.hide_sidebar = true
+    naive.image.on_missing = function() end
+    local turns = { { items = { {
+      kind = "message",
+      text = "![One](one%20shot.png)\n\n![Two](distinct.png)",
+      data = { images = {
+        {
+          offset = 22, path = "one shot.png",
+          thumbnail = { graphic = "deadbeef05", width = 40, height = 20, columns = 1, rows = 1, rgba = "AAAA/w==" },
+        },
+        {
+          offset = 44, path = "distinct.png",
+          thumbnail = { graphic = "deadbeef05", width = 40, height = 20, columns = 1, rows = 1, rgba = "AAAA/w==" },
+        },
+      } },
+    } } } }
+    local orig_turns = naive.sessions.turns
+    naive.sessions.turns = function(session, opts)
+      if opts then return orig_turns(session, opts) end
+      return turns
+    end
+    local orig = naive.transcript.bodies.message
+    naive.transcript.bodies.message = function(item, view)
+      item.data = turns[1].items[1].data
+      return orig(item, view)
+    end
+  ]])
+  cold_click:submit("Cold click")
+  cold_click:notify("reply", { session = 1, text = "![One](one%20shot.png)\n\n![Two](distinct.png)" })
+  local last_x, last_y
+  for x, y, symbol in cold_click:cells() do
+    if symbol == "▀" then last_x, last_y = x, y end
+  end
+  assert(last_x and last_y, cold_click:screen())
+  cold_click:click(last_x, last_y)
+  local clicked_second = false
+  for _ = 1, 60 do
+    local _, layers = cold_click:native()
+    if cold_click:screen():find("Image 2/2", 1, true) and cold_click:screen():find("1×2", 1, true) and #layers == 1 then
+      clicked_second = true
+      break
+    end
+    cold_click:wait(25)
+  end
+  assert(clicked_second, "Clicking second cold inline image did not open Image 2/2\n" .. cold_click:screen())
   os.remove("screens/distinct.png")
 end

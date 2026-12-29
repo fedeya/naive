@@ -286,9 +286,12 @@ t.it("recovers after decode errors, separates colliding hashes, and keeps evicte
     if chain_stage == 1 then
       cached_keys["chain-b"] = true
       return { width = 40, height = 20, graphic = "chain-b" }
+    elseif chain_stage == 2 then
+      cached_keys["chain-c"] = true
+      return { width = 80, height = 40, graphic = "chain-c" }
     end
-    cached_keys["chain-c"] = true
-    return { width = 80, height = 40, graphic = "chain-c" }
+    cached_keys["chain-b"] = true
+    return { width = 40, height = 20, graphic = "chain-b" }
   end
   images.resolve(chain_thumb, chain_src)
   naive.image.on_missing {}
@@ -303,6 +306,14 @@ t.it("recovers after decode errors, separates colliding hashes, and keeps evicte
   local final = images.resolve(chain_thumb, chain_src)
   t.eq("chain-c", final.graphic)
   t.eq(80, final.width)
+  chain_stage = 3
+  cached_keys["chain-c"] = false
+  naive.image.on_missing {}
+  naive.image.on_missing { ["chain-c"] = true }
+  finish()
+  local reverted = images.resolve(chain_thumb, chain_src)
+  t.eq("chain-b", reverted.graphic)
+  t.eq(40, reverted.width)
 
   local sourceless = { width = 20, height = 10, graphic = "chain-a" }
   t.eq("chain-a", images.resolve(sourceless).graphic)

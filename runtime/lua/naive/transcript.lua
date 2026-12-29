@@ -3,7 +3,9 @@ local links = require("naive.links")
 local images = require("naive.images")
 
 local function on_click(value)
-  local key = value:match("^image:(%x+)$")
+  local key, sid = value:match("^image:(%x+):(.+)$")
+  if key then return images.open(key, sid) end
+  key = value:match("^image:(%x+)$")
   if key then return images.open(key) end
   return links.open(value)
 end
@@ -120,7 +122,7 @@ local function image(thumbnail, view, fallback)
   thumbnail = images.resolve(thumbnail, fallback)
   if not thumbnail then return nil end
   return {
-    format = "image", thumbnail = thumbnail, value = images.action(thumbnail),
+    format = "image", thumbnail = thumbnail, value = images.action(thumbnail, fallback),
     columns = 48, rows = 10,
   }
 end
@@ -146,7 +148,8 @@ function bodies.message(item, view)
       local thumbnail = images.resolve(entry.thumbnail, fallback)
       if thumbnail then
         previews[#previews + 1] = {
-          offset = entry.offset, url = entry.url, thumbnail = thumbnail, value = entry.video or images.action(thumbnail),
+          offset = entry.offset, url = entry.url, thumbnail = thumbnail,
+          value = entry.video or images.action(thumbnail, fallback),
         }
       end
     end
