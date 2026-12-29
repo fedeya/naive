@@ -898,7 +898,7 @@ async fn custom_provider_runs_outside_ui_and_owns_its_history_after_default_chan
                 assert(id == "saved")
                 done({{
                   prompt = "original", status = "completed",
-                  messages = { { id = "id", text = "restored" } },
+                  items = { { id = "id", kind = "message", status = "completed", text = "restored" } },
                 }})
               end,
             }

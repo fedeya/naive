@@ -47,14 +47,17 @@ fn partial(table: &Table, prefix: &str) -> Result<bool> {
 }
 
 pub(super) struct Parser<'a> {
-    pub bindings: &'a Bindings,
+    pub bindings: Option<&'a Bindings>,
     pub scope: Scope,
     pub spec: &'a Table,
 }
 
 impl Parser<'_> {
     fn mapped(&self, mode: Mode, prefix: &str, cmd: &mut ModalAction) -> Result<bool> {
-        let maps = self.bindings.maps.borrow();
+        let Some(bindings) = self.bindings else {
+            return Ok(false);
+        };
+        let maps = bindings.maps.borrow();
         let Some(map) = maps.get(&(self.scope, mode == Mode::OperatorPending)) else {
             return Ok(false);
         };
@@ -250,7 +253,7 @@ mod tests {
 
         fn parser(&self) -> Parser<'_> {
             Parser {
-                bindings: &self.bindings,
+                bindings: Some(&self.bindings),
                 scope: Scope::Draft,
                 spec: &self.spec,
             }

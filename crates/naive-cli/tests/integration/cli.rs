@@ -700,7 +700,8 @@ exec /bin/sh -c "$4"
               end,
               history = function(_, done)
                 done({ { prompt = "show images", status = "completed",
-                  messages = { { id = "reply", text = "![restored](history.png)" } } } })
+                  items = { { id = "reply", kind = "message", status = "completed",
+                    text = "![restored](history.png)" } } } })
               end,
             } end }
         "#
@@ -2073,7 +2074,8 @@ sys.exit(str(row))
               history = function(_, done)
                 done({
                   { prompt = "local question", status = "completed", items = {} },
-                  { prompt = "outside", status = "completed", messages = {{ id = "two", text = "external reply" }} },
+                  { prompt = "outside", status = "completed",
+                    items = {{ id = "two", kind = "message", status = "completed", text = "external reply" }} },
                 })
               end,
             }

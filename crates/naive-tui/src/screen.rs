@@ -520,7 +520,7 @@ mod tests {
     }
 
     fn thumbnail() -> naive_ui::Thumbnail {
-        let mut thumb = naive_ui::Thumbnail::new(b"/wAA/wAA//8=", 2, 1, 2, 1).unwrap();
+        let mut thumb = naive_ui::Thumbnail::new(b"/wAA/wAA//8=", 2, 1).unwrap();
         thumb.size = (1000, 500);
         thumb.cell = (9, 18);
         thumb.graphic = Some(Arc::new(naive_ui::Graphic {
