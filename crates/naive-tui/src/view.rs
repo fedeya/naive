@@ -5,7 +5,7 @@ use ratatui::{
     buffer::Buffer,
     layout::{
         Constraint::{Fill, Length},
-        Layout, Margin, Rect,
+        Layout, Margin, Position, Rect,
     },
     style::{Color, Stylize},
     text::Line,
@@ -381,7 +381,16 @@ fn workspace(
             Some(layer) => layer.panels.contains(&pane.id),
             None => !layers.iter().any(|layer| layer.panels.contains(&pane.id)),
         });
-        draw_layer(frame, app, editors, hits, palette, visible);
+        let exposed = |at: Position| {
+            !layers[index..]
+                .iter()
+                .any(|higher| cover_rect(higher.cover).contains(at))
+        };
+        if let Some(at) = draw_layer(frame, app, editors, hits, palette, visible)
+            && exposed(at)
+        {
+            frame.set_cursor_position(at);
+        }
         for i in start..hits.panels.len() {
             let (id, area) = hits.panels[i];
             if let Some(live) = app.window_terminal(id)
@@ -389,12 +398,7 @@ fn workspace(
             {
                 let captured =
                     app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
-                let cursor = |at: ratatui::layout::Position| {
-                    captured
-                        && !layers[index..]
-                            .iter()
-                            .any(|higher| cover_rect(higher.cover).contains(at))
-                };
+                let cursor = |at| captured && exposed(at);
                 hits.absorb(child.draw(frame, area, cursor, palette));
             }
         }
@@ -415,7 +419,8 @@ fn draw_layer<'a>(
     hits: &mut Hits,
     palette: &Palette,
     panes: impl Iterator<Item = &'a naive_ui::Pane>,
-) {
+) -> Option<Position> {
+    let mut cursor = None;
     let body = frame.area();
     let mut status = None;
     let mut badge = None;
@@ -453,12 +458,11 @@ fn draw_layer<'a>(
             hits.targets.push((area, Command::EnterTerminal(id)));
             hits.enter.push((id, Command::EnterTerminal(id)));
             hits.terminal_scroll(id, area);
-        } else if pane.document.is_some() {
+        } else if let Some(doc) = &pane.document {
             if app.panels.window(id).is_some()
                 && let Some(session) = app.window_session(id)
             {
-                if let Some(doc) = &pane.document
-                    && session.has_older()
+                if session.has_older()
                     && !session.loading_older
                     && !session.older_failed
                     && app.current().is_some_and(|s| s.id == session.id)
@@ -482,15 +486,7 @@ fn draw_layer<'a>(
                 }
                 hits.interrupt = app.interrupt_target().map(Command::Interrupt);
             }
-            widget(
-                palette,
-                frame,
-                app,
-                editors,
-                hits,
-                (pane, area),
-                &mut visual,
-            );
+            crate::document::draw(frame, id, doc, area, hits, palette);
         } else if app.panels.window(id).is_some()
             && let Some(session) = app.window_session(id)
             && let Some(setup) = &session.setup
@@ -515,19 +511,20 @@ fn draw_layer<'a>(
             };
             if let Some(draft) = editors.draft(app) {
                 let inner = input_area(palette, frame, app, id, area, &view, None);
-                field(
+                cursor = field(
                     palette,
                     frame,
                     draft,
                     inner,
                     &view.placeholder,
                     editing(app, id),
-                );
+                )
+                .or(cursor);
             }
             hits.targets.push((area, Command::Insert));
             hits.enter.push((id, Command::Insert));
         } else {
-            widget(
+            cursor = widget(
                 palette,
                 frame,
                 app,
@@ -535,7 +532,8 @@ fn draw_layer<'a>(
                 hits,
                 (pane, area),
                 &mut visual,
-            );
+            )
+            .or(cursor);
         }
     }
     if let Some(area) = badge {
@@ -552,6 +550,7 @@ fn draw_layer<'a>(
             hits.targets.push((project, Command::Pick));
         }
     }
+    cursor
 }
 
 fn emergency_history(frame: &mut Frame, palette: &Palette, app: &App, hits: &mut Hits, area: Rect) {
@@ -605,11 +604,10 @@ fn widget(
     hits: &mut Hits,
     (pane, area): (&naive_ui::Pane, Rect),
     visual: &mut Option<&'static str>,
-) {
+) -> Option<Position> {
     let id = pane.id;
-    if let Some(doc) = &pane.document {
-        crate::document::draw(frame, id, doc, area, hits, palette);
-    } else if let Some(panel) = app.panels.get(id) {
+    let mut cursor = None;
+    if let Some(panel) = app.panels.get(id) {
         if let Some(view) = &pane.input {
             if view.vim && id == app.panel() {
                 *visual = editors.vim(app).and_then(|editor| editor.mode_label());
@@ -633,7 +631,7 @@ fn widget(
                         }
                         hits.completion = crate::completion::Menu::new(view, area, index);
                     }
-                    editor.draw(
+                    cursor = editor.draw(
                         frame,
                         inner,
                         &view.placeholder,
@@ -643,7 +641,7 @@ fn widget(
                     );
                 }
             } else if let Some(input) = editors.input(app, id) {
-                field(
+                cursor = field(
                     palette,
                     frame,
                     input,
@@ -665,6 +663,7 @@ fn widget(
             }
         }
     }
+    cursor
 }
 
 fn editing(app: &App, id: PanelId) -> bool {
@@ -794,9 +793,9 @@ fn field(
     area: Rect,
     hint: &str,
     focused: bool,
-) {
+) -> Option<Position> {
     if area.is_empty() {
-        return;
+        return None;
     }
     let scroll = input.visual_scroll(usize::from(area.width - 1));
     let line = if input.value().is_empty() {
@@ -805,9 +804,7 @@ fn field(
         input.value().fg(palette.fg("text"))
     };
     frame.render_widget(Paragraph::new(line).scroll((0, scroll as u16)), area);
-    if focused {
-        frame.set_cursor_position((area.x + (input.visual_cursor() - scroll) as u16, area.y));
-    }
+    focused.then(|| Position::new(area.x + (input.visual_cursor() - scroll) as u16, area.y))
 }
 
 fn mode_style(

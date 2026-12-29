@@ -14,7 +14,11 @@ use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use naive_client::{App, Binding, Command, Float, FloatAction, Mode};
 
 use naive_ui::{Conceal, DraftCursor};
-use ratatui::{Frame, layout::Rect, style::Stylize};
+use ratatui::{
+    Frame,
+    layout::{Position, Rect},
+    style::Stylize,
+};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -191,14 +195,16 @@ impl Vim {
         let insert = app.mode() == Mode::Insert;
         if let Event::Key(k) = event
             && k.kind != KeyEventKind::Release
-            && let Some(c) = crate::input::control_char(*k)
-            && ((insert && hits.controls.contains(&(app.panel(), c)))
-                || (!insert && app.keymap.has_control(c))
-                || (insert
-                    && app
-                        .keymap
-                        .control(c)
-                        .is_some_and(|action| matches!(action, Binding::Panel(_)))))
+            && ((!insert && k.code == Tab && k.modifiers.is_empty() && app.keymap.has_control('i'))
+                || crate::input::control_char(*k).is_some_and(|c| {
+                    (insert && hits.controls.contains(&(app.panel(), c)))
+                        || (!insert && app.keymap.has_control(c))
+                        || (insert
+                            && app
+                                .keymap
+                                .control(c)
+                                .is_some_and(|action| matches!(action, Binding::Panel(_))))
+                }))
         {
             self.cancel();
             return None;
@@ -884,9 +890,9 @@ impl Vim {
         mode: Option<Mode>,
         conceal: &[Conceal],
         palette: &Palette,
-    ) {
+    ) -> Option<Position> {
         if area.is_empty() {
-            return;
+            return None;
         }
         let focused = mode.is_some();
         let insert = mode == Some(Mode::Insert);
@@ -961,17 +967,17 @@ impl Vim {
                 area.y + (cursor.0 - self.top) as u16,
             );
             if insert {
-                frame.set_cursor_position(pos);
-            } else {
-                frame.buffer_mut()[pos]
-                    .set_bg(if self.visual() {
-                        palette.fg("visual")
-                    } else {
-                        palette.fg("normal")
-                    })
-                    .set_fg(palette.bg("base"));
+                return Some(pos.into());
             }
+            frame.buffer_mut()[pos]
+                .set_bg(if self.visual() {
+                    palette.fg("visual")
+                } else {
+                    palette.fg("normal")
+                })
+                .set_fg(palette.bg("base"));
         }
+        None
     }
 }
 

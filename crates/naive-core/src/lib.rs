@@ -113,6 +113,147 @@ impl HistoryCursor {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnSearch {
+    pub query: String,
+    pub sessions: Option<Vec<Uuid>>,
+    pub limit: usize,
+    pub offset: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchHit {
+    pub uuid: Uuid,
+    pub turn_uuid: Uuid,
+    pub seq: i64,
+    pub offset: i64,
+    pub snippet: String,
+    pub match_in: String,
+    pub history_complete: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchPage {
+    pub matches: Vec<SearchHit>,
+    pub has_more: bool,
+}
+
+/// A directed link between two saved turns. Plugins choose what `kind` and
+/// `data` mean.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NewRelation {
+    pub from: Uuid,
+    pub to: Uuid,
+    pub kind: String,
+    pub data: Option<serde_json::Value>,
+}
+
+impl NewRelation {
+    pub const MAX_KIND: usize = 256;
+    /// Bytes of JSON.
+    pub const MAX_DATA: usize = 64 << 10;
+    /// Well below the depth that JSON readers accept, since replies nest the
+    /// data further.
+    pub const MAX_DEPTH: usize = 64;
+
+    /// The JSON text of `data`, or why this relation cannot be saved.
+    pub fn data_json(&self) -> Result<Option<String>, String> {
+        fn fits(value: &serde_json::Value, left: usize) -> bool {
+            use serde_json::Value;
+            match value {
+                Value::Array(list) => left > 0 && list.iter().all(|v| fits(v, left - 1)),
+                Value::Object(map) => left > 0 && map.values().all(|v| fits(v, left - 1)),
+                _ => true,
+            }
+        }
+        if self.kind.is_empty() || self.kind.len() > Self::MAX_KIND {
+            return Err(format!(
+                "Expected a relation kind of 1 to {} bytes",
+                Self::MAX_KIND
+            ));
+        }
+        let Some(data) = &self.data else {
+            return Ok(None);
+        };
+        if !fits(data, Self::MAX_DEPTH) {
+            return Err(format!(
+                "Relation data is nested more than {} levels deep",
+                Self::MAX_DEPTH
+            ));
+        }
+        let text = data.to_string();
+        if text.len() > Self::MAX_DATA {
+            return Err(format!(
+                "Relation data takes more than {} bytes of JSON",
+                Self::MAX_DATA
+            ));
+        }
+        Ok(Some(text))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationDirection {
+    Outgoing,
+    Incoming,
+    #[default]
+    Both,
+}
+
+/// Relations that touch any of these turns, or any turn of these sessions.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RelationQuery {
+    pub turns: Vec<Uuid>,
+    pub sessions: Vec<Uuid>,
+    pub direction: RelationDirection,
+    pub kind: Option<String>,
+    #[serde(default = "RelationQuery::default_limit")]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: i64,
+}
+
+impl RelationQuery {
+    /// A page of this many relations with the largest data fits in one frame.
+    pub const MAX_LIMIT: usize = 500;
+
+    fn default_limit() -> usize {
+        200
+    }
+}
+
+impl Default for RelationQuery {
+    fn default() -> Self {
+        Self {
+            turns: vec![],
+            sessions: vec![],
+            direction: RelationDirection::default(),
+            kind: None,
+            limit: Self::default_limit(),
+            offset: 0,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RelationRequest {
+    Save(NewRelation),
+    Find(RelationQuery),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnRelation {
+    pub from_turn: Uuid,
+    pub from_session: Uuid,
+    pub to_turn: Uuid,
+    pub to_session: Uuid,
+    pub kind: String,
+    pub data: Option<serde_json::Value>,
+    /// Unix milliseconds.
+    pub created_at: i64,
+}
+
 pub struct StoredPage {
     pub join_index: Option<usize>,
     pub recovered: Option<(usize, i64)>,
@@ -638,15 +779,29 @@ impl Workspace {
     }
 
     pub fn replace_history(&mut self, id: SessionId, turns: Vec<HistoricalTurn>, older: bool) {
+        self.replace_turns(
+            id,
+            turns
+                .into_iter()
+                .map(|t| Turn::historical(RunId::session(id), t)),
+            older,
+        )
+    }
+
+    pub fn replace_turns(&mut self, id: SessionId, turns: impl Iterator<Item = Turn>, older: bool) {
         let s = &mut self.sessions[id.0];
-        let mut next = Vec::with_capacity(turns.len());
-        for (index, t) in turns.into_iter().enumerate() {
-            let mut turn = Turn::historical(RunId { session: id, index }, t);
-            s.stamp_turn(&mut turn);
-            next.push(turn);
-        }
-        s.turns = next;
-        s.cursor.older = older.then(|| "daemon".into());
+        s.turns = turns
+            .enumerate()
+            .map(|(index, mut turn)| {
+                turn.id = RunId { session: id, index };
+                s.stamp_turn(&mut turn);
+                turn
+            })
+            .collect();
+        s.cursor = HistoryCursor {
+            older: older.then(|| "daemon".into()),
+            ..Default::default()
+        };
         s.history = History::Ready;
         s.loading_older = false;
         s.seen_activity = s.activity;

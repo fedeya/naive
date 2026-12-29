@@ -274,6 +274,7 @@ function M.select(number, opts)
   local set = group(opts)
   local item = set and set.children[number]
   if not set or not item then return naive.notify("No such tab") end
+  if number ~= set.active then naive.locations.mark() end
   select_item(M.tree(), item, false)
 end
 
@@ -296,6 +297,7 @@ function M.previous(opts) cycle(-1, opts) end
 function M.agent()
   local id = selected or windows.session()
   if id == 0 then return naive.notify("Open a session first") end
+  if M.key(id) then naive.locations.mark() end
   naive.sessions.edit()
   naive.after_action(function()
     local tree = state(id)

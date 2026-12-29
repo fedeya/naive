@@ -120,6 +120,7 @@
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
 ---@class Naive.Turn
+---@field uuid string Matches SearchHit.turn_uuid and the UUIDs in turn relations.
 ---@field run integer Stable within this session as older turns are loaded.
 ---@field structure integer Changes when output may have been replaced.
 ---@field notice? string
@@ -170,7 +171,59 @@
 ---@field prompt? string Send as the first message.
 ---@field consume? string Clear this exact active parent draft on creation. Not with cwd.
 
+---@class Naive.SearchOptions
+---@field sessions? (Naive.SessionId|string)[] Session IDs or UUIDs. An empty list matches nothing.
+---@field limit? integer Defaults to 20, capped at 100.
+---@field offset? integer Number of matches to skip.
+
+---@class Naive.SearchHit
+---@field uuid string Session UUID.
+---@field session? Naive.SessionId
+---@field turn_uuid string
+---@field seq integer
+---@field offset integer Number of newer turns when the query ran.
+---@field match_in "prompt"|"body"
+---@field snippet string
+---@field history_complete boolean
+
+---@class Naive.SearchPage
+---@field matches Naive.SearchHit[] Most recently active sessions first, newest turns first within each session.
+---@field has_more boolean
+
+---@alias Naive.SearchCallback fun(page: Naive.SearchPage?, reason: string?)
+
+---@class Naive.NewTurnRelation
+---@field from string Turn UUID.
+---@field to string Turn UUID.
+---@field kind string Chosen by the plugin, such as `my-plugin.retried`. At most 256 bytes.
+---@field data? any JSON value of up to 64 KiB and 64 nested levels. Omit it to keep the data already saved.
+
+---@class Naive.TurnRelation
+---@field from_turn_uuid string
+---@field from_session_uuid string
+---@field from_session? Naive.SessionId Nil when the session is not in this workspace.
+---@field to_turn_uuid string
+---@field to_session_uuid string
+---@field to_session? Naive.SessionId
+---@field kind string
+---@field data? any
+---@field created_at integer Unix milliseconds when the relation was first saved.
+
+---@class Naive.TurnRelationQuery
+---@field turns? string[] Turn UUIDs.
+---@field sessions? (Naive.SessionId|string)[] Session IDs or UUIDs. Selects all their turns.
+---@field direction? "outgoing"|"incoming"|"both" Seen from the selected turns. Defaults to both.
+---@field kind? string
+---@field limit? integer Defaults to 200 and caps at 500.
+---@field offset? integer Relations to skip. Defaults to zero.
+
+---@alias Naive.RelateCallback fun(relation: Naive.TurnRelation?, reason: string?)
+---@alias Naive.TurnRelationsCallback fun(relations: Naive.TurnRelation[]?, reason: string?)
+
 ---@class Naive.Sessions
+---@field search fun(query: string, opts?: Naive.SearchOptions|Naive.SearchCallback, done?: Naive.SearchCallback): Naive.SearchPage?, string?
+---@field relate_turns fun(relation: Naive.NewTurnRelation, done?: Naive.RelateCallback): Naive.TurnRelation?, string? Save a directed relation between two saved local turns.
+---@field turn_relations fun(query: Naive.TurnRelationQuery, done?: Naive.TurnRelationsCallback): Naive.TurnRelation[]?, string? One page with the relations of the selected turns, oldest first.
 ---@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
 ---@field on_delete fun(callback: fun(id: integer): string[]?): function?
 ---@field edit fun()
@@ -311,6 +364,7 @@
 ---@field underline? boolean Underline the cells covered by the action.
 
 ---@class Naive.DocumentMedia
+---@field id? string|integer Nonempty key echoed on every strip in pos.media.
 ---@field action? string Destination for clicks within the image.
 ---@field width_px integer Positive pixel width.
 ---@field height_px integer Positive pixel height.
@@ -333,7 +387,12 @@
 ---@field fill? Naive.Span One cell repeated across an empty line.
 ---@field style? Naive.Style
 
+---@alias Naive.MarkdownKind "paragraph"|"heading"|"code"|"quote"|"list"|"table"|"rule"|"html"
+
 ---@class Naive.DocumentItem
+---@field kind? Naive.MarkdownKind Top-level kind in a Markdown patch.
+---@field start_byte? integer Zero-based start in the complete Markdown source.
+---@field block? userdata Opaque prepared document item.
 ---@field by_width? table<integer, Naive.DocumentItem> Alternate presentations keyed by inner reader width.
 ---@field deferred? integer Number of consecutive unloaded pages represented by this item.
 ---@field gap? integer Empty display rows above the item.
@@ -346,6 +405,7 @@
 ---@field code? boolean Whether a prepared Markdown block is code.
 ---@field id string
 ---@field lines? Naive.DocumentLine[] Supply lines or markdown_table.
+---@field media? Naive.MarkdownMedia[] Previews inside markdown_table.
 ---@field markdown_table? string One Markdown table. Row IDs start at "1". Tabs separate cells in each logical line.
 ---@field parent? string ID of an earlier item.
 ---@field folded? boolean Initial fold state in each reader.
@@ -355,6 +415,7 @@
 ---@field preview? Naive.Span Suffix on a folded one-row preview.
 
 ---@class Naive.DocumentPatch
+---@field unmatched_media? table<string|integer, boolean> Markdown media IDs with no match in the full input so far. Omitted when empty.
 ---@field updated? Naive.DocumentItem[]
 ---@field removed? string[]
 ---@field moved? {id: string, index?: integer}[]
@@ -486,8 +547,8 @@
 
 ---@class Naive.Buffers
 ---@field prepare_item fun(item: Naive.DocumentItem): Naive.DocumentItem Validate and snapshot an eager item before publication.
----@field markdown fun(opts: {prefix: string, width: integer, gap?: integer, parent?: string, defer_layout?: boolean, disable_links?: boolean}): Naive.MarkdownStream
----@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, gap?: integer, parent?: string, disable_links?: boolean, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch
+---@field markdown fun(opts: {prefix: string, width: integer, media?: Naive.MarkdownMedia[], gap?: integer, parent?: string, defer_layout?: boolean, disable_links?: boolean}): Naive.MarkdownStream
+---@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, media?: Naive.MarkdownMedia[], gap?: integer, parent?: string, disable_links?: boolean, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch
 ---@field get_or_create fun(resource: Naive.WindowResource, key: string): Naive.Document
 
 ---@class Naive.Placement
@@ -794,6 +855,19 @@
 ---@field buffer Naive.Document
 ---@field cancelled? boolean Skip the remaining listeners and the rest of the mapping.
 
+---@class Naive.JumpEvent
+---@field location Naive.Location Origin location recorded before moving elsewhere.
+---@field cancelled? boolean Stop remaining listeners.
+
+---@class Naive.Locations
+---@field current fun(opts?: {session?: Naive.Session, window?: Naive.Window, doc?: table, tab?: string|false, ctx?: Naive.DocumentAction}): Naive.Location?
+---@field same fun(a?: Naive.Location, b?: Naive.Location): boolean
+---@field valid fun(loc?: Naive.Location): boolean
+---@field describe fun(loc: Naive.Location, session?: Naive.Session, win?: Naive.Window): string, string?
+---@field mark fun(loc?: Naive.Location): boolean Dispatch a `jump` event with this origin (or the current location).
+---@field jump fun(loc: Naive.Location): boolean Navigate to a location without triggering re-entrant `jump` events.
+---@field navigating fun(): boolean Whether `jump` is currently restoring a saved location.
+
 ---@class Naive.SelectionEvent
 ---@field text string Wrapped rows are joined and line numbers are left out.
 
@@ -806,13 +880,16 @@
 
 ---@class Naive.StartEvent
 ---@field session Naive.Session Snapshot when the agent accepted the prompt.
+---@field turn_uuid string The accepted turn. The session can be in a later one when the listener runs.
 ---@field untitled boolean The session had no title, and Naive took one from this prompt.
 
 ---@class Naive.FinishEvent
 ---@field session Naive.Session Snapshot when the turn ended.
+---@field turn_uuid string The turn that ended. The session can be in a later one when the listener runs.
 ---@field outcome Naive.Outcome
 
 ---@class Naive.IdleEvent: Naive.FinishEvent
+---@field turn_uuid? string Nil when an older daemon reports the turn.
 ---@field delegated boolean Another session was waiting for this turn.
 ---@field announce boolean Whether the bundled sounds and notifications should announce this result.
 
@@ -920,6 +997,7 @@
 ---@field after_action fun(callback: fun())
 ---@field tabs Naive.Tabs
 ---@field display Naive.Display
+---@field locations Naive.Locations
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
 ---@field agent {ask: (fun(opts: Naive.AskOptions): unknown, string?), default: (fun(): string), defaults: {agent?: string, models: table<string, string>, timeout: integer}, providers: table<string, fun(question: Naive.Question): unknown, string?>} Ask an installed agent one question from a suspendable action.

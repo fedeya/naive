@@ -364,7 +364,13 @@ fn key_command(
     }
     if app.mode() == Mode::Normal && key.code == Tab && key.modifiers.is_empty() {
         pending.clear();
-        return pending.push_for(app, '\t', binding);
+        if let Some(cmd) = pending.push_for(app, '\t', binding) {
+            return Some(cmd);
+        }
+        if !pending.busy() && app.keymap.has_control('i') {
+            return pending.push_control(&app.keymap, 'i').and_then(binding);
+        }
+        return None;
     }
     if pending.busy() && matches!(key.code, Esc | Enter) {
         pending.clear();
@@ -591,6 +597,28 @@ mod tests {
                 .set("<leader><C-w>", Some("projects.pick"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn ctrl_i_and_unclaimed_tab_dispatch_ctrl_i_mapping() {
+        let mut app = App::default();
+        app.keymap.set("<C-i>", Some("sessions.next")).unwrap();
+        let mut pending = PendingKeys::default();
+        let ctrl_i = Event::Key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::CONTROL));
+        assert_eq!(
+            command(&app, &Hits::default(), &mut pending, &ctrl_i),
+            app.adjacent_session(1).map(Command::Focus)
+        );
+        app.open("/a".into());
+        app.open("/b".into());
+        let target = app.adjacent_session(1).map(Command::Focus);
+        assert!(target.is_some());
+        assert_eq!(
+            command(&app, &Hits::default(), &mut pending, &ctrl_i),
+            target
+        );
+        assert_eq!(press(&app, &mut pending, KeyCode::Tab), target);
+        assert!(app.keymap.set("<C-m>", Some("quit")).is_err());
     }
 
     #[test]

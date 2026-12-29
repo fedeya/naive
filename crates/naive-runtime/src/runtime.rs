@@ -120,6 +120,7 @@ pub struct Runtime {
     pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
     discoveries: HashMap<u64, Function>,
+    lookups: HashMap<naive_client::Uuid, (Function, Option<ToolReader>)>,
     syncing: HashMap<SessionId, Function>,
     backfill: Option<Function>,
     /// Creation callbacks for conversations waiting for their directory.
@@ -193,9 +194,13 @@ pub enum SessionEvent<'a> {
     Create,
     Enter,
     Start {
+        turn: naive_client::Uuid,
         untitled: bool,
     },
-    Finish(LastResult),
+    Finish {
+        turn: naive_client::Uuid,
+        result: LastResult,
+    },
     Synced,
     Request(String),
     Signal(&'a serde_json::Value),
@@ -215,23 +220,27 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(SessionId, SessionEvent<'static>)
     };
     let index = run.session.index();
     let active = || {
-        app.sessions()
-            .get(index)?
-            .active_turn()
-            .filter(|turn| turn.id == *run)
+        let session = app.sessions().get(index)?;
+        let run = session.local_run(*run);
+        session.active_turn().filter(|turn| turn.id == run)
     };
     match change {
         Change::Finished(outcome) => {
-            active()?;
-            Some((run.session, SessionEvent::Finish(outcome.into())))
+            let event = SessionEvent::Finish {
+                turn: active()?.uuid,
+                result: outcome.into(),
+            };
+            Some((run.session, event))
         }
         Change::Started(_) => {
-            if active()?.status != naive_client::Status::Sending {
+            let turn = active()?;
+            if turn.status != naive_client::Status::Sending {
                 return None;
             }
+            let turn = turn.uuid;
             let session = &app.sessions()[index];
             let untitled = session.conversation.is_none() && session.title.is_none();
-            Some((run.session, SessionEvent::Start { untitled }))
+            Some((run.session, SessionEvent::Start { turn, untitled }))
         }
         Change::Requested(request) => {
             if active()?.requests.iter().any(|r| r.id == request.id) {
@@ -671,6 +680,7 @@ impl Runtime {
             had_pending_graphics: false,
             discovery: None,
             discoveries: HashMap::new(),
+            lookups: HashMap::new(),
             syncing: HashMap::new(),
             backfill: None,
             launching: HashMap::new(),
@@ -1037,15 +1047,17 @@ impl Runtime {
         match event {
             SessionEvent::Create => emit.call(("session.create", item)),
             SessionEvent::Enter => emit.call(("session.enter", item)),
-            SessionEvent::Start { untitled } => emit.call(("session.start", item, untitled)),
+            SessionEvent::Start { turn, untitled } => {
+                emit.call(("session.start", item, untitled, turn.to_string()))
+            }
             SessionEvent::Synced => emit.call(("session.synced", item)),
-            SessionEvent::Finish(result) => {
+            SessionEvent::Finish { turn, result } => {
                 let outcome = match result {
                     LastResult::Completed => "completed",
                     LastResult::Interrupted => "interrupted",
                     LastResult::Failed => "failed",
                 };
-                emit.call(("session.finish", item, outcome))
+                emit.call(("session.finish", item, outcome, turn.to_string()))
             }
             SessionEvent::Request(request) => emit.call(("session.request", item, request)),
             SessionEvent::Signal(data) => {
@@ -1112,6 +1124,134 @@ impl Runtime {
             }
         }
         Ok(list)
+    }
+
+    fn queue_search(
+        &mut self,
+        app: &mut App,
+        query: naive_client::TurnSearch,
+        done: Function,
+        tool: Option<ToolReader>,
+    ) {
+        if app.storage_failed() {
+            self.lookup_reply(
+                app,
+                done,
+                tool,
+                Err("Local history storage is unavailable".into()),
+            );
+        } else {
+            let token = naive_client::Uuid::now_v7();
+            self.lookups.insert(token, (done, tool));
+            self.enqueue(Effect::Search(token, query));
+        }
+    }
+
+    fn queue_relations(
+        &mut self,
+        app: &mut App,
+        request: naive_client::RelationRequest,
+        done: Function,
+        tool: Option<ToolReader>,
+    ) {
+        let refusal = if app.storage_failed() {
+            Some("Local history storage is unavailable".into())
+        } else if mounted(app, &request) {
+            Some("Turn relations are only available for local sessions".into())
+        } else if let naive_client::RelationRequest::Save(relation) = &request {
+            relation.data_json().err()
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            self.lookup_reply(app, done, tool, Err(reason));
+        } else {
+            let token = naive_client::Uuid::now_v7();
+            self.lookups.insert(token, (done, tool));
+            self.enqueue(Effect::Relations(token, request));
+        }
+    }
+
+    fn relation_list(
+        &self,
+        app: &App,
+        relations: &[naive_client::TurnRelation],
+    ) -> mlua::Result<Table> {
+        let list = self.lua.create_table()?;
+        for relation in relations {
+            let row = self.lua.create_table()?;
+            for (turn, turn_uuid, session, session_uuid, uuid) in [
+                (
+                    relation.from_turn,
+                    "from_turn_uuid",
+                    "from_session",
+                    "from_session_uuid",
+                    relation.from_session,
+                ),
+                (
+                    relation.to_turn,
+                    "to_turn_uuid",
+                    "to_session",
+                    "to_session_uuid",
+                    relation.to_session,
+                ),
+            ] {
+                row.set(turn_uuid, turn.to_string())?;
+                row.set(session_uuid, uuid.to_string())?;
+                row.set(session, app.session_by_uuid(uuid).map(|id| id.index() + 1))?;
+            }
+            row.set("kind", relation.kind.as_str())?;
+            if let Some(data) = &relation.data {
+                row.set("data", self.lua.to_value(data)?)?;
+            }
+            row.set("created_at", relation.created_at)?;
+            list.raw_push(row)?;
+        }
+        Ok(list)
+    }
+
+    fn lookup_reply(
+        &mut self,
+        app: &mut App,
+        done: Function,
+        tool: Option<ToolReader>,
+        reply: Result<Table, String>,
+    ) {
+        let Some(tool) = tool else {
+            return self.history_reply(app, done, reply);
+        };
+        if tool.expired(app) {
+            return (tool.reply)(Err("The calling turn has ended".into()));
+        }
+        let args = match reply {
+            Ok(page) => (Some(page), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        let pending = self.invoke(app, done, true, args);
+        self.continue_tool(app, pending, tool);
+    }
+
+    fn search_page(&self, app: &App, page: &naive_client::SearchPage) -> mlua::Result<Table> {
+        let reply = self.lua.create_table()?;
+        let matches = self.lua.create_table()?;
+        for hit in &page.matches {
+            let row = self.lua.create_table()?;
+            row.set("uuid", hit.uuid.to_string())?;
+            row.set(
+                "session",
+                app.session_by_uuid(hit.uuid).map(|id| id.index() + 1),
+            )?;
+            row.set("turn_uuid", hit.turn_uuid.to_string())?;
+            row.set("seq", hit.seq)?;
+            row.set("offset", hit.offset)?;
+            row.set("match_in", hit.match_in.as_str())?;
+            row.set("snippet", hit.snippet.as_str())?;
+            row.set("history_complete", hit.history_complete)?;
+            matches.raw_push(row)?;
+        }
+        reply.set("matches", matches)?;
+        reply.set("has_more", page.has_more)?;
+        Ok(reply)
     }
 
     fn history_reply(
@@ -1197,12 +1337,45 @@ impl Runtime {
             }
             _ => None,
         };
+        if let Msg::Searched(token, result) = &msg
+            && let Some((done, tool)) = self.lookups.remove(token)
+        {
+            let reply = result
+                .as_ref()
+                .map_err(String::clone)
+                .and_then(|page| self.search_page(app, page).map_err(|e| e.to_string()));
+            self.lookup_reply(app, done, tool, reply);
+        }
+        if let Msg::Related(token, result) = &msg
+            && let Some((done, tool)) = self.lookups.remove(token)
+        {
+            let reply = result
+                .as_ref()
+                .map_err(String::clone)
+                .and_then(|found| self.relation_list(app, found).map_err(|e| e.to_string()));
+            self.lookup_reply(app, done, tool, reply);
+        }
         let mut syncs = Vec::new();
         match &msg {
             Msg::HistorySynced(id, result) => syncs.push((*id, result.clone())),
             Msg::StorageFailed => {
-                self.deferred
-                    .retain(|e| !matches!(e, Effect::Sync(_) | Effect::Backfill(_)));
+                self.deferred.retain(|e| {
+                    !matches!(
+                        e,
+                        Effect::Search(..)
+                            | Effect::Relations(..)
+                            | Effect::Sync(_)
+                            | Effect::Backfill(_)
+                    )
+                });
+                for (_, (done, tool)) in std::mem::take(&mut self.lookups) {
+                    self.lookup_reply(
+                        app,
+                        done,
+                        tool,
+                        Err::<Table, _>("Local history storage is unavailable".into()),
+                    );
+                }
                 for s in app
                     .sessions()
                     .iter()
@@ -1478,6 +1651,11 @@ impl Runtime {
 
     fn tool_step(&mut self, app: &mut App, step: ToolStep, tool: ToolReader) {
         match step {
+            ToolStep::Search(query, done) => self.queue_search(app, query, done, Some(tool)),
+            ToolStep::Relations(query, done) => {
+                let find = naive_client::RelationRequest::Find(query);
+                self.queue_relations(app, find, done, Some(tool));
+            }
             ToolStep::History {
                 session,
                 older,
@@ -2505,6 +2683,17 @@ impl Runtime {
                 self.enqueue(scan);
             }
         }
+        if let Some(spec) = pending.get::<Option<Table>>("search")? {
+            let query = turn_search(app, &spec)?;
+            self.queue_search(app, query, spec.get("done")?, None);
+        }
+        for spec in pending
+            .get::<Option<Vec<Table>>>("relations")?
+            .unwrap_or_default()
+        {
+            let request = relation_request(&self.lua, app, &spec)?;
+            self.queue_relations(app, request, spec.get("done")?, None);
+        }
         if let Some(spec) = pending.get::<Option<Table>>("backfill")? {
             let id = spec
                 .get::<Option<usize>>("id")?
@@ -2665,6 +2854,84 @@ fn project_path(spec: &Table) -> mlua::Result<Option<PathBuf>> {
     Ok(project)
 }
 
+/// Sessions given by ID or UUID.
+fn session_uuids(app: &App, ids: &Table) -> mlua::Result<Vec<naive_client::Uuid>> {
+    ids.sequence_values::<Value>()
+        .map(|value| match value? {
+            Value::Integer(id) => Ok(app.sessions()[session_id(app, id as usize)?.index()].uuid),
+            Value::String(uuid) => uuid.to_str()?.parse().map_err(mlua::Error::external),
+            _ => Err(mlua::Error::runtime("Expected a session ID or UUID")),
+        })
+        .collect()
+}
+
+pub(crate) fn turn_search(app: &App, spec: &Table) -> mlua::Result<naive_client::TurnSearch> {
+    let sessions = spec
+        .get::<Option<Table>>("sessions")?
+        .map(|ids| session_uuids(app, &ids))
+        .transpose()?;
+    Ok(naive_client::TurnSearch {
+        query: spec.get("query")?,
+        sessions,
+        limit: spec.get("limit")?,
+        offset: spec.get("offset")?,
+    })
+}
+
+pub(crate) fn relation_request(
+    lua: &Lua,
+    app: &App,
+    spec: &Table,
+) -> mlua::Result<naive_client::RelationRequest> {
+    use naive_client::{NewRelation, RelationQuery, RelationRequest};
+    let turn = |uuid: String| {
+        uuid.parse::<naive_client::Uuid>()
+            .map_err(|_| mlua::Error::runtime("Expected a turn UUID"))
+    };
+    if let Some(from) = spec.get::<Option<String>>("from")? {
+        return Ok(RelationRequest::Save(NewRelation {
+            from: turn(from)?,
+            to: turn(spec.get("to")?)?,
+            kind: spec.get("kind")?,
+            data: lua.from_value(spec.get("data")?)?,
+        }));
+    }
+    Ok(RelationRequest::Find(RelationQuery {
+        turns: spec
+            .get::<Option<Vec<String>>>("turns")?
+            .unwrap_or_default()
+            .into_iter()
+            .map(turn)
+            .collect::<mlua::Result<_>>()?,
+        sessions: spec
+            .get::<Option<Table>>("sessions")?
+            .map(|ids| session_uuids(app, &ids))
+            .transpose()?
+            .unwrap_or_default(),
+        direction: lua.from_value(spec.get("direction")?)?,
+        kind: spec.get("kind")?,
+        limit: spec
+            .get::<Option<_>>("limit")?
+            .unwrap_or(RelationQuery::default().limit),
+        offset: spec.get::<Option<_>>("offset")?.unwrap_or(0),
+    }))
+}
+
+/// Whether a request names a session of another computer, or one of its loaded turns.
+fn mounted(app: &App, request: &naive_client::RelationRequest) -> bool {
+    use naive_client::{RelationQuery, RelationRequest};
+    let (turns, sessions) = match request {
+        RelationRequest::Save(relation) => (&[relation.from, relation.to][..], &[][..]),
+        RelationRequest::Find(RelationQuery {
+            turns, sessions, ..
+        }) => (&turns[..], &sessions[..]),
+    };
+    app.sessions().iter().any(|s| {
+        s.host.is_some()
+            && (sessions.contains(&s.uuid) || s.turns.iter().any(|t| turns.contains(&t.uuid)))
+    })
+}
+
 /// Lua counts sessions from one.
 pub(crate) fn session_id(app: &App, id: usize) -> mlua::Result<SessionId> {
     id.checked_sub(1)
@@ -2781,8 +3048,25 @@ fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
 
 fn image_rows(
     lua: &Lua,
-    (source, columns, rows, cell): (Table, u32, u32, Option<Table>),
+    (source, bounds, rows, cell): (Table, Value, Value, Option<Table>),
 ) -> mlua::Result<Table> {
+    use mlua::FromLua;
+    let exact = matches!(bounds, Value::Table(_));
+    let (columns, rows, cell) = if let Value::Table(slot) = bounds {
+        let dimension = |key| match slot.get(key)? {
+            Value::Integer(n @ 1..=1000) => Ok(n as u32),
+            _ => Err(mlua::Error::runtime(
+                "expected slot dimensions from 1 to 1000",
+            )),
+        };
+        (
+            dimension("width")?,
+            dimension("height")?,
+            Option::<Table>::from_lua(rows, lua)?,
+        )
+    } else {
+        (u32::from_lua(bounds, lua)?, u32::from_lua(rows, lua)?, cell)
+    };
     let mut image = crate::workspace::parse_thumbnail(&source, columns, rows)?;
     if let Some(cell) = cell {
         let dimension = |name: &str| {
@@ -2799,7 +3083,12 @@ fn image_rows(
         image.cell = (dimension("width")?, dimension("height")?);
     }
     let lines = lua.create_table()?;
-    for pixels in image.fit(columns, rows) {
+    let strips = if exact {
+        image.exact(columns as u16, rows as u16)
+    } else {
+        image.fit(columns, rows)
+    };
+    for pixels in strips {
         let line = lua.create_table()?;
         line.set("width", pixels.cells.len())?;
         line.set(

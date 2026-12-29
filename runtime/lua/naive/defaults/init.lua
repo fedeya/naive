@@ -13,6 +13,7 @@ require("naive.reports")
 require("naive.scheduled_prompts")
 require("naive.notifications")
 require("naive.clipboard")
+require("naive.jumplist")
 
 ---@param opts? Naive.Components
 function M.setup(opts)

@@ -4,6 +4,7 @@ local M = {}
 ---@field title string
 ---@field agent string Backend name.
 ---@field session string UUID of the session that ran the task.
+---@field turn? string UUID of the turn that ended.
 ---@field status "completed"|"failed"|"interrupted"
 ---@field cwd? string Only when the task ran in another directory.
 ---@field background? boolean Whether the task left work running.
@@ -25,7 +26,7 @@ function M.results(tasks)
     local first = #text + 1
     text = text .. "> " .. task.text:gsub("\n", "\n> ")
     agents[i] = {
-      title = task.title, agent = task.agent, session = task.session, status = task.status,
+      title = task.title, agent = task.agent, session = task.session, turn = task.turn, status = task.status,
       cwd = task.cwd, background = task.background or nil, first = first, last = #text,
     }
   end
@@ -35,13 +36,14 @@ end
 ---@param session Naive.Session Who sends it.
 ---@param message string
 ---@param own boolean Whether a parent continues its task, which knows about it.
+---@param turn? string UUID of the turn that sends it.
 ---@return Naive.AgentPrompt
-function M.message(session, message, own)
+function M.message(session, message, own, turn)
   local intro = own and "" or ("Naive: message from another agent, not from the user. Session %s (session_id %s).\n\n"):format(
     session.title or "without a title", session.uuid)
   local text = intro .. message
   return { text = text, origin = { kind = "naive.messages", data = { agents = {
-    { title = session.title or "Untitled session", session = session.uuid, first = #intro + 1, last = #text },
+    { title = session.title or "Untitled session", session = session.uuid, turn = turn, first = #intro + 1, last = #text },
   } } } }
 end
 

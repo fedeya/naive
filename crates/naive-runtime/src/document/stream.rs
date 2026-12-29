@@ -4,7 +4,7 @@ use super::{
     table::TableBlock,
     *,
 };
-use naive_ui::{BlockKind, MarkdownBlocks, TextRow};
+use naive_ui::{BlockKind, MarkdownBlocks, MediaId, TextRow};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
@@ -12,9 +12,10 @@ struct Patch {
     inserted: Vec<(usize, Item)>,
     updated: Vec<Item>,
     removed: Vec<String>,
+    unmatched: Vec<MediaId>,
 }
 
-fn line(index: usize, row: TextRow) -> SourceLine {
+fn line(id: String, row: TextRow) -> SourceLine {
     let (inset, rest) = row
         .logical_prefix()
         .map(|(s, rest)| (s.len(), Some(rest)))
@@ -39,7 +40,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
             if part.contains('▎') {
                 tone = style.tone.into()
             }
-            if row.decorative_prefix() {
+            if row.decorative_prefix() || row.media.is_some() {
                 prefix.push(span(part));
             } else {
                 for (source, display) in row.markers(part) {
@@ -61,6 +62,23 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         style: tone,
         ..Default::default()
     });
+    if let Some(spec) = row.media {
+        return SourceLine {
+            id,
+            prefix,
+            continuation: continuation.into_iter().collect(),
+            media: Some(Box::new(store::Media {
+                id: spec.id,
+                action: spec.action,
+                size: spec.size,
+                column: row.inset,
+                max_columns: spec.bounds.0,
+                max_rows: spec.bounds.1,
+                alt: row.text[inset..].replace(['\r', '\n'], " ").into(),
+            })),
+            ..Default::default()
+        };
+    }
     let mut byte = marker.len();
     let mut column = row.inset;
     let mut text = row.text;
@@ -85,7 +103,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         })
         .collect();
     SourceLine {
-        id: (index + 1).to_string(),
+        id,
         text,
         prefix,
         replacements,
@@ -106,6 +124,8 @@ fn line(index: usize, row: TextRow) -> SourceLine {
 
 #[derive(Default)]
 struct Options {
+    media: Vec<naive_ui::MarkdownMedia>,
+    placements: HashMap<Arc<str>, Vec<MediaId>>,
     disable_links: bool,
     defer_layout: bool,
     gap: u8,
@@ -119,7 +139,7 @@ fn project(
     width: usize,
     text: &str,
     resize: bool,
-    opts: &Options,
+    opts: &mut Options,
     target: &std::sync::Weak<AtomicUsize>,
 ) -> Result<Patch> {
     let mut delta = blocks.append(text);
@@ -146,18 +166,27 @@ fn project(
             u8::from(resolved.leading_gap(Some(width)))
         };
         let (table, lines) = if block.kind == BlockKind::Table || resolved.is_nested_table() {
-            let (table, lines) = TableBlock::from_source("", Some(resolved))?;
+            let (table, lines) = TableBlock::from_source("", Some(resolved), &opts.media)?;
             (Some(Box::new(table)), lines)
         } else {
+            let mut number = 0;
             let mut lines: Vec<_> = resolved
-                .lines()
+                .media_lines(&opts.media)
                 .into_iter()
                 .skip(usize::from(resolved.leading_gap(None)))
-                .enumerate()
-                .map(|(i, r)| line(i, r))
+                .map(|row| {
+                    let id = match row.filler {
+                        Some(n) if row.media.is_some() => format!("media:{}/{n}", row.offset),
+                        _ => {
+                            number += 1;
+                            number.to_string()
+                        }
+                    };
+                    line(id, row)
+                })
                 .collect();
             if lines.is_empty() {
-                lines.push(line(0, TextRow::default()));
+                lines.push(line("1".into(), TextRow::default()));
             }
             (None, lines)
         };
@@ -166,9 +195,13 @@ fn project(
                 id: id(block.id).into(),
                 parent: opts.parent.clone(),
                 gap,
+                start_byte: block.range.start,
+                kind: Some(block.kind),
                 end_byte: block.range.end,
                 code: block.kind == BlockKind::Code,
                 words: block.kind != BlockKind::Code,
+                has_media: table.as_ref().is_some_and(|b| !b.media.is_empty())
+                    || lines.iter().any(|l| l.media.is_some()),
                 table,
                 lines,
                 ..Default::default()
@@ -180,7 +213,7 @@ fn project(
             target.clone(),
         )
     };
-    Ok(Patch {
+    let mut patch = Patch {
         inserted: delta
             .inserted
             .into_iter()
@@ -192,13 +225,65 @@ fn project(
             .map(prepare)
             .collect::<Result<_>>()?,
         removed: delta.removed.into_iter().map(id).collect(),
-    })
+        unmatched: vec![],
+    };
+    opts.track_media(&mut patch);
+    Ok(patch)
+}
+
+impl Options {
+    fn track_media(&mut self, patch: &mut Patch) {
+        if self.media.is_empty() {
+            return;
+        }
+        for id in &patch.removed {
+            self.placements.remove(id.as_str());
+        }
+        for item in patch
+            .updated
+            .iter()
+            .chain(patch.inserted.iter().map(|(_, item)| item))
+        {
+            if !item.has_media {
+                self.placements.remove(&item.id);
+                continue;
+            }
+            let ids = match &item.table {
+                Some(table) => table
+                    .media
+                    .iter()
+                    .filter_map(|m| m.spec.id.clone())
+                    .collect(),
+                None => item
+                    .lines
+                    .iter()
+                    .filter_map(|l| l.media.as_ref()?.id.clone())
+                    .collect(),
+            };
+            self.placements.insert(Arc::clone(&item.id), ids);
+        }
+        let placed: HashSet<_> = self.placements.values().flatten().collect();
+        patch.unmatched = self
+            .media
+            .iter()
+            .filter_map(|m| m.id.as_ref())
+            .filter(|id| !placed.contains(id))
+            .cloned()
+            .collect();
+    }
 }
 
 impl Patch {
     fn lua(self, lua: &Lua, index: usize) -> Result<Table> {
         let ops = lua.create_table()?;
         let wrap = |item: Item| store::prepared(lua, Rc::new(item));
+        if !self.unmatched.is_empty() {
+            let missing = lua.create_table()?;
+            for id in self.unmatched {
+                missing.set(store::media_id(lua, &id)?, true)?;
+            }
+            ops.set("unmatched_media", missing)?;
+        }
         if !self.removed.is_empty() {
             ops.set("removed", self.removed)?;
         }
@@ -323,7 +408,7 @@ impl Stream {
 
     #[cfg(test)]
     fn new(prefix: String, width: usize) -> Result<Self> {
-        Self::open(prefix, width, None, 0, false, false)
+        Self::open(prefix, width, None, 0, false, false, vec![])
     }
     fn open(
         prefix: String,
@@ -332,6 +417,7 @@ impl Stream {
         gap: u8,
         defer_layout: bool,
         disable_links: bool,
+        media: Vec<naive_ui::MarkdownMedia>,
     ) -> Result<Self> {
         let target = Arc::new(AtomicUsize::new(width));
         let pending = Arc::downgrade(&target);
@@ -343,6 +429,7 @@ impl Stream {
                 let mut blocks = MarkdownBlocks::default();
                 let mut previous = width;
                 let mut opts = Options {
+                    media,
                     defer_layout,
                     disable_links,
                     parent,
@@ -368,10 +455,17 @@ impl Stream {
                     let resized = previous != width || opts.extra != extra;
                     opts.extra = extra;
                     previous = width;
-                    let reply =
-                        project(&mut blocks, &prefix, width, &text, resized, &opts, &pending)
-                            .map(|p| (serial, p))
-                            .map_err(|e| e.to_string());
+                    let reply = project(
+                        &mut blocks,
+                        &prefix,
+                        width,
+                        &text,
+                        resized,
+                        &mut opts,
+                        &pending,
+                    )
+                    .map(|p| (serial, p))
+                    .map_err(|e| e.to_string());
                     let failed = reply.is_err();
                     if tx.send(reply).is_err() || failed {
                         break;
@@ -450,6 +544,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
         "markdown_blocks",
         lua.create_function(|lua, (text, opts): (String, Table)| {
             let mut options = Options {
+                media: store::markdown_media(&opts)?,
                 disable_links: opts.get("disable_links")?,
                 gap: opts.get::<Option<u8>>("gap")?.unwrap_or_default(),
                 parent: opts.get("parent")?,
@@ -464,7 +559,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
                 width.max(1).into(),
                 &text,
                 false,
-                &options,
+                &mut options,
                 &Arc::downgrade(&target),
             )?
             .lua(lua, 1)
@@ -487,6 +582,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
                 opts.get::<Option<u8>>("gap")?.unwrap_or_default(),
                 opts.get("defer_layout")?,
                 opts.get("disable_links")?,
+                store::markdown_media(&opts)?,
             )?)))
         })?,
     )
@@ -507,7 +603,7 @@ mod tests {
                 width,
                 md,
                 false,
-                &Options::default(),
+                &mut Options::default(),
                 &Default::default(),
             )?;
             let item = Rc::new(patch.inserted.into_iter().next().unwrap().1);
@@ -566,8 +662,67 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_and_worker_updates_publish_kinds_and_byte_ranges() -> Result<()> {
+        let lua = Lua::new();
+        let api = lua.create_table()?;
+        install(&lua, &api)?;
+        lua.load(r##"
+            local api = ...
+            local text = "π\n\n# Heading\n\n```rs\nx\n```\n\n> quote\n\n- item\n\n| name |\n|---|\n| cell |\n\n---\n\n<div>text</div>"
+            local kinds={"paragraph","heading","code","quote","list","table","rule","html"}
+            local ops=api.markdown_blocks(text,{prefix="b",width=42})
+            assert(#ops.inserted==#kinds)
+            local last=0
+            for i,op in ipairs(ops.inserted) do
+              local b=op.item
+              assert(b.kind==kinds[i] and b.start_byte >= last and b.end_byte > b.start_byte)
+              assert(b.id and b.block and b.line_count and b.code==(i==3))
+              last=b.end_byte
+            end
+            assert(ops.inserted[2].item.start_byte==4)
+        "##).call::<()>(api)?;
+        let mut stream = Stream::open(
+            "s".into(),
+            40,
+            None,
+            0,
+            true,
+            false,
+            vec![naive_ui::MarkdownMedia {
+                id: Some(naive_ui::MediaId::Integer(7)),
+                url: Some("chart.png".into()),
+                offset: None,
+                size: (2, 1),
+                bounds: (12, 3),
+                action: None,
+            }],
+        )?;
+        stream.append("π\n![chart](".into())?;
+        let (_, first) = stream.replies.recv().unwrap().unwrap();
+        assert_eq!(first.unmatched, [MediaId::Integer(7)]);
+        let id = first.inserted[0].1.id.clone();
+        stream.append("chart.png)".into())?;
+        let (_, next) = stream.replies.recv().unwrap().unwrap();
+        assert!(next.unmatched.is_empty());
+        let row = &next.updated[0];
+        assert_eq!(
+            row.lines[1].media.as_ref().unwrap().action.as_deref(),
+            Some("chart.png")
+        );
+        assert_eq!(row.id, id);
+        assert!(row.has_media);
+        assert_eq!(&*row.lines[1].media.as_ref().unwrap().alt, "chart");
+        let ops = next.lua(&lua, 1)?;
+        stream.append("\n\nLater".into())?;
+        let (_, added) = stream.replies.recv().unwrap().unwrap();
+        assert!(added.unmatched.is_empty());
+        lua.load(r#"local b=(...).updated[1]
+            assert(b.kind=="paragraph" and b.start_byte==0 and b.end_byte==#"π\n![chart](chart.png)")"#).call(ops)
+    }
+
+    #[test]
     fn split_stream_keeps_two_prepared_widths_and_incremental_actions() -> Result<()> {
-        let mut stream = Stream::open("a:".into(), 80, None, 0, true, false)?;
+        let mut stream = Stream::open("a:".into(), 80, None, 0, true, false, vec![])?;
         stream.widths(80, vec![44])?;
         let source = "word ".repeat(13);
         stream.submit(
@@ -620,7 +775,7 @@ mod tests {
             format!("{table}\n\n{definition}"),
             format!("{definition}\n\n{table}"),
         ] {
-            let (full, expected) = TableBlock::from_source(&md, None)?;
+            let (full, expected) = TableBlock::from_source(&md, None, &[])?;
             let mut blocks = MarkdownBlocks::default();
             let patch = project(
                 &mut blocks,
@@ -628,7 +783,7 @@ mod tests {
                 80,
                 &md,
                 false,
-                &Options::default(),
+                &mut Options::default(),
                 &Default::default(),
             )?;
             let item = &patch.inserted[0].1;
@@ -645,8 +800,8 @@ mod tests {
                 }
             }
             for width in [6, 32, 80] {
-                let (doc, rows) = resolved.layout(&item.lines, width)?;
-                let (_, whole) = full.layout(&expected, width)?;
+                let (doc, rows) = resolved.layout(&item.lines, width, None)?;
+                let (_, whole) = full.layout(&expected, width, None)?;
                 assert!(
                     rows.iter()
                         .map(|r| &r.text)

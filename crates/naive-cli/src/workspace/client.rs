@@ -35,6 +35,8 @@ struct Client {
     terminals: mpsc::UnboundedSender<TerminalCommand>,
 }
 enum Pending {
+    Search(Uuid),
+    Relations(Uuid),
     Sync(SessionId),
     History(Uuid),
     Prefetch { session: Uuid, picker: bool },
@@ -164,6 +166,20 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
             pool.sync(&mut app, &update.effect, Tui::terminal_colors(&runtime))?;
             match update.effect {
+                Effect::Search(token, _) if !capabilities.iter().any(|c| c == "search_turns") => {
+                    queued.push_back(Msg::Searched(
+                        token,
+                        Err("This workspace does not support local history search".into()),
+                    ));
+                }
+                Effect::Relations(token, _)
+                    if !capabilities.iter().any(|c| c == "turn_relations") =>
+                {
+                    queued.push_back(Msg::Related(
+                        token,
+                        Err("This workspace does not support turn relations".into()),
+                    ));
+                }
                 Effect::Sync(id) if !capabilities.iter().any(|c| c == "sync_history") => {
                     queued.push_back(Msg::HistorySynced(
                         id,
@@ -602,6 +618,12 @@ impl Client {
             Effect::Quit => self.request(C::Detach, None),
             Effect::Restart { force, data } => self.request(C::Restart { force, data }, None),
             Effect::Backfill(_) => unreachable!("history backfill runs on the daemon"),
+            Effect::Search(token, query) => {
+                self.request(C::SearchTurns(query), Some(Pending::Search(token)))
+            }
+            Effect::Relations(token, request) => {
+                self.request(C::TurnRelations(request), Some(Pending::Relations(token)))
+            }
             Effect::Sync(id) => self.request(
                 C::SyncHistory(app.sessions()[id.index()].uuid),
                 Some(Pending::Sync(id)),
@@ -654,8 +676,8 @@ impl Client {
                     .copied()
                     .unwrap_or_else(|| action.run().map_or(0, |r| r.index));
                 let request = match action {
-                    Action::LoadHistory { cursor, follow, .. } => {
-                        if cursor.is_some() {
+                    Action::LoadHistory { follow, .. } => {
+                        if app.sessions()[id.index()].loading_older {
                             C::LoadOlder(session)
                         } else if !follow && self.loading(session) {
                             return Ok(());
@@ -790,6 +812,24 @@ impl Client {
                         }
                         app.notify(reason);
                     }
+                    (result, Some(Pending::Search(token))) => {
+                        return Ok(Msg::Searched(
+                            token,
+                            result.and_then(|reply| match reply {
+                                R::SearchResults(page) => Ok(page),
+                                _ => Err("Unexpected search response".into()),
+                            }),
+                        ));
+                    }
+                    (result, Some(Pending::Relations(token))) => {
+                        return Ok(Msg::Related(
+                            token,
+                            result.and_then(|reply| match reply {
+                                R::TurnRelations(found) => Ok(found),
+                                _ => Err("Unexpected relations response".into()),
+                            }),
+                        ));
+                    }
                     (result, Some(Pending::Sync(sid))) => {
                         return Ok(Msg::HistorySynced(
                             sid,
@@ -879,14 +919,15 @@ impl Client {
                         _,
                     ) => {
                         if let Some(id) = app.session_by_uuid(session)
-                            && let Some(conversation) =
-                                app.sessions()[id.index()].conversation.clone()
+                            && app.sessions()[id.index()].loading_older
                         {
-                            return Ok(Msg::Agent(AgentEvent::History {
+                            return Ok(Msg::Stored(naive_client::StoredPage {
                                 session: id,
-                                conversation,
-                                older: has_older.then(|| "daemon".into()),
-                                result: Ok(turns),
+                                turns: turns.into_iter().map(|turn| turn.into_turn(id)).collect(),
+                                before: has_older.then_some(0),
+                                recovered: None,
+                                join_index: None,
+                                failed: None,
                             }));
                         }
                     }
@@ -1012,7 +1053,12 @@ impl Client {
                 app.notify("Remote workspace storage failed".into())
             }
             E::StorageFailed => {
-                self.pending.retain(|_, p| !matches!(p, Pending::Sync(_)));
+                self.pending.retain(|_, p| {
+                    !matches!(
+                        p,
+                        Pending::Sync(_) | Pending::Search(_) | Pending::Relations(_)
+                    )
+                });
                 return Ok(Msg::StorageFailed);
             }
             E::TerminalAlert(id, alert) => {

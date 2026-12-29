@@ -1080,12 +1080,12 @@ fn notices_and_finished_turns_of_the_daemon_reach_the_client() {
     pair.daemon.lua(
         r#"
         progress = naive.notify("Fetching", { kind = "loading" })
-        naive.emit("session.finish", { session = sessions[1], outcome = "completed" })
+        naive.emit("session.finish", { session = sessions[1], outcome = "completed", turn_uuid = "t1" })
         "#,
     );
     pair.wait("return idle ~= nil");
     pair.client
-        .lua(r#"eq("Login", idle.session.title) assert(idle.announce)"#);
+        .lua(r#"eq("Login", idle.session.title) assert(idle.announce) eq("t1", idle.turn_uuid)"#);
     assert!(
         notification(&pair.client.runtime)
             .unwrap()

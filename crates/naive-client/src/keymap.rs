@@ -157,8 +157,8 @@ fn parse_tokens(text: &str, allow_special: bool) -> Result<Vec<Key>, String> {
                 continue;
             }
             if let Some(ctrl) = Keymap::control_chord(token) {
-                if matches!(ctrl, 'i' | 'm') {
-                    return Err("Tab and Enter are reserved".into());
+                if ctrl == 'm' {
+                    return Err("Enter is reserved".into());
                 }
                 out.push(Key::Ctrl(ctrl));
                 rest = &rest[end + 1..];

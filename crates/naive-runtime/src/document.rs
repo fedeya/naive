@@ -538,7 +538,9 @@ impl Mount {
                     let byte = at - doc.line_start(at);
                     cells
                         .iter()
-                        .find(|(cols, b)| !cols.is_empty() && b.contains(&byte))
+                        .find(|(cols, b)| {
+                            !cols.is_empty() && (b.start == byte || b.contains(&byte))
+                        })
                         .map_or_else(
                             || r.fallback_column..r.fallback_column + 1,
                             |(cols, _)| cols.clone(),

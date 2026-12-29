@@ -3,6 +3,7 @@ local projects = require("naive.projects")
 local conversation = require("naive.conversation")
 local editor = require("naive.editor")
 local organize = require("naive.sessions")
+local turns = require("naive.turns")
 
 ---@class Naive.Pickers
 ---@field session_order? fun(a: Naive.Session, b: Naive.Session): boolean
@@ -105,6 +106,69 @@ function M.new_session(backend, options, path, host)
     end
     create(project.path, project.host)
   end, hosts)
+end
+
+local function open_hit(hit)
+  naive.sessions.focus(hit.session)
+  turns.reveal(hit.session, hit.uuid, hit.turn_uuid)
+end
+
+function M.search()
+  local current = naive.sessions.list({ active = true })[1]
+  local query, generation, publish = "", 0, nil
+  local opts = {
+    preset = "dropdown", prompt = "Saved turns", action = "open",
+    placeholder = "Search prompts and replies…", expanded = true, search_detail = true,
+    empty = "Type to search local history.",
+    format_item = function(hit) return hit.label, hit.snippet end,
+  }
+  local function search()
+    local request = generation
+    naive.sessions.search(query, { limit = 100 }, function(page, reason)
+      if request ~= generation then return end
+      local rows, labels = {}, {}
+      for _, hit in ipairs(page and page.matches or {}) do
+        if hit.session then
+          local label = labels[hit.session]
+          if not label then
+            local s = naive.sessions.list({ id = hit.session })[1]
+            if s and s.uuid == hit.uuid then
+              label = conversation.title(s)
+              if not current or s.root ~= current.root then label = label .. " · " .. s.project end
+              labels[hit.session] = label
+            end
+          end
+          if label then
+            hit.label = label
+            hit.snippet = hit.snippet:gsub("%s+", " ")
+            rows[#rows + 1] = hit
+          end
+        end
+      end
+      opts.empty = reason or "No matching turns."
+      publish(rows)
+    end)
+  end
+  opts.filter = function(items, text)
+    if query == text then return items end
+    query, generation = text, generation + 1
+    naive.cancel_timer(search)
+    if text:find("%S") then
+      opts.empty = "Searching…"
+      naive.defer(100, search)
+    else
+      opts.empty = "Type to search local history."
+    end
+    return {}
+  end
+  naive.ui.select(function(done)
+    publish = done
+    done({})
+  end, opts, function(hit)
+    generation = generation + 1
+    naive.cancel_timer(search)
+    if hit then open_hit(hit) end
+  end)
 end
 
 function M.sessions()

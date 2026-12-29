@@ -12,6 +12,7 @@ The [store](../crates/naive-store/src/lib.rs) opens `naive.db` under `$XDG_DATA_
 | SQLite `conversations` | Local conversation ID, owning session ID, provider, and the provider's native thread ID |
 | SQLite `conversation_segments` | Ordered references to previous stretches of conversation and their ending activity counts |
 | SQLite `navigation` | Active and previous session IDs |
+| SQLite `turns_fts` | Searchable prefixes of saved prompts and replies |
 | SQLite `turns` and `turn_items` | Prompts, replies, tool activity, status, timing and origin |
 | `blobs/<blake3>` | Compressed images and texts over 64 KiB, referenced by SQLite |
 | Provider | Native conversation for execution, import and recovery |
@@ -30,7 +31,7 @@ Terminals normally [share one running workspace](server.md), so they need none o
 
 ## Schema migrations
 
-Each client opens one asynchronous SQLx connection and holds a shared lock on `naive.lock`. Enabling SQLite write-ahead logging (WAL) and applying migrations both require the exclusive lock. This lets concurrent clients start against a new database without racing to change its journal mode. If one from an incompatible version is running, startup stops after two seconds and asks you to close it. The binary embeds the [SQL migrations](../crates/naive-store/migrations) at build time. Starting the workspace applies pending migrations automatically. Building and running Naive requires neither a development database nor the SQLx CLI.
+Each local workspace opens an asynchronous SQLx writer and holds a shared lock on `naive.lock`. Enabling SQLite write-ahead logging (WAL) and applying migrations both require the exclusive lock. This lets concurrent clients start against a new database without racing to change its journal mode. If one from an incompatible version is running, startup stops after two seconds and asks you to close it. The binary embeds the [SQL migrations](../crates/naive-store/migrations) at build time. Starting the workspace applies pending migrations automatically. Building and running Naive requires neither a development database nor the SQLx CLI.
 
 Earlier releases recorded migrations 1 and 2 in SQLite's `user_version`. On first open, the [store](../crates/naive-store/src/lib.rs) registers those completed migrations with SQLx and applies any remaining ones in the same transaction. Later launches verify the checksums in `_sqlx_migrations`. A failed migration rolls back and stops startup.
 
@@ -75,6 +76,36 @@ Backfill saves older pages at sequence numbers up to zero. It leaves the open tr
 After using an external CLI, run `:sync` in the idle, writable local session. Naive reads the active conversation back to a safe overlap, up to 64 pages. It appends new turns and updates activity and the last result together. If no turns are stored, sync can import a single conversation directly. For a session with multiple segments, let backfill load the active conversation first. Ambiguous history leaves the archive unchanged.
 
 Temporary readers shut down after each request. Sync refreshes the open transcript. An idle Claude Code, OpenCode or Antigravity process may still have the old conversation in memory. Resume or restart that process before continuing if needed.
+
+### Searching saved turns
+
+[Migration 018](../crates/naive-store/migrations/018_history_fts.sql) builds a normal SQLite FTS5 table with the `unicode61` tokenizer. Its row ID is the turn ID. The migration reads up to 16,384 characters per field from prompts and inline items. It leaves existing compressed item text on disk and does not index it on open.
+
+Finishing a turn, recovering an orphan, backfilling and syncing write the index in the same transaction as the turn. Each field keeps up to 64 KiB of UTF-8, including prefixes taken before large items move to blobs. The body joins messages and completed prompt items in order. Tool output, thoughts and images stay out of the index. Running turns enter only when they finish. Superseding a turn or deleting its session removes the corresponding entries.
+
+The [Lua search API](ui.md#selection-api) uses a dedicated read-only connection with `query_only` enabled. WAL lets saves proceed during a search. SQLite orders matches by session activity, turn sequence and ID before paging. Rust extracts UTF-8 excerpts from the requested page. The `unicode61` tokenizer keeps contiguous CJK letters together without dictionary-based segmentation.
+
+Search runs without opening provider conversations. A local client sends searches to its daemon only when it advertises `search_turns`. With older daemons the client reports that search is unavailable. Mounted remote histories stay outside this index.
+
+### Relations between turns
+
+[Migration 019](../crates/naive-store/migrations/019_turn_relations.sql) adds `turn_relations`, a table of directed links between two saved turns. Plugins choose each `kind` and its optional JSON `data` through the [Lua API](ui.md#selection-api). The store never interprets either one. It refuses `data` over 64 KiB or 64 nested levels before writing, and returns at most 500 relations per query, so that a reply always fits in one daemon frame. A pair of turns has at most one relation of each kind.
+
+Both turns must be saved, so a relation can name a turn from the moment its agent accepts the prompt. Writes follow the turns already waiting for the same writer. They need no session lock, because a relation changes neither turn. Reads use the read-only search connection. Superseded turns are left out. Deleting either session removes its relations through indexed foreign keys.
+
+The bundled plugins save these kinds:
+
+| Kind | From | To |
+| --- | --- | --- |
+| `delegated` | The turn that called `delegate_task` | The first turn of the task |
+| `spawned` | The turn that called `create_session`, or the latest accepted one before `/spawn` | The first turn of the new session |
+| `branched` | The latest accepted turn before `/side` | The first turn of the side chat |
+| `reported` | The last turn of a task | The turn that received its result |
+| `messaged` | The turn that called `send_message` | The turn that received the message |
+
+A new session has no turn to relate until its agent accepts a prompt. The [lineage module](../runtime/lua/naive/lineage.lua) keeps the source turn in a session link meanwhile, so a restart or a slow worktree does not lose it. If the relation cannot be saved, the link also keeps the first turn and Naive tries again when a turn of that session starts or ends. It gives up once either turn no longer exists. [`:promote`](projects.md) removes the parent but keeps this provenance. Reports and messages carry the UUID of their source turn in the saved prompt origin.
+
+A local client sends these requests to its daemon only when it advertises `turn_relations`. With older daemons the client reports that relations are unavailable.
 
 ## Reading positions and results
 
