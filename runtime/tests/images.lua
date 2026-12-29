@@ -514,6 +514,12 @@ do
   end
   assert(repaired, "Persisted image did not recover to a native graphic layer")
 
+  local distinct = assert(io.open("screens/distinct.png", "wb"))
+  distinct:write(
+    "\137\80\78\71\13\10\26\10\0\0\0\13\73\72\68\82\0\0\0\1\0\0\0\2\8\2\0\0\0\22\227\33\112\0\0\0\13\73\68\65\84\120\156\99\248\207\0\2\255\1\8\0\1\255\217\144\187\53\0\0\0\0\73\69\78\68\174\66\96\130"
+  )
+  distinct:close()
+
   local viewer = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
   viewer:open("screens")
   viewer:lua([[
@@ -521,23 +527,85 @@ do
     naive.sessions.turns = function()
       return { { items = { {
         kind = "message",
-        text = "![Shot](one%20shot.png)",
-        data = { images = { {
-          offset = 23, path = "one shot.png",
-          thumbnail = { graphic = "deadbeef02", width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
-        } } },
+        text = "![One](one%20shot.png) ![Two](distinct.png)",
+        data = { images = {
+          {
+            offset = 22, path = "one shot.png",
+            thumbnail = { graphic = "deadbeef02", width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
+          },
+          {
+            offset = 43, path = "distinct.png",
+            thumbnail = { graphic = "deadbeef02", width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
+          },
+        } },
       } } } }
     end
   ]])
   viewer:feed(":images<CR>")
-  local shown = false
+  local second_png
   for _ = 1, 60 do
     local _, layers = viewer:native()
-    if viewer:screen():find("Esc close", 1, true) and #layers == 1 then
-      shown = true
+    if viewer:screen():find("Image 2/2", 1, true) and #layers == 1 then
+      second_png = layers[1].png
       break
     end
     viewer:wait(25)
   end
-  assert(shown, "Fullscreen viewer did not recover unrendered persisted image\n" .. viewer:screen())
+  assert(second_png, "Fullscreen viewer did not recover second unrendered persisted image\n" .. viewer:screen())
+  viewer:feed("h")
+  local first_png
+  for _ = 1, 60 do
+    local _, layers = viewer:native()
+    if viewer:screen():find("Image 1/2", 1, true) and #layers == 1 and layers[1].png ~= second_png then
+      first_png = layers[1].png
+      break
+    end
+    viewer:wait(25)
+  end
+  assert(first_png, "Fullscreen viewer did not recover first distinct file with shared old hash\n" .. viewer:screen())
+  viewer:feed("<Esc>")
+
+  local dedup = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
+  dedup:open("screens")
+  dedup:lua([[
+    naive.windows.session = function() return 1 end
+    dedup_turns = { { items = { {
+      kind = "message",
+      text = "![One](one%20shot.png) ![Two](two.PNG)",
+      data = { images = {
+        {
+          offset = 22, path = "one shot.png",
+          thumbnail = { graphic = "deadbeef03", width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
+        },
+        {
+          offset = 38, path = "two.PNG",
+          thumbnail = { graphic = "deadbeef03", width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
+        },
+      } },
+    } } } }
+    naive.sessions.turns = function() return dedup_turns end
+  ]])
+  dedup:feed(":images<CR>")
+  local two_up = false
+  for _ = 1, 60 do
+    local _, layers = dedup:native()
+    if dedup:screen():find("Image 2/2", 1, true) and #layers == 1 then
+      two_up = true
+      break
+    end
+    dedup:wait(25)
+  end
+  assert(two_up, "Expected both cold entries before recovery\n" .. dedup:screen())
+  dedup:feed("h")
+  local merged = false
+  for _ = 1, 60 do
+    local s = dedup:screen()
+    if s:find("Esc close", 1, true) and not s:find("1/2", 1, true) and not s:find("2/2", 1, true) then
+      merged = true
+      break
+    end
+    dedup:wait(25)
+  end
+  assert(merged, "Expected identical recovered files to deduplicate\n" .. dedup:screen())
+  os.remove("screens/distinct.png")
 end

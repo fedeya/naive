@@ -278,6 +278,34 @@ t.it("recovers after decode errors, separates colliding hashes, and keeps evicte
   t.eq(1, #pending)
   finish()
   t.eq(true, cached_keys["evict-new-2"])
+
+  local chain_thumb = { width = 20, height = 10, graphic = "chain-a" }
+  local chain_src = { path = "/work/chain.png" }
+  local chain_stage = 1
+  outcomes["/work/chain.png"] = function()
+    if chain_stage == 1 then
+      cached_keys["chain-b"] = true
+      return { width = 40, height = 20, graphic = "chain-b" }
+    end
+    cached_keys["chain-c"] = true
+    return { width = 80, height = 40, graphic = "chain-c" }
+  end
+  images.resolve(chain_thumb, chain_src)
+  naive.image.on_missing {}
+  naive.image.on_missing { ["chain-a"] = true }
+  finish()
+  t.eq("chain-b", images.resolve(chain_thumb, chain_src).graphic)
+  chain_stage = 2
+  cached_keys["chain-b"] = false
+  naive.image.on_missing {}
+  naive.image.on_missing { ["chain-b"] = true }
+  finish()
+  local final = images.resolve(chain_thumb, chain_src)
+  t.eq("chain-c", final.graphic)
+  t.eq(80, final.width)
+
+  local sourceless = { width = 20, height = 10, graphic = "chain-a" }
+  t.eq("chain-a", images.resolve(sourceless).graphic)
 end)
 
 t.it("collects unrendered image sources for :images and adopts changed hashes", function()

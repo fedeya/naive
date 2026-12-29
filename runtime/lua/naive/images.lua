@@ -69,21 +69,25 @@ local function remember_repaired(old_key, source, image)
 end
 
 local function lookup_repaired(old_key, source)
-  if not old_key then return nil end
-  local entry = repaired[repaired_key(old_key, source)]
-  if not entry and not source then
-    local prefix = old_key .. "\0"
-    for k, v in pairs(repaired) do
-      if k:sub(1, #prefix) == prefix then
-        if entry then return nil end
-        entry = v
-      end
+  local sid = source_id(source)
+  if not old_key or not sid then return nil end
+  local key, seen, found = old_key, {}, nil
+  while not seen[key] do
+    seen[key] = true
+    local entry = repaired[key .. "\0" .. sid]
+    if not entry or not entry.image then break end
+    found = entry
+    local next_key = entry.image.graphic
+    if not next_key or next_key == key then break end
+    key = next_key
+  end
+  if found and found.image and found.image.graphic then
+    if key ~= old_key then
+      lru_set(repaired, repaired_order, 256, old_key .. "\0" .. sid, { image = found.image, source = source })
     end
+    remember_source(found.image.graphic, source)
   end
-  if entry and entry.image and entry.image.graphic and (source or entry.source) then
-    remember_source(entry.image.graphic, source or entry.source)
-  end
-  return entry and entry.image or nil
+  return found and found.image or nil
 end
 
 local function repair_sources(key)
@@ -281,7 +285,7 @@ function M.action(thumbnail)
 end
 
 local function collect(turns, cwd)
-  local images, positions, item_sources = {}, {}, {}
+  local images, positions, by_graphic, item_sources = {}, {}, {}, {}
   local last
   local function add(thumbnail, fallback)
     if type(thumbnail) ~= "table" then return end
@@ -289,14 +293,18 @@ local function collect(turns, cwd)
     if not thumbnail then return end
     local key = thumbnail.graphic or (thumbnail.source and thumbnail.source.key)
     if not key then return end
+    local sid = source_id(fallback)
+    local present = thumbnail.graphic and naive.image.cached(thumbnail.graphic) or false
+    local slot_key = (thumbnail.graphic and sid and not present) and (thumbnail.graphic .. "\0" .. sid) or key
     if thumbnail.graphic and fallback and not sources[thumbnail.graphic] then
       remember_source(thumbnail.graphic, fallback)
     end
-    if not positions[key] then
+    if not positions[slot_key] then
       images[#images + 1] = thumbnail
-      positions[key] = #images
+      positions[slot_key] = #images
     end
-    local pos = positions[key]
+    local pos = positions[slot_key]
+    if not by_graphic[key] then by_graphic[key] = pos end
     if fallback and not item_sources[pos] then item_sources[pos] = fallback end
     last = pos
   end
@@ -322,7 +330,7 @@ local function collect(turns, cwd)
       end
     end
   end
-  return images, positions, last, item_sources
+  return images, by_graphic, last, item_sources
 end
 
 function M.open(key)
@@ -355,6 +363,7 @@ function M.show(images, index, item_sources)
   local zoom, x, y = nil, 0.5, 0.5
   local columns, rows, cell = 1, 1, nil
   local original, original_index, loading
+  local verified = {}
 
   local function supported(scale)
     return math.max(0.001, math.min(1000, scale))
@@ -449,6 +458,23 @@ function M.show(images, index, item_sources)
               naive.transcript.invalidate()
             end
             image = naive.image.original(restored)
+          end
+        end
+        if image and index == wanted then
+          local key = images[wanted].graphic
+          verified[wanted] = true
+          if key then
+            for i = #images, 1, -1 do
+              if i ~= wanted and verified[i] and images[i].graphic == key then
+                table.remove(images, i)
+                if item_sources then table.remove(item_sources, i) end
+                table.remove(verified, i)
+                if i < wanted then
+                  wanted = wanted - 1
+                  index = index - 1
+                end
+              end
+            end
           end
         end
         if ui.is_open(spec) then
