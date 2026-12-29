@@ -352,6 +352,7 @@
 ---@field underline? boolean Underline the cells covered by the action.
 
 ---@class Naive.DocumentMedia
+---@field id? string|integer Nonempty key echoed on every strip in pos.media.
 ---@field action? string Destination for clicks within the image.
 ---@field width_px integer Positive pixel width.
 ---@field height_px integer Positive pixel height.
@@ -374,7 +375,12 @@
 ---@field fill? Naive.Span One cell repeated across an empty line.
 ---@field style? Naive.Style
 
+---@alias Naive.MarkdownKind "paragraph"|"heading"|"code"|"quote"|"list"|"table"|"rule"|"html"
+
 ---@class Naive.DocumentItem
+---@field kind? Naive.MarkdownKind Top-level kind in a Markdown patch.
+---@field start_byte? integer Zero-based start in the complete Markdown source.
+---@field block? userdata Opaque prepared document item.
 ---@field by_width? table<integer, Naive.DocumentItem> Alternate presentations keyed by inner reader width.
 ---@field deferred? integer Number of consecutive unloaded pages represented by this item.
 ---@field gap? integer Empty display rows above the item.
@@ -387,6 +393,7 @@
 ---@field code? boolean Whether a prepared Markdown block is code.
 ---@field id string
 ---@field lines? Naive.DocumentLine[] Supply lines or markdown_table.
+---@field media? Naive.MarkdownMedia[] Previews inside markdown_table.
 ---@field markdown_table? string One Markdown table. Row IDs start at "1". Tabs separate cells in each logical line.
 ---@field parent? string ID of an earlier item.
 ---@field folded? boolean Initial fold state in each reader.
@@ -396,6 +403,7 @@
 ---@field preview? Naive.Span Suffix on a folded one-row preview.
 
 ---@class Naive.DocumentPatch
+---@field unmatched_media? table<string|integer, boolean> Markdown media IDs with no match in the full input so far. Omitted when empty.
 ---@field updated? Naive.DocumentItem[]
 ---@field removed? string[]
 ---@field moved? {id: string, index?: integer}[]
@@ -527,8 +535,8 @@
 
 ---@class Naive.Buffers
 ---@field prepare_item fun(item: Naive.DocumentItem): Naive.DocumentItem Validate and snapshot an eager item before publication.
----@field markdown fun(opts: {prefix: string, width: integer, gap?: integer, parent?: string, defer_layout?: boolean, disable_links?: boolean}): Naive.MarkdownStream
----@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, gap?: integer, parent?: string, disable_links?: boolean, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch
+---@field markdown fun(opts: {prefix: string, width: integer, media?: Naive.MarkdownMedia[], gap?: integer, parent?: string, defer_layout?: boolean, disable_links?: boolean}): Naive.MarkdownStream
+---@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, media?: Naive.MarkdownMedia[], gap?: integer, parent?: string, disable_links?: boolean, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch
 ---@field get_or_create fun(resource: Naive.WindowResource, key: string): Naive.Document
 
 ---@class Naive.Placement

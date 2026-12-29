@@ -1044,7 +1044,7 @@ end
 - [`ui.diff(patch, width, opts)`](../runtime/lua/naive/ui/diff.lua) accepts text or those parsed records. Pass `path` for bare hunks, `language` to override detection or `numbers = false` to hide the gutter. With `logical = true`, width can be nil and each line supplies the number and sign in `gutter` separately from the unwrapped source spans. Each styled row keeps its `kind`, coordinates, one-based `source` index and wrap `part`. Use `part == 1` for a cursor target and `last` to append a discussion after a wrapped line.
 - `ui.html(fragment, width, opts)` returns the same styled lines as `ui.markdown` for rendered HTML, such as a GitHub review or a documentation preview. Headings, lists, checklists, quotes, alerts, tables and highlighted code look the same in both. Code takes its language from `lang`, a `language-*` class or the classes that GitHub adds. Links show their labels and images show their alt text. A line containing image labels includes their source URLs in `line.images`. Logical lines also supply the matching labels in `line.image_alts`. Treat these URLs as untrusted input. It does not run scripts, load remote resources or reproduce browser layouts. A fragment without visible content returns no lines. Pass `{ logical = true }` to join soft breaks and keep image metadata on the corresponding logical lines.
   - In a boxed row with images, all wrapped lines share one `line.cells` array. Each cell gives its zero-based `column`, content `width` and `images` (URLs in that cell). The review plugin uses these bounds to fit previews below the captions. Tables with images use the same column widths as tables with the corresponding alt text.
-- `ui.image_rows(thumbnail, columns, rows, cell?)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or a document decoration. Each has a `width` in cells and opaque `pixels` drawn after the text spans. Subtract any prefix width before fitting.
+- `ui.image_rows(thumbnail, columns, rows, cell?)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or a document decoration. Each has a `width` in cells and opaque `pixels` drawn after the text spans. Subtract any prefix width before fitting. With a measured document slot, call `ui.image_rows(thumbnail, slot, cell?)` to sample exactly `slot.width` columns and `slot.height` rows. This avoids a second rounding step.
   - Pass the reader's cell size in pixels, for example `{ width = 10, height = 24 }` or a dialog's `ctx.cell`. Both dimensions must be integers from 1 to 65535. Passing `nil` or omitting the argument always uses the 1:2 text aspect, independent of the active terminal.
   - Reserve `#lines` rows and use those same lines for drawing and hit testing. If you cache the result, include both cell dimensions along with the image and the available columns and rows. A square in 39 columns and 10 rows occupies 24×10 cells at 10×24 pixels and 20×10 at 9×18.
 
@@ -1622,7 +1622,7 @@ For a complete history cache, also set `offsets[turn.run][2]` to `{prompt = turn
 
 `ui.document_state(key).explicit` distinguishes an explicit cursor move from passive scrolling or following. A key action can request that the next `prepare` include an item and call `ctx.reader:jump(item_id)` to land on its first line. For a paged history or log, `search_pages(from, backward, selection)` can return an iterator yielding `items, wrapped, select_page` in search order. Start with the page containing `from`, then visit the other pages, including the starting page again after wrapping. Each page contains complete items with their parents. The reader searches logical text inside folds and calls `select_page(document)` for the winning page. Load the destination there and include the entire range from the origin when `selection` is true. Return nil from `search_pages` when the whole source is mounted.
 
-**Streaming Markdown.** A live report or a conversation can feed UTF-8 chunks to a worker from actions. Keep one stream per growing message. Reserve a unique item ID prefix in the buffer. The worker resolves references across blocks and prepares changed items at the requested width. Call `stream:resize(columns)` from an action before mounting at the new width. Keep polling as for an append. While the worker prepares the new rows, that width uses the previous layout clipped to the viewport. Repeating the current width queues no work. Pass additional widths as an array to `stream:resize(columns, { 44, 60 })` to prepare those readers on the same worker. Set `defer_layout = true` to keep prepared rows even at unrecognized widths while the worker catches up. The optional second and third arguments to `stream:append(delta, actions, offset)` replace action ranges from a zero-based byte offset, with one-based inclusive ranges relative to that suffix. Use `disable_links = true` to disable automatic Markdown targets in streams and snapshots. Stream options `parent` and `gap` nest blocks and space the first block. Each prepared item exposes `code` and the exclusive source offset `end_byte` for styling and interleaving media. For short snapshots, `naive.buffers.markdown_blocks(text, opts)` builds the same patch synchronously. Lists, tasks and quotes keep their indentation and normalized Markdown markers in logical text and yanks. Paragraph spacing and soft wrap indentation stay out of the source. Tables retain cell maps and message-relative `source_byte`.
+**Streaming Markdown.** A live report or a conversation can feed UTF-8 chunks to a worker from actions. Keep one stream per growing message. Reserve a unique item ID prefix in the buffer. The worker resolves references across blocks and prepares changed items at the requested width. Call `stream:resize(columns)` from an action before mounting at the new width. Keep polling as for an append. While the worker prepares the new rows, that width uses the previous layout clipped to the viewport. Repeating the current width queues no work. Pass additional widths as an array to `stream:resize(columns, { 44, 60 })` to prepare those readers on the same worker. Set `defer_layout = true` to keep prepared rows even at unrecognized widths while the worker catches up. The optional second and third arguments to `stream:append(delta, actions, offset)` replace action ranges from a zero-based byte offset, with one-based inclusive ranges relative to that suffix. Use `disable_links = true` to disable automatic Markdown targets in streams and snapshots. Stream options `parent` and `gap` nest blocks and space the first block. Both `ops.inserted[i].item` and `ops.updated[i]` expose `id`, the opaque prepared `block`, `line_count`, `code`, `kind`, `start_byte` and `end_byte`. The kind is `paragraph`, `heading`, `code`, `quote`, `list`, `table`, `rule` or `html`. The range is zero-based and end-exclusive in the complete UTF-8 message. Read it with `text:sub(item.start_byte + 1, item.end_byte)`. Conversation offers [per-kind overrides](transcript.md#override-a-markdown-block). For short snapshots, `naive.buffers.markdown_blocks(text, opts)` builds the same patch synchronously. Lists, tasks and quotes keep their indentation and normalized Markdown markers in logical text and yanks. Paragraph spacing and soft wrap indentation stay out of the source. Tables retain cell maps and message-relative `source_byte`.
 
 ```lua
 local stream = naive.buffers.markdown { prefix = "answer:", width = 80 }
@@ -1665,6 +1665,36 @@ results:replace {
 - Each table row is a logical line. Its ID is a decimal string starting at `"1"` for the header. The alignment rule has no line. `gj` and `gk` move between table rows. `j` and `k` also stop at each wrapped row of a cell and skip borders. `h` and `l` skip the separators between cells.
 - `byte` indexes the clean UTF-8 line used by slices and yanks. Tabs separate cells, including empty ones. A newline separates rows. On a cell character, `source_byte` gives the zero-based byte of that character in the original Markdown block. It stays stable through reflow. The list layout reserves a blank row for the hidden header and retains a header cursor there without painting it over a repeated label.
 - Dragging and characterwise visual selection use the same logical endpoints. Borders, padding, repeated labels and appended link addresses have no source intervals. Dragging entirely on those decorations leaves the clipboard unchanged.
+
+**Images and posters in Markdown.** Pass a `media` array to `naive.buffers.markdown_blocks(text, opts)` or `naive.buffers.markdown(opts)`, or alongside an item's `markdown_table`. A stream uses the same specs for subsequent appends. Match a destination with `url`, or select an exact occurrence with `offset`, the exclusive byte end of the Markdown image or link in the full input. This is the offset returned by the worker's `naive.markdown_links`. When both are present both must match. An exact occurrence takes priority over a URL default. A URL default applies to every occurrence and the first matching spec wins. Unmatched entries add no rows to the Markdown content. Snapshot and stream patches report `unmatched_media[id] = true` for each named spec that has no match anywhere in the input so far. This set replaces the previous set on every patch and is absent when empty. [Conversation](transcript.md#image-previews) uses it to append unplaced attachments.
+
+Use positive integer pixel dimensions. Optional limits range from 1 to 1000 and default to 1000 columns and 10 rows. If supplied, IDs must be unique nonempty strings or integers. The optional `action` covers the fitted image rectangle on every strip. Outside tables, a Markdown preview without an explicit action uses the destination when links are enabled. Lua supplies the pixels and decides what the action does.
+
+```lua
+local images = { chart = chart }
+local ops = naive.buffers.markdown_blocks("- Results\n  ![Sales](chart.png)", {
+  prefix = "report/", width = 80,
+  media = { {
+    id = "chart", url = "chart.png", action = "show-chart",
+    width_px = chart.width, height_px = chart.height, max_rows = 12,
+  } },
+})
+results:patch(results.revision, ops)
+
+local function decorate(pos, width, cell)
+  if not pos.media then return end
+  local graphics = {}
+  for _, slot in ipairs(pos.media) do
+    local rows = ui.image_rows(images[slot.id], slot, cell)
+    graphics[#graphics + 1] = { column = slot.column, pixels = rows[slot.row].pixels }
+  end
+  return { graphics = graphics }
+end
+```
+
+Pass `decorate` and `on_link` to `ui.document`. Each `pos.media` slot carries the optional ID, zero-based inner `column`, fitted `width` and `height` in cells and one-based strip `row`. The same callback handles a [media line](#media-lines) and multiple strips side by side. Cache the sampled rows by image, fitted size and both pixel cell dimensions during a frame.
+
+A standalone image replaces its visible label and keeps the alt text for search and copy. With prose or a link, the preview follows its text line. These extra preview rows have distinct line IDs so loading or removing a thumbnail preserves the IDs of subsequent text lines. Lists indent each preview under its item and quotes continue the bar beside it. Table images stay inside their columns or follow their labels when the table stacks. Even an empty table image label has a cursor stop.
 
 **Styled outlines.** A report can keep one snapshot for readers of different widths. Each reader tracks its own folds. Group lines into items for independent actions and place markers in the gutter to keep them out of copied text.
 
@@ -1746,29 +1776,32 @@ local function panel()
 end
 ```
 
+<a id="media-lines"></a>
+
 **Media lines.** Use one line for each chart, image or thumbnail. A media line has a single position at byte zero. `j` and `k` cross a block that fits in the viewport in one step each way and reveal all of it. In a taller block, each step reveals the next viewport of rows before leaving it, so a 22-row image in a 10-row pane takes three stops. `gj`, `gk` and operators such as `dgj` always treat the block as a single line. The wheel scrolls through its rows. Logical jumps reveal the image up to the viewport height. Clicking any strip targets the same line. The optional single-line UTF-8 `alt` defaults to an empty string. Yanks, selection copies and `export_lines` receive it once. Byte operations such as `slice` see an empty source line.
 
 ```lua
-local media = { width_px = photo.width, height_px = photo.height, max_columns = 48, max_rows = 10, alt = "Valley at sunset" }
+local media = { id = "valley", column = 2, width_px = photo.width, height_px = photo.height, max_columns = 48, max_rows = 10, alt = "Valley at sunset" }
 tests:replace {
   { id = "result", lines = {
     { id = "name", text = "Screenshot" },
-    { id = "photo", media = media },
+    { id = "photo", prefix = ui.span("▎ ", "muted"), continuation = ui.span("▎ ", "muted"), media = media },
     { id = "status", text = "Approved" },
   } },
 }
 local function decorate(pos, width, cell)
-  if pos.row_index then
-    local room = math.min(width, media.max_columns)
-    return ui.image_rows(photo, room, media.max_rows, cell)[pos.row_index]
+  local slot = pos.media and pos.media[1]
+  if slot then
+    local rows = ui.image_rows(photo, slot, cell)
+    return { graphics = { { column = slot.column, pixels = rows[slot.row].pixels } } }
   end
 end
 return ui.document { key = "body", buffer = tests, decorate = decorate }
 ```
 
-Supply positive integer pixel dimensions and a `max_rows` from 1 to 1000. The optional `max_columns` accepts integers from 1 to 1000 and defaults to 1000. Layout fits the aspect ratio like `ui.image_rows`. The optional zero-based `column` defaults to zero. For an inset, use `math.min(media.column, width - 1)` as the graphics column and subtract it from the available width before applying `max_columns`. Pass that same capped width to `ui.image_rows`. Media occupies its own rows without text prefixes, fills or gutters. A cell change at fixed width remeasures media while reusing neighboring text wraps.
+Supply positive integer pixel dimensions and a `max_rows` from 1 to 1000. The optional `max_columns` accepts integers from 1 to 1000 and defaults to 1000. The optional zero-based `column` defaults to zero and clamps to the last available cell. Set `prefix` and `continuation` within that inset. A media line takes the place of text, spans or fill and can appear between ordinary lines of the same item. A change in pixel cell size remeasures media at fixed width.
 
-Decoration receives the one-based `pos.row_index` within the media line, even when the top is clipped. Cache strips by available columns and both pixel dimensions of `cell`, including `nil` for text. Load and decode outside rendering. See [Review](../runtime/lua/naive/review/images.lua) for a bounded cache.
+The optional `media.id` is a nonempty string or integer. The line produces one slot per display row. Existing decorators can still read `pos.row_index`, the one-based strip number even when the top is clipped. Load and decode outside rendering. See [Review](../runtime/lua/naive/review/images.lua) for a bounded cache.
 
 **Text commands.** A document inherits the draft’s text commands without a key handler. A focused reader shows its character cursor from the first frame. Set `cursorline = true` on a mount to highlight the current display row of the focused reader with the background of the `cursorline` group. Conversation history, Epic and Review enable this. Pass the name of another highlight group to use its background instead. Readers without the focus never show the row, so a split has a single active line. The default is false. The reader checks buffer actions for the current mode, then explicit global actions, then its own defaults. For example, a local `gq`, a global `gx` and native `gg` can share a prefix. With `naive.g.mapleader = ","`, a normal mapping for `<leader>g` takes precedence over reverse find. Here is a local visual action.
 

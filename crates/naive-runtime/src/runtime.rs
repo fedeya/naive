@@ -3035,8 +3035,25 @@ fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
 
 fn image_rows(
     lua: &Lua,
-    (source, columns, rows, cell): (Table, u32, u32, Option<Table>),
+    (source, bounds, rows, cell): (Table, Value, Value, Option<Table>),
 ) -> mlua::Result<Table> {
+    use mlua::FromLua;
+    let exact = matches!(bounds, Value::Table(_));
+    let (columns, rows, cell) = if let Value::Table(slot) = bounds {
+        let dimension = |key| match slot.get(key)? {
+            Value::Integer(n @ 1..=1000) => Ok(n as u32),
+            _ => Err(mlua::Error::runtime(
+                "expected slot dimensions from 1 to 1000",
+            )),
+        };
+        (
+            dimension("width")?,
+            dimension("height")?,
+            Option::<Table>::from_lua(rows, lua)?,
+        )
+    } else {
+        (u32::from_lua(bounds, lua)?, u32::from_lua(rows, lua)?, cell)
+    };
     let mut image = crate::workspace::parse_thumbnail(&source, columns, rows)?;
     if let Some(cell) = cell {
         let dimension = |name: &str| {
@@ -3053,7 +3070,12 @@ fn image_rows(
         image.cell = (dimension("width")?, dimension("height")?);
     }
     let lines = lua.create_table()?;
-    for pixels in image.fit(columns, rows) {
+    let strips = if exact {
+        image.exact(columns as u16, rows as u16)
+    } else {
+        image.fit(columns, rows)
+    };
+    for pixels in strips {
         let line = lua.create_table()?;
         line.set("width", pixels.cells.len())?;
         line.set(

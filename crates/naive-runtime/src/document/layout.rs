@@ -10,6 +10,7 @@ thread_local! {pub(crate) static WRAPS: std::cell::RefCell<Vec<(Arc<str>,usize,u
 
 #[derive(Clone, Default)]
 pub(super) struct Row {
+    pub media: Vec<naive_ui::MediaSlot>,
     pub actions: Vec<TextAction>,
     pub fallback_column: usize,
     pub row_index: Option<usize>,
@@ -142,6 +143,9 @@ impl Part {
         reuse: Option<&Self>,
     ) -> Result<Self> {
         if let Some(ready) = &item.ready
+            && (!item.has_media
+                || (cell.is_none()
+                    && (ready.width == width || ready.other.iter().any(|v| v.0 == width))))
             && (ready.defer_layout
                 || ready.other.iter().any(|v| v.0 == width)
                 || ready.width == width
@@ -165,7 +169,7 @@ impl Part {
             });
         }
         if let Some(block) = &item.table {
-            let (mut source, mut rows) = block.layout(&item.lines, width)?;
+            let (mut source, mut rows) = block.layout(&item.lines, width, cell)?;
             gap(item, &mut source, &mut rows);
             #[cfg(test)]
             WRAPS.with_borrow_mut(|w| w.push((Arc::clone(&item.id), item.lines.len(), 0)));
@@ -200,8 +204,9 @@ impl Part {
                 item.expanded.as_deref().unwrap_or(l)
             };
             if let Some(media) = &l.media {
+                let column = media.column.min(width - 1);
                 let room = width
-                    .saturating_sub(media.column)
+                    .saturating_sub(column)
                     .clamp(1, media.max_columns.into());
                 let (columns, height) = naive_ui::Thumbnail::fit_cells(
                     media.size,
@@ -211,13 +216,20 @@ impl Part {
                 source.append_media(std::sync::Arc::clone(&media.alt), height.into());
                 for index in 1..=height {
                     rows.push(Row {
-                        fallback_column: 0,
+                        media: vec![naive_ui::MediaSlot {
+                            index: line,
+                            column,
+                            width: columns.into(),
+                            height: height.into(),
+                            row: index.into(),
+                        }],
+                        fallback_column: column,
                         actions: media
                             .action
                             .iter()
                             .map(|value| TextAction {
-                                range: media.column..media.column.saturating_add(columns.into()),
-                                value: value.as_str().into(),
+                                range: column..column + usize::from(columns),
+                                value: Arc::clone(value),
                                 underline: false,
                             })
                             .collect(),
@@ -388,6 +400,7 @@ impl Part {
                     spans.push(s.clone())
                 }
                 rows.push(Row {
+                    media: vec![],
                     fallback_column: 0,
                     actions: vec![],
                     line,
