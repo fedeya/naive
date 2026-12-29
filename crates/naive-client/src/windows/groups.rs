@@ -266,7 +266,18 @@ impl App {
         }
     }
 
+    pub fn focus_group(&mut self, key: String) {
+        self.view.windows.pending_group = Some(key);
+    }
+
     pub(crate) fn restore_focus(&mut self, visible: &[WindowId], previous: &[WindowId]) {
+        if let Some(key) = self.view.windows.pending_group.take()
+            && let Some(tab) = self.view.windows.tabs.get(&key)
+            && self.view.windows.visible.contains(&tab.selected)
+        {
+            self.view.windows.pending_prompt = false;
+            return self.resume_focus(visible, tab.selected, tab.resume);
+        }
         let owner = self.panels.owner(self.panel());
         if visible.contains(&self.panels.prompt())
             && std::mem::take(&mut self.view.windows.pending_prompt)
@@ -293,8 +304,16 @@ impl App {
         {
             return;
         }
-        let selected = tab.selected;
-        let (mut target, mode) = tab.resume.unwrap_or((selected, Mode::Normal));
+        self.resume_focus(visible, tab.selected, tab.resume);
+    }
+
+    fn resume_focus(
+        &mut self,
+        visible: &[WindowId],
+        selected: WindowId,
+        resume: Option<(WindowId, Mode)>,
+    ) {
+        let (mut target, mode) = resume.unwrap_or((selected, Mode::Normal));
         if target == self.panels.native_prompt() {
             target = visible
                 .iter()
@@ -603,6 +622,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn layout_ratios_retain_exact_drag_and_keyboard_positions() {
+        let mut app = App::default();
+        let panel = app.panels.register("Log");
+        app.reconcile_focus([panel].into_iter());
+        let mount = |app: &mut App, width| {
+            app.clear_layout_splits();
+            let area = Bounds {
+                x: 5,
+                y: 2,
+                width,
+                height: 14,
+            };
+            let slot = LayoutSlot::default();
+            let (divider, parts) = app
+                .layout_split(
+                    "log".into(),
+                    area,
+                    true,
+                    SplitSize::Percent(50.0),
+                    slot,
+                    [10, 10],
+                )
+                .unwrap();
+            app.layout_panel(panel, slot.child(divider, false));
+            parts[0].width
+        };
+        assert_eq!(mount(&mut app, 301), 150);
+        let drag = app.divider_at(155, 3).unwrap();
+        app.window_action(WindowAction::DragDivider(drag, 132, 3))
+            .unwrap();
+        assert_eq!(mount(&mut app, 301), 127);
+        assert_eq!(mount(&mut app, 601), 254);
+        app.window_action(WindowAction::ResizeCells(Direction::Right, 10))
+            .unwrap();
+        assert_eq!(mount(&mut app, 301), 132);
+        app.window_action(WindowAction::Resize(10)).unwrap();
+        assert_eq!(mount(&mut app, 601), 324);
+        assert_eq!(mount(&mut app, 21), 10);
+        assert_eq!(mount(&mut app, 301), 162);
+        app.release_split("log");
+        assert!(app.view.windows.sizes.is_empty());
+        assert_eq!(mount(&mut app, 301), 150);
+    }
+
+    #[test]
     fn layout_dividers_keep_requested_cells_and_ignore_retired_targets() {
         let mut app = App::default();
         let mount = |app: &mut App, height| {
@@ -613,9 +677,16 @@ mod tests {
                 width: 40,
                 height,
             };
-            app.layout_split("files".into(), area, false, 9, [4, 5])
-                .unwrap()
-                .1
+            app.layout_split(
+                "files".into(),
+                area,
+                false,
+                SplitSize::Cells(9),
+                LayoutSlot::default(),
+                [4, 5],
+            )
+            .unwrap()
+            .1
         };
         let [top, divider, bottom] = mount(&mut app, 30);
         assert_eq!(

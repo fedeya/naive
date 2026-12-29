@@ -52,74 +52,7 @@ pub fn render(
         return hits;
     }
 
-    let overlays = workspace(frame, app, layout, editors, children, &mut hits);
-    for i in 0..hits.panels.len() {
-        let (id, area) = hits.panels[i];
-        if let Some(live) = app.window_terminal(id)
-            && let Some(child) = children.get_mut(&live.resource)
-        {
-            let captured =
-                app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
-            hits.absorb(child.draw(frame, area, captured, palette));
-        }
-    }
-    if !overlays.is_empty() {
-        let mut outlines = std::collections::BTreeMap::<PanelId, Rect>::new();
-        for (pane, area) in &overlays {
-            outlines
-                .entry(app.panels.owner(pane.id))
-                .and_modify(|rect| *rect = rect.union(*area))
-                .or_insert(*area);
-        }
-        for area in outlines.values() {
-            if area.x > 0
-                && area.y > 0
-                && area.right() < frame.area().right()
-                && area.bottom() < frame.area().bottom()
-            {
-                let border = Rect::new(area.x - 1, area.y - 1, area.width + 2, area.height + 2);
-                hits.overlays.push(border);
-                frame.render_widget(ratatui::widgets::Clear, border);
-                frame.render_widget(Block::bordered().border_style(palette.fg("info")), border);
-            } else {
-                hits.overlays.push(*area);
-            }
-        }
-        hits.graphics.retain(|strip| {
-            !hits
-                .overlays
-                .iter()
-                .any(|area| strip.area.intersects(*area))
-        });
-        let targets = hits.targets.len();
-        let panels = hits.panels.len();
-        let mut visual = app.visual_selection().then_some(" VISUAL ");
-        for (pane, area) in overlays {
-            frame.render_widget(ratatui::widgets::Clear, area);
-            frame.render_widget(
-                Block::new().bg(palette.bg("panel")).fg(palette.fg("text")),
-                area,
-            );
-            if let Some(text) = &pane.text {
-                styled_text(frame, palette, &mut hits, pane.id, area, text);
-            } else {
-                hits.panels.push((pane.id, area));
-                widget(
-                    palette,
-                    frame,
-                    app,
-                    editors,
-                    &mut hits,
-                    (&pane, area),
-                    &mut visual,
-                );
-            }
-        }
-        hits.overlay_panels = hits.panels.len() - panels;
-        hits.overlay_targets = hits.targets.len() - targets;
-        hits.targets.rotate_left(targets);
-        hits.panels.rotate_left(panels);
-    }
+    workspace(frame, app, layout, editors, children, &mut hits);
     hits.report(app);
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance, &hits) {
         hits = Hits {
@@ -265,8 +198,15 @@ fn dim_inactive(
         let program = registry
             .window(registry.owner(id))
             .is_some_and(|view| matches!(view.resource, naive_client::ResourceId::Terminal(_)));
-        let earlier = panels[..i].iter().map(|(_, area)| area);
-        let skip: Vec<Rect> = (hits.overlays.iter().chain(earlier))
+        let layer = hits.overlays.iter().rposition(|layer| {
+            hits.panels[layer.panels.clone()]
+                .iter()
+                .any(|(panel, _)| *panel == id)
+        });
+        let above = &hits.overlays[layer.map_or(0, |n| n + 1)..];
+        let start = layer.map_or(0, |n| hits.overlays[n].panels.start);
+        let earlier = panels[start..i].iter().map(|(_, area)| area);
+        let skip: Vec<Rect> = (above.iter().map(|layer| &layer.area).chain(earlier))
             .copied()
             .filter(|rect| rect.intersects(area))
             .collect();
@@ -393,8 +333,7 @@ fn workspace(
     editors: &mut Editors,
     children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
     hits: &mut Hits,
-) -> Vec<(naive_ui::Pane, Rect)> {
-    let mut overlays = Vec::new();
+) {
     let palette = &Palette(layout.theme());
     let body = frame.area();
     let cursor = if app.panel() == app.panels.prompt() && app.float().is_none() {
@@ -409,6 +348,75 @@ fn workspace(
         children.get(&id).map(|term| term.title())
     });
     editors.prune(app);
+    let layers = app.layout_overlays();
+    let cover_rect = |bounds: naive_client::Bounds| {
+        Rect::new(
+            body.x + bounds.x,
+            body.y + bounds.y,
+            bounds.width,
+            bounds.height,
+        )
+    };
+    for (index, layer) in std::iter::once(None)
+        .chain(layers.iter().map(Some))
+        .enumerate()
+    {
+        let start = hits.panels.len();
+        let targets = hits.targets.len();
+        let cover = layer.map(|layer| {
+            let bounds = layer.cover;
+            let area = cover_rect(bounds);
+            hits.graphics.retain(|strip| !strip.area.intersects(area));
+            frame.render_widget(ratatui::widgets::Clear, area);
+            let mut block = Block::new().bg(palette.bg("panel")).fg(palette.fg("text"));
+            if bounds != layer.area {
+                block = block
+                    .borders(ratatui::widgets::Borders::ALL)
+                    .border_style(palette.fg("info"));
+            }
+            frame.render_widget(block, area);
+            area
+        });
+        let visible = panes.iter().filter(|pane| match layer {
+            Some(layer) => layer.panels.contains(&pane.id),
+            None => !layers.iter().any(|layer| layer.panels.contains(&pane.id)),
+        });
+        draw_layer(frame, app, editors, hits, palette, visible);
+        for i in start..hits.panels.len() {
+            let (id, area) = hits.panels[i];
+            if let Some(live) = app.window_terminal(id)
+                && let Some(child) = children.get_mut(&live.resource)
+            {
+                let captured =
+                    app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
+                let cursor = |at: ratatui::layout::Position| {
+                    captured
+                        && !layers[index..]
+                            .iter()
+                            .any(|higher| cover_rect(higher.cover).contains(at))
+                };
+                hits.absorb(child.draw(frame, area, cursor, palette));
+            }
+        }
+        if let Some(area) = cover {
+            hits.overlays.push(crate::input::OverlayHits {
+                area,
+                panels: start..hits.panels.len(),
+                targets: targets..hits.targets.len(),
+            });
+        }
+    }
+}
+
+fn draw_layer<'a>(
+    frame: &mut Frame,
+    app: &App,
+    editors: &mut Editors,
+    hits: &mut Hits,
+    palette: &Palette,
+    panes: impl Iterator<Item = &'a naive_ui::Pane>,
+) {
+    let body = frame.area();
     let mut status = None;
     let mut badge = None;
     let mut has_header = false;
@@ -422,14 +430,6 @@ fn workspace(
             bounds.width,
             bounds.height,
         );
-        if app
-            .panels
-            .window(app.panels.owner(id))
-            .is_some_and(|w| w.floating)
-        {
-            overlays.push((pane.clone(), area));
-            continue;
-        }
         if id == app.panels.header() {
             has_header = true;
             header_line(palette, frame, app, area);
@@ -552,7 +552,6 @@ fn workspace(
             hits.targets.push((project, Command::Pick));
         }
     }
-    overlays
 }
 
 fn emergency_history(frame: &mut Frame, palette: &Palette, app: &App, hits: &mut Hits, area: Rect) {
