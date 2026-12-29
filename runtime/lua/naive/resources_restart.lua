@@ -29,24 +29,26 @@ return function(provider_for, specs, views)
       end
       for _, child in ipairs(node.children or {}) do sizes(child) end
     end
+    layout.home = tree.home
     sizes(layout.root)
     return layout
   end
 
-  local function validate(layout)
+  local function restored_keys(layout, workspace)
     local root, namespace = layout.root, layout.prefix
     assert(type(namespace) == "string" and namespace:match("^workspace:%d+$"))
     assert(math.type(layout.serial) == "integer" and layout.serial >= 0)
     assert(root.kind == "tabs" and root.name == "session" and root.key == namespace .. ":tabs")
-    local keys = {}
+    local keys, native = {}, {}
     local function check(node)
       local key = node.key
       assert(type(key) == "string" and not keys[key])
-      keys[key] = true
       if node ~= root then
         assert(key:match("^" .. namespace .. ":%d+$") or
           (node.kind == "window" and (key == namespace or key:match("^tab:%d+$"))))
       end
+      keys[key] = key:gsub("^" .. namespace, workspace)
+      if key:match("^tab:") then native[#native + 1] = key end
       if node.kind == "window" then
         assert(not node.children and type(node.resource) == "table")
         return
@@ -60,10 +62,19 @@ return function(provider_for, specs, views)
       for i = 1, #children do check(children[i]) end
     end
     check(root)
+    for _, key in ipairs(native) do
+      repeat
+        assert(layout.serial < math.maxinteger)
+        layout.serial = layout.serial + 1
+      until not keys[namespace .. ":" .. layout.serial]
+      keys[key] = workspace .. ":" .. layout.serial
+    end
+    return keys
   end
 
   local function restore_tree(session, layout)
-    validate(layout)
+    local workspace = "workspace:" .. session.id
+    local keys = restored_keys(layout, workspace)
     local conversations = {}
     for _, s in ipairs(naive.sessions.list()) do conversations[s.uuid] = s.conversation end
     local function decode(node)
@@ -77,12 +88,8 @@ return function(provider_for, specs, views)
       node.initial, node.saved = opts.state, item
       return naive.resources.get_or_create { uri = item.uri }
     end
-    local workspace = "workspace:" .. session.id
-    local function remap(key)
-      if key then return (key:gsub("^" .. layout.prefix, workspace)) end
-    end
     local function prune(node)
-      node.key, node.zoom, node.return_zoom = remap(node.key), remap(node.zoom), remap(node.return_zoom)
+      node.key, node.zoom, node.return_zoom = keys[node.key], keys[node.zoom], keys[node.return_zoom]
       if node.kind == "window" then
         local ok, resource = pcall(decode, node)
         if ok and resource then node.resource = resource return node end
@@ -102,11 +109,13 @@ return function(provider_for, specs, views)
       node.children, node.active, node.history = children, active or history or 1, history
       return node
     end
-    layout.root, layout.zoomed = prune(layout.root), remap(layout.zoomed)
+    layout.root, layout.zoomed = prune(layout.root), keys[layout.zoomed]
     if not layout.root then return end
     layout.prefix = workspace
     local tree = require("naive.panes").restore(layout, function(leaf) return leaf.resource end)
     if not tree:get(tree.zoomed) then tree.zoomed = nil end
+    local home = tree:get(keys[layout.home])
+    if home and home.resource == session.conversation then tree.home = home.key end
     naive.tabs.restore(session.id, tree)
     local target = assert(tree.root)
     while target.children do target = target.children[target.active] end

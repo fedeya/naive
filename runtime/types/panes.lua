@@ -53,6 +53,7 @@
 ---@field zoomed? string
 
 ---@class Naive.PaneTree
+---@field home? string Bundled workspace conversation key after its original leaf closes.
 ---@field serial integer
 ---@field parent fun(self: Naive.PaneTree, key: string, kind?: string): Naive.Pane?, integer?
 ---@field activate fun(self: Naive.PaneTree, key: string): Naive.Pane?
