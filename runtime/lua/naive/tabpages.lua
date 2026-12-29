@@ -270,17 +270,20 @@ windows.on_reveal(function(win)
   end
 end)
 
-function M.select(number, opts)
-  local set = group(opts)
+local function select_tab(set, number)
   local item = set and set.children[number]
   if not set or not item then return naive.notify("No such tab") end
   if number ~= set.active then naive.locations.mark() end
   select_item(M.tree(), item, false)
 end
 
+function M.select(number, opts)
+  select_tab(group(opts), number)
+end
+
 function M.last(opts)
   local set = group(opts)
-  if set and set.history then M.select(set.history, opts) end
+  if set and set.history then select_tab(set, set.history) end
 end
 
 local function cycle(delta, opts)
@@ -288,7 +291,7 @@ local function cycle(delta, opts)
   if not set then return end
   if #set.children == 1 then set = M.tree().root end
   local index = (set.active - 1 + delta) % #set.children + 1
-  select_item(M.tree(), set.children[index], false)
+  select_tab(set, index)
 end
 
 function M.next(opts) cycle(1, opts) end

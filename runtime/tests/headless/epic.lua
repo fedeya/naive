@@ -688,8 +688,14 @@ do
   end
   client:feed("<prefix>1")
   review()
-  client:feed("gt")
+  client:feed(":clearjumps<CR>gt")
   client:lua('assert(W.current().uri:find("epic://") and T.current()==2 and T.current(root)==1)')
+  client:feed("<C-o>")
+  client:wait(60)
+  review()
+  client:feed("<C-i>")
+  client:wait(60)
+  client:lua('assert(W.current().uri:find("epic://") and T.current(root)==1)')
   client:feed("gT")
   review()
   for _, keys in ipairs({"<prefix>2", "<prefix>]", "<prefix>[", "<prefix>L"}) do

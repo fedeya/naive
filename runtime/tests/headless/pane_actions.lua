@@ -106,6 +106,28 @@ case("place keeps the dragged share and the live window", function(app)
   app:lua([[assert(tree:parent("a").direction=="down" and wins.current().id==id)]])
 end)
 
+case("background tabs preserve zoom on an overlay base without a split", function(app)
+  app:lua([[
+    local overlay={kind="overlay",children={leaf("base"),leaf("front")}}
+    install(tabs("root",overlay,leaf("other"),leaf("unmounted")))
+    tree:focus("front")
+  ]])
+  app:lua([[assert(wins.find{group="front"}.visible); tree:zoom("base")]])
+  local function zoomed()
+    app:lua([[
+      assert(tree.zoomed=="base" and wins.current().group=="base", "lost overlay zoom")
+      assert(not wins.find{group="front"}.visible, "overlay returned while zoomed")
+    ]])
+  end
+  zoomed()
+  app:lua([[tree:close("other")]])
+  zoomed()
+  app:lua([[tree:forget("unmounted"); ui.redraw()]])
+  zoomed()
+  app:lua([[tree:zoom()]])
+  app:lua([[assert(wins.find{group="front"}.visible)]])
+end)
+
 case("overlay returns to the zoomed pane until the split collapses", function(app)
   app:lua([[install(pair(leaf("a"),leaf("b"))); tree:focus("a")]])
   app:lua([[assert(tree:place("a","maximized"))]])
