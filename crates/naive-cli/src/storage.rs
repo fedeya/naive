@@ -348,11 +348,13 @@ impl Loads {
     }
 
     fn failed(&mut self, app: &App, load: &mut Load, provider: &str, reason: String) {
-        if load.transient
-            && let Some(preview) = load.backfill.take()
+        if (load.transient || load.page.turns.is_empty())
+            && let Some(backfill) = load.backfill.take()
         {
-            load.page.before = Some(preview.next + 1);
-            self.previews.insert(load.read.session, preview);
+            load.page.before = Some(backfill.next + 1);
+            if load.transient {
+                self.previews.insert(load.read.session, backfill);
+            }
         }
         load.page.failed = Some(if app.history_unsupported(provider) {
             PageFailure::Unsupported(reason)

@@ -1559,8 +1559,8 @@ fn echo(app: &mut App) -> naive_backend::InMemory {
         package.preload.echo = function()
           return { capabilities = {}, connect = function()
             return { submit = function(run, text, _, native_id)
-              assert((text == "one" and native_id == nil) or native_id == "thread")
-              run:started(native_id or "thread")
+              assert((text == "one" and native_id == nil) or native_id == "echo-thread")
+              run:started(native_id or "echo-thread")
               if text ~= "running" then
                 run:final("reply", "Echo " .. text)
                 run:finish("completed")
@@ -1750,10 +1750,7 @@ async fn unsupported_legacy_head_allows_submit_and_keeps_the_import_cursor() {
         let id = initial.workspace_mut().restore(
             "/work".into(),
             naive_core::Record {
-                conversation: Some(ConversationRef {
-                    provider: "echo".into(),
-                    native_id: "thread".into(),
-                }),
+                conversation: Some(thread("echo")),
                 previous_conversations: if switched {
                     vec![naive_client::Segment {
                         conversation: thread("codex"),
@@ -1805,12 +1802,58 @@ async fn unsupported_legacy_head_allows_submit_and_keeps_the_import_cursor() {
                 .unwrap()
                 .contains("does not support history")
         );
-        submit_echo(&mut local, backend.as_mut().unwrap(), id, "continue");
-        close(local).await;
+        let backend = backend.as_mut().unwrap();
+        submit_echo(&mut local, backend, id, "continue");
+        submit_echo(&mut local, backend, id, "more");
+        let action = local.app.workspace_mut().load_older(id).unwrap();
+        assert!(matches!(
+            local.saves.read(&local.app, &action),
+            ReadRoute::Queued
+        ));
+        let Route::Message(msg) = next(&mut local, &mut loads).await else {
+            panic!()
+        };
+        local.app.update(msg);
+        let s = local.app.workspace().get(id).unwrap();
+        assert_eq!(
+            s.turns
+                .iter()
+                .map(|t| t.prompt.as_str())
+                .collect::<Vec<_>>(),
+            ["continue", "more"]
+        );
+        assert!(s.older_failed && s.has_older());
         let mut db = Store::open(dir.path()).await.unwrap();
         assert_eq!(db.backfill_state(uuid).await.unwrap().unwrap().0, cursor);
-        let (saved, _) = db.history(uuid, id, i64::MAX, 1).await.unwrap();
+        let (saved, _) = db.history(uuid, id, i64::MAX, 2).await.unwrap();
+        assert_eq!(saved.turns[1].prompt, "more");
         assert_eq!(saved.turns[0].prompt, "continue");
         assert_eq!(saved.turns[0].items[0].text, "Echo continue");
+        drop(db);
+        if !switched {
+            let mut capabilities = backend.capabilities();
+            capabilities.history = true;
+            local
+                .app
+                .update(Msg::BackendCapabilities("echo".into(), capabilities));
+            let action = local.app.workspace_mut().load_older(id).unwrap();
+            page(
+                &mut local,
+                &mut loads,
+                action,
+                &[("echo", None, "old|continue|more", None)],
+            )
+            .await;
+            let s = local.app.workspace().get(id).unwrap();
+            assert_eq!(
+                s.turns
+                    .iter()
+                    .map(|t| t.prompt.as_str())
+                    .collect::<Vec<_>>(),
+                ["old", "continue", "more"]
+            );
+            assert!(!s.has_older());
+        }
+        close(local).await;
     }
 }
