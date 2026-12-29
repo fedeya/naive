@@ -3491,3 +3491,64 @@ fn layout_overlay_hides_only_covered_terminal_cursors() {
         }
     }
 }
+
+fn check_overlay_input_cursor(vim: bool) {
+    let mut screen = Screen::new();
+    screen.lua(&format!("use_vim = {vim}"));
+    screen.lua(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          local base = ui.input { key = "draft", buffer = ctx.draft, vim = use_vim,
+            top = 4, on_submit = function() end }
+          return ui.overlay { base, ui.text("Front") }
+        end)
+    "#,
+    );
+    let mut tui = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    let mut editors = Editors::default();
+    screen.runtime.compose(&mut screen.app, 80, 20);
+    let panel = screen.app.panels.prompt();
+    screen.app.dispatch(Command::EditField(panel));
+    let session = screen.app.current().unwrap().id;
+    for (column, visible) in [(6, true), (8, false), (7, false), (74, true)] {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Command(Command::SetDraft {
+                session,
+                text: "x".repeat(column),
+            }),
+        );
+        tui.draw(|frame| {
+            let hits = render(
+                frame,
+                &mut screen.app,
+                &mut editors,
+                Options::default(),
+                &mut screen.runtime,
+                &mut Default::default(),
+            );
+            assert_eq!(hits.overlays.len(), 1);
+            assert_eq!(hits.vim, vim.then_some(panel));
+        })
+        .unwrap();
+        assert_eq!(
+            (screen.app.panel(), screen.app.mode()),
+            (panel, Mode::Insert)
+        );
+        assert_eq!(tui.backend().cursor_visible(), visible, "column {column}");
+        if visible {
+            tui.backend_mut().assert_cursor_position((column as u16, 4));
+        }
+    }
+}
+
+#[test]
+fn layout_overlay_hides_only_covered_field_cursors() {
+    check_overlay_input_cursor(false);
+}
+
+#[test]
+fn layout_overlay_hides_only_covered_vim_cursors() {
+    check_overlay_input_cursor(true);
+}

@@ -488,6 +488,7 @@ async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> 
            draft='', active_conversation_id=NULL, anchor_turn=NULL, anchor_item=NULL,
            anchor_offset=NULL, anchor_item_id=NULL, activity=0, updated_at=0, options='{}',
            backend=NULL, provider_options='{}', stage=NULL, links='{}', context_used=NULL, context_limit=NULL, last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",
+        "DELETE FROM turns_fts WHERE rowid IN (SELECT id FROM turns WHERE session_id=?1)",
         "DELETE FROM turns WHERE session_id=?1",
         "DELETE FROM conversation_segments WHERE session_id=?1",
         "DELETE FROM conversations WHERE session_id=?1",

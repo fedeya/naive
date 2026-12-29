@@ -108,7 +108,7 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"backfill"|"sync"|"open"|"edit"|"focus_group"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"search"|"backfill"|"sync"|"open"|"edit"|"focus_group"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -906,6 +906,26 @@ function naive.sessions.load(id, done)
   local function load(resume) request("load", { id = session_id(id), done = resume }) end
   if done then return load(done) end
   tasks.wait(load)
+end
+
+---@overload fun(query: string, done: Naive.SearchCallback)
+---@param query string
+---@param opts? Naive.SearchOptions
+---@param done? Naive.SearchCallback
+---@return Naive.SearchPage? page
+---@return string? reason
+function naive.sessions.search(query, opts, done)
+  if type(opts) == "function" then done, opts = opts, nil end
+  opts = opts or {}
+  assert(type(query) == "string", "expected a search query")
+  local limit, offset = opts.limit or 20, opts.offset or 0
+  assert(math.type(limit) == "integer" and limit > 0, "expected a positive limit")
+  assert(math.type(offset) == "integer" and offset >= 0, "expected a nonnegative offset")
+  local function search(resume)
+    request("search", { query = query, sessions = opts.sessions, limit = math.min(limit, 100), offset = offset, done = resume })
+  end
+  if done then return search(done) end
+  return tasks.wait(search)
 end
 
 function naive.sessions.incomplete(done)

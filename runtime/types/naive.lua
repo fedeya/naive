@@ -120,6 +120,7 @@
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
 ---@class Naive.Turn
+---@field uuid string Matches SearchHit.turn_uuid for a saved turn.
 ---@field run integer Stable within this session as older turns are loaded.
 ---@field structure integer Changes when output may have been replaced.
 ---@field notice? string
@@ -170,7 +171,29 @@
 ---@field prompt? string Send as the first message.
 ---@field consume? string Clear this exact active parent draft on creation. Not with cwd.
 
+---@class Naive.SearchOptions
+---@field sessions? (Naive.SessionId|string)[] Session IDs or UUIDs. An empty list matches nothing.
+---@field limit? integer Defaults to 20, capped at 100.
+---@field offset? integer Number of matches to skip.
+
+---@class Naive.SearchHit
+---@field uuid string Session UUID.
+---@field session? Naive.SessionId
+---@field turn_uuid string
+---@field seq integer
+---@field offset integer Number of newer turns when the query ran.
+---@field match_in "prompt"|"body"
+---@field snippet string
+---@field history_complete boolean
+
+---@class Naive.SearchPage
+---@field matches Naive.SearchHit[] Most recently active sessions first, newest turns first within each session.
+---@field has_more boolean
+
+---@alias Naive.SearchCallback fun(page: Naive.SearchPage?, reason: string?)
+
 ---@class Naive.Sessions
+---@field search fun(query: string, opts?: Naive.SearchOptions|Naive.SearchCallback, done?: Naive.SearchCallback): Naive.SearchPage?, string?
 ---@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
 ---@field on_delete fun(callback: fun(id: integer): string[]?): function?
 ---@field edit fun()

@@ -1942,6 +1942,7 @@ fn turns(
             list.raw_push(run)?;
             continue;
         }
+        spec.set("uuid", turn.uuid.to_string())?;
         spec.set("revision", revision)?;
         spec.set("notice", turn.notice.as_deref())?;
         spec.set("prompt", turn.prompt.as_str())?;

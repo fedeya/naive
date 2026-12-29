@@ -508,6 +508,7 @@ pub struct LocalWorkspace {
     pub app: App,
     pub first: Command,
     pub saves: Saves,
+    pub search: naive_store::SearchReader,
     pub synced: Synced,
     pub writer: JoinHandle<io::Result<()>>,
 }
@@ -543,8 +544,10 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
     let state = Arc::new(app.saved_state());
     let (jobs, rx) = watch::channel(Mutex::new(Vec::new()));
     let (tx, synced) = mpsc::unbounded_channel();
+    let search = store.search_reader();
     let writer = tokio::spawn(write(store, state, rx, tx));
     Ok(LocalWorkspace {
+        search,
         app,
         first,
         saves: Saves {

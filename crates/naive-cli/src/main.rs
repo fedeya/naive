@@ -195,6 +195,7 @@ async fn run(
         mut app,
         first,
         saves,
+        search,
         synced,
         writer,
     } = local;
@@ -241,7 +242,7 @@ async fn run(
     }
     let result = tokio::select! {
         result = shutdown => result.map(|()| Ending::Stop),
-        result = event_loop(&mut tui, &mut app, (config.runtime, first,processes), (saves, synced), &mut imports, &mut agents, (events, calls), control, &mut connections) => result,
+        result = event_loop(&mut tui, &mut app, (config.runtime, first,processes), (saves, synced, search), &mut imports, &mut agents, (events, calls), control, &mut connections) => result,
     };
     imports.close().await;
     drop(tui);
@@ -380,7 +381,7 @@ async fn event_loop(
     tui: &mut Tui,
     app: &mut App,
     (mut runtime, first, mut processes): (Runtime, Command, process::Processes),
-    (saves, mut synced): (storage::Saves, storage::Synced),
+    (saves, mut synced, search): (storage::Saves, storage::Synced, naive_store::SearchReader),
     imports: &mut storage::Imports,
     agents: &mut Agents,
     (mut events, mut calls): (mpsc::Receiver<BackendEvent>, mpsc::Receiver<Call>),
@@ -535,6 +536,19 @@ async fn event_loop(
             }
             Effect::Connect(name, _) => {
                 agents.connect(&name);
+            }
+            Effect::Search(token, query) => {
+                if app.storage_failed() {
+                    msg = Msg::Searched(token, Err("Local history storage is unavailable".into()));
+                    continue;
+                }
+                let reader = search.clone();
+                jobs.spawn(async move {
+                    Msg::Searched(
+                        token,
+                        reader.search_turns(query).await.map_err(|e| e.to_string()),
+                    )
+                });
             }
             Effect::Backfill(id) => {
                 if let Some(result) = imports.backfill(app, &saves, &loads, id) {

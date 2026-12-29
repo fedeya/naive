@@ -2551,6 +2551,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
+ "unicode-normalization",
  "zstd",
 ]
 

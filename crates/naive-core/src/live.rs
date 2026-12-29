@@ -62,12 +62,40 @@ impl SharedLiveTurn {
     /// Observe a turn without consuming a matching local draft.
     pub fn adopt(mut self, workspace: &mut Workspace, id: SessionId) -> Option<RunId> {
         let session = workspace.sessions.get_mut(id.0)?;
+        if let Some(local) = session.turns.last_mut()
+            && local.status == Status::Sending
+            && !local.observed
+            && local.prompt == self.0.turn.prompt
+            && self.0.outcome.is_none()
+        {
+            local.uuid = self.0.turn.uuid;
+            session.revision += 1;
+            return Some(local.id);
+        }
         let outcome = self.0.outcome.take();
         let run = session.adopt(self.0, false)?;
         if let Some(outcome) = outcome {
             session.apply(run, Change::Finished(outcome), None);
         }
         Some(run)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SharedHistoryTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<Uuid>,
+    #[serde(flatten)]
+    pub history: HistoricalTurn,
+}
+
+impl SharedHistoryTurn {
+    pub fn into_turn(self, id: SessionId) -> Turn {
+        let mut turn = Turn::historical(RunId::session(id), self.history);
+        if let Some(uuid) = self.uuid {
+            turn.uuid = uuid;
+        }
+        turn
     }
 }
 
@@ -87,29 +115,32 @@ impl Session {
             .into(),
         )
     }
-    pub fn completed(&self) -> impl DoubleEndedIterator<Item = HistoricalTurn> + '_ {
+    pub fn completed(&self) -> impl DoubleEndedIterator<Item = SharedHistoryTurn> + '_ {
         self.turns.iter().filter_map(|turn| {
             let Status::Finished(outcome) = &turn.status else {
                 return None;
             };
-            Some(HistoricalTurn {
-                provider_change: turn.provider_change.clone(),
-                native_turn_id: turn.native_turn_id.clone(),
-                duration_ms: turn.duration_ms,
-                prompt: turn
-                    .origin
-                    .as_ref()
-                    .map_or_else(|| turn.prompt.clone(), |o| o.attach(&turn.prompt)),
-                outcome: outcome.clone(),
-                items: turn
-                    .items
-                    .iter()
-                    .map(|i| crate::ItemSnapshot {
-                        id: i.id.clone(),
-                        info: i.info.clone(),
-                        text: Some(i.text.clone()),
-                    })
-                    .collect(),
+            Some(SharedHistoryTurn {
+                uuid: Some(turn.uuid),
+                history: HistoricalTurn {
+                    provider_change: turn.provider_change.clone(),
+                    native_turn_id: turn.native_turn_id.clone(),
+                    duration_ms: turn.duration_ms,
+                    prompt: turn
+                        .origin
+                        .as_ref()
+                        .map_or_else(|| turn.prompt.clone(), |o| o.attach(&turn.prompt)),
+                    outcome: outcome.clone(),
+                    items: turn
+                        .items
+                        .iter()
+                        .map(|i| crate::ItemSnapshot {
+                            id: i.id.clone(),
+                            info: i.info.clone(),
+                            text: Some(i.text.clone()),
+                        })
+                        .collect(),
+                },
             })
         })
     }
@@ -455,6 +486,23 @@ mod tests {
     };
 
     #[test]
+    fn acknowledged_submission_takes_the_daemons_uuid_and_keeps_draft_recovery() {
+        let mut ws = Workspace::default();
+        let id = ws.create("/work".into());
+        ws.set_draft(id, "prompt".into());
+        let mut submit = ws.submit(id).unwrap();
+        submit.turn_uuid = Uuid::now_v7();
+        let shared = SharedLiveTurn::from(LiveTurn::submitted("p".into(), &submit));
+        assert_eq!(shared.adopt(&mut ws, id), Some(submit.run));
+        assert_eq!(ws.get(id).unwrap().turns[0].uuid, submit.turn_uuid);
+        ws.apply(AgentEvent::turn(
+            submit.run,
+            Change::Finished(Outcome::Failed("offline".into())),
+        ));
+        assert_eq!(ws.get(id).unwrap().draft, "prompt");
+    }
+
+    #[test]
     fn rejected_plugin_prompt_precedes_the_private_draft() {
         let mut ws = Workspace::default();
         let id = ws.open("/work".into());
@@ -572,7 +620,30 @@ mod tests {
             Some(154_000)
         );
         let history = ws.get(id).unwrap().completed().next_back().unwrap();
-        assert_eq!(history.duration_ms, Some(154_000));
+        assert_eq!(history.history.duration_ms, Some(154_000));
+        assert_eq!(
+            history.uuid,
+            Some(ws.get(id).unwrap().latest().unwrap().uuid)
+        );
+    }
+
+    #[test]
+    fn shared_turns_keep_the_history_wire_format_with_an_optional_uuid() {
+        let original = past("saved", Outcome::Completed);
+        let legacy = serde_json::to_value(&original).unwrap();
+        let mut shared: SharedHistoryTurn = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&shared).unwrap(), legacy);
+        let uuid = Uuid::now_v7();
+        shared.uuid = Some(uuid);
+        let wire = serde_json::to_value(&shared).unwrap();
+        assert_eq!(
+            serde_json::from_value::<HistoricalTurn>(wire.clone())
+                .unwrap()
+                .prompt,
+            original.prompt
+        );
+        let decoded: SharedHistoryTurn = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded.into_turn(SessionId(0)).uuid, uuid);
     }
 
     #[test]

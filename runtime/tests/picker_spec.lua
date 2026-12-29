@@ -451,3 +451,101 @@ t.it("leaves split keys alone for ordinary selectors", function(app)
   end
   assert(app:dialog())
 end)
+
+t.it("history ignores stale results after edits and close and finds the turn by UUID after a new arrival in a shell tab", function()
+  local callbacks, timer, filter, choose, visible = {}
+  local sessions = {
+    { id = 1, uuid = "here", root = "/here", active = true },
+    { id = 2, uuid = "there", root = "/there", project = "Other", title = "Plan", loaded_turns = 1, has_older = true },
+  }
+  naive.sessions.list = t.session_list(sessions)
+  naive.defer = function(_, fn) timer = fn end
+  naive.cancel_timer = function(fn) if fn == timer then timer = nil end end
+  naive.sessions.search = function(text, _, done) callbacks[text] = done end
+  naive.ui.select = function(source, opts, done)
+    filter, choose = opts.filter, done
+    source(function(rows) visible = rows end)
+  end
+  local hit = { session = 2, uuid = "there", turn_uuid = "match", snippet = "New\ntext", offset = 4 }
+  local function search(text)
+    t.eq({}, filter(visible, text))
+    timer()
+    return callbacks[text]
+  end
+  local open = require("naive.pickers").search
+  open()
+  local old, new = search("old"), search("new")
+  new({ matches = { hit } })
+  old({ matches = {} })
+  t.eq("Plan · Other", visible[1].label)
+  t.eq("New text", visible[1].snippet)
+  local late = search("late")
+  choose(nil)
+  late({ matches = {} })
+  t.eq(hit, visible[1])
+  open()
+  search("text")({ matches = { hit } })
+  local jumped
+  local shell, chat = {}, {}
+  local current = shell
+  sessions[2].conversation = chat
+  sessions[2].loaded_turns = 2
+  naive.windows.current = function() return { resource = current } end
+  naive.windows.find = function(opts)
+    assert(opts.resource == chat)
+    return { id = 17 }
+  end
+  naive.windows.focus = function(id)
+    t.eq(17, id)
+    current = chat
+  end
+  naive.sessions.turns = function(_, opts)
+    if sessions[2].loaded_turns == 2 then
+      return { { uuid = "latest", index = 1 }, { uuid = "running", index = 2 } }
+    end
+    t.eq(5, opts.through)
+    return { { uuid = "match", index = 2 }, { uuid = "wrong", index = 3 } }
+  end
+  naive.sessions.focus = function(id)
+    t.eq(2, id)
+    sessions[1].active, sessions[2].active = false, true
+  end
+  naive.sessions.load = function(_, done) done() end
+  naive.sessions.load_older = function(id, count, done)
+    t.eq(2, id)
+    t.eq(10, count)
+    sessions[2].loaded_turns = 7
+    done(true)
+  end
+  naive.windows.set_turn = function(index) jumped = index end
+  choose(visible[1])
+  timer()
+  assert(current == chat)
+  timer()
+  timer()
+  t.eq(2, jumped)
+end)
+
+t.it("reports a missing search result after the last page", function()
+  local chat, notice = {}
+  local session = { id = 1, uuid = "here", conversation = chat, active = true, loaded_turns = 1, has_older = true }
+  naive.sessions.list = t.session_list({ session })
+  naive.sessions.focus = function() end
+  naive.sessions.load = function(_, done) done() end
+  naive.sessions.turns = function() return { { uuid = "other", index = 1 } } end
+  naive.sessions.load_older = function(_, _, done)
+    t.eq(nil, notice)
+    session.loaded_turns, session.has_older = 2, false
+    done(true, false)
+  end
+  naive.windows.current = function() return { resource = chat } end
+  naive.windows.set_turn = function() error("unexpected jump") end
+  naive.notify = function(text) notice = text end
+  naive.defer = function(_, fn) fn() end
+  naive.cancel_timer = function() end
+  naive.ui.select = function(_, _, choose)
+    choose({ session = 1, uuid = "here", turn_uuid = "missing" })
+  end
+  require("naive.pickers").search()
+  t.eq("Could not find the selected turn", notice)
+end)

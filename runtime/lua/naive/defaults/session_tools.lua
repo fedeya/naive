@@ -165,21 +165,25 @@ local function match_metadata(row, query)
   end
 end
 
+local function literal_snippet(text, query)
+  local lower = naive.str.lower(text)
+  local pos = lower:find(query, 1, true)
+  if not pos then return end
+  local start = utf8.offset(text, math.max(1, utf8.len(lower, 1, pos - 1) - 70)) or 1
+  return text:sub(start, (utf8.offset(text, 241, start) or (#text + 1)) - 1)
+end
+
 local function snippet(turn, query)
   local match
   conversation.each_message(turn, function(_, text)
-    if match then return end
-    local lower = naive.str.lower(text)
-    local pos = lower:find(query, 1, true)
-    if not pos then return end
-    local start = utf8.offset(text, math.max(1, utf8.len(lower, 1, pos - 1) - 70)) or 1
-    match = text:sub(start, (utf8.offset(text, 241, start) or (#text + 1)) - 1)
+    match = match or literal_snippet(text, query)
   end)
   return match
 end
 
 register("search_sessions", "Find other Naive sessions by literal text in titles, branches, PRs, projects or chat. Follow next_cursor even on empty pages.", {
   query = { type = "string" }, cursor = { type = "string" },
+  limit = { type = "integer", minimum = 1, description = "Maximum matches per page, up to 8." },
 }, { "query" }, function(ctx, args, sessions)
   local query = naive.str.lower(args.query)
   local result = { sessions = naive.json.decode("[]"), unavailable = 0 }
@@ -190,11 +194,21 @@ register("search_sessions", "Find other Naive sessions by literal text in titles
     skip = tonumber(n)
     assert(sessions[index] and math.type(skip) == "integer", "Invalid or expired cursor")
   end
-  local remaining = 8
+  local remaining, indexed = 8, {}
+  local scope, rows = {}, {}
+  for i = index, math.min(index + remaining - 1, #sessions) do
+    local s = sessions[i]
+    if s.id ~= ctx.session then
+      local row = summary(s, ctx)
+      row.match = match_metadata(row, query)
+      rows[i] = row
+      if not row.match and not s.host and not s.busy then scope[#scope + 1] = s.uuid end
+    end
+  end
   local function scan()
     local s = sessions[index]
     if not s then return result end
-    if remaining == 0 then
+    if remaining == 0 or #result.sessions == args.limit then
       result.next_cursor = s.uuid .. ":" .. skip
       return result
     end
@@ -204,29 +218,44 @@ register("search_sessions", "Find other Naive sessions by literal text in titles
       return scan()
     end
     if s.id == ctx.session then return advance() end
-    local row = summary(s, ctx)
-    row.match = match_metadata(row, query)
+    local row = rows[index]
     if row.match then
       result.sessions[#result.sessions + 1] = row
       return advance()
     end
-    return page(s, skip, 4, function(turns, more)
+    local hit = indexed[s.uuid]
+    local function chat(text, offset)
+      row.snippet, row.match, row.offset = text, "chat", offset
+      result.sessions[#result.sessions + 1] = row
+      return advance()
+    end
+    if hit and hit.offset == skip then return chat(hit.snippet, skip) end
+    local count = hit and hit.offset > skip and math.min(4, hit.offset - skip) or 4
+    return page(s, skip, count, function(turns, more)
       if not turns then
+        if hit and hit.offset >= skip then return chat(hit.snippet, hit.offset) end
         result.unavailable = result.unavailable + 1
         return advance()
       end
       for i = #turns, 1, -1 do
-        row.snippet = snippet(turns[i], query)
-        if row.snippet then
-          row.match, row.offset = "chat", skip + #turns - i
-          result.sessions[#result.sessions + 1] = row
-          return advance()
-        end
+        local text = snippet(turns[i], query)
+        if text then return chat(text, skip + #turns - i) end
       end
-      if not more then return advance() end
       skip = skip + #turns
+      if hit and hit.offset == skip then return chat(hit.snippet, skip) end
+      if not more then return advance() end
       return scan()
     end)
   end
-  return scan()
+  if #scope == 0 or query:find("\n", 1, true) then return scan() end
+  return naive.sessions.search(args.query, { sessions = scope, limit = 100 }, function(results)
+    for _, hit in ipairs(results and results.matches or {}) do
+      local previous = indexed[hit.uuid]
+      if hit.history_complete and (not previous or hit.offset < previous.offset) then
+        local literal = literal_snippet(hit.snippet, query)
+        if literal then indexed[hit.uuid] = { snippet = literal, offset = hit.offset } end
+      end
+    end
+    return scan()
+  end)
 end)

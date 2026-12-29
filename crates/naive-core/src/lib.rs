@@ -113,6 +113,31 @@ impl HistoryCursor {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnSearch {
+    pub query: String,
+    pub sessions: Option<Vec<Uuid>>,
+    pub limit: usize,
+    pub offset: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchHit {
+    pub uuid: Uuid,
+    pub turn_uuid: Uuid,
+    pub seq: i64,
+    pub offset: i64,
+    pub snippet: String,
+    pub match_in: String,
+    pub history_complete: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchPage {
+    pub matches: Vec<SearchHit>,
+    pub has_more: bool,
+}
+
 pub struct StoredPage {
     pub join_index: Option<usize>,
     pub recovered: Option<(usize, i64)>,
@@ -638,15 +663,29 @@ impl Workspace {
     }
 
     pub fn replace_history(&mut self, id: SessionId, turns: Vec<HistoricalTurn>, older: bool) {
+        self.replace_turns(
+            id,
+            turns
+                .into_iter()
+                .map(|t| Turn::historical(RunId::session(id), t)),
+            older,
+        )
+    }
+
+    pub fn replace_turns(&mut self, id: SessionId, turns: impl Iterator<Item = Turn>, older: bool) {
         let s = &mut self.sessions[id.0];
-        let mut next = Vec::with_capacity(turns.len());
-        for (index, t) in turns.into_iter().enumerate() {
-            let mut turn = Turn::historical(RunId { session: id, index }, t);
-            s.stamp_turn(&mut turn);
-            next.push(turn);
-        }
-        s.turns = next;
-        s.cursor.older = older.then(|| "daemon".into());
+        s.turns = turns
+            .enumerate()
+            .map(|(index, mut turn)| {
+                turn.id = RunId { session: id, index };
+                s.stamp_turn(&mut turn);
+                turn
+            })
+            .collect();
+        s.cursor = HistoryCursor {
+            older: older.then(|| "daemon".into()),
+            ..Default::default()
+        };
         s.history = History::Ready;
         s.loading_older = false;
         s.seen_activity = s.activity;
