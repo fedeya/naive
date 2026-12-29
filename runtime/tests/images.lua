@@ -42,7 +42,7 @@ reader:lua("assert(next(missing) == nil)")
 reader:feed("<BS>")
 reader:lua('assert(missing["116"] and missing["129"])')
 
-local app = reply("![Before](one%20shot.png)\n\n[After](two.PNG)\n\nDone")
+local app = reply("![Before](one%20shot.png) v1\n\n[After](two.PNG)\n\nDone")
 local screen = app:screen()
 local first = assert(screen:find("Before"))
 local top = assert(screen:find("▀", first))

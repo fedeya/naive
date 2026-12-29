@@ -193,6 +193,16 @@ headless!(
 headless!(activity, "runtime/tests/headless/activity.lua");
 headless!(selection, "runtime/tests/headless/selection.lua");
 headless!(
+    markdown_overrides,
+    "runtime/tests/headless/markdown_overrides.lua"
+);
+headless!(markdown_media, "runtime/tests/headless/markdown_media.lua");
+headless!(table_media, "runtime/tests/headless/table_media.lua");
+headless!(
+    table_media_refresh,
+    "runtime/tests/headless/table_media_refresh.lua"
+);
+headless!(
     document_tables,
     "runtime/tests/headless/document_tables.lua"
 );

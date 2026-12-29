@@ -19,6 +19,17 @@ fn image_rows_project_each_readers_cell_into_the_drawn_strips() {
         r#"
         local ui = naive.ui
         local image = { width = 400, height = 400, columns = 1, rows = 2, rgba = "/wAA/wAA//8=" }
+        local portrait = { width = 1, height = 8, columns = 1, rows = 1, rgba = "/wAA/w==" }
+        local fit = ui.image_rows(portrait, 40, 9)
+        assert(#fit == 9 and fit[1].width == 2)
+        assert(#ui.image_rows(portrait,2,9) == 8)
+        local slot = {id="photo", width=2, height=9, row=9, column=3}
+        local exact = ui.image_rows(portrait, slot, { width=10, height=20 })
+        assert(#exact == 9 and exact[9].width == 2 and exact[9].pixels)
+        assert(#ui.image_rows(portrait,slot) == 9)
+        for _, width in ipairs{0, 1.2, 1001} do
+          assert(not pcall(ui.image_rows,portrait,{width=width,height=9}))
+        end
         local function reader(key, strips)
           local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},key)
           return ui.document{key=key,buffer=b,prepare=function()
