@@ -118,6 +118,7 @@ enum HistoryLoad {
 struct PendingHistory {
     id: u64,
     older_only: bool,
+    follow: bool,
     load: Option<HistoryLoad>,
 }
 
@@ -450,6 +451,12 @@ impl Hub {
             if s.syncing || s.history == History::Loading || s.loading_older {
                 return true;
             }
+            if request.follow
+                && let Err(reason) = app.history_available(app.backend(sid))
+            {
+                p.reply(id, Err(reason));
+                return false;
+            }
             if let History::Failed(reason) = &s.history {
                 p.reply(id, Err(reason.clone()));
                 return false;
@@ -719,6 +726,7 @@ impl Hub {
                         let mut pending = PendingHistory {
                             id,
                             older_only: older,
+                            follow: matches!(load, Some(HistoryLoad::Follow)),
                             load,
                         };
                         pending.start(app, runtime, sid);
@@ -1350,6 +1358,7 @@ mod tests {
             PendingHistory {
                 id: 7,
                 older_only: true,
+                follow: false,
                 load: None,
             },
         );

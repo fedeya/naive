@@ -850,6 +850,7 @@ impl App {
             }
             Msg::StorageFailed => {
                 self.storage_failed = true;
+                self.workspace_mut().set_local_history(false);
                 for i in 0..self.sessions().len() {
                     let s = &self.sessions()[i];
                     if s.syncing {
@@ -952,7 +953,7 @@ impl App {
             }
             if older
                 && self.view.active == Some(session)
-                && let Some(reason) = failure
+                && let Some(reason) = &failure
             {
                 self.notify(format!("Could not load older turns · {reason}"))
             }
@@ -983,7 +984,7 @@ impl App {
             && self.view.active == Some(session)
             && self.current().is_some_and(|s| s.older_failed)
         {
-            self.notify("Some earlier turns are unavailable".into());
+            self.notify(failure.unwrap_or_else(|| "Some earlier turns are unavailable".into()));
         }
         if applied && self.view.active == Some(session) && (finished || loaded) {
             self.mark_current_read();
@@ -1378,8 +1379,16 @@ impl App {
                 .as_ref()
                 .is_none_or(|r| r.provider != self.backend(id))
             || self.catalog_for(id).offline.contains_key(self.backend(id))
-            || !self.claim(id)
         {
+            return if focus { self.focus(id) } else { Effect::None };
+        }
+        if self.capabilities(id).is_some_and(|c| !c.history) {
+            let reason = format!("{} does not support history", self.backend(id));
+            let effect = if focus { self.focus(id) } else { Effect::None };
+            self.notify(reason);
+            return effect;
+        }
+        if !self.claim(id) {
             return if focus { self.focus(id) } else { Effect::None };
         }
         self.projection.workspace.unload_history(id, false);

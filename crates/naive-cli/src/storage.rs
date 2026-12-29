@@ -156,13 +156,7 @@ impl Saves {
             }
             return ReadRoute::Provider;
         }
-        let limit = if *follow {
-            0
-        } else if s.loading_older {
-            *limit
-        } else {
-            s.restore_limit.unwrap_or(*limit)
-        };
+        let limit = if *follow { 0 } else { *limit };
         self.queue(app);
         self.push(Job::Read(Read {
             uuid: s.uuid,
@@ -337,6 +331,13 @@ impl Loads {
         if let Some(action) = action
             && let Action::LoadHistory { conversation, .. } = &action
         {
+            if let Err(reason) = app.history_available(&conversation.provider) {
+                if let Some(orphan) = load.orphan.take() {
+                    return load.recover(saves, orphan, vec![]);
+                }
+                self.failed(&mut load, reason);
+                return Route::Message(Msg::Stored(load.page));
+            }
             self.pending.insert(id, (conversation.clone(), load));
             return Route::Provider(action);
         }
@@ -408,12 +409,7 @@ impl Loads {
             unreachable!()
         };
         if let Some(orphan) = load.orphan.take() {
-            load.read.recover = false;
-            saves.push(Job::Recover(
-                Box::new(orphan.reconcile(s.uuid, result.unwrap_or_default())),
-                Some(load.read),
-            ));
-            return Route::Message(Msg::Wake);
+            return load.recover(saves, orphan, result.unwrap_or_default());
         }
         match result {
             Err(reason) => self.failed(&mut load, reason),
@@ -445,6 +441,15 @@ impl Loads {
 }
 
 impl Load {
+    fn recover(mut self, saves: &Saves, orphan: Orphan, history: Vec<HistoricalTurn>) -> Route {
+        self.read.recover = false;
+        saves.push(Job::Recover(
+            Box::new(orphan.reconcile(self.read.uuid, history)),
+            Some(self.read),
+        ));
+        Route::Message(Msg::Wake)
+    }
+
     fn follow(
         &mut self,
         app: &App,
@@ -547,6 +552,7 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
         },
     });
     let (mut app, first) = App::restore(store.load().await.map_err(io::Error::other)?);
+    app.workspace_mut().set_local_history(true);
     app.workspace_mut()
         .remember_committed(&store.committed().await.map_err(io::Error::other)?);
     app.locks = Some(Box::new(store.locks()));

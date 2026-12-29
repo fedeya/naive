@@ -23,6 +23,7 @@ pub enum Work {
 pub enum Event {
     Listed(Result<Vec<(Uuid, String)>, String>),
     Picked(Option<Candidate>),
+    Unsupported(String),
     Read(Candidate, Option<ConversationRef>, Result<Page, String>),
     Aligned(Candidate, Option<Page>),
     Saved(Result<bool, String>),
@@ -88,7 +89,7 @@ impl Reader {
         let _ = timeout(Duration::from_secs(2), self.host.shutdown()).await;
     }
 
-    async fn page(&mut self, action: Action) -> Result<Page, String> {
+    async fn page(&mut self, action: Action) -> Result<Option<Page>, String> {
         let Action::LoadHistory { conversation, .. } = &action else {
             unreachable!()
         };
@@ -96,13 +97,16 @@ impl Reader {
         if let Err(event) = self.host.send(&name, action)
             && let AgentEvent::History { result, .. } = *event
         {
-            return result.map(|turns| (turns, None));
+            return result.map(|turns| Some((turns, None)));
         }
         timeout(Duration::from_secs(65), async {
             while let Some(event) = self.events.recv().await {
                 match event {
                     Backend::Agent(AgentEvent::History { result, older, .. }) => {
-                        return result.map(|t| (t, older));
+                        return result.map(|t| Some((t, older)));
+                    }
+                    Backend::Capabilities(p, caps) if p == name && !caps.history => {
+                        return Ok(None);
                     }
                     Backend::Disconnected(p, reason) if p == name => {
                         return Err(reason);
@@ -135,7 +139,10 @@ impl Reader {
                     limit: PAGE,
                     follow: false,
                 })
-                .await?;
+                .await?
+                .ok_or_else(|| {
+                    format!("{} does not support history", tail.conversation().provider)
+                })?;
             let reached = tail.reached(&page);
             pages.push(page);
             if reached || older.is_none() {
@@ -152,6 +159,7 @@ impl Reader {
 
 pub struct Imports {
     providers: Vec<Provider>,
+    unsupported: HashSet<String>,
     tasks: JoinSet<Event>,
     requests: HashMap<tokio::task::Id, Option<SessionId>>,
     stop: watch::Sender<()>,
@@ -171,6 +179,7 @@ impl Imports {
     pub fn new(providers: Vec<Provider>) -> Self {
         Self {
             providers,
+            unsupported: HashSet::new(),
             tasks: JoinSet::new(),
             requests: HashMap::new(),
             stop: watch::channel(()).0,
@@ -258,10 +267,18 @@ impl Imports {
                 .and_then(|id| app.workspace().get(id))
                 .filter(|s| idle(s, loads))
         };
+        let supported = |provider: &str| {
+            self.providers.iter().any(|p| p.name == provider)
+                && !self.unsupported.contains(provider)
+        };
         match event {
+            Event::Unsupported(provider) => {
+                self.unsupported.insert(provider);
+                return Some(Msg::Backfilled(Ok(false)));
+            }
             Event::Listed(mut result) => {
                 if let Ok(rows) = &mut result {
-                    rows.retain(|(_, provider)| self.providers.iter().any(|p| p.name == *provider));
+                    rows.retain(|(_, provider)| supported(provider));
                 }
                 return Some(Msg::Incomplete(result));
             }
@@ -281,9 +298,13 @@ impl Imports {
                 else {
                     unreachable!()
                 };
+                if !supported(&conversation.provider) {
+                    return Some(Msg::Backfilled(Ok(false)));
+                }
                 if let Err(e) = app.history_available(&conversation.provider) {
                     return Some(Msg::Backfilled(Err(e)));
                 }
+                let provider = conversation.provider.clone();
                 let head = cursor.is_none().then(|| conversation.clone());
                 let mut reader = Reader::new(self.providers.clone());
                 let mut stop = self.stop.subscribe();
@@ -293,7 +314,11 @@ impl Imports {
                         _=stop.changed()=>Err("History import cancelled".into()),
                     };
                     reader.close().await;
-                    Event::Read(candidate, head, result)
+                    match result {
+                        Ok(None) => Event::Unsupported(provider),
+                        Ok(Some(page)) => Event::Read(candidate, head, Ok(page)),
+                        Err(reason) => Event::Read(candidate, head, Err(reason)),
+                    }
                 });
                 self.requests.insert(task.id(), None);
             }
