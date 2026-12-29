@@ -527,7 +527,9 @@ if naive.role ~= "daemon" then
       action = "quickfix",
       desc = "quickfix",
       when = function(picker)
-        return picker.opts.to_location ~= nil and #picker.matches > 0
+        return picker.opts.to_location ~= nil
+          and #picker.matches > 0
+          and not (picker.opts.actions and #picker.opts.actions > 0)
       end,
     }
   end
