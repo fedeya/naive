@@ -1672,7 +1672,7 @@ end
 
 Pass `decorate` and `on_link` to `ui.document`. Each `pos.media` slot carries the optional ID, zero-based inner `column`, fitted `width` and `height` in cells and one-based strip `row`. The same callback handles a [media line](#media-lines) and multiple strips side by side. Cache the sampled rows by image, fitted size and both pixel cell dimensions during a frame.
 
-A standalone image replaces its visible label and keeps the alt text for search and copy. With prose or a link, the preview follows its text line. Lists indent each preview under its item and quotes continue the bar beside it. Table images stay inside their columns or follow their labels when the table stacks. Even an empty table image label has a cursor stop.
+A standalone image replaces its visible label and keeps the alt text for search and copy. With prose or a link, the preview follows its text line. These extra preview rows have distinct line IDs so loading or removing a thumbnail preserves the IDs of subsequent text lines. Lists indent each preview under its item and quotes continue the bar beside it. Table images stay inside their columns or follow their labels when the table stacks. Even an empty table image label has a cursor stop.
 
 **Styled outlines.** A report can keep one snapshot for readers of different widths. Each reader tracks its own folds. Group lines into items for independent actions and place markers in the gutter to keep them out of copied text.
 

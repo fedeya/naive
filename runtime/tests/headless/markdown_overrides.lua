@@ -115,6 +115,36 @@ local function fallback()
   end
 end
 
+local function malformed()
+  for _, image in ipairs {
+    { rgba = "not-valid" },
+    { columns = 1, rows = 1, rgba = "invalid!" },
+    { columns = 1, rows = 1, rgba = "AAAAAAAA" },
+    { columns = 0, rows = 1, rgba = "/wAA/w==" },
+    { columns = 1, rows = 1, rgba = "/wAA/w==", width = 0, height = 2 },
+  } do
+    local app = new()
+    app:lua(([[
+      local image = naive.json.decode(%q)
+      naive.transcript.markdown.code = function()
+        return {images={plot=image},lines={
+          {id="chart",media={id="plot",width_px=2,height_px=1,max_rows=2}}
+        }}
+      end
+    ]]):format(naive.json.encode(image)))
+    app:submit("Chart")
+    app:notify("reply", { session = 1, text = "Intro\n\n```txt\nNative chart\n```\n\nTail" })
+    for _, width in ipairs { 80, 52 } do
+      app:resize(width, 30)
+      local screen = app:screen()
+      local _, warnings = screen:gsub("Lua · ", "")
+      assert(warnings == 1 and screen:find("Intro.*Native chart.*Tail"), screen)
+      assert(not screen:find("▀", 1, true), screen)
+    end
+  end
+end
+
+malformed()
 failing()
 pictures()
 fallback()

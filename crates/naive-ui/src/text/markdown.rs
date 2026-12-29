@@ -111,6 +111,7 @@ struct Table<'a> {
 struct Renderer<'a> {
     media: MediaLayout<'a>,
     pending: Vec<&'a MatchedMedia>,
+    blank_lines: Vec<(usize, Vec<&'a MatchedMedia>)>,
     actions: &'a [TextAction],
     /// The whole message, if the events come from Markdown. Their ranges are bytes
     /// of it, a link shows where it leads when its label does not, and a fence at
@@ -687,7 +688,7 @@ impl<'a> Renderer<'a> {
                     && self.table.is_none()
                     && self.links.is_empty() =>
             {
-                self.flush(range.start)
+                self.flush_line(range.start, true)
             }
             Event::SoftBreak | Event::HardBreak => self.runs.push(Run {
                 text: "\n".into(),
@@ -860,10 +861,7 @@ impl<'a> Renderer<'a> {
             }
             TagEnd::Item => {
                 self.flush(range.start);
-                if let Some(Container::Item {
-                    marker: Some(_), ..
-                }) = self.containers.last()
-                {
+                if self.has_marker() {
                     let (first, _) = self.prefixes();
                     self.push(range.start, &first, [], None);
                     if self.logical {
@@ -1046,19 +1044,56 @@ impl<'a> Renderer<'a> {
         }
     }
 
+    fn has_marker(&self) -> bool {
+        matches!(
+            self.containers.last(),
+            Some(Container::Item {
+                marker: Some(_),
+                ..
+            })
+        )
+    }
+
     fn flush(&mut self, source: usize) {
+        self.flush_line(source, false);
+    }
+
+    fn flush_line(&mut self, source: usize, continues: bool) {
         let mut runs = std::mem::take(&mut self.runs);
         while runs.last().is_some_and(|run| run.text.trim().is_empty()) {
             runs.pop();
         }
-        let standalone = matches!(self.pending.as_slice(), [image] if image.pure
+        let pending = std::mem::take(&mut self.pending);
+        if continues && runs.is_empty() {
+            self.blank_lines.push((source, pending));
+            return;
+        }
+        for (at, images) in std::mem::take(&mut self.blank_lines) {
+            if images.is_empty() && !runs.is_empty() {
+                self.block(&[], at, None);
+            } else {
+                self.media_lines(images, &[], !runs.is_empty() || self.has_marker());
+            }
+        }
+        let standalone = matches!(pending.as_slice(), [image] if image.pure
             && runs.iter().all(|r| r.text.trim().is_empty() || image.source.contains(&r.source.start)));
         if !standalone && !runs.is_empty() {
             self.block(&runs, source, None);
         }
-        for image in std::mem::take(&mut self.pending) {
-            let label = if standalone { runs.as_slice() } else { &[] };
+        let replaces = if runs.is_empty() {
+            self.has_marker()
+        } else {
+            standalone
+        };
+        self.media_lines(pending, if standalone { &runs } else { &[] }, replaces);
+    }
+
+    fn media_lines(&mut self, images: Vec<&MatchedMedia>, label: &[Run], replaces: bool) {
+        for (i, image) in images.into_iter().enumerate() {
             self.media_line(image, label);
+            if !replaces || i > 0 {
+                self.writer.fill();
+            }
         }
     }
 

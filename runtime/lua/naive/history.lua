@@ -284,6 +284,10 @@ local function diagnostic(err)
   return { id = "error", text = "Lua · " .. message, style = "warning" }
 end
 
+local function dimension(value)
+  return math.type(value) == "integer" and value > 0 and value <= 0xffffffff
+end
+
 local function render_override(state, block, ctx, render)
   local function source()
     return ctx.text():sub(block.start_byte + 1, block.end_byte)
@@ -297,6 +301,11 @@ local function render_override(state, block, ctx, render)
   local images = item.images or {}
   for _, image in pairs(images) do
     assert(type(image) == "table" and type(image.rgba) == "string", "Expected a thumbnail")
+    assert(dimension(image.columns) and dimension(image.rows), "Invalid thumbnail sample dimensions")
+    if image.width ~= nil or image.height ~= nil then
+      assert(dimension(image.width) and dimension(image.height), "Invalid thumbnail dimensions")
+    end
+    ui.image_rows(image, 1, 1)
   end
   if item.background then
     assert(type(item.background) == "string" and utf8.len(item.background), "Expected a highlight name")

@@ -15,7 +15,7 @@ struct Patch {
     unmatched: Vec<MediaId>,
 }
 
-fn line(index: usize, row: TextRow) -> SourceLine {
+fn line(id: String, row: TextRow) -> SourceLine {
     let (inset, rest) = row
         .logical_prefix()
         .map(|(s, rest)| (s.len(), Some(rest)))
@@ -64,7 +64,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
     });
     if let Some(spec) = row.media {
         return SourceLine {
-            id: (index + 1).to_string(),
+            id,
             prefix,
             continuation: continuation.into_iter().collect(),
             media: Some(Box::new(store::Media {
@@ -103,7 +103,7 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         })
         .collect();
     SourceLine {
-        id: (index + 1).to_string(),
+        id,
         text,
         prefix,
         replacements,
@@ -169,15 +169,24 @@ fn project(
             let (table, lines) = TableBlock::from_source("", Some(resolved), &opts.media)?;
             (Some(Box::new(table)), lines)
         } else {
+            let mut number = 0;
             let mut lines: Vec<_> = resolved
                 .media_lines(&opts.media)
                 .into_iter()
                 .skip(usize::from(resolved.leading_gap(None)))
-                .enumerate()
-                .map(|(i, r)| line(i, r))
+                .map(|row| {
+                    let id = match row.filler {
+                        Some(n) if row.media.is_some() => format!("media:{}/{n}", row.offset),
+                        _ => {
+                            number += 1;
+                            number.to_string()
+                        }
+                    };
+                    line(id, row)
+                })
                 .collect();
             if lines.is_empty() {
-                lines.push(line(0, TextRow::default()));
+                lines.push(line("1".into(), TextRow::default()));
             }
             (None, lines)
         };

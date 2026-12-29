@@ -336,7 +336,7 @@ end
 
 The callback receives the stable `id`, `kind`, opaque prepared `block`, zero-based `start_byte`, exclusive `end_byte` and a lazy `source()` for the original Markdown slice. The item context includes `session`, `width`, `columns` and `text()`. Return an eager [document item](ui.md#media-lines) or `nil` to keep the native result. Conversation keeps the block ID, parent and default gap. Only inserted or updated blocks of a configured kind call Lua. If a callback throws or returns an invalid item, Conversation shows a warning beside the original block and continues processing the reply. Other blocks retain the worker's prepared layout. Call `naive.transcript.invalidate()` after changing a callback or its external state.
 
-Supply an `images` map on the returned item to draw custom media. Each key is the string or integer `media.id` of a line or table preview. The map belongs to this block alone. An ID of `1` can safely coexist with the first attachment in the reply. Prepare the thumbnail outside the renderer.
+Supply an `images` map on the returned item to draw custom media. Each key is the string or integer `media.id` of a line or table preview. The map belongs to this block alone. An ID of `1` can safely coexist with the first attachment in the reply. Prepare the thumbnail outside the renderer. Conversation validates the samples before publishing a replacement. Invalid dimensions or pixel data keep the original block visible with a warning.
 
 ```lua
 naive.transcript.markdown.code = function(block)

@@ -1449,6 +1449,65 @@ mod tests {
     }
 
     #[test]
+    fn markdown_previews_preserve_line_ids_cursor_and_viewport() -> Result<()> {
+        let lua = Lua::new();
+        let api = lua.create_table()?;
+        super::super::stream::install(&lua, &api)?;
+        let data = lua.create_userdata(Store::default())?;
+        let publish = lua
+            .load(
+                r#"
+                local api, store, first, show = ...
+                local media = {{id="pic",url="x",width_px=20,height_px=20,max_rows=3}}
+                local opts = {prefix="m",width=60,media=show and media or nil}
+                local ops = api.markdown_blocks(first.."\n- target\n- after\n- last",opts)
+                store:replace {ops.inserted[1].item}
+                "#,
+            )
+            .into_function()?;
+        for (first, target, added) in [
+            ("- caption ![pic](x)", 2, 1),
+            ("- ![pic](x)", 2, 0),
+            ("- ![](x)", 2, 0),
+            ("- caption\n  ![](x)", 2, 1),
+            ("- caption\n  ![](x)\n  ![](x)", 2, 2),
+            ("- caption\n  ![](y)\n  ![pic](x)", 4, 0),
+            ("- [Watch](x)", 2, 1),
+            ("- caption ![pic](x) ![pic](x)", 2, 2),
+        ] {
+            let mount = |prior: Option<&Reader>, show| {
+                publish.call::<()>((&api, &data, first, show))?;
+                let opts = lua.create_table()?;
+                opts.set("width", 60)?;
+                opts.set("height", 2)?;
+                opts.set("wheel", if prior.is_none() { target - 1 } else { 0 })?;
+                Reader::mount(&*data.borrow::<Store>()?, prior, opts, 1)
+            };
+            let mut before = mount(None, false)?;
+            before.state.cursor = Some(Point {
+                byte: 4,
+                ..before.layout.start(target - 1)
+            });
+            let loaded = mount(Some(&before), true)?;
+            let removed = mount(Some(&loaded), false)?;
+            for (reader, extra) in [(&before, 0), (&loaded, added), (&removed, 0)] {
+                let lines = &reader.layout.parts[0].item.lines;
+                let index = target - 1 + extra;
+                assert_eq!(lines[index].text, "- target", "{first}");
+                assert_eq!(lines[index].id, target.to_string(), "{first}");
+                assert_eq!(lines[index + 1].id, (target + 1).to_string());
+                let ids: HashSet<_> = lines.iter().map(|l| &l.id).collect();
+                assert_eq!(ids.len(), lines.len());
+                for row in [cursor(reader), top(reader)] {
+                    assert_eq!(reader.layout.row(row).1.text, "• target", "{first}");
+                }
+                assert_eq!(reader.state.cursor.as_ref().unwrap().byte, 4);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn mixed_lines_publish_exact_slots_and_keep_decorations() -> Result<()> {
         let lua = Lua::new();
         let data = lua.create_userdata(Store::default())?;
