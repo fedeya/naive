@@ -212,6 +212,9 @@ impl Preview {
                 }
             }
             match effect {
+                Effect::Search(token, _) => {
+                    queue.push_back(Msg::Searched(token, Err("No local storage".into())))
+                }
                 Effect::Backfill(_) => {
                     queue.push_back(Msg::Backfilled(Err("No local storage".into())))
                 }

@@ -12,6 +12,7 @@ The [store](../crates/naive-store/src/lib.rs) opens `naive.db` under `$XDG_DATA_
 | SQLite `conversations` | Local conversation ID, owning session ID, provider, and the provider's native thread ID |
 | SQLite `conversation_segments` | Ordered references to previous stretches of conversation and their ending activity counts |
 | SQLite `navigation` | Active and previous session IDs |
+| SQLite `turns_fts` | Searchable prefixes of saved prompts and replies |
 | SQLite `turns` and `turn_items` | Prompts, replies, tool activity, status, timing and origin |
 | `blobs/<blake3>` | Compressed images and texts over 64 KiB, referenced by SQLite |
 | Provider | Native conversation for execution, import and recovery |
@@ -30,7 +31,7 @@ Terminals normally [share one running workspace](server.md), so they need none o
 
 ## Schema migrations
 
-Each client opens one asynchronous SQLx connection and holds a shared lock on `naive.lock`. Enabling SQLite write-ahead logging (WAL) and applying migrations both require the exclusive lock. This lets concurrent clients start against a new database without racing to change its journal mode. If one from an incompatible version is running, startup stops after two seconds and asks you to close it. The binary embeds the [SQL migrations](../crates/naive-store/migrations) at build time. Starting the workspace applies pending migrations automatically. Building and running Naive requires neither a development database nor the SQLx CLI.
+Each local workspace opens an asynchronous SQLx writer and holds a shared lock on `naive.lock`. Enabling SQLite write-ahead logging (WAL) and applying migrations both require the exclusive lock. This lets concurrent clients start against a new database without racing to change its journal mode. If one from an incompatible version is running, startup stops after two seconds and asks you to close it. The binary embeds the [SQL migrations](../crates/naive-store/migrations) at build time. Starting the workspace applies pending migrations automatically. Building and running Naive requires neither a development database nor the SQLx CLI.
 
 Earlier releases recorded migrations 1 and 2 in SQLite's `user_version`. On first open, the [store](../crates/naive-store/src/lib.rs) registers those completed migrations with SQLx and applies any remaining ones in the same transaction. Later launches verify the checksums in `_sqlx_migrations`. A failed migration rolls back and stops startup.
 
@@ -75,6 +76,16 @@ Backfill saves older pages at sequence numbers up to zero. It leaves the open tr
 After using an external CLI, run `:sync` in the idle, writable local session. Naive reads the active conversation back to a safe overlap, up to 64 pages. It appends new turns and updates activity and the last result together. If no turns are stored, sync can import a single conversation directly. For a session with multiple segments, let backfill load the active conversation first. Ambiguous history leaves the archive unchanged.
 
 Temporary readers shut down after each request. Sync refreshes the open transcript. An idle Claude Code, OpenCode or Antigravity process may still have the old conversation in memory. Resume or restart that process before continuing if needed.
+
+### Searching saved turns
+
+[Migration 018](../crates/naive-store/migrations/018_history_fts.sql) builds a normal SQLite FTS5 table with the `unicode61` tokenizer. Its row ID is the turn ID. The migration reads up to 16,384 characters per field from prompts and inline items. It leaves existing compressed item text on disk and does not index it on open.
+
+Finishing a turn, recovering an orphan, backfilling and syncing write the index in the same transaction as the turn. Each field keeps up to 64 KiB of UTF-8, including prefixes taken before large items move to blobs. The body joins messages and completed prompt items in order. Tool output, thoughts and images stay out of the index. Running turns enter only when they finish. Superseding a turn or deleting its session removes the corresponding entries.
+
+The [Lua search API](ui.md#selection-api) uses a dedicated read-only connection with `query_only` enabled. WAL lets saves proceed during a search. SQLite orders matches by session activity, turn sequence and ID before paging. Rust extracts UTF-8 excerpts from the requested page. The `unicode61` tokenizer keeps contiguous CJK letters together without dictionary-based segmentation.
+
+Search runs without opening provider conversations. A local client sends searches to its daemon only when it advertises `search_turns`. With older daemons the client reports that search is unavailable. Mounted remote histories stay outside this index.
 
 ## Reading positions and results
 
