@@ -22,114 +22,30 @@ local function remember(key)
   generation = generation + 1
 end
 
+local function cached(thumbnail)
+  if not thumbnail.source then return thumbnail end
+  local entry = previews[thumbnail.source.key]
+  if entry and entry.done then return entry.image end
+  return thumbnail
+end
+
 local sources = setmetatable({}, { __mode = "v" })
 local persisted, persisted_order = {}, {}
-local repaired, repaired_order = {}, {}
 local visible, attempted, loading = {}, {}, {}
-
-local function lru_set(map, order, limit, key, value)
-  if map[key] ~= nil then
-    for i = #order, 1, -1 do
-      if order[i] == key then
-        table.remove(order, i)
-        break
-      end
-    end
-  elseif #order >= limit then
-    local evicted = table.remove(order, 1)
-    map[evicted] = nil
-  end
-  order[#order + 1] = key
-  map[key] = value
-end
-
-local function lru_delete(map, order, key)
-  if map[key] == nil then return end
-  map[key] = nil
-  for i = #order, 1, -1 do
-    if order[i] == key then
-      table.remove(order, i)
-      break
-    end
-  end
-end
-
-local function source_id(source)
-  if not source or type(source.path) ~= "string" then return nil end
-  return (source.video and "video:" or "file:") .. source.path
-end
 
 local function remember_source(key, source)
   if not key or not source then return end
-  local sid = source_id(source)
-  if not sid then return end
-  local bucket = persisted[key] or {}
-  bucket[sid] = source
-  lru_set(persisted, persisted_order, 512, key, bucket)
-end
-
-local function repaired_key(graphic, source)
-  local sid = source_id(source)
-  return sid and (graphic .. "\0" .. sid) or graphic
-end
-
-local function remember_repaired(old_key, source, image)
-  if not old_key or not image then return end
-  local sid = source_id(source)
-  if sid and image.graphic then lru_delete(repaired, repaired_order, image.graphic .. "\0" .. sid) end
-  lru_set(repaired, repaired_order, 256, repaired_key(old_key, source), { image = image, source = source })
-  if image.graphic and source then remember_source(image.graphic, source) end
-end
-
-local function lookup_repaired(old_key, source)
-  local sid = source_id(source)
-  if not old_key or not sid then return nil end
-  local key, seen, found = old_key, {}, nil
-  while not seen[key] do
-    seen[key] = true
-    local entry = repaired[key .. "\0" .. sid]
-    if not entry or not entry.image then break end
-    found = entry
-    local next_key = entry.image.graphic
-    if not next_key or next_key == key then break end
-    key = next_key
-  end
-  if found and found.image and found.image.graphic then
-    if key ~= old_key then
-      lru_set(repaired, repaired_order, 256, old_key .. "\0" .. sid, { image = found.image, source = source })
+  if persisted[key] == nil then
+    if #persisted_order >= 256 then
+      persisted[table.remove(persisted_order, 1)] = nil
     end
-    remember_source(found.image.graphic, source)
+    persisted_order[#persisted_order + 1] = key
   end
-  return found and found.image or nil
+  persisted[key] = source
 end
 
-local function repair_sources(key)
-  local list, seen = {}, {}
-  local weak = sources[key]
-  if weak then
-    local sid = source_id(weak) or ""
-    seen[sid] = true
-    list[#list + 1] = weak
-  end
-  local bucket = persisted[key]
-  if bucket then
-    for sid, src in pairs(bucket) do
-      if not seen[sid] then
-        seen[sid] = true
-        list[#list + 1] = src
-      end
-    end
-  end
-  return list
-end
-
-local function first_source(key)
-  if not key then return nil end
-  if sources[key] then return sources[key] end
-  local bucket = persisted[key]
-  if bucket then
-    for _, src in pairs(bucket) do return src end
-  end
+local function source_for(key)
+  return key and (sources[key] or persisted[key]) or nil
 end
 
 local function decode_source(source)
@@ -138,15 +54,6 @@ local function decode_source(source)
     return bytes and naive.image.decode(bytes) or nil
   end
   return naive.image.decode(source)
-end
-
-local function cached(thumbnail, fallback)
-  if not thumbnail.source then
-    return thumbnail.graphic and lookup_repaired(thumbnail.graphic, fallback) or thumbnail
-  end
-  local entry = previews[thumbnail.source.key]
-  if entry and entry.done then return entry.image end
-  return thumbnail
 end
 
 function M.media_source(path, cwd)
@@ -193,32 +100,19 @@ end
 local repair = ui.loader(function(key)
   if not visible[key] or attempted[key] or loading[key] or running >= 2 then return end
   local present, retained = naive.image.cached(key)
-  local list = repair_sources(key)
-  if present or not (retained or #list > 0) then return end
+  local source = source_for(key)
+  if present or not (retained or source) then return end
   running = running + 1
   attempted[key], loading[key] = true, true
-  local changed = false
   local _guard <close> = setmetatable({}, {
     __close = function()
       loading[key] = nil
       running = running - 1
     end,
   })
-  local image
-  if retained then
-    local ok, decoded = pcall(naive.image.decode, { graphic = key })
-    if ok then image = decoded end
-  end
-  if not image then
-    for _, source in ipairs(list) do
-      local ok, decoded = pcall(decode_source, source)
-      if ok and decoded and decoded.graphic and decoded.graphic ~= key then
-        remember_repaired(key, source, decoded)
-        changed = true
-      end
-    end
-  end
-  if changed then naive.transcript.invalidate() end
+  local ok, image
+  if retained then ok, image = pcall(naive.image.decode, { graphic = key }) end
+  if not (ok and image) and source then pcall(decode_source, source) end
   ui.redraw()
 end, 2)
 
@@ -230,7 +124,7 @@ function naive.image.on_missing(rows)
   for key, missing in pairs(rows) do
     if missing and not attempted[key] and not loading[key] and running < 2 then
       local present, retained = naive.image.cached(key)
-      if not present and (retained or first_source(key)) then repair(key) end
+      if not present and (retained or source_for(key)) then repair(key) end
     end
   end
 end
@@ -276,11 +170,8 @@ end, 2)
 
 function M.resolve(thumbnail, fallback)
   if not thumbnail.source then
-    local key = thumbnail.graphic
-    if key then
-      local updated = lookup_repaired(key, fallback)
-      if updated then return updated end
-      if fallback and not sources[key] then remember_source(key, fallback) end
+    if thumbnail.graphic and fallback and not sources[thumbnail.graphic] then
+      remember_source(thumbnail.graphic, fallback)
     end
     return thumbnail
   end
@@ -290,44 +181,30 @@ function M.resolve(thumbnail, fallback)
   elseif running < 2 then
     request(key, thumbnail)
   end
-  return cached(thumbnail, fallback)
+  return cached(thumbnail)
 end
 
-function M.action(thumbnail, fallback)
-  if not thumbnail.graphic then return nil end
-  local sid = source_id(fallback)
-  if sid and not naive.image.cached(thumbnail.graphic) then
-    return "image:" .. thumbnail.graphic .. ":" .. sid
-  end
-  return "image:" .. thumbnail.graphic
+function M.action(thumbnail)
+  return thumbnail.graphic and ("image:" .. thumbnail.graphic) or nil
 end
 
 local function collect(turns, cwd)
-  local images, positions, by_graphic, by_slot, item_sources = {}, {}, {}, {}, {}
+  local images, positions = {}, {}
   local last
   local function add(thumbnail, fallback)
     if type(thumbnail) ~= "table" then return end
-    local orig_graphic = thumbnail.graphic
-    thumbnail = cached(thumbnail, fallback)
+    thumbnail = cached(thumbnail)
     if not thumbnail then return end
     local key = thumbnail.graphic or (thumbnail.source and thumbnail.source.key)
     if not key then return end
-    local sid = source_id(fallback)
-    local present = thumbnail.graphic and naive.image.cached(thumbnail.graphic) or false
-    local slot_key = (thumbnail.graphic and sid and not present) and (thumbnail.graphic .. "\0" .. sid) or key
     if thumbnail.graphic and fallback and not sources[thumbnail.graphic] then
       remember_source(thumbnail.graphic, fallback)
     end
-    if not positions[slot_key] then
+    if not positions[key] then
       images[#images + 1] = thumbnail
-      positions[slot_key] = #images
+      positions[key] = #images
     end
-    local pos = positions[slot_key]
-    if not by_graphic[key] or slot_key == key then by_graphic[key] = pos end
-    if orig_graphic and sid then by_slot[orig_graphic .. "\0" .. sid] = pos end
-    if thumbnail.graphic and sid then by_slot[thumbnail.graphic .. "\0" .. sid] = pos end
-    if fallback and not item_sources[pos] then item_sources[pos] = fallback end
-    last = pos
+    last = positions[key]
   end
   for _, turn in ipairs(turns) do
     for _, item in ipairs(turn.items) do
@@ -351,10 +228,10 @@ local function collect(turns, cwd)
       end
     end
   end
-  return images, positions, by_graphic, by_slot, last, item_sources
+  return images, positions, last
 end
 
-function M.open(key, sid)
+function M.open(key)
   local session = naive.windows.session()
   if session == 0 then return naive.notify("Open a session first") end
   local turns = naive.sessions.turns(session)
@@ -363,18 +240,10 @@ function M.open(key, sid)
     return naive.sessions.list and naive.sessions.list({ id = session })
   end)
   local info = ok and type(list) == "table" and list[1] or nil
-  local images, positions, by_graphic, by_slot, last, item_sources = collect(turns, info and info.cwd or nil)
+  local images, positions, last = collect(turns, info and info.cwd or nil)
   if #images == 0 then return naive.notify("No images in this session") end
-  local target
-  if not key then
-    target = last
-  elseif sid then
-    target = by_slot[key .. "\0" .. sid]
-  else
-    target = positions[key] or by_graphic[key]
-  end
-  if not target then return naive.notify("Image unavailable") end
-  return M.show(images, target, item_sources)
+  if key and not positions[key] then return naive.notify("Image unavailable") end
+  return M.show(images, key and positions[key] or last)
 end
 
 M.presets = { 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8 }
@@ -387,22 +256,18 @@ local function quality(image, shown)
   return ("Reduced to %d×%d"):format(w, h)
 end
 
-function M.show(images, index, item_sources)
+function M.show(images, index)
   local spec
   local zoom, x, y = nil, 0.5, 0.5
   local columns, rows, cell = 1, 1, nil
   local original, original_index, loading
-  local slots = {}
-  for i = 1, #images do
-    slots[i] = { image = images[i], source = item_sources and item_sources[i] or nil, verified = false }
-  end
 
   local function supported(scale)
     return math.max(0.001, math.min(1000, scale))
   end
 
   local function fit()
-    local image = slots[index].image
+    local image = images[index]
     return math.min(columns * cell.width / image.width, rows * cell.height / image.height)
   end
 
@@ -412,14 +277,14 @@ function M.show(images, index, item_sources)
   end
 
   local function move(to_x, to_y)
-    local image = slots[index].image
+    local image = images[index]
     x = clamp(to_x, image.width, columns * cell.width)
     y = clamp(to_y, image.height, rows * cell.height)
   end
 
   local function set_zoom(value, from_x, from_y)
     if not cell then return end
-    local image, old = slots[index].image, zoom or fit()
+    local image, old = images[index], zoom or fit()
     local target = supported(math.max(value, 1 / math.max(image.width, image.height)))
     if value > old and target <= old then return end
     zoom = target
@@ -451,7 +316,7 @@ function M.show(images, index, item_sources)
 
   local function pan(by_columns, by_rows)
     if not cell or not zoom then return end
-    local image = slots[index].image
+    local image = images[index]
     move(x + by_columns * cell.width / (zoom * image.width), y + by_rows * cell.height / (zoom * image.height))
   end
 
@@ -472,45 +337,21 @@ function M.show(images, index, item_sources)
     while ui.is_open(spec) and original_index ~= index do
       release()
       local wanted = index
-      local slot = slots[wanted]
-      local own_source = slot.source
-      local preview = M.resolve(slot.image, own_source)
+      local preview = M.resolve(images[wanted])
       if not preview then
         naive.notify("Image unavailable")
         break
       elseif preview.source then
         naive.sleep(10)
       else
-        slot.image = preview
+        images[wanted] = preview
         if not cell then break end
         local image = naive.image.original(preview)
-        local source = own_source or first_source(preview.graphic)
+        local source = source_for(preview.graphic)
         if not image and source and index == wanted and not naive.image.cached(preview.graphic) then
           local ok, restored = pcall(decode_source, source)
-          if ok and restored and index == wanted then
-            if restored.graphic == preview.graphic then
-              image = naive.image.original(restored)
-            elseif own_source and restored.graphic then
-              remember_repaired(preview.graphic, own_source, restored)
-              slot.image = restored
-              naive.transcript.invalidate()
-              image = naive.image.original(restored)
-            end
-          end
-        end
-        if image and index == wanted then
-          local key = slot.image.graphic
-          slot.verified = true
-          if key then
-            for i = #slots, 1, -1 do
-              if i ~= wanted and slots[i].verified and slots[i].image.graphic == key then
-                table.remove(slots, i)
-                if i < wanted then
-                  wanted = wanted - 1
-                  index = index - 1
-                end
-              end
-            end
+          if ok and restored and restored.graphic == preview.graphic and index == wanted then
+            image = naive.image.original(restored)
           end
         end
         if ui.is_open(spec) then
@@ -528,7 +369,7 @@ function M.show(images, index, item_sources)
   end
 
   local function browse(by)
-    local target = math.max(1, math.min(#slots, index + by))
+    local target = math.max(1, math.min(#images, index + by))
     if target == index then return end
     index, zoom, x, y = target, nil, 0.5, 0.5
     start()
@@ -571,7 +412,7 @@ function M.show(images, index, item_sources)
       ["+"] = step(1), ["="] = step(1), ["-"] = step(-1),
     } },
     render = function(ctx)
-      local image = slots[index].image
+      local image = images[index]
       columns, rows, cell = math.max(1, ctx.width - 2), math.max(1, ctx.height - 2), ctx.cell
       if cell and zoom then move(x, y) end
       local scale = cell and (zoom or fit())
@@ -585,7 +426,7 @@ function M.show(images, index, item_sources)
       if cell then hints[#hints + 1] = "scroll + - zoom   0 fit   1 100%   2 200%" end
       if overflows() then
         hints[#hints + 1] = "drag hjkl move"
-      elseif #slots > 1 then
+      elseif #images > 1 then
         hints[#hints + 1] = "← → browse"
       end
       hints[#hints + 1] = "Esc close"
@@ -615,7 +456,7 @@ function M.show(images, index, item_sources)
             end,
             on_drag = function(by_columns, by_rows) pan(-by_columns, -by_rows) end,
           },
-          title = #slots > 1 and ("Image %d/%d"):format(index, #slots) or "Image",
+          title = #images > 1 and ("Image %d/%d"):format(index, #images) or "Image",
           status = size,
           footer = { ui.span(footer(), "muted") },
         },
