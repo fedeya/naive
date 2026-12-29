@@ -1,0 +1,74 @@
+---@meta
+
+---@class Naive.PaneView
+---@field title? string
+---@field min_width? integer
+---@field min_height? integer
+---@field collapse_below? integer
+---@field reveal? boolean
+---@field follow? boolean
+---@field projection? Naive.TranscriptProjection
+---@field render? Naive.WindowRenderer
+
+---@class Naive.Pane: Naive.PaneView
+---@field kind "window"|"split"|"tabs"|"overlay"
+---@field key? string Assigned on insertion if omitted.
+---@field resource? Naive.WindowResource Required on windows.
+---@field children? Naive.Pane[] In display order. Exactly two for splits and overlays.
+---@field direction? Naive.Split
+---@field size? number
+---@field sizing? "ratio"|"cells"
+---@field name? string Unique name for a tab group.
+---@field active? integer One-based child index.
+---@field bar? boolean|fun(group: Naive.Pane, select: fun(index: integer)): Naive.Node
+---@field history? integer Previous tab index.
+
+---@class Naive.PanePlacement: Naive.PaneView
+---@field group? string
+---@field target? string Key of the subtree to wrap.
+---@field direction? Naive.Split First placement of a named group.
+---@field split? Naive.Split Force a separate view.
+---@field overlay? boolean
+---@field size? number
+---@field sizing? "ratio"|"cells"
+---@field source? Naive.Window
+---@field session? Naive.SessionId
+
+---@class Naive.PaneRequest
+---@field resource Naive.WindowResource
+---@field uri string
+---@field kind string
+---@field source? Naive.Window
+---@field session Naive.SessionId
+---@field split? Naive.Split
+---@field overlay? boolean
+
+---@class Naive.PaneSnapshot
+---@field prefix string
+---@field serial integer
+---@field root? table
+---@field zoomed? string
+
+---@class Naive.PaneTree
+---@field serial integer
+---@field root? Naive.Pane
+---@field zoomed? string
+---@field get fun(self: Naive.PaneTree, key: string): Naive.Pane?
+---@field group fun(self: Naive.PaneTree, name: string): Naive.Pane?
+---@field register fun(self: Naive.PaneTree, rule: fun(request: Naive.PaneRequest): Naive.PanePlacement?): fun()
+---@field open fun(self: Naive.PaneTree, resource: Naive.WindowResource, opts?: Naive.PanePlacement): Naive.Pane
+---@field split fun(self: Naive.PaneTree, target: string, subtree: Naive.Pane, opts?: Naive.PanePlacement): Naive.Pane
+---@field overlay fun(self: Naive.PaneTree, target: string, subtree: Naive.Pane): Naive.Pane
+---@field move fun(self: Naive.PaneTree, key: string, opts: Naive.PanePlacement): Naive.Pane
+---@field focus fun(self: Naive.PaneTree, key: string): Naive.Pane?
+---@field set_resource fun(self: Naive.PaneTree, key: string, resource: Naive.WindowResource, opts?: Naive.PaneView)
+---@field minima fun(self: Naive.PaneTree, ctx: Naive.Context, opts?: {show_single?: boolean}): integer, integer
+---@field select fun(self: Naive.PaneTree, index: integer, key?: string): Naive.Pane?
+---@field next fun(self: Naive.PaneTree): Naive.Pane?
+---@field previous fun(self: Naive.PaneTree): Naive.Pane?
+---@field last fun(self: Naive.PaneTree): Naive.Pane?
+---@field close fun(self: Naive.PaneTree, key?: string): Naive.Pane?
+---@field swap fun(self: Naive.PaneTree, key: string)
+---@field zoom fun(self: Naive.PaneTree, key?: string)
+---@field render fun(self: Naive.PaneTree, ctx: Naive.Context, opts?: {width?: integer, height?: integer, show_single?: boolean}): Naive.Responsive
+---@field save fun(self: Naive.PaneTree, encode?: fun(leaf: Naive.Pane): any): Naive.PaneSnapshot
