@@ -329,13 +329,8 @@ local function detach(tree, path, release)
     if parent.kind == "overlay" and tree.zoomed == parent.key then
       tree.zoomed = index == 2 and parent.return_zoom or nil
     end
-    local survivor = items[1]
-    replace(tree, path, survivor)
-    if parent.kind == "split" and tree.zoomed and locate(survivor, tree.zoomed)
-      and not tree:parent(tree.zoomed, "split") and not tree:parent(tree.zoomed, "overlay") then
-      tree.zoomed = nil
-    end
-    return survivor
+    replace(tree, path, items[1])
+    return items[1]
   end
   if #items == 0 then
     return detach(tree, path, release)
@@ -351,10 +346,19 @@ local function detach(tree, path, release)
   return items[parent.active]
 end
 
+local function can_zoom(tree, key)
+  local _, path = locate(tree.root, key)
+  for _, step in ipairs(path or {}) do
+    local kind = step.parent.kind
+    if kind == "split" or kind == "overlay" then return true end
+  end
+  return false
+end
+
 local function repair_zoom(tree)
-  if tree.zoomed and not tree:get(tree.zoomed) then tree.zoomed = nil end
+  if tree.zoomed and not can_zoom(tree, tree.zoomed) then tree.zoomed = nil end
   for _, item in ipairs(tree.root and tree.root.children or {}) do
-    if item.zoom and (not locate(item, item.zoom) or not tree:parent(item.zoom, "split")) then item.zoom = nil end
+    if item.zoom and (not locate(item, item.zoom) or not can_zoom(tree, item.zoom)) then item.zoom = nil end
   end
 end
 

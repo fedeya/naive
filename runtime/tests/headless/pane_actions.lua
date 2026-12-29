@@ -125,7 +125,10 @@ case("background tabs preserve zoom on an overlay base without a split", functio
   app:lua([[tree:forget("unmounted"); ui.redraw()]])
   zoomed()
   app:lua([[tree:zoom()]])
-  app:lua([[assert(wins.find{group="front"}.visible)]])
+  app:lua([[assert(wins.find{group="front"}.visible); tree:zoom("base")]])
+  zoomed()
+  app:lua([[tree:close("front")]])
+  app:lua([[assert(not tree.zoomed and wins.current().group=="base", "stale zoom after closing overlay")]])
 end)
 
 case("overlay returns to the zoomed pane until the split collapses", function(app)
