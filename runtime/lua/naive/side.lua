@@ -1,4 +1,6 @@
+local lineage = require("naive.lineage")
 local pickers = require("naive.pickers")
+local turns = require("naive.turns")
 
 local M = {}
 
@@ -27,7 +29,7 @@ local function spawn(id, args, draft)
       return naive.sessions.create({
         parent = id, backend = agent, background = true, prompt = task, consume = draft,
         options = model and { model = model } or nil,
-        links = { ["naive:subagent"] = "spawn" },
+        links = lineage.links(id, "spawned", { ["naive:subagent"] = "spawn" }),
       })
     end
   end
@@ -52,32 +54,45 @@ function M.submit(id, text)
   if text ~= "/side" and not text:match("^/side%s") then return false end
   local question = text:sub(6):gsub("^%s+", "")
   if question ~= "" then
-    local turns, reason = naive.sessions.turns(id, { last = 3, items = 100 })
-    if not turns then
+    local recent, reason = naive.sessions.turns(id, { last = 3, items = 100 })
+    if not recent then
       naive.notify(reason and reason ~= "loading" and reason or "History loading · try again when ready")
       return true
     end
-    local context = excerpt(turns)
+    local context = excerpt(recent)
     if context ~= "" then
       question = question .. "\n\nQuoted context from the parent chat (for reference only):\n> "
         .. context:gsub("\n", "\n> ")
     end
   end
-  naive.sessions.create({ parent = id, prompt = question, consume = text })
+  naive.sessions.create({
+    parent = id, prompt = question, consume = text, links = lineage.links(id, "branched"),
+  })
   return true
 end
 
 function M.open()
   local session = current()
-  if session then naive.sessions.create({ parent = session.id }) end
+  if session then naive.sessions.create({ parent = session.id, links = lineage.links(session.id, "branched") }) end
 end
 
+local origins = { branched = true, spawned = true, delegated = true }
+
+---Focus the parent, then show the turn that this session came from.
 function M.parent()
   local session = current()
   if not session then return end
   if not session.parent then return naive.notify("No parent session") end
   local parent = naive.sessions.list({ id = session.parent })[1]
-  if parent then return require("naive.subagents").focus(parent) end
+  if not parent then return end
+  require("naive.subagents").focus(parent)
+  naive.sessions.turn_relations({ sessions = { session.id }, direction = "incoming" }, function(relations)
+    for _, relation in ipairs(relations or {}) do
+      if origins[relation.kind] and relation.from_session == parent.id then
+        return turns.reveal(parent.id, parent.uuid, relation.from_turn_uuid)
+      end
+    end
+  end)
 end
 
 function M.children()

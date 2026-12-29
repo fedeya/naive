@@ -1,3 +1,6 @@
+mod relations;
+#[cfg(test)]
+pub(crate) use relations::FIND;
 mod search;
 pub use search::SearchReader;
 mod sync;

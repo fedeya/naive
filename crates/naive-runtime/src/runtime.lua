@@ -101,6 +101,7 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@field follow? boolean
 ---@field list_cursor? {list: string, id: Naive.Id, anchor?: Naive.Id}
 ---@field links? {id: integer, key: string, state?: string}[]
+---@field relations? table[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
 ---@field value? unknown
@@ -918,6 +919,54 @@ function naive.sessions.search(query, opts, done)
   return tasks.wait(search)
 end
 
+---@param spec table
+---@param done? fun(relations: Naive.TurnRelation[]?, reason: string?)
+local function relations(spec, done)
+  local function stage(resume)
+    assert(pending, "call this function from an action callback")
+    spec.done = resume
+    pending.relations = pending.relations or {}
+    table.insert(pending.relations, spec)
+  end
+  if done then return stage(done) end
+  return tasks.wait(stage)
+end
+
+---@param relation Naive.NewTurnRelation
+---@param done? Naive.RelateCallback
+---@return Naive.TurnRelation? relation
+---@return string? reason
+function naive.sessions.relate_turns(relation, done)
+  assert(type(relation.from) == "string" and type(relation.to) == "string", "expected two turn UUIDs")
+  assert(type(relation.kind) == "string" and relation.kind ~= "", "expected a relation kind")
+  local spec = { from = relation.from, to = relation.to, kind = relation.kind, data = relation.data }
+  if done then
+    return relations(spec, function(saved, reason) return done(saved and saved[1], reason) end)
+  end
+  local saved, reason = relations(spec)
+  return saved and saved[1], reason
+end
+
+local directions = { outgoing = true, incoming = true, both = true }
+
+---@param query Naive.TurnRelationQuery
+---@param done? Naive.TurnRelationsCallback
+---@return Naive.TurnRelation[]? relations
+---@return string? reason
+function naive.sessions.turn_relations(query, done)
+  assert(query.turns or query.sessions, "expected turns or sessions")
+  local direction = query.direction or "both"
+  assert(directions[direction], "expected outgoing, incoming or both")
+  assert(query.kind == nil or type(query.kind) == "string", "expected a relation kind")
+  local limit, offset = query.limit, query.offset
+  assert(limit == nil or math.type(limit) == "integer" and limit > 0, "expected a positive limit")
+  assert(offset == nil or math.type(offset) == "integer" and offset >= 0, "expected a nonnegative offset")
+  return relations({
+    turns = query.turns, sessions = query.sessions, direction = direction, kind = query.kind,
+    limit = limit, offset = offset,
+  }, done)
+end
+
 function naive.sessions.incomplete(done)
   local function list(resume) request("backfill", { done = resume }) end
   if done then return list(done) end
@@ -1280,10 +1329,14 @@ end
 local fields = {
   ["session.start"] = "untitled", ["session.backend_changed"] = "from", ["session.request"] = "request_id",
   ["session.finish"] = "outcome", ["session.directory"] = "cwd", ["session.signal"] = "data",
+  ["session.moved"] = "from",
 }
-return invoke, function(name, session, value, followed)
+local extras = {
+  ["session.start"] = "turn_uuid", ["session.finish"] = "turn_uuid", ["session.moved"] = "followed",
+}
+return invoke, function(name, session, value, extra)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
-  if name == "session.moved" then event.from, event.followed = value, followed end
+  if extras[name] then event[extras[name]] = extra end
   naive.emit(name, event)
 end, hooks
