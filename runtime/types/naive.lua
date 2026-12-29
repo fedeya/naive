@@ -603,6 +603,8 @@
 ---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
 
 ---@class Naive.Windows
+---@field track fun(spec: {key: string, resource: Naive.WindowResource}, validate?: fun(resource: Naive.WindowResource))
+---@field untrack fun(spec: {key: string, resource: Naive.WindowResource})
 ---@field open fun(resource: Naive.WindowResource|Naive.Document, opts?: Naive.OpenWindow)
 ---@field place fun(id: integer, opts: Naive.Placement)
 ---@field set_resource fun(id: integer, resource: Naive.WindowResource|Naive.Document) Rebind a window without changing its ID or taking focus.

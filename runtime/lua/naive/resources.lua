@@ -184,15 +184,33 @@ return function(lent, request)
     assert(not session or not entry.session or entry.session == session, "resource belongs to another session")
   end
 
+  local tracked = setmetatable({}, { __mode = "v" })
+  local guards = setmetatable({}, { __mode = "k" })
+
+  function windows.track(spec, validate)
+    ui._check_window(spec.resource)
+    tracked[spec.key], guards[spec] = spec, validate
+  end
+
+  function windows.untrack(spec)
+    if tracked[spec.key] == spec then tracked[spec.key] = nil end
+    guards[spec] = nil
+  end
+
   function windows.set_resource(id, resource)
     local win = assert(windows.get(id), "window closed")
     local primary = documents.buffer(resource)
     if primary then resource = primary.resource end
     if resource == win.resource and (not primary or primary == win.primary) then return end
     ui._check_window(resource, windows.session())
+    local spec = tracked[win.group]
+    if spec and guards[spec] then guards[spec](resource) end
     request {
       action = "set_resource", id = id, resource = resource,
-      mounted = function() attach(id, resource).primary = primary end,
+      mounted = function()
+        attach(id, resource).primary = primary
+        if spec then spec.resource = resource end
+      end,
     }
   end
 
@@ -249,6 +267,7 @@ return function(lent, request)
       if not live[id] then detach(id, view) end
     end
     local pins = documents.publish(live, drawn, frames, mounted, visible_resources, composed)
+    for _, spec in pairs(tracked) do pins[spec.resource] = true end
     for resource, entry in pairs(mounted) do
       local visible = visible_resources[resource] == true
       if visible ~= entry.visible then
