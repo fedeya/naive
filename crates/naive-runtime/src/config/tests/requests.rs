@@ -400,9 +400,11 @@ fn start_listeners_hear_each_accepted_prompt_once_and_which_one_named_the_sessio
         naive.g.sounds = false
         naive.g.github = false
         naive.g.titles = false
-        events = {}
+        events, started, finished = {}, {}, {}
+        naive.on("session.finish", function(event) table.insert(finished, event.turn_uuid) end)
         naive.on("session.start", function(event)
           local session = event.session
+          table.insert(started, event.turn_uuid)
           table.insert(events, session.title .. "/" .. session.native_id .. "/" .. tostring(event.untitled))
         end)
         "#,
@@ -452,6 +454,11 @@ fn start_listeners_hear_each_accepted_prompt_once_and_which_one_named_the_sessio
         .eval()
         .unwrap();
     assert_eq!(events, "First/thread/true,First/thread/false");
+    let turns = app.current().unwrap().turns.iter();
+    let turns = turns.map(|t| t.uuid.to_string()).collect::<Vec<_>>();
+    for list in ["started", "finished"] {
+        assert_eq!(rt.lua.globals().get::<Vec<String>>(list).unwrap(), turns);
+    }
 }
 
 #[test]

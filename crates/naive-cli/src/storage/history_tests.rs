@@ -1509,3 +1509,45 @@ async fn background_reports_failure_and_saves_one_page_per_request() {
     imports.close().await;
     close(local).await;
 }
+
+#[tokio::test]
+async fn relations_follow_queued_turns_and_unknown_ones_keep_the_writer_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    let mut live = Vec::new();
+    for directory in ["/one", "/two"] {
+        local.app.open(directory.into());
+        let id = local.app.current().unwrap().id;
+        live.push(start(&mut local, id, directory, "go"));
+    }
+    let [from, to] = [live[0].uuid(), live[1].uuid()];
+    let relation = |to| NewRelation {
+        from,
+        to,
+        kind: "plugin.kind".into(),
+        data: None,
+    };
+    let (known, unknown) = (Uuid::now_v7(), Uuid::now_v7());
+    local.saves.relate(unknown, relation(Uuid::now_v7()));
+    local.saves.relate(known, relation(to));
+    let mut replies = Vec::new();
+    while replies.len() < 2 {
+        if let Some(SyncEvent::Related(token, result)) = local.synced.recv().await {
+            replies.push((token, result));
+        }
+    }
+    let (token, saved) = replies.pop().unwrap();
+    assert_eq!(token, known);
+    let saved = saved.unwrap();
+    assert_eq!((saved[0].from_turn, saved[0].to_turn), (from, to));
+    assert_eq!(
+        replies.pop(),
+        Some((unknown, Err("Unknown turn".to_string())))
+    );
+    let query = naive_client::RelationQuery {
+        turns: vec![to],
+        ..Default::default()
+    };
+    assert_eq!(local.search.turn_relations(query).await.unwrap(), saved);
+    close(local).await;
+}

@@ -21,6 +21,7 @@ local function fixture(held, target)
     return list
   end
   naive.sessions.create = function(opts) created = opts end
+  naive.sessions.turns = function() return {} end
   return function(args)
     created = nil
     args.agent = args.agent or "claude"

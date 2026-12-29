@@ -387,7 +387,7 @@ fn failed_actions_and_invalid_batches_preserve_live_bindings() {
         naive.keymap.set("n", "P", function()
           naive.keymap.del("n", "q")
           naive.keymap.set("n", "P", function() end)
-          naive.keymap.set("n", "<C-i>", "<Cmd>quit<CR>")
+          naive.keymap.set("n", "<C-m>", "<Cmd>quit<CR>")
         end)
         naive.keymap.set("n", "Y", function()
           naive.keymap.del("n", "q")

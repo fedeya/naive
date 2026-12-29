@@ -150,7 +150,7 @@ pub struct Hub {
     locked: HashSet<Uuid>,
     providers: HashMap<String, Provider>,
     pending: HashMap<(u64, Uuid), PendingHistory>,
-    searches: HashMap<Uuid, (u64, u64)>,
+    lookups: HashMap<Uuid, (u64, u64)>,
     syncing: HashMap<SessionId, (u64, u64)>,
     sync_reply: Option<(u64, u64, Answer)>,
     runs: HashSet<RunId>,
@@ -176,7 +176,7 @@ impl Hub {
             locked: Default::default(),
             providers: Default::default(),
             pending: Default::default(),
-            searches: Default::default(),
+            lookups: Default::default(),
             syncing: Default::default(),
             sync_reply: None,
             runs: Default::default(),
@@ -237,13 +237,25 @@ impl Hub {
     pub fn before(&mut self, app: &App, msg: &mut Msg) {
         let (name, caps, options) = match msg {
             Msg::Searched(token, result) => {
-                if let Some((peer, id)) = self.searches.remove(token)
+                if let Some((peer, id)) = self.lookups.remove(token)
                     && let Some(p) = self.peers.get_mut(&peer)
                 {
                     p.reply(
                         id,
                         std::mem::replace(result, Ok(Default::default()))
                             .map(|page| (R::SearchResults(page), vec![])),
+                    );
+                }
+                return;
+            }
+            Msg::Related(token, result) => {
+                if let Some((peer, id)) = self.lookups.remove(token)
+                    && let Some(p) = self.peers.get_mut(&peer)
+                {
+                    p.reply(
+                        id,
+                        std::mem::replace(result, Ok(vec![]))
+                            .map(|found| (R::TurnRelations(found), vec![])),
                     );
                 }
                 return;
@@ -269,7 +281,7 @@ impl Hub {
                 return;
             }
             Msg::StorageFailed => {
-                self.searches.clear();
+                self.lookups.clear();
                 self.syncing.clear();
                 return self.broadcast(&E::StorageFailed);
             }
@@ -537,7 +549,10 @@ impl Hub {
                                 control
                                     .map(|p| format!("control:{}", p.display()))
                                     .into_iter()
-                                    .chain(["sync_history".into(), "search_turns".into()])
+                                    .chain(
+                                        ["sync_history", "search_turns", "turn_relations"]
+                                            .map(String::from),
+                                    )
                                     .collect()
                             },
                             providers: app
@@ -599,6 +614,7 @@ impl Hub {
                     | C::Restart { .. }
                     | C::WindowResult { .. }
                     | C::SearchTurns(_)
+                    | C::TurnRelations(_)
                     | C::SyncHistory(_)
                         if remote =>
                     {
@@ -647,17 +663,21 @@ impl Hub {
                             let _ = tx.send(Input::Done(peer, id, result)).await;
                         });
                     }
+                    C::SearchTurns(_) | C::TurnRelations(_) if app.storage_failed() => {
+                        self.peers
+                            .get_mut(&peer)
+                            .unwrap()
+                            .reply(id, Err("Local history storage is unavailable".into()));
+                    }
                     C::SearchTurns(query) => {
-                        if app.storage_failed() {
-                            self.peers
-                                .get_mut(&peer)
-                                .unwrap()
-                                .reply(id, Err("Local history storage is unavailable".into()));
-                        } else {
-                            let token = Uuid::now_v7();
-                            self.searches.insert(token, (peer, id));
-                            runtime.enqueue(Effect::Search(token, query));
-                        }
+                        let token = Uuid::now_v7();
+                        self.lookups.insert(token, (peer, id));
+                        runtime.enqueue(Effect::Search(token, query));
+                    }
+                    C::TurnRelations(request) => {
+                        let token = Uuid::now_v7();
+                        self.lookups.insert(token, (peer, id));
+                        runtime.enqueue(Effect::Relations(token, request));
                     }
                     C::SyncHistory(uuid) => {
                         let result =
@@ -1051,6 +1071,66 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn turn_relations_answer_local_clients_and_stop_after_a_storage_failure() {
+        use naive_core::{RelationQuery, RelationRequest};
+        let dir = tempfile::tempdir().unwrap();
+        let config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let mut runtime = config.runtime;
+        runtime.attach_bridge().unwrap();
+        let (mut agents, _, _) = Agents::local(config.backends, dir.path()).unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        let mut wakes = Vec::new();
+        for (peer, remote) in [(1, false), (2, true)] {
+            let (out, wake) = Outbox::new();
+            wakes.push(wake);
+            let join = Input::Join(peer, 1, out, remote);
+            hub.input(join, &mut app, &mut runtime, &mut agents, None, None)
+                .await;
+        }
+        let reply = |hub: &Hub, peer: u64, id: u64| {
+            hub.peers[&peer]
+                .out
+                .events()
+                .into_iter()
+                .find_map(|event| match event {
+                    E::Reply { id: found, result } if found == id => Some(result),
+                    _ => None,
+                })
+        };
+        let ask = |id| {
+            let request = C::TurnRelations(RelationRequest::Find(RelationQuery::default()));
+            ClientFrame::Request { id, request }
+        };
+        for (peer, id) in [(1, 7), (2, 7), (1, 8)] {
+            let input = Input::Frame(peer, ask(id), vec![]);
+            hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
+                .await;
+        }
+        assert!(matches!(reply(&hub, 2, 7), Some(Err(_))));
+        assert!(reply(&hub, 1, 7).is_none());
+        let Effect::Relations(token, _) = runtime.update(&mut app, Msg::Wake).effect else {
+            panic!("expected a query")
+        };
+        hub.before(&app, &mut Msg::Related(token, Ok(vec![])));
+        assert!(matches!(
+            reply(&hub, 1, 7),
+            Some(Ok(R::TurnRelations(found))) if found.is_empty()
+        ));
+
+        let mut failed = Msg::StorageFailed;
+        hub.before(&app, &mut failed);
+        runtime.update(&mut app, failed);
+        assert!(hub.lookups.is_empty());
+        let input = Input::Frame(1, ask(9), vec![]);
+        hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
+            .await;
+        assert!(matches!(reply(&hub, 1, 9), Some(Err(reason)) if reason.contains("unavailable")));
     }
 
     #[tokio::test]
