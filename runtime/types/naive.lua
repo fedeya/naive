@@ -624,6 +624,8 @@
 ---@field on_open fun(callback: fun(session: integer, key: string, startup: boolean)): function?
 ---@field on_close fun(callback: fun(session: integer, key: string)): function?
 ---@field session fun(): integer Focused session ID, zero on Home.
+---@field focus_group fun(key: string) Restore focus on the next composition if mounted.
+---@field release_split fun(key: string) Forget the size of a workspace split.
 ---@field release fun(key: string)
 ---@field current fun(): Naive.Window?
 ---@field split fun(direction: Naive.Split)

@@ -318,4 +318,124 @@ case("Escape keeps the focus in a window of its own", function()
   assert(focus(app) == before, focus(app) .. " instead of " .. before)
 end)
 
+case("an outer drag respects the combined minimum of a nested split", function()
+  local app = report([[
+    local function pane(key)
+      return ui.scroll { key = key, text = key }
+    end
+    ui.root(function()
+      return ui.split { key = "outer", size = 30, min_second = 21, pane("files"),
+        ui.split { key = "inner", min_first = 8, min_second = 12, pane("source"), pane("log") } }
+    end)
+  ]])
+  app:drag(30, 2, 59, 2)
+  local widths = {}
+  for _, pane in ipairs(app:inspect().windows) do widths[pane.key] = pane.bounds[3] end
+  assert(widths.files == 38 and widths.source == 8 and widths.log == 12, app:screen())
+end)
+
+case("only exposed dividers can be dragged through layered splits", function()
+  local app = report([[
+    local function pane(key)
+      return ui.scroll { key = key, text = key }
+    end
+    ui.root(function()
+      return ui.overlay {
+        ui.split { key = "base", sizing = "cells", size = 0.5, pane("files"), pane("source") },
+        ui.split { key = "front", sizing = "ratio", size = 12, pane("log"), pane("detail") },
+      }
+    end)
+  ]])
+  local function check(files, log)
+    local widths = {}
+    for _, pane in ipairs(app:inspect().windows) do widths[pane.key] = pane.bounds[3] end
+    assert(widths.files == files and widths.log == log, app:screen())
+  end
+  check(30, 12)
+  app:drag(30, 10, 35, 10)
+  check(30, 12)
+  app:drag(30, 0, 35, 0)
+  check(35, 12)
+  app:drag(18, 10, 26, 10)
+  check(35, 20)
+  app:resize(120, 24)
+  check(35, 40)
+end)
+
+case("group readers survive hiding, nesting and floating", function()
+  local app = report([[
+    local rows = {}
+    for i = 1, 100 do
+      rows[i] = { id = "r"..i, lines = { { id = "line", text = "Row "..i } } }
+    end
+    rows[1].folded, rows[2].parent = false, "r1"
+    doc:replace(rows)
+    local owner = naive.resources.create {
+      render = function(win)
+        return ui.document { key = "body", buffer = doc, start = "top" }
+      end,
+    }
+    opened, closed = 0, 0
+    naive.on("window.open", function() opened = opened + 1 end)
+    naive.on("window.close", function(event) if event.key == "other" then closed = closed + 1 end end)
+    function move(next_layout, key)
+      layout, right = next_layout, key
+      naive.windows.focus_group(key)
+    end
+    ui.root(function()
+      local a = ui.windows { key = "left", resource = owner }
+      local b = ui.windows { key = right, resource = owner }
+      if layout == "overlay" then return ui.overlay { a, b } end
+      if layout == "nested" then b = ui.split { key = "inner", b, ui.text("Info") } end
+      return ui.split { key = "pair", a, b }
+    end)
+    move("pair", "right")
+  ]])
+  app:lua([[
+    function snapshot(key)
+      local win = assert(naive.windows.find { group = key })
+      local name = "@window:"..win.id..":body"
+      local view = read(name)
+      return { id = win.id, state = win.state, key = name, top = view.top.item, cursor = view.cursor.item }
+    end
+    naive.windows.focus_group("left")
+  ]])
+  press(app, "30j10k")
+  app:lua([[
+    left = snapshot("left")
+    assert(left.cursor ~= "r1" and left.top ~= "r1")
+    naive.windows.focus_group("right")
+  ]])
+  app:lua([[
+    original = snapshot("right")
+    assert(ui.document_action(original.key, function(ctx) ctx.reader:fold("r1", true) end))
+  ]])
+  press(app, "40j10k")
+  app:lua([[
+    saved = snapshot("right")
+    assert(saved.cursor ~= "r1" and saved.top ~= "r1" and saved.state == original.state)
+    move("pair", "other")
+  ]])
+  for _, layout in ipairs { "nested", "overlay", "pair" } do
+    app:lua(('move("%s", "right")'):format(layout))
+    app:lua([[
+      local win = naive.windows.current()
+      assert(win.id == saved.id and win.state == saved.state and not win.zoomed)
+      assert(win.floating == (layout == "overlay"))
+      for group, before in pairs { left = left, right = saved } do
+        local now = snapshot(group)
+        assert(now.id == before.id and now.state == before.state)
+        assert(now.cursor == before.cursor and now.top == before.top, now.cursor.."/"..now.top)
+        assert(ui.document_action(now.key, function(ctx) assert(ctx.reader:folded("r1") == (group == "right")) end))
+      end
+    ]])
+  end
+  app:lua([[naive.windows.release("other")]])
+  app:wait(20)
+  app:lua([[
+    assert(opened == 0 and closed == 1 and naive.tabs.count() == 1)
+    assert(not naive.windows.find { group = "other" })
+  ]])
+end)
+
 assert(#failures == 0, "\n" .. table.concat(failures, "\n"))

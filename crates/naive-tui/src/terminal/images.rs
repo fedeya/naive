@@ -887,7 +887,7 @@ mod tests {
         let backend = ratatui::backend::TestBackend::new(20, 6);
         let mut tui = ratatui::Terminal::new(backend).unwrap();
         tui.draw(|frame| {
-            shot.draw(frame, frame.area(), false, &mut Vec::new());
+            shot.draw(frame, frame.area(), |_| false, &mut Vec::new());
         })
         .unwrap();
         assert_eq!(tui.backend().buffer()[(0, 0)].symbol(), " ");

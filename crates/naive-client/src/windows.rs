@@ -75,7 +75,9 @@ impl ViewState {
 pub(crate) struct Windows {
     tabs: HashMap<String, Tabpage>,
     layout: Vec<LayoutSplit>,
-    sizes: HashMap<String, u16>,
+    sizes: HashMap<String, SplitSize>,
+    overlays: Vec<LayoutOverlay>,
+    pending_group: Option<String>,
     next_tab: u64,
     pub pending_prompt: bool,
     pub last: HashMap<SessionId, WindowId>,
@@ -193,17 +195,7 @@ impl Tabpage {
                     out.windows.push((other, area));
                 }
             }
-            let dx = area.width / 10;
-            let dy = area.height / 10;
-            out.windows.push((
-                id,
-                Bounds {
-                    x: area.x + dx,
-                    y: area.y + dy,
-                    width: area.width - 2 * dx,
-                    height: area.height - 2 * dy,
-                },
-            ));
+            out.windows.push((id, area.overlay()));
         } else if self.zoom
             || area.width < self.collapse_below(panels)
             || area.width < width
@@ -473,6 +465,17 @@ impl Tree {
 }
 
 impl Bounds {
+    pub fn overlay(self) -> Self {
+        let dx = self.width / 10;
+        let dy = self.height / 10;
+        Self {
+            x: self.x + dx,
+            y: self.y + dy,
+            width: self.width - 2 * dx,
+            height: self.height - 2 * dy,
+        }
+    }
+
     fn split(self, side_by_side: bool, cut: u16) -> [Self; 3] {
         let area = self;
         let length = if side_by_side {
@@ -503,7 +506,50 @@ impl Bounds {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum SplitSize {
+    Cells(u16),
+    Percent(f64),
+}
+
+impl SplitSize {
+    fn retained(self, saved: Option<&Self>) -> Self {
+        match (self, saved) {
+            (Self::Percent(_), Some(size @ Self::Percent(_)))
+            | (Self::Cells(_), Some(size @ Self::Cells(_))) => *size,
+            _ => self,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct LayoutSlot {
+    layer: Option<usize>,
+    parent: Option<(WindowId, bool)>,
+}
+
+impl LayoutSlot {
+    pub fn layer(self) -> Option<usize> {
+        self.layer
+    }
+
+    pub fn child(self, divider: WindowId, second: bool) -> Self {
+        Self {
+            parent: Some((divider, second)),
+            ..self
+        }
+    }
+}
+
+pub struct LayoutOverlay {
+    pub area: Bounds,
+    pub cover: Bounds,
+    pub panels: Vec<WindowId>,
+}
+
 struct LayoutSplit {
+    initial: SplitSize,
+    slot: LayoutSlot,
     key: String,
     id: WindowId,
     area: Bounds,
@@ -511,10 +557,32 @@ struct LayoutSplit {
     horizontal: bool,
     min: u16,
     max: u16,
-    panels: Vec<WindowId>,
+    panels: Vec<(WindowId, bool)>,
 }
 
 impl LayoutSplit {
+    fn length(&self) -> u16 {
+        (if self.horizontal {
+            self.area.width
+        } else {
+            self.area.height
+        }) - 1
+    }
+
+    fn size_at(&self, cut: u16) -> SplitSize {
+        let cut = cut.clamp(self.min, self.max);
+        match self.initial {
+            SplitSize::Percent(_) => {
+                SplitSize::Percent(100.0 * f64::from(cut) / f64::from(self.length()))
+            }
+            SplitSize::Cells(_) => SplitSize::Cells(cut),
+        }
+    }
+
+    fn side(&self, panel: WindowId) -> Option<bool> {
+        self.panels.iter().find(|(id, _)| *id == panel).map(|p| p.1)
+    }
+
     fn position(&self, x: u16, y: u16) -> u16 {
         if self.horizontal {
             x.saturating_sub(self.area.x)
@@ -527,16 +595,68 @@ impl LayoutSplit {
 impl App {
     pub fn clear_layout_splits(&mut self) {
         self.view.windows.layout.clear();
+        self.view.windows.overlays.clear();
     }
 
-    /// The key retains the requested cell count when the viewport temporarily
+    pub fn layout_overlays(&self) -> &[LayoutOverlay] {
+        &self.view.windows.overlays
+    }
+
+    pub fn layout_overlay(&mut self, slot: LayoutSlot, area: Bounds, parent: Bounds) -> LayoutSlot {
+        let cover = if area.x > parent.x
+            && area.y > parent.y
+            && area.x + area.width < parent.x + parent.width
+            && area.y + area.height < parent.y + parent.height
+        {
+            Bounds {
+                x: area.x - 1,
+                y: area.y - 1,
+                width: area.width + 2,
+                height: area.height + 2,
+            }
+        } else {
+            area
+        };
+        let layer = self.view.windows.overlays.len();
+        self.view.windows.overlays.push(LayoutOverlay {
+            area,
+            cover,
+            panels: Vec::new(),
+        });
+        LayoutSlot {
+            layer: Some(layer),
+            ..slot
+        }
+    }
+
+    pub fn layout_window(
+        &mut self,
+        slot: LayoutSlot,
+        id: WindowId,
+        area: Bounds,
+        viewport: Bounds,
+    ) -> LayoutSlot {
+        let view = self.panels.window_mut(id).unwrap();
+        if view.floating {
+            return self.layout_overlay(slot, area, viewport);
+        }
+        view.floating = slot.layer.is_some();
+        slot
+    }
+
+    pub fn release_split(&mut self, key: &str) {
+        self.view.windows.sizes.remove(key);
+    }
+
+    /// The key retains the requested size when the viewport temporarily
     /// shrinks. Only the current frame owns the separator's input target.
     pub fn layout_split(
         &mut self,
         key: String,
         area: Bounds,
         horizontal: bool,
-        initial: u16,
+        initial: SplitSize,
+        slot: LayoutSlot,
         minimum: [u16; 2],
     ) -> Result<(WindowId, [Bounds; 3]), &'static str> {
         let length = if horizontal { area.width } else { area.height };
@@ -545,17 +665,16 @@ impl App {
         if max < min {
             return Err("Not enough room for layout split");
         }
-        let cut = self
-            .view
-            .windows
-            .sizes
-            .get(&key)
-            .copied()
-            .unwrap_or(initial)
-            .clamp(min, max);
+        let cut = match initial.retained(self.view.windows.sizes.get(&key)) {
+            SplitSize::Cells(n) => n,
+            SplitSize::Percent(percent) => (percent * f64::from(length - 1) / 100.0).round() as u16,
+        }
+        .clamp(min, max);
         let parts = area.split(horizontal, cut);
         let id = self.panels.text(&key, String::new(), None, false);
         self.view.windows.layout.push(LayoutSplit {
+            initial,
+            slot,
             key,
             id,
             area,
@@ -568,10 +687,18 @@ impl App {
         Ok((id, parts))
     }
 
-    pub fn layout_panel(&mut self, id: WindowId, bounds: Bounds) {
-        for split in &mut self.view.windows.layout {
-            if split.area.contains(bounds.x, bounds.y) {
-                split.panels.push(id);
+    pub fn layout_panel(&mut self, id: WindowId, slot: LayoutSlot) {
+        if let Some(layer) = slot.layer {
+            self.view.windows.overlays[layer].panels.push(id);
+        }
+        let mut parent = slot.parent;
+        for split in self.view.windows.layout.iter_mut().rev() {
+            let Some((divider, second)) = parent else {
+                break;
+            };
+            if split.id == divider {
+                split.panels.push((id, second));
+                parent = split.slot.parent;
             }
         }
     }
@@ -581,7 +708,7 @@ impl App {
             .windows
             .layout
             .iter()
-            .any(|s| s.panels.contains(&id))
+            .any(|s| s.side(id).is_some())
     }
 }
 
@@ -738,12 +865,16 @@ impl App {
     }
 
     pub fn divider_at(&self, x: u16, y: u16) -> Option<Divider> {
+        let layer = self
+            .layout_overlays()
+            .iter()
+            .rposition(|overlay| overlay.cover.contains(x, y));
         if let Some(split) = self
             .view
             .windows
             .layout
             .iter()
-            .find(|s| s.divider.contains(x, y))
+            .find(|s| s.slot.layer == layer && s.divider.contains(x, y))
         {
             return Some(Divider::Layout(split.id));
         }
@@ -752,6 +883,14 @@ impl App {
             .tabs
             .values()
             .filter(|tab| !tab.zoom && self.view.windows.visible.contains(&tab.selected))
+            .filter(|tab| {
+                self.layout_overlays().iter().position(|overlay| {
+                    overlay
+                        .panels
+                        .iter()
+                        .any(|&id| tab.tree.contains(self.panels.owner(id)))
+                }) == layer
+            })
             .flat_map(|tab| &tab.dividers)
             .find(|(_, r)| r.contains(x, y))
             .map(|&(divider, _)| divider)
@@ -798,14 +937,17 @@ impl App {
             .layout
             .iter()
             .rev()
-            .find(|s| s.horizontal == horizontal && s.panels.contains(&panel))
+            .find(|s| s.horizontal == horizontal && s.side(panel).is_some())
             .ok_or("No divider on that axis")?;
         let cut = s.position(s.divider.x, s.divider.y);
         let next = (i32::from(cut) + delta).clamp(s.min.into(), s.max.into()) as u16;
         if cut == next {
             return Err("Split reached its minimum size");
         }
-        self.view.windows.sizes.insert(s.key.clone(), next);
+        self.view
+            .windows
+            .sizes
+            .insert(s.key.clone(), s.size_at(next));
         Ok(())
     }
 
@@ -817,7 +959,7 @@ impl App {
                     self.view
                         .windows
                         .sizes
-                        .insert(s.key.clone(), s.position(x, y).clamp(s.min, s.max));
+                        .insert(s.key.clone(), s.size_at(s.position(x, y)));
                 }
                 return Ok(());
             }
@@ -833,6 +975,39 @@ impl App {
         };
         if let ResizeCells(direction, cells) = action {
             return self.resize_cells(id, direction, cells);
+        }
+        if let Resize(amount) = action
+            && !self
+                .view
+                .windows
+                .tabs
+                .values()
+                .any(|tab| matches!(tab.tree, Tree::Split { .. }) && tab.tree.contains(id))
+            && let Some((s, second)) = self
+                .view
+                .windows
+                .layout
+                .iter()
+                .rev()
+                .find_map(|s| s.side(self.panel()).map(|second| (s, second)))
+        {
+            let change = i32::from(amount) * if second { -1 } else { 1 };
+            let next = match s.initial.retained(self.view.windows.sizes.get(&s.key)) {
+                SplitSize::Percent(percent) => {
+                    SplitSize::Percent((percent + f64::from(change)).clamp(10.0, 90.0))
+                }
+                SplitSize::Cells(_) => {
+                    let cut = s.position(s.divider.x, s.divider.y);
+                    let length = i32::from(s.length());
+                    let next = ((i32::from(cut) * 100 + change * length)
+                        .clamp(10 * length, 90 * length)
+                        + 50)
+                        / 100;
+                    s.size_at(next as u16)
+                }
+            };
+            self.view.windows.sizes.insert(s.key.clone(), next);
+            return Ok(());
         }
         let group = self
             .view

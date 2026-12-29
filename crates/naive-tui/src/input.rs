@@ -8,6 +8,12 @@ use naive_client::{
     TerminalScroll,
 };
 
+pub(crate) struct OverlayHits {
+    pub area: Rect,
+    pub panels: std::ops::Range<usize>,
+    pub targets: std::ops::Range<usize>,
+}
+
 /// The renderer records clickable regions for the frame actually on screen.
 #[derive(Default)]
 pub struct Hits {
@@ -23,9 +29,7 @@ pub struct Hits {
     /// Cells beneath passive floats, in paint order. Their bounds block clicks.
     pub passive: Vec<ratatui::buffer::Buffer>,
     pub dialog: Option<crate::float::Dialog>,
-    pub(crate) overlays: Vec<Rect>,
-    pub(crate) overlay_panels: usize,
-    pub(crate) overlay_targets: usize,
+    pub(crate) overlays: Vec<OverlayHits>,
     pub panels: Vec<(PanelId, Rect)>,
     /// Text that dims with the view of a key.
     pub(crate) captions: Vec<(String, Rect)>,
@@ -53,24 +57,21 @@ impl Hits {
         self.panels.iter().copied().chain(headings).collect()
     }
 
-    pub(crate) fn over_window(&self, point: Position) -> bool {
-        self.overlays.iter().any(|area| area.contains(point))
+    fn overlay_at(&self, point: Position) -> Option<&OverlayHits> {
+        self.overlays
+            .iter()
+            .rev()
+            .find(|layer| layer.area.contains(point))
     }
 
     fn panels_at(&self, point: Position) -> &[(PanelId, Rect)] {
-        if self.over_window(point) {
-            &self.panels[..self.overlay_panels]
-        } else {
-            &self.panels
-        }
+        self.overlay_at(point)
+            .map_or(&self.panels, |layer| &self.panels[layer.panels.clone()])
     }
 
     fn targets_at(&self, point: Position) -> &[(Rect, Command)] {
-        if self.over_window(point) {
-            &self.targets[..self.overlay_targets]
-        } else {
-            &self.targets
-        }
+        self.overlay_at(point)
+            .map_or(&self.targets, |layer| &self.targets[layer.targets.clone()])
     }
 
     pub(crate) fn target_at(&self, point: Position) -> Option<&(Rect, Command)> {
