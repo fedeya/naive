@@ -1926,6 +1926,107 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
 }
 
 #[test]
+fn restart_keeps_a_hidden_replacement_when_the_next_shell_reuses_its_native_key() {
+    use naive_client::{TerminalPlacement, TerminalSpec};
+    let plugin = r#"
+        naive.resources.register("reports", {
+          open = function()
+            return { render = function(win)
+              rendered = { group = win.group, uri = win.resource.uri, label = win.state.label }
+              return require("naive.ui.rows").view(win.resource, "report"):document(
+                {{ id = "label", text = {naive.ui.span(win.state.label)} }}, {key = "report"})
+            end }
+          end,
+          save = function(state) return state.label end,
+          restore = function(_, label) return { state = { label = label } } end,
+        })
+        naive.keymap.set("n", "<leader>R", function()
+          local win = naive.windows.current()
+          assert(win.group == "tab:1" and win.resource.kind == "terminal")
+          local report = naive.resources.get_or_create { uri = "reports://saved" }
+          naive.windows.open(report, { replace = win.id, state = { label = "Saved report" } })
+        end)
+        naive.keymap.set("n", "<leader>U", function() naive.restart() end)
+    "#;
+    let shell = |rt: &mut Runtime, app: &mut App| {
+        app.show_terminal(
+            TerminalSpec {
+                host: None,
+                cwd: "/work".into(),
+                argv: vec![],
+            },
+            TerminalPlacement::Window,
+        )
+        .unwrap();
+        rt.compose(app, 120, 30);
+        assert_eq!(app.mode(), Mode::Terminal);
+    };
+    let config = parse(plugin).unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    rt.compose(&mut app, 120, 30);
+    shell(&mut rt, &mut app);
+    run(&mut rt, &mut app, Command::Normal);
+    run(&mut rt, &mut app, leader_callback(&config.keymap, 'R'));
+    rt.compose(&mut app, 120, 30);
+    run(&mut rt, &mut app, window_key(&config.keymap, "<prefix>1"));
+    rt.compose(&mut app, 120, 30);
+    let Effect::Restart {
+        data: Some(data), ..
+    } = run(&mut rt, &mut app, leader_callback(&config.keymap, 'U'))
+    else {
+        panic!("{:?}", app.notice());
+    };
+    assert!(
+        data.contains("tab:1") && data.contains("Saved report"),
+        "{data}"
+    );
+    let (mut app, first) = App::restore(app.saved_state());
+    let config = parse(plugin).unwrap();
+    let mut rt = config.runtime;
+    rt.restarted(data).unwrap();
+    run(&mut rt, &mut app, first);
+    for _ in 0..6 {
+        rt.update(&mut app, Msg::Timer);
+        rt.compose(&mut app, 120, 30);
+    }
+    rt.lua
+        .load("assert(rendered == nil and #naive.tabs.tree().root.children == 2)")
+        .exec()
+        .unwrap();
+    shell(&mut rt, &mut app);
+    let terminal = app.panel();
+    rt.lua
+        .load(
+            r#"
+        local root = naive.tabs.tree().root
+        assert(#root.children == 3 and root.active == 3, "new shell must get a separate tab")
+        assert(root.children[3].key == "tab:1" and rendered == nil)
+    "#,
+        )
+        .exec()
+        .unwrap();
+    run(&mut rt, &mut app, window_key(&config.keymap, "<prefix>2"));
+    rt.compose(&mut app, 120, 30);
+    rt.lua
+        .load(
+            r#"
+        local report = naive.tabs.tree().root.children[2]
+        assert(report.key:match("^workspace:%d+:%d+$") and rendered.group == report.key)
+        assert(rendered.uri == "reports://saved" and rendered.label == "Saved report")
+    "#,
+        )
+        .exec()
+        .unwrap();
+    run(&mut rt, &mut app, window_key(&config.keymap, "<prefix>3"));
+    rt.compose(&mut app, 120, 30);
+    assert_eq!(app.panel(), terminal);
+    assert_eq!(app.mode(), Mode::Terminal);
+    assert_eq!(app.notice(), None);
+}
+
+#[test]
 fn restart_keeps_grouped_views_and_divider_and_skips_an_unavailable_tab() {
     check_grouped_restart(false);
 }

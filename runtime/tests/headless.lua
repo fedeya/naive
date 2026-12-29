@@ -1633,6 +1633,42 @@ do
 end
 
 do
+  local app = naive.headless.new { width = 140, height = 30 }
+  app:open("/work/restart")
+  app:lua([[
+    local session = naive.sessions.list({active=true})[1]
+    local function leaf(key)
+      return { kind = "window", key = key, resource = session.conversation }
+    end
+    local tree = require("naive.panes").new("workspace:9", {
+      kind = "tabs", name = "session", key = "workspace:9:tabs", history = 2,
+      children = {
+        { kind = "split", key = "workspace:9:1", zoom = "tab:1", size = 0.4,
+          children = { leaf("tab:1"), leaf("workspace:9:2") } },
+        { kind = "overlay", key = "workspace:9:3", return_zoom = "tab:2",
+          children = { leaf("tab:2"), leaf("workspace:9:4") } },
+      },
+    })
+    tree.zoomed, tree.home = "tab:1", "tab:2"
+    local original = naive.tabs.tree()
+    naive.tabs.restore(session.id, tree)
+    local data = assert(naive.resources._pack())
+    naive.tabs.restore(session.id, original)
+    naive.resources._unpack(data)
+  ]])
+  app:wait(60)
+  app:lua([[
+    local tree = naive.tabs.tree()
+    local pair, overlay = table.unpack(tree.root.children)
+    local first, second = pair.children[1].key, overlay.children[1].key
+    assert(first ~= second and first:match("^workspace:1:%d+$") and second:match("^workspace:1:%d+$"))
+    assert(tree.zoomed == first and pair.zoom == first and naive.windows.current().group == first)
+    assert(tree.home == second and overlay.return_zoom == second)
+    assert(pair.key == "workspace:1:1" and pair.size == 0.4 and tree.root.history == 2)
+  ]])
+end
+
+do
   local app = naive.headless.new({ width = 165, height = 24 })
   app:open("/work/first")
   app:open("/work/second")
