@@ -85,7 +85,7 @@ An attention view could collect approvals, questions or failed commands from eve
 
 ## Client and process lifetime
 
-One [background process](server.md) owns live resources, backend connections and process supervision. A hidden [terminal](terminal.md) keeps running until it exits or that process stops, even with no window open. SQLite holds durable metadata and drafts. Attached terminals share one layout, focus and mode. Giving each its own would require separate client state and a policy for the size of shared programs.
+One [background process](server.md) owns live resources, backend connections and process supervision. A hidden [terminal](terminal.md) keeps running until it exits or that process stops, even with no window open. SQLite holds the local conversation archive and durable metadata. Each attached client has its own layout, focus, mode and drafts.
 
 Distinguish reconnecting to a living PTY from reconstructing a layout after process loss. Restoring a command description should require an explicit decision to run it again. [tmux](https://man.openbsd.org/tmux.1) links windows across sessions, [WezTerm](https://wezterm.org/multiplexing.html) separates multiplexing from display, and [Zellij](https://zellij.dev/documentation/session-resurrection.html) describes how it restores layouts and gates command replay.
 

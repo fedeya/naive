@@ -109,7 +109,7 @@
 ---@field retire? fun() Release idle resources while outstanding turns finish on a retiring host.
 ---@field submit fun(run: Naive.Run, text: string, cwd: string, native_id: string?, options: table<string, string>, integration?: Naive.AgentIntegration)
 ---@field options? fun(publish: fun(options: Naive.OptionSpec[])) Called once when the connection is ready.
----@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer, cwd: string?, follow: boolean)
+---@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer, cwd: string?, follow: boolean) Optional provider reads for import, recovery, live follow and sync. Local history works with submit alone.
 ---@field steer? fun(run: Naive.Run, text: string, done: fun(error?: string))
 ---@field interrupt? fun(run: Naive.Run)
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string, text?: string)

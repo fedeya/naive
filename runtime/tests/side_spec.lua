@@ -5,6 +5,10 @@ local side = require("naive.side")
 local function fixture()
   local parent = { id = 1, uuid = "p", conversation = {}, loaded_turns = 1, has_older = true }
   local child = { id = 2, uuid = "c", parent = 1, conversation = {}, active = true }
+  for _, session in ipairs { parent, child } do
+    session.conversation.kind, session.conversation.session = "conversation", session.id
+    session.root, session.project = "/work", "work"
+  end
   local seen = { current = child.conversation }
   naive.sessions.list = t.session_list { parent, child }
   naive.defer = function(_, fn)
