@@ -201,3 +201,119 @@ t.it("repairs persisted image and video graphics from fallback sources and track
 
   video.frame = orig_frame
 end)
+
+t.it("recovers after decode errors, separates colliding hashes, and keeps evicted replacements repairable", function()
+  reset()
+  local cached_keys, outcomes, invalidations = {}, {}, 0
+  naive.transcript.invalidate = function()
+    invalidations = invalidations + 1
+  end
+  naive.image.cached = function(key)
+    return cached_keys[key] == true, false
+  end
+  naive.image.decode = function(input)
+    local fn = type(input) == "table" and outcomes[input.path]
+    if fn then return fn(input) end
+  end
+
+  local boom1 = { width = 10, height = 10, graphic = "err-1" }
+  local boom2 = { width = 10, height = 10, graphic = "err-2" }
+  local ok3 = { width = 10, height = 10, graphic = "ok-3" }
+  outcomes["/work/err1.png"] = function() error("decode failed 1") end
+  outcomes["/work/err2.png"] = function() error("decode failed 2") end
+  outcomes["/work/ok3.png"] = function()
+    cached_keys["ok-3"] = true
+    return ok3
+  end
+  images.resolve(boom1, { path = "/work/err1.png" })
+  images.resolve(boom2, { path = "/work/err2.png" })
+  images.resolve(ok3, { path = "/work/ok3.png" })
+  naive.image.on_missing { ["err-1"] = true, ["err-2"] = true, ["ok-3"] = true }
+  while #pending > 0 do
+    finish()
+    naive.image.on_missing { ["err-1"] = true, ["err-2"] = true, ["ok-3"] = true }
+  end
+  t.eq(true, cached_keys["ok-3"])
+
+  local thumb_a = { width = 20, height = 10, graphic = "shared-old" }
+  local thumb_b = { width = 20, height = 10, graphic = "shared-old" }
+  local src_a, src_b = { path = "/work/a.png" }, { path = "/work/b.png" }
+  outcomes["/work/a.png"] = function()
+    cached_keys["hash-a"] = true
+    return { width = 20, height = 10, graphic = "hash-a" }
+  end
+  outcomes["/work/b.png"] = function()
+    cached_keys["hash-b"] = true
+    return { width = 20, height = 10, graphic = "hash-b" }
+  end
+  images.resolve(thumb_a, src_a)
+  images.resolve(thumb_b, src_b)
+  naive.image.on_missing {}
+  naive.image.on_missing { ["shared-old"] = true }
+  t.eq(1, #pending)
+  finish()
+  t.eq("hash-a", images.resolve(thumb_a, src_a).graphic)
+  t.eq("hash-b", images.resolve(thumb_b, src_b).graphic)
+
+  local thumbs, srcs = {}, {}
+  for i = 1, 257 do
+    local old_key = "evict-old-" .. i
+    local new_key = "evict-new-" .. i
+    local path = "/work/evict-" .. i .. ".png"
+    thumbs[i] = { width = 10, height = 10, graphic = old_key }
+    srcs[i] = { path = path }
+    outcomes[path] = function()
+      cached_keys[new_key] = true
+      return { width = 10, height = 10, graphic = new_key }
+    end
+    images.resolve(thumbs[i], srcs[i])
+    naive.image.on_missing { [old_key] = true }
+    finish()
+  end
+  local second = images.resolve(thumbs[2], srcs[2])
+  t.eq("evict-new-2", second.graphic)
+  cached_keys["evict-new-2"] = false
+  naive.image.on_missing {}
+  naive.image.on_missing { ["evict-new-2"] = true }
+  t.eq(1, #pending)
+  finish()
+  t.eq(true, cached_keys["evict-new-2"])
+end)
+
+t.it("collects unrendered image sources for :images and adopts changed hashes", function()
+  reset()
+  local orig_win_session = naive.windows.session
+  local orig_turns = naive.sessions.turns
+  local orig_list = naive.sessions.list
+  local orig_show = images.show
+  local opened_images, opened_index, opened_sources
+  naive.windows.session = function() return 4 end
+  naive.sessions.list = function(filter)
+    t.eq(4, filter.id)
+    return { { id = 4, cwd = "/work/unrendered" } }
+  end
+  naive.sessions.turns = function()
+    return { {
+      items = { {
+        kind = "message",
+        text = "![Pic](photo.png)",
+        data = { images = { {
+          offset = 17, path = "/work/unrendered/photo.png",
+          thumbnail = { width = 32, height = 16, graphic = "unrendered-old" },
+        } } },
+      } },
+    } }
+  end
+  images.show = function(list, idx, srcs)
+    opened_images, opened_index, opened_sources = list, idx, srcs
+  end
+  images.open()
+  t.eq(1, opened_index)
+  t.eq("unrendered-old", opened_images[1].graphic)
+  t.eq({ path = "/work/unrendered/photo.png" }, opened_sources[1])
+
+  naive.windows.session = orig_win_session
+  naive.sessions.turns = orig_turns
+  naive.sessions.list = orig_list
+  images.show = orig_show
+end)

@@ -475,3 +475,69 @@ for _, height in ipairs({ 0, 18, 24 }) do
   inline:click(left, top)
   assert(inline:screen():find("Esc close"), inline:screen())
 end
+
+do
+  local persisted = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
+  persisted:open("screens")
+  persisted:lua([[
+    local images = require("naive.images")
+    local stale = {
+      graphic = "deadbeef01", width = 40, height = 20,
+      columns = 1, rows = 1, rgba = "AAAA/w==",
+    }
+    naive.transcript.bodies.message = function(item, view)
+      local text = view.text()
+      local offset = assert(text:find(")", 1, true))
+      item.data = { images = { { offset = offset, thumbnail = stale } } }
+      return {
+        format = "markdown",
+        images = { {
+          offset = offset,
+          thumbnail = images.resolve(stale, images.entry_source(item.data.images[1], "./screens", function()
+            return images.markdown_links(text)
+          end)),
+        } },
+        columns = 88, rows = 22,
+      }
+    end
+  ]])
+  persisted:submit("Reopen persisted image")
+  persisted:notify("reply", { session = 1, text = "![Shot](one%20shot.png)" })
+  local repaired = false
+  for _ = 1, 60 do
+    local _, layers = persisted:native()
+    if #layers == 1 then
+      repaired = true
+      break
+    end
+    persisted:wait(25)
+  end
+  assert(repaired, "Persisted image did not recover to a native graphic layer")
+
+  local viewer = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
+  viewer:open("screens")
+  viewer:lua([[
+    naive.windows.session = function() return 1 end
+    naive.sessions.turns = function()
+      return { { items = { {
+        kind = "message",
+        text = "![Shot](one%20shot.png)",
+        data = { images = { {
+          offset = 23, path = "one shot.png",
+          thumbnail = { graphic = "deadbeef02", width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
+        } } },
+      } } } }
+    end
+  ]])
+  viewer:feed(":images<CR>")
+  local shown = false
+  for _ = 1, 60 do
+    local _, layers = viewer:native()
+    if viewer:screen():find("Esc close", 1, true) and #layers == 1 then
+      shown = true
+      break
+    end
+    viewer:wait(25)
+  end
+  assert(shown, "Fullscreen viewer did not recover unrendered persisted image\n" .. viewer:screen())
+end

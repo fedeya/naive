@@ -1898,6 +1898,41 @@ mod tests {
         r = mount_wide(Some(&r), 0)?;
         assert_eq!(r.top.as_ref().unwrap().row, 0);
 
+        for (shape, expected) in [(Shape::Character, "character"), (Shape::Line, "line")] {
+            r.pending.motion = Some(Motion {
+                cursor: Some(r.layout.start(1)),
+                anchor: Some(r.layout.start(1)),
+                shape: Some(shape),
+                ..Default::default()
+            });
+            r = mount_wide(Some(&r), 0)?;
+            r = mount_wide(Some(&r), 1)?;
+            assert_eq!(r.top.as_ref().unwrap().row, 1);
+            let res = step(&r, "half_page_up")?.expect("visual top reveal");
+            assert_eq!(
+                res.get::<Option<String>>("shape")?.as_deref(),
+                Some(expected)
+            );
+            let anchor = Point::read(res.get::<Table>("anchor")?)?;
+            assert_eq!(anchor.row, 1);
+            r.pending.motion = Some(Motion {
+                cursor: Some(Point::read(res.get("cursor")?)?),
+                anchor: Some(anchor),
+                shape: Some(shape),
+                ..Default::default()
+            });
+            r = mount_wide(Some(&r), 0)?;
+            assert_eq!(r.top.as_ref().unwrap().row, 0);
+            assert_eq!(r.state.anchor.as_ref().map(|p| p.row), Some(1));
+            assert_eq!(r.state.shape, Some(shape));
+        }
+
+        r.pending.motion = Some(Motion {
+            cursor: Some(r.layout.start(1)),
+            ..Default::default()
+        });
+        r = mount_wide(Some(&r), 0)?;
+
         for _ in 0..10 {
             let Some(res) = step(&r, "half_page_down")? else {
                 break;

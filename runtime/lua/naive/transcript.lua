@@ -1,8 +1,6 @@
 local ui = require("naive.ui")
 local links = require("naive.links")
-local link_target = require("naive.link_target")
 local images = require("naive.images")
-local video = require("naive.video")
 
 local function on_click(value)
   local key = value:match("^image:(%x+)$")
@@ -112,63 +110,9 @@ end
 
 local function session_cwd(view)
   if not (view and view.session and naive.sessions and naive.sessions.list) then return nil end
-  local session = naive.sessions.list({ id = view.session })[1]
+  local ok, list = pcall(naive.sessions.list, { id = view.session })
+  local session = ok and type(list) == "table" and list[1] or nil
   return session and session.cwd or nil
-end
-
-local function markdown_url_at(text, offset)
-  if type(text) ~= "string" or type(offset) ~= "number" or offset < 1 or offset > #text then return nil end
-  if text:sub(offset, offset) == ")" then
-    local depth, i, quote = 0, offset - 1, nil
-    while i >= 1 do
-      local ch = text:sub(i, i)
-      local escaped = i > 1 and text:sub(i - 1, i - 1) == "\\"
-      if quote then
-        if ch == quote and not escaped then quote = nil end
-      elseif (ch == '"' or ch == "'") and not escaped and text:sub(i + 1, offset - 1):match("^%s*$") then
-        quote = ch
-      elseif ch == ")" and not escaped then
-        depth = depth + 1
-      elseif ch == "(" and not escaped then
-        if depth == 0 then
-          local inner = text:sub(i + 1, offset - 1):match("^%s*(.-)%s*$")
-          local angled = inner:match("^<([^>\r\n]*)>")
-          if angled then return angled end
-          return inner:match("^(%S+)")
-        end
-        depth = depth - 1
-      end
-      i = i - 1
-    end
-  elseif text:sub(offset, offset) == "]" then
-    local open = text:sub(1, offset - 1):match(".*()%[")
-    if not open then return nil end
-    local label = text:sub(open + 1, offset - 1)
-    if label == "" and open > 1 and text:sub(open - 1, open - 1) == "]" then
-      local prev = text:sub(1, open - 2):match(".*()%[")
-      label = prev and text:sub(prev + 1, open - 2) or ""
-    end
-    label = label:gsub("%s+", " "):match("^%s*(.-)%s*$"):lower()
-    if label == "" then return nil end
-    for def_label, dest in ("\n" .. text):gmatch("\n%s*%[([^%]\r\n]+)%]%s*:%s*([^\r\n]+)") do
-      if def_label:gsub("%s+", " "):match("^%s*(.-)%s*$"):lower() == label then
-        local angled = dest:match("^<([^>\r\n]*)>")
-        return angled or dest:match("^(%S+)")
-      end
-    end
-  end
-end
-
-local function media_source(path, cwd)
-  if type(path) ~= "string" or path == "" then return nil end
-  if path:sub(1, 2) == "./" then
-    path = cwd and (cwd .. "/" .. path:sub(3)) or nil
-  elseif path:sub(1, 1) ~= "/" then
-    path = cwd and (cwd .. "/" .. path) or nil
-  end
-  if not path or path:lower():match("^https?://") then return nil end
-  local ext = path:lower():match("%.([a-z0-9]+)$")
-  return video.supports(ext) and { path = path, video = true } or { path = path }
 end
 
 local function image(thumbnail, view, fallback)
@@ -183,7 +127,7 @@ end
 
 function bodies.message(item, view)
   if formats.message == "markdown" and type(item.data) == "table" and item.data.images then
-    local previews, cwd, cwd_loaded, raw = {}, nil, false, nil
+    local previews, cwd, cwd_loaded, md_links = {}, nil, false, nil
     local function get_cwd()
       if not cwd_loaded then
         cwd_loaded = true
@@ -191,23 +135,14 @@ function bodies.message(item, view)
       end
       return cwd
     end
-    for _, entry in ipairs(item.data.images) do
-      local fallback
-      if type(entry.video) == "string" then
-        fallback = { path = entry.video, video = true }
-      elseif type(entry.path) == "string" then
-        fallback = media_source(entry.path, get_cwd())
-      else
-        local url = type(entry.url) == "string" and entry.url or nil
-        if not url and entry.offset and view and view.text then
-          raw = raw or view.text()
-          url = markdown_url_at(raw, entry.offset)
-        end
-        local path = url and link_target(url, true)
-        if path and not path:lower():match("^https?://") then
-          fallback = media_source(path, get_cwd())
-        end
+    local function get_links()
+      if md_links == nil then
+        md_links = images.markdown_links(view and view.text and view.text() or nil)
       end
+      return md_links
+    end
+    for _, entry in ipairs(item.data.images) do
+      local fallback = images.entry_source(entry, get_cwd(), get_links)
       local thumbnail = images.resolve(entry.thumbnail, fallback)
       if thumbnail then
         previews[#previews + 1] = {
@@ -236,10 +171,7 @@ function bodies.tool(item, view)
   if formats.tool then return nil end
   local data = type(item.data) == "table" and item.data or {}
   if type(data.thumbnail) == "table" and item.status == "completed" then
-    local path = type(data.path) == "string" and data.path
-      or type(data.input) == "table" and type(data.input.file_path) == "string" and data.input.file_path
-    local fallback = path and media_source(path, session_cwd(view)) or nil
-    return image(data.thumbnail, view, fallback)
+    return image(data.thumbnail, view, images.tool_source(item, session_cwd(view)))
   end
   if data.tool == "Read" then return code((data.input or {}).file_path) end
   if data.tool == "Grep" then return { format = "search" } end

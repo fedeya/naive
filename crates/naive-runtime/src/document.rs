@@ -123,112 +123,105 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
             } else {
                 doc.resolve(&mut c, cmd)
             };
-            let Some(range) = range else {
+            if let Some(range) = range {
+                let first = doc.segment(doc.position(at.min(range.span.start)).0).0;
+                let last = doc
+                    .segment(doc.position(at.max(range.span.end).max(c.at)).0)
+                    .0;
+                let backwards = c.at < at || range.span.start < at;
+                let parts = &reader.layout.parts[first..=last];
+                let page = if backwards {
+                    parts.iter().rev().find(|p| p.item.deferred > 0)
+                } else {
+                    parts.iter().find(|p| p.item.deferred > 0)
+                };
+                if let Some(page) = page {
+                    if matches!(cmd.target, Target::Span { .. }) {
+                        return Ok(None);
+                    }
+                    out.set("load", &*page.item.id)?;
+                    out.set("backward", backwards)?;
+                    out.set(
+                        "pages",
+                        if matches!(cmd.target.primitive(), "first" | "last") && cmd.count == 0 {
+                            page.item.deferred
+                        } else {
+                            1
+                        },
+                    )?;
+                    return Ok(Some(out));
+                }
+                if cmd.action == Op::Select {
+                    anchor = Some(doc.normal(range.span.start));
+                    shape = Some(range.shape);
+                } else if matches!(cmd.action, Op::Yank | Op::Operator) {
+                    if shape.is_none() && range.is_empty() && range.shape == Shape::Character {
+                        return Ok(None);
+                    }
+                    out.set("text", doc.copy(&range))?;
+                    if range.shape == Shape::Line {
+                        out.set("last_row", doc.position(range.span.end).0 + 1)?;
+                    }
+                    if cmd.action == Op::Operator {
+                        let span = lua.create_table()?;
+                        span.set("start", range.span.start)?;
+                        span.set("end", range.span.end)?;
+                        out.set("range", span)?;
+                        out.set("count", cmd.count.max(1))?;
+                        out.set("count_given", cmd.count != 0)?;
+                    }
+                    out.set("kind", name(range.shape))?;
+                    c.at = doc.normal(range.span.start);
+                    anchor = None;
+                    shape = None;
+                    c.goal = None;
+                }
+                let target = cmd.target.primitive();
+                if cmd.action == Op::Move {
+                    let logical = matches!(target, "first" | "last" | "up" | "down");
+                    if logical {
+                        c.display_row = None;
+                    }
+                    if logical || matches!(target, "row_up" | "row_down") {
+                        out.set("reveal_line", true)?;
+                    }
+                    let row = c.display_row.unwrap_or_else(|| doc.position(c.at).0);
+                    let advanced = c.at > at
+                        || c.display_row.is_some_and(|r| {
+                            reader.state.cursor.as_ref().is_some_and(|p| r > p.row)
+                        });
+                    if vertical && advanced && reader.resumes() && doc.last_stop(row, reader.height)
+                    {
+                        out.set("follow", true)?;
+                    }
+                }
+                out.set("target", target)?;
+            } else {
                 if cmd.argument.is_some()
                     && let Some((dir, arg)) = c.find
                 {
                     out.set("find", format!("{dir}{arg}"))?;
                     return Ok(Some(out));
                 }
-                if cmd.action == Op::Move
+                let reveal_top = cmd.action == Op::Move
                     && matches!(
                         cmd.target.primitive(),
                         "up" | "row_up" | "page_up" | "half_page_up" | "first"
                     )
                     && reader.top.as_ref().is_some_and(|t| t.row > 0)
-                {
-                    let row = c.display_row.unwrap_or_else(|| doc.position(at).0);
-                    if row < reader.height && (0..row).all(|r| !reader.layout.holds(r)) {
-                        out.set("cursor", position(at, c.display_row)?)?;
-                        if let Some((display, goal)) = reader.state.goal {
-                            out.set("goal", goal)?;
-                            out.set("display", display)?;
-                        }
-                        return Ok(Some(out));
+                    && {
+                        let row = c.display_row.unwrap_or_else(|| doc.position(at).0);
+                        row < reader.height && (0..row).all(|r| !reader.layout.holds(r))
+                    };
+                if !reveal_top {
+                    if !vertical || !reader.resumes() {
+                        return Ok(None);
                     }
-                }
-                if !vertical || !reader.resumes() {
-                    return Ok(None);
-                }
-                out.set("follow", true)?;
-                out.set("blocked", true)?;
-                out.set("cursor", position(at, c.display_row)?)?;
-                if let Some((display, goal)) = reader.state.goal {
-                    out.set("goal", goal)?;
-                    out.set("display", display)?;
-                }
-                return Ok(Some(out));
-            };
-            let first = doc.segment(doc.position(at.min(range.span.start)).0).0;
-            let last = doc
-                .segment(doc.position(at.max(range.span.end).max(c.at)).0)
-                .0;
-            let backwards = c.at < at || range.span.start < at;
-            let parts = &reader.layout.parts[first..=last];
-            let page = if backwards {
-                parts.iter().rev().find(|p| p.item.deferred > 0)
-            } else {
-                parts.iter().find(|p| p.item.deferred > 0)
-            };
-            if let Some(page) = page {
-                if matches!(cmd.target, Target::Span { .. }) {
-                    return Ok(None);
-                }
-                out.set("load", &*page.item.id)?;
-                out.set("backward", backwards)?;
-                out.set(
-                    "pages",
-                    if matches!(cmd.target.primitive(), "first" | "last") && cmd.count == 0 {
-                        page.item.deferred
-                    } else {
-                        1
-                    },
-                )?;
-                return Ok(Some(out));
-            }
-            if cmd.action == Op::Select {
-                anchor = Some(doc.normal(range.span.start));
-                shape = Some(range.shape);
-            } else if matches!(cmd.action, Op::Yank | Op::Operator) {
-                if shape.is_none() && range.is_empty() && range.shape == Shape::Character {
-                    return Ok(None);
-                }
-                out.set("text", doc.copy(&range))?;
-                if range.shape == Shape::Line {
-                    out.set("last_row", doc.position(range.span.end).0 + 1)?;
-                }
-                if cmd.action == Op::Operator {
-                    let span = lua.create_table()?;
-                    span.set("start", range.span.start)?;
-                    span.set("end", range.span.end)?;
-                    out.set("range", span)?;
-                    out.set("count", cmd.count.max(1))?;
-                    out.set("count_given", cmd.count != 0)?;
-                }
-                out.set("kind", name(range.shape))?;
-                c.at = doc.normal(range.span.start);
-                anchor = None;
-                shape = None;
-                c.goal = None;
-            }
-            let target = cmd.target.primitive();
-            if cmd.action == Op::Move {
-                let logical = matches!(target, "first" | "last" | "up" | "down");
-                if logical {
-                    c.display_row = None;
-                }
-                if logical || matches!(target, "row_up" | "row_down") {
-                    out.set("reveal_line", true)?;
-                }
-                let row = c.display_row.unwrap_or_else(|| doc.position(c.at).0);
-                let advanced = c.at > at
-                    || c.display_row
-                        .is_some_and(|r| reader.state.cursor.as_ref().is_some_and(|p| r > p.row));
-                if vertical && advanced && reader.resumes() && doc.last_stop(row, reader.height) {
                     out.set("follow", true)?;
+                    out.set("blocked", true)?;
                 }
+                c.goal = reader.state.goal;
             }
-            out.set("target", target)?;
         }
         _ => return Ok(None),
     }

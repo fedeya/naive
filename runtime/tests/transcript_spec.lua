@@ -554,16 +554,21 @@ t.describe("Image previews", function()
     end
 
     local text = "![Video](clip.mp4) ![Saved](/abs/saved.png) ![Legacy](media/legacy%20shot.jpg)"
-    local vid_off = assert(text:find(")", 1, true))
-    local saved_off = assert(text:find(")", vid_off + 1, true))
-    local legacy_off = assert(text:find(")", saved_off + 1, true))
+      .. " ![Esc](foo\\(bar\\).png) ![Ang1](<foo(bar.png>) ![Ang2](<foo)bar.png>) ![Ent](a&amp;b.png)"
+    local links = naive.markdown.links(text)
+    t.eq(7, #links)
     local item = {
       kind = "message",
       data = {
         images = {
-          { offset = vid_off, thumbnail = { graphic = "g-vid" }, video = "/work/project/clip.mp4" },
-          { offset = saved_off, path = "/abs/saved.png", thumbnail = { graphic = "g-saved" } },
-          { offset = legacy_off, thumbnail = { graphic = "g-legacy" } },
+          { offset = links[1].offset, thumbnail = { graphic = "g-vid" }, video = "/work/project/clip.mp4" },
+          { offset = links[2].offset, path = "/abs/saved.png", thumbnail = { graphic = "g-saved" } },
+          { offset = links[3].offset, thumbnail = { graphic = "g-legacy" } },
+          { offset = links[4].offset, thumbnail = { graphic = "g-esc" } },
+          { offset = links[5].offset, thumbnail = { graphic = "g-ang1" } },
+          { offset = links[6].offset, thumbnail = { graphic = "g-ang2" } },
+          { offset = links[7].offset, thumbnail = { graphic = "g-ent" } },
+          { offset = 1.5, thumbnail = { graphic = "g-frac" } },
         },
       },
     }
@@ -571,17 +576,23 @@ t.describe("Image previews", function()
       session = 7,
       text = function() return text end,
     })
-    t.eq(3, #body.images)
+    t.eq(8, #body.images)
     naive.image.on_missing {}
-    for _, key in ipairs { "g-vid", "g-saved", "g-legacy" } do
+    for _, key in ipairs { "g-vid", "g-saved", "g-legacy", "g-esc", "g-ang1", "g-ang2", "g-ent" } do
       naive.image.on_missing { [key] = true }
       t.eq(1, #pending)
       table.remove(pending, 1)()
     end
+    naive.image.on_missing { ["g-frac"] = true }
+    t.eq(0, #pending)
     t.eq({ { path = "/work/project/clip.mp4", key = nil } }, frames)
     t.eq("frame:/work/project/clip.mp4", decoded[1])
     t.eq({ path = "/abs/saved.png" }, decoded[2])
     t.eq({ path = "/work/project/media/legacy shot.jpg" }, decoded[3])
+    t.eq({ path = "/work/project/foo(bar).png" }, decoded[4])
+    t.eq({ path = "/work/project/foo(bar.png" }, decoded[5])
+    t.eq({ path = "/work/project/foo)bar.png" }, decoded[6])
+    t.eq({ path = "/work/project/a&b.png" }, decoded[7])
 
     video.frame = orig_frame
     naive.sessions.list = orig_sessions_list

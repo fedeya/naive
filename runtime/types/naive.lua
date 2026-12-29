@@ -989,7 +989,7 @@
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
 ---@field syntax {search: fun(text: string): Naive.StyledLine[], shell: fun(text: string, width?: integer): Naive.StyledLine[], highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
----@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
+---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[], links: fun(text: string): {url: string, image: boolean, offset: integer}[]}
 ---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript
 ---@field remote Naive.Remote
@@ -1012,7 +1012,7 @@
 ---@class Naive.ImageSource
 ---@field video? boolean The bundled renderer extracts a frame before decoding.
 ---@field path string
----@field key string Identifies the file version measured by the worker.
+---@field key? string Identifies the file version measured by the worker.
 
 ---@class Naive.Thumbnail
 ---@field source? Naive.ImageSource Decode this source to replace a placeholder.

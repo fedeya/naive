@@ -1,4 +1,6 @@
 local ui = require("naive.ui")
+local link_target = require("naive.link_target")
+local video = require("naive.video")
 local M = {}
 
 local previews, recent, running = {}, {}, 0
@@ -25,67 +27,180 @@ local persisted, persisted_order = {}, {}
 local repaired, repaired_order = {}, {}
 local visible, attempted, loading = {}, {}, {}
 
+local function lru_set(map, order, limit, key, value)
+  if map[key] ~= nil then
+    for i = #order, 1, -1 do
+      if order[i] == key then
+        table.remove(order, i)
+        break
+      end
+    end
+  elseif #order >= limit then
+    local evicted = table.remove(order, 1)
+    map[evicted] = nil
+  end
+  order[#order + 1] = key
+  map[key] = value
+end
+
+local function source_id(source)
+  if not source or type(source.path) ~= "string" then return nil end
+  return (source.video and "video:" or "file:") .. source.path
+end
+
 local function remember_source(key, source)
   if not key or not source then return end
-  if persisted[key] == nil then
-    persisted_order[#persisted_order + 1] = key
-    if #persisted_order > 256 then
-      local evicted = table.remove(persisted_order, 1)
-      persisted[evicted] = nil
-    end
-  end
-  persisted[key] = source
+  local sid = source_id(source)
+  if not sid then return end
+  local bucket = persisted[key] or {}
+  bucket[sid] = source
+  lru_set(persisted, persisted_order, 512, key, bucket)
 end
 
-local function remember_repaired(key, image)
-  if repaired[key] == nil then
-    repaired_order[#repaired_order + 1] = key
-    if #repaired_order > 256 then
-      local evicted = table.remove(repaired_order, 1)
-      repaired[evicted] = nil
-    end
-  end
-  repaired[key] = image
+local function repaired_key(graphic, source)
+  local sid = source_id(source)
+  return sid and (graphic .. "\0" .. sid) or graphic
 end
 
-local function source_for(key)
-  return sources[key] or persisted[key]
+local function remember_repaired(old_key, source, image)
+  if not old_key or not image then return end
+  lru_set(repaired, repaired_order, 256, repaired_key(old_key, source), { image = image, source = source })
+  if image.graphic and source then remember_source(image.graphic, source) end
+end
+
+local function lookup_repaired(old_key, source)
+  if not old_key then return nil end
+  local entry = repaired[repaired_key(old_key, source)]
+  if not entry and not source then
+    local prefix = old_key .. "\0"
+    for k, v in pairs(repaired) do
+      if k:sub(1, #prefix) == prefix then
+        if entry then return nil end
+        entry = v
+      end
+    end
+  end
+  if entry and entry.image and entry.image.graphic and (source or entry.source) then
+    remember_source(entry.image.graphic, source or entry.source)
+  end
+  return entry and entry.image or nil
+end
+
+local function repair_sources(key)
+  local list, seen = {}, {}
+  local weak = sources[key]
+  if weak then
+    local sid = source_id(weak) or ""
+    seen[sid] = true
+    list[#list + 1] = weak
+  end
+  local bucket = persisted[key]
+  if bucket then
+    for sid, src in pairs(bucket) do
+      if not seen[sid] then
+        seen[sid] = true
+        list[#list + 1] = src
+      end
+    end
+  end
+  return list
+end
+
+local function first_source(key)
+  if not key then return nil end
+  if sources[key] then return sources[key] end
+  local bucket = persisted[key]
+  if bucket then
+    for _, src in pairs(bucket) do return src end
+  end
 end
 
 local function decode_source(source)
   if source.video then
-    local bytes = require("naive.video").frame(source.path, source.key)
+    local bytes = video.frame(source.path, source.key)
     return bytes and naive.image.decode(bytes) or nil
   end
   return naive.image.decode(source)
 end
 
-local function cached(thumbnail)
+local function cached(thumbnail, fallback)
   if not thumbnail.source then
-    return thumbnail.graphic and repaired[thumbnail.graphic] or thumbnail
+    return thumbnail.graphic and lookup_repaired(thumbnail.graphic, fallback) or thumbnail
   end
   local entry = previews[thumbnail.source.key]
   if entry and entry.done then return entry.image end
   return thumbnail
 end
 
+function M.media_source(path, cwd)
+  if type(path) ~= "string" or path == "" then return nil end
+  if path:sub(1, 2) == "./" then
+    path = cwd and (cwd .. "/" .. path:sub(3)) or nil
+  elseif path:sub(1, 1) ~= "/" then
+    path = cwd and (cwd .. "/" .. path) or nil
+  end
+  if not path or path:lower():match("^https?://") then return nil end
+  local ext = path:lower():match("%.([a-z0-9]+)$")
+  return video.supports(ext) and { path = path, video = true } or { path = path }
+end
+
+function M.markdown_links(text)
+  local map = {}
+  if type(text) ~= "string" or text == "" or not (naive.markdown and naive.markdown.links) then return map end
+  for _, link in ipairs(naive.markdown.links(text)) do
+    map[link.offset] = link.url
+  end
+  return map
+end
+
+function M.entry_source(entry, cwd, links_fn)
+  if type(entry) ~= "table" then return nil end
+  if type(entry.video) == "string" then return { path = entry.video, video = true } end
+  if type(entry.path) == "string" then return M.media_source(entry.path, cwd) end
+  local url = type(entry.url) == "string" and entry.url or nil
+  if not url and math.type(entry.offset) == "integer" and entry.offset > 0 and links_fn then
+    url = links_fn()[entry.offset]
+  end
+  local path = url and link_target(url, true)
+  if path and not path:lower():match("^https?://") then return M.media_source(path, cwd) end
+end
+
+function M.tool_source(item, cwd)
+  local data = type(item) == "table" and type(item.data) == "table" and item.data or nil
+  if not data then return nil end
+  local path = type(data.path) == "string" and data.path
+    or type(data.input) == "table" and type(data.input.file_path) == "string" and data.input.file_path
+  return path and M.media_source(path, cwd) or nil
+end
+
 local repair = ui.loader(function(key)
   if not visible[key] or attempted[key] or loading[key] or running >= 2 then return end
   local present, retained = naive.image.cached(key)
-  local source = source_for(key)
-  if present or not (retained or source) then return end
+  local list = repair_sources(key)
+  if present or not (retained or #list > 0) then return end
   running = running + 1
   attempted[key], loading[key] = true, true
-  local image = retained and naive.image.decode({ graphic = key })
-  if not image and source then image = decode_source(source) end
   local changed = false
-  if image and image.graphic and image.graphic ~= key then
-    remember_repaired(key, image)
-    remember_source(image.graphic, source)
-    changed = true
+  local _guard <close> = setmetatable({}, {
+    __close = function()
+      loading[key] = nil
+      running = running - 1
+    end,
+  })
+  local image
+  if retained then
+    local ok, decoded = pcall(naive.image.decode, { graphic = key })
+    if ok then image = decoded end
   end
-  loading[key] = nil
-  running = running - 1
+  if not image then
+    for _, source in ipairs(list) do
+      local ok, decoded = pcall(decode_source, source)
+      if ok and decoded and decoded.graphic and decoded.graphic ~= key then
+        remember_repaired(key, source, decoded)
+        changed = true
+      end
+    end
+  end
   if changed then naive.transcript.invalidate() end
   ui.redraw()
 end, 2)
@@ -98,7 +213,7 @@ function naive.image.on_missing(rows)
   for key, missing in pairs(rows) do
     if missing and not attempted[key] and not loading[key] and running < 2 then
       local present, retained = naive.image.cached(key)
-      if not present and (retained or source_for(key)) then repair(key) end
+      if not present and (retained or first_source(key)) then repair(key) end
     end
   end
 end
@@ -109,11 +224,18 @@ local request = ui.loader(function(key, thumbnail)
   running = running + 1
   local entry = { used = generation }
   previews[key] = entry
+  local _guard <close> = setmetatable({}, {
+    __close = function()
+      entry.done = true
+      remember(key)
+      running = running - 1
+    end,
+  })
   if source.video then
-    local bytes = require("naive.video").frame(source.path, key)
-    if bytes then
-      local image = naive.image.decode(bytes)
-      if image then
+    local ok, bytes = pcall(video.frame, source.path, key)
+    if ok and bytes then
+      local dec_ok, image = pcall(naive.image.decode, bytes)
+      if dec_ok and image then
         entry.image = image
         if image.graphic then
           entry.source = source
@@ -122,8 +244,8 @@ local request = ui.loader(function(key, thumbnail)
       end
     end
   else
-    local image = naive.image.decode(source)
-    if image and image.width == thumbnail.width and image.height == thumbnail.height then
+    local ok, image = pcall(naive.image.decode, source)
+    if ok and image and image.width == thumbnail.width and image.height == thumbnail.height then
       entry.image = image
       if image.graphic then
         entry.source = source
@@ -131,9 +253,6 @@ local request = ui.loader(function(key, thumbnail)
       end
     end
   end
-  entry.done = true
-  remember(key)
-  running = running - 1
   naive.transcript.invalidate()
   ui.redraw()
 end, 2)
@@ -142,7 +261,8 @@ function M.resolve(thumbnail, fallback)
   if not thumbnail.source then
     local key = thumbnail.graphic
     if key then
-      if repaired[key] then return repaired[key] end
+      local updated = lookup_repaired(key, fallback)
+      if updated then return updated end
       if fallback and not sources[key] then remember_source(key, fallback) end
     end
     return thumbnail
@@ -153,40 +273,56 @@ function M.resolve(thumbnail, fallback)
   elseif running < 2 then
     request(key, thumbnail)
   end
-  return cached(thumbnail)
+  return cached(thumbnail, fallback)
 end
 
 function M.action(thumbnail)
   return thumbnail.graphic and ("image:" .. thumbnail.graphic) or nil
 end
 
-local function collect(turns)
-  local images, positions = {}, {}
+local function collect(turns, cwd)
+  local images, positions, item_sources = {}, {}, {}
   local last
-  local function add(thumbnail)
+  local function add(thumbnail, fallback)
     if type(thumbnail) ~= "table" then return end
-    thumbnail = cached(thumbnail)
+    thumbnail = cached(thumbnail, fallback)
     if not thumbnail then return end
     local key = thumbnail.graphic or (thumbnail.source and thumbnail.source.key)
     if not key then return end
+    if thumbnail.graphic and fallback and not sources[thumbnail.graphic] then
+      remember_source(thumbnail.graphic, fallback)
+    end
     if not positions[key] then
       images[#images + 1] = thumbnail
       positions[key] = #images
     end
-    last = positions[key]
+    local pos = positions[key]
+    if fallback and not item_sources[pos] then item_sources[pos] = fallback end
+    last = pos
   end
   for _, turn in ipairs(turns) do
     for _, item in ipairs(turn.items) do
       local data = type(item.data) == "table" and item.data or {}
-      add(data.thumbnail)
+      add(data.thumbnail, M.tool_source(item, cwd))
       if (item.kind == "message" or data.thumbnail) and type(data.images) == "table" then
+        local links
+        local function get_links()
+          if links == nil then
+            local text = type(item.text) == "string" and item.text
+              or type(item.chunks) == "table" and table.concat(item.chunks)
+            links = M.markdown_links(text)
+          end
+          return links
+        end
         for _, image in ipairs(data.images) do
-          if type(image) == "table" and not image.video then add(image.thumbnail) end
+          if type(image) == "table" and not image.video then
+            add(image.thumbnail, M.entry_source(image, cwd, get_links))
+          end
         end
       end
     end
   end
-  return images, positions, last
+  return images, positions, last, item_sources
 end
 
 function M.open(key)
@@ -194,10 +330,14 @@ function M.open(key)
   if session == 0 then return naive.notify("Open a session first") end
   local turns = naive.sessions.turns(session)
   if not turns then return naive.notify("History unavailable") end
-  local images, positions, last = collect(turns)
+  local ok, list = pcall(function()
+    return naive.sessions.list and naive.sessions.list({ id = session })
+  end)
+  local info = ok and type(list) == "table" and list[1] or nil
+  local images, positions, last, item_sources = collect(turns, info and info.cwd or nil)
   if #images == 0 then return naive.notify("No images in this session") end
   if key and not positions[key] then return naive.notify("Image unavailable") end
-  return M.show(images, key and positions[key] or last)
+  return M.show(images, key and positions[key] or last, item_sources)
 end
 
 M.presets = { 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8 }
@@ -210,7 +350,7 @@ local function quality(image, shown)
   return ("Reduced to %d×%d"):format(w, h)
 end
 
-function M.show(images, index)
+function M.show(images, index, item_sources)
   local spec
   local zoom, x, y = nil, 0.5, 0.5
   local columns, rows, cell = 1, 1, nil
@@ -288,7 +428,8 @@ function M.show(images, index)
     while ui.is_open(spec) and original_index ~= index do
       release()
       local wanted = index
-      local preview = M.resolve(images[wanted])
+      local fallback = item_sources and item_sources[wanted] or nil
+      local preview = M.resolve(images[wanted], fallback)
       if not preview then
         naive.notify("Image unavailable")
         break
@@ -298,10 +439,15 @@ function M.show(images, index)
         images[wanted] = preview
         if not cell then break end
         local image = naive.image.original(preview)
-        local source = source_for(preview.graphic)
+        local source = fallback or first_source(preview.graphic)
         if not image and source and index == wanted and not naive.image.cached(preview.graphic) then
-          local restored = decode_source(source)
-          if restored and restored.graphic == preview.graphic and index == wanted then
+          local ok, restored = pcall(decode_source, source)
+          if ok and restored and index == wanted then
+            if restored.graphic and restored.graphic ~= preview.graphic then
+              remember_repaired(preview.graphic, source, restored)
+              images[wanted] = restored
+              naive.transcript.invalidate()
+            end
             image = naive.image.original(restored)
           end
         end
