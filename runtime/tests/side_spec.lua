@@ -3,8 +3,12 @@ local side = require("naive.side")
 
 ---A child that is active and its parent, with the actions that the module takes.
 local function fixture()
-  local parent = { id = 1, uuid = "p", conversation = {}, loaded_turns = 1, has_older = true }
-  local child = { id = 2, uuid = "c", parent = 1, conversation = {}, active = true }
+  local parent = { id = 1, uuid = "p", loaded_turns = 1, has_older = true }
+  local child = { id = 2, uuid = "c", parent = 1, active = true }
+  for _, session in ipairs { parent, child } do
+    session.root, session.project = "/work/atlas", "atlas"
+    session.conversation = { kind = "conversation", session = session.id }
+  end
   local seen = { current = child.conversation }
   naive.sessions.list = t.session_list { parent, child }
   naive.defer = function(_, fn)
@@ -57,6 +61,9 @@ end
 t.it("returns to the turn a session came from, even in a page not loaded yet", function()
   local seen = fixture()
   side.parent()
+  local jumps = require("naive.jumplist").list()
+  t.eq(2, jumps[1].session)
+  t.eq(9, jumps[1].window)
   t.eq({ sessions = { 2 }, direction = "incoming" }, seen.query)
   seen.answer {
     from("messaged", 1, "latest"),
