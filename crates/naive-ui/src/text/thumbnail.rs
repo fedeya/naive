@@ -150,6 +150,10 @@ impl Thumbnail {
     pub fn fit(&self, width: u32, height: u32) -> Vec<PixelRow> {
         let bounds = (width.clamp(1, 1000) as u16, height.clamp(1, 1000) as u16);
         let (columns, rows) = Self::fit_cells(self.size, bounds, self.cell);
+        self.exact(columns, rows)
+    }
+
+    pub fn exact(&self, columns: u16, rows: u16) -> Vec<PixelRow> {
         self.sample(columns.into(), u32::from(rows) * 2, ResizeOptions::new())
     }
 

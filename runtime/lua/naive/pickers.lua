@@ -3,6 +3,7 @@ local projects = require("naive.projects")
 local conversation = require("naive.conversation")
 local editor = require("naive.editor")
 local organize = require("naive.sessions")
+local turns = require("naive.turns")
 
 ---@class Naive.Pickers
 ---@field session_order? fun(a: Naive.Session, b: Naive.Session): boolean
@@ -108,33 +109,8 @@ function M.new_session(backend, options, path, host)
 end
 
 local function open_hit(hit)
-  local id = hit.session
-  naive.sessions.focus(id)
-  local seen, revealed = 0, false
-  local function locate()
-    local active = naive.sessions.list({ active = true })[1]
-    if not active or active.uuid ~= hit.uuid then return end
-    local current = naive.windows.current()
-    if not current or current.resource ~= active.conversation then
-      if revealed then return end
-      revealed = true
-      local win = naive.windows.find({ resource = active.conversation })
-      if win then naive.windows.focus(win.id) else naive.tabs.agent() end
-      return naive.defer(16, locate)
-    end
-    local count = active.loaded_turns - seen
-    if count > 0 then
-      for _, turn in ipairs(naive.sessions.turns(id, { through = count, items = 0 }) or {}) do
-        if turn.uuid == hit.turn_uuid then return naive.windows.set_turn(turn.index) end
-      end
-    end
-    if not active.has_older or count <= 0 then return naive.notify("Could not find the selected turn") end
-    seen = active.loaded_turns
-    naive.sessions.load_older(id, 10, function()
-      naive.defer(16, locate)
-    end)
-  end
-  naive.sessions.load(id, function() naive.defer(16, locate) end)
+  naive.sessions.focus(hit.session)
+  turns.reveal(hit.session, hit.uuid, hit.turn_uuid)
 end
 
 function M.search()

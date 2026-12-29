@@ -111,6 +111,7 @@ t.describe("Event listeners", function()
     local sounds = require("naive.sounds")
     naive.group("github"):clear()
     naive.group("delegation"):clear()
+    naive.group("lineage"):clear()
     naive.group("schedules"):clear()
     naive.group("notifications"):clear()
     local commands = {}

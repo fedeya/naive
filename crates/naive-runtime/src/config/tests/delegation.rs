@@ -1,4 +1,4 @@
-use super::sessions::{catalog, composer, message, settle};
+use super::sessions::{catalog, composer, message, settle, settle_relations};
 use super::*;
 use naive_client::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, Outcome, RunId, SessionId,
@@ -13,6 +13,10 @@ pub(super) struct Team {
     pub app: App,
     pub lead: SessionId,
     pub turn: RunId,
+    /// What the plugins related so far, in the order in which they asked.
+    pub related: Vec<(RunId, RunId, String)>,
+    /// Why the store refuses relations for now.
+    pub refusal: Option<&'static str>,
 }
 
 pub(super) type Reply = Receiver<Result<Value, String>>;
@@ -50,6 +54,8 @@ impl Team {
             app,
             lead,
             turn: work.run,
+            related: vec![],
+            refusal: None,
         };
         team.start(work.run);
         team
@@ -102,7 +108,43 @@ impl Team {
     }
 
     pub fn settle(&mut self) -> Vec<Effect> {
-        settle(&mut self.rt, &mut self.app)
+        let (effects, saved) = settle_relations(&mut self.rt, &mut self.app, self.refusal);
+        for relation in saved {
+            let run = |uuid| {
+                let turns = self.app.sessions().iter().flat_map(|s| &s.turns);
+                turns.into_iter().find(|t| t.uuid == uuid).unwrap().id
+            };
+            let relation = (run(relation.from), run(relation.to), relation.kind);
+            self.related.push(relation);
+        }
+        effects
+    }
+
+    /// Where a session says that it came from, until that relation is saved.
+    pub fn source(&self, id: SessionId) -> Option<&str> {
+        let links = &self.app.sessions()[id.index()].links;
+        links.get("naive:source").map(String::as_str)
+    }
+
+    pub fn uuid(&self, run: RunId) -> naive_client::Uuid {
+        let turns = &self.app.sessions()[run.session.index()].turns;
+        turns.iter().find(|turn| turn.id == run).unwrap().uuid
+    }
+
+    /// Send a prompt from the composer of a session.
+    pub fn prompt(&mut self, id: SessionId, text: &str) -> RunId {
+        self.app.dispatch(Command::Focus(id));
+        let effect = composer(&mut self.rt, &mut self.app, text);
+        let Effect::Agent(Action::Submit(next)) = effect else {
+            panic!("{effect:?}")
+        };
+        self.start(next.run);
+        next.run
+    }
+
+    pub fn related(&mut self) -> Vec<(RunId, RunId, &str)> {
+        let related = self.related.iter();
+        related.map(|(a, b, kind)| (*a, *b, &kind[..])).collect()
     }
 
     pub fn submitted(&mut self) -> Submission {
@@ -322,6 +364,16 @@ fn an_isolated_task_waits_for_its_own_worktree() {
     team.finish(team.turn, "Waiting");
     let wake = team.submitted();
     assert!(wake.text.contains("in /trees/one"), "{}", wake.text);
+    team.start(wake.run);
+    assert_eq!(team.settle(), []);
+    let lead = team.turn;
+    assert_eq!(
+        team.related(),
+        [
+            (lead, task.run, "delegated"),
+            (task.run, wake.run, "reported"),
+        ]
+    );
 }
 
 #[test]
@@ -389,6 +441,223 @@ fn a_message_joins_a_running_task_or_waits_for_its_turn_to_end() {
         "{}",
         wake.text
     );
+    team.start(wake.run);
+    assert_eq!(team.settle(), []);
+    let lead = team.turn;
+    assert_eq!(
+        team.related(),
+        [
+            (lead, first.run, "delegated"),
+            (lead, second.run, "delegated"),
+            (lead, next.run, "messaged"),
+            (next.run, wake.run, "reported"),
+        ],
+        "the steered message is unconfirmed"
+    );
+}
+
+#[test]
+fn a_message_added_to_a_turn_is_related_once_the_agent_confirms_it() {
+    let mut team = Team::new("");
+    let (task, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    team.start(first.run);
+    let args = json!({"session_id":task["session_id"],"message":"Also the docs"});
+    let _reply = team.call(team.lead, "send_message", args).unwrap();
+    let [Effect::Agent(Action::Steer { .. })] = team.settle()[..] else {
+        panic!("expected a message")
+    };
+    team.change(first.run, Change::Steered(Ok(())));
+    team.finish(first.run, "Both done");
+    assert_eq!(team.settle(), []);
+    let lead = team.turn;
+    assert_eq!(
+        team.related(),
+        [
+            (lead, first.run, "delegated"),
+            (lead, first.run, "messaged"),
+        ]
+    );
+}
+
+#[test]
+fn messages_and_results_keep_their_turn_when_the_next_one_starts_at_once() {
+    let mut team = Team::new("");
+    let lead = team.turn;
+    let (task, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    let child = first.run.session;
+    team.start(first.run);
+    assert_eq!(team.settle(), []);
+    let send = |team: &mut Team, text| {
+        let args = json!({"session_id":task["session_id"],"message":text});
+        team.call(team.lead, "send_message", args).unwrap()
+    };
+    let _reply = send(&mut team, "Also the docs");
+    let [Effect::Agent(Action::Steer { .. })] = team.settle()[..] else {
+        panic!("expected a message")
+    };
+    team.change(first.run, Change::Steered(Ok(())));
+    team.finish(first.run, "Both done");
+    let second = team.prompt(child, "And the tests");
+    assert_eq!(team.settle(), []);
+    assert_eq!(
+        team.related()[1..],
+        [(lead, first.run, "messaged")],
+        "a message added to a turn"
+    );
+
+    team.finish(second, "Tested");
+    assert_eq!(team.settle(), []);
+    let _reply = send(&mut team, "Ship it");
+    let asked = team.submitted();
+    team.start(asked.run);
+    team.finish(asked.run, "Shipped");
+    let third = team.prompt(child, "Thanks");
+    assert_eq!(team.settle(), []);
+    assert_eq!(
+        team.related()[2..],
+        [(lead, asked.run, "messaged")],
+        "a message that started a turn"
+    );
+
+    team.finish(third, "Bye");
+    team.finish(lead, "Waiting");
+    let wake = team.submitted();
+    team.start(wake.run);
+    team.finish(wake.run, "Read");
+    team.prompt(lead.session, "Next");
+    assert_eq!(team.settle(), []);
+    assert_eq!(
+        team.related()[3..],
+        [(third, wake.run, "reported")],
+        "a result"
+    );
+}
+
+#[test]
+fn a_new_session_keeps_its_source_until_a_turn_starts() {
+    let mut team = Team::new("");
+    let (_, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    let child = first.run.session;
+    let lead = team.uuid(team.turn);
+    team.change(
+        first.run,
+        Change::Finished(Outcome::Failed("offline".into())),
+    );
+    team.settle();
+    assert_eq!(team.source(child), Some(&*format!("delegated:{lead}")));
+    assert_eq!(team.related(), []);
+    let retry = team.prompt(child, "Retry");
+    team.finish(retry, "Done");
+    team.settle();
+    let more = team.prompt(child, "More");
+    team.finish(more, "Done");
+    team.settle();
+    assert_eq!(team.source(child), None);
+    let turn = team.turn;
+    let mut related = team.related();
+    related.retain(|(.., kind)| *kind == "delegated");
+    assert_eq!(related, [(turn, retry, "delegated")]);
+}
+
+#[test]
+fn a_new_session_keeps_its_source_and_first_turn_until_the_relation_is_saved() {
+    let mut team = Team::new("");
+    let (_, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    let child = first.run.session;
+    let (lead, target) = (team.uuid(team.turn), team.uuid(first.run));
+    let waiting = format!("delegated:{lead}:{target}");
+    team.refusal = Some("database is locked");
+    team.start(first.run);
+    team.settle();
+    assert_eq!(team.source(child), Some(&*waiting));
+    team.finish(first.run, "Done");
+    team.settle();
+    assert_eq!(team.source(child), Some(&*waiting));
+    team.refusal = None;
+    team.prompt(child, "More");
+    team.settle();
+    assert_eq!(team.source(child), None);
+    let turn = team.turn;
+    assert_eq!(team.related(), [(turn, first.run, "delegated")]);
+}
+
+#[test]
+fn a_new_session_retries_its_relation_when_its_only_turn_ends() {
+    let mut team = Team::new("");
+    let (_, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    team.refusal = Some("database is locked");
+    team.start(first.run);
+    team.settle();
+    team.refusal = None;
+    team.finish(first.run, "Done");
+    team.settle();
+    assert_eq!(team.source(first.run.session), None);
+    let turn = team.turn;
+    assert_eq!(team.related(), [(turn, first.run, "delegated")]);
+}
+
+#[test]
+fn a_turn_that_ends_during_a_save_retries_it_once_if_it_fails() {
+    let mut team = Team::new("");
+    let (_, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    let child = first.run.session;
+    team.start(first.run);
+    let [Effect::Relations(token, _)] = settle(&mut team.rt, &mut team.app)[..] else {
+        panic!("expected a relation")
+    };
+    team.finish(first.run, "Done");
+    assert_eq!(settle(&mut team.rt, &mut team.app), []);
+    let locked = || Err("database is locked".to_owned());
+    let effect = team
+        .rt
+        .update(&mut team.app, Msg::Related(token, locked()))
+        .effect;
+    let Effect::Relations(token, naive_client::RelationRequest::Save(again)) = effect else {
+        panic!("{effect:?}")
+    };
+    assert_eq!(again.to, team.uuid(first.run));
+    let effect = team
+        .rt
+        .update(&mut team.app, Msg::Related(token, locked()))
+        .effect;
+    assert_eq!(effect, Effect::None, "waits for another turn");
+    assert_eq!(settle(&mut team.rt, &mut team.app), []);
+    assert!(team.source(child).is_some());
+    team.prompt(child, "More");
+    team.settle();
+    assert_eq!(team.source(child), None);
+    let turn = team.turn;
+    assert_eq!(team.related(), [(turn, first.run, "delegated")]);
+}
+
+#[test]
+fn a_new_session_forgets_a_source_that_no_longer_exists() {
+    let mut team = Team::new("");
+    let (_, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    team.refusal = Some("Unknown turn");
+    team.start(first.run);
+    team.settle();
+    assert_eq!(team.source(first.run.session), None);
+    team.refusal = None;
+    team.finish(first.run, "Done");
+    team.settle();
+    assert_eq!(team.related(), []);
+}
+
+#[test]
+fn a_promoted_session_still_relates_its_source() {
+    let mut team = Team::new("");
+    let (_, first) = team.spawn("delegate_task", json!({"task":"One"}));
+    let child = first.run.session;
+    team.app.dispatch(Command::Focus(child));
+    team.rt
+        .start_action(&mut team.app, "naive.side", "promote", "")
+        .unwrap();
+    assert_eq!(team.app.sessions()[child.index()].parent, None);
+    team.start(first.run);
+    team.settle();
+    let turn = team.turn;
+    assert_eq!(team.related(), [(turn, first.run, "delegated")]);
 }
 
 #[test]
@@ -413,6 +682,11 @@ fn waiting_for_a_task_returns_its_result_once() {
     assert_eq!(reply["running"], json!([]));
     team.finish(team.turn, "All done");
     assert_eq!(team.settle(), [], "the lead has already read the result");
+    let lead = team.turn;
+    assert_eq!(
+        team.related(),
+        [(lead, task.run, "delegated"), (task.run, lead, "reported"),]
+    );
 }
 
 #[test]
@@ -429,6 +703,8 @@ fn an_independent_session_never_reports_but_can_answer() {
     team.finish(other.run, "Ready");
     team.finish(team.turn, "Created");
     assert_eq!(team.settle(), []);
+    let lead = team.turn;
+    assert_eq!(team.related(), [(lead, other.run, "spawned")]);
 
     let Effect::Agent(Action::Submit(work)) = team.app.follow_up(team.lead, "ask it".into(), None)
     else {

@@ -52,11 +52,19 @@ pub fn draw(
             |cols| {
                 !dragging
                     && indicator == rect.x
-                    && row
+                    && (row
                         .cursor
                         .iter()
                         .chain(&row.selection)
+                        .chain(row.matches.iter().map(|(r, _)| r))
                         .any(|range| range.start < cols.end && range.end > cols.start)
+                        || row.selected_bytes.as_ref().is_some_and(|bytes| {
+                            row.geometry.cells.iter().any(|(range, source)| {
+                                range.start < usize::from(cols.end)
+                                    && range.end > usize::from(cols.start)
+                                    && bytes.contains(&source.start)
+                            })
+                        }))
             },
         );
         for range in &row.underlines {
@@ -145,6 +153,98 @@ fn navigation(hits: &mut Hits, panel: PanelId, area: Rect, generation: i64, sear
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjacent_images_mask_only_the_selected_or_cursor_strip() {
+        use naive_ui::{DocumentRow, Graphic, Line, PixelRow, SourceRow};
+        use ratatui::{Terminal, backend::TestBackend};
+        use std::sync::Arc;
+        let image = Arc::new(Graphic {
+            width: 32,
+            height: 16,
+            ..Default::default()
+        });
+        let pixels = Arc::new(PixelRow {
+            cells: vec![[[255; 4]; 2]; 4].into(),
+            graphic: Some(image),
+            index: 0,
+            count: 1,
+            cell: (8, 16),
+        });
+        let panel = naive_client::App::default().panels.prompt();
+        let key = naive_client::ItemId::Integer(1);
+        let mut view = DocumentView {
+            margin: 0,
+            top: 0,
+            following: false,
+            drag_id: 1,
+            generation: 1,
+            searching: false,
+            background: None,
+            selected: Some(key.clone()),
+            rows: vec![DocumentRow {
+                key,
+                background_start: 0,
+                underlines: vec![],
+                extend: 0,
+                selection: None,
+                cursor: None,
+                matches: vec![],
+                selected_bytes: None,
+                line: Line {
+                    graphics: vec![(2, Arc::clone(&pixels)), (9, pixels)],
+                    spans: vec![],
+                    background: None,
+                },
+                geometry: SourceRow {
+                    drag_id: 1,
+                    number: 0,
+                    mapped: true,
+                    generation: 1,
+                    revision: 1,
+                    item: "t".into(),
+                    line: "2".into(),
+                    byte: 0,
+                    row_index: None,
+                    cells: vec![(2..6, 0..1), (9..13, 2..3)].into(),
+                },
+            }],
+        };
+        let mut terminal = Terminal::new(TestBackend::new(16, 1)).unwrap();
+        for (cursor, selected, xs) in [
+            (None, None, vec![2, 9]),
+            (Some(2..3), None, vec![9]),
+            (None, Some(2..3), vec![2]),
+        ] {
+            view.rows[0].cursor = cursor;
+            view.rows[0].selected_bytes = selected;
+            let mut hits = Hits::default();
+            terminal
+                .draw(|frame| {
+                    draw(
+                        frame,
+                        panel,
+                        &view,
+                        frame.area(),
+                        &mut hits,
+                        &Palette(Default::default()),
+                    )
+                })
+                .unwrap();
+            for x in [2, 9] {
+                assert_eq!(terminal.backend().buffer()[(x, 0)].symbol(), "▀");
+            }
+            let mut grid = terminal.backend().buffer().clone();
+            let layers = crate::graphics::layers(&hits.graphics, &mut grid, (8, 16));
+            assert_eq!(
+                layers
+                    .iter()
+                    .map(|i| i.destination[0] / 8)
+                    .collect::<Vec<_>>(),
+                xs
+            );
+        }
+    }
 
     #[test]
     fn documents_move_through_their_grammar() {

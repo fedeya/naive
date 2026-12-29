@@ -23,6 +23,7 @@ pub struct ToolRequest {
 #[derive(Debug, PartialEq)]
 pub(crate) enum ToolStep {
     Search(naive_client::TurnSearch, Function),
+    Relations(naive_client::RelationQuery, Function),
     History {
         session: SessionId,
         older: Option<usize>,
@@ -101,6 +102,7 @@ impl Runtime {
         let program: Function = self.tools()?.get("program")?;
         let path = program.call::<Option<String>>(name)?;
         if (pending.contains_key("search")?
+            || pending.contains_key("relations")?
             || pending.contains_key("load")?
             || pending.contains_key("wait")?)
             && path.is_none()
@@ -172,16 +174,30 @@ impl Runtime {
 
     pub(crate) fn read_reply(&self, app: &App, run: RunId, pending: Table) -> Result<ToolReply> {
         let search = pending.get::<Option<Table>>("search")?;
+        let relations = pending
+            .get::<Option<Vec<Table>>>("relations")?
+            .unwrap_or_default();
         let load = pending.get::<Option<Table>>("load")?;
         let wait = pending.get::<Option<Table>>("wait")?;
-        let readers = [&search, &load, &wait].into_iter().flatten().count();
+        let readers = [&search, &load, &wait].into_iter().flatten().count() + relations.len();
         for key in pending.pairs::<String, mlua::Value>() {
-            if !matches!(key?.0.as_str(), "search" | "load" | "wait" | "value") || readers > 1 {
+            if !matches!(
+                key?.0.as_str(),
+                "search" | "relations" | "load" | "wait" | "value"
+            ) || readers > 1
+            {
                 return Err(Error::runtime("Waiting tools may only read sessions"));
             }
         }
         let step = if let Some(spec) = search {
             ToolStep::Search(crate::runtime::turn_search(app, &spec)?, spec.get("done")?)
+        } else if let Some(spec) = relations.first() {
+            let naive_client::RelationRequest::Find(query) =
+                crate::runtime::relation_request(&self.lua, app, spec)?
+            else {
+                return Err(Error::runtime("Waiting tools may only read sessions"));
+            };
+            ToolStep::Relations(query, spec.get("done")?)
         } else if let Some(load) = load {
             ToolStep::History {
                 session: session_id(app, load.get("id")?)?,
