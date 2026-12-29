@@ -12,6 +12,7 @@ use naive_client::{
     HistoryCursor, Msg, NewRelation, RunId, SavedSession, SavedState, SessionId, Status,
     StoredPage, Turn, TurnRelation, Uuid,
 };
+use naive_core::PageFailure;
 use naive_store::{Backfill, Boundary, Orphan, Store};
 use tokio::{
     sync::{mpsc, watch},
@@ -151,7 +152,9 @@ impl Saves {
                     before: Some(before),
                     join_index: None,
                     recovered: None,
-                    failed: Some("Local history storage is unavailable".into()),
+                    failed: Some(PageFailure::Read(
+                        "Local history storage is unavailable".into(),
+                    )),
                 }));
             }
             return ReadRoute::Provider;
@@ -335,7 +338,7 @@ impl Loads {
                 if let Some(orphan) = load.orphan.take() {
                     return load.recover(saves, orphan, vec![]);
                 }
-                self.failed(&mut load, reason);
+                self.failed(app, &mut load, &conversation.provider, reason);
                 return Route::Message(Msg::Stored(load.page));
             }
             self.pending.insert(id, (conversation.clone(), load));
@@ -344,14 +347,18 @@ impl Loads {
         Route::Message(Msg::Stored(load.page))
     }
 
-    fn failed(&mut self, load: &mut Load, reason: String) {
+    fn failed(&mut self, app: &App, load: &mut Load, provider: &str, reason: String) {
         if load.transient
             && let Some(preview) = load.backfill.take()
         {
             load.page.before = Some(preview.next + 1);
             self.previews.insert(load.read.session, preview);
         }
-        load.page.failed = Some(reason);
+        load.page.failed = Some(if app.history_unsupported(provider) {
+            PageFailure::Unsupported(reason)
+        } else {
+            PageFailure::Read(reason)
+        });
     }
 
     pub fn provider(&mut self, app: &mut App, saves: &Saves, msg: Msg) -> Route {
@@ -372,7 +379,7 @@ impl Loads {
                         }
                         saves.push(Job::Recover(Box::new(change), None));
                     } else {
-                        self.failed(&mut load, reason.clone());
+                        self.failed(app, &mut load, provider, reason.clone());
                     }
                     app.update(Msg::Stored(load.page));
                 }
@@ -412,7 +419,7 @@ impl Loads {
             return load.recover(saves, orphan, result.unwrap_or_default());
         }
         match result {
-            Err(reason) => self.failed(&mut load, reason),
+            Err(reason) => self.failed(app, &mut load, &conversation.provider, reason),
             Ok(history) if load.read.follow => {
                 load.follow(app, saves, conversation, history, older)
             }
@@ -641,8 +648,9 @@ async fn write(
                         if available {
                             send_page(&mut store, &tx, load.read).await?;
                         } else {
-                            load.page.failed =
-                                Some("The history conversation is no longer available".into());
+                            load.page.failed = Some(PageFailure::Read(
+                                "The history conversation is no longer available".into(),
+                            ));
                             let _ = tx.send(SyncEvent::History(load));
                         }
                     }
@@ -658,7 +666,7 @@ async fn write(
                         }
                         Err(e) => {
                             load.backfill = None;
-                            load.page.failed = Some(e.to_string());
+                            load.page.failed = Some(PageFailure::Read(e.to_string()));
                         }
                     }
                     let _ = tx.send(SyncEvent::History(load));
@@ -708,7 +716,7 @@ async fn send_page(
                     session: read.session,
                     turns: vec![],
                     before: Some(read.before),
-                    failed: Some(e.to_string()),
+                    failed: Some(PageFailure::Read(e.to_string())),
                 },
                 None,
             )

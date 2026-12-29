@@ -94,7 +94,7 @@ On Unix the optional sixth argument to `submit` carries the [agent integration](
 
 With just `submit`, Naive saves accepted turns and their finished items in the [local archive](persistence.md). Reopening, scrolling, FTS5 search and relations between saved turns work across restarts. The next submission receives the saved native ID. Your backend decides how to resume execution with that ID.
 
-Implement `history` and declare `history = true` to import earlier or external conversations, recover a reply after a crash, follow a subagent or append external turns with `:sync`. Without it, Naive closes orphaned turns as interrupted. Sync and live follow report that the backend does not support history. A preview without storage cannot restore a linked conversation without this handler.
+Implement `history` and declare `history = true` to import earlier or external conversations, recover a reply after a crash, follow a subagent or append external turns with `:sync`. Without it, Naive closes orphaned turns as interrupted. Sync and live follow report that the backend does not support history. A failed follow keeps the local transcript available. A preview without storage cannot restore a linked conversation without this handler.
 
 The first history request has a nil cursor. Return the newest `limit` turns in chronological order, plus an opaque string cursor for the preceding page. Omit the cursor at the beginning of the conversation. A zero limit requests all turns to restore an absolute reading position. Backends that return their entire conversation can ignore the extra arguments and call `done(turns)`.
 

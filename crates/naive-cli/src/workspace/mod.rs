@@ -129,6 +129,7 @@ impl PendingHistory {
         {
             runtime.enqueue(match load {
                 HistoryLoad::Recent => app.load_history(id),
+                HistoryLoad::Follow if app.history_unsupported(app.backend(id)) => return,
                 HistoryLoad::Follow => app.follow_history(id),
                 HistoryLoad::Older => app.load_older(id, 10),
             });
@@ -451,8 +452,17 @@ impl Hub {
             if s.syncing || s.history == History::Loading || s.loading_older {
                 return true;
             }
-            if request.follow
-                && let Err(reason) = app.history_available(app.backend(sid))
+            let notice = if request.follow {
+                app.history_available(app.backend(sid)).err()
+            } else if !older && s.older_failed && s.turns.is_empty() {
+                s.conversation
+                    .as_ref()
+                    .and_then(|c| app.history_available(&c.provider).err())
+            } else {
+                None
+            };
+            if s.history != History::Ready
+                && let Some(reason) = notice
             {
                 p.reply(id, Err(reason));
                 return false;
@@ -485,6 +495,9 @@ impl Hub {
             };
             p.images(services::images(&event));
             p.send(&event, &[]);
+            if let Some(reason) = notice {
+                p.send(&E::Notice(reason), &[]);
+            }
             false
         });
         self.drop_failed(runtime)

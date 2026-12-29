@@ -827,7 +827,10 @@ impl App {
                 });
             }
             Msg::Stored(page) => {
-                let failure = page.failed.clone();
+                let failure = page.failed.as_ref().map(|error| match error {
+                    naive_core::PageFailure::Read(reason)
+                    | naive_core::PageFailure::Unsupported(reason) => reason.clone(),
+                });
                 return self.apply_content(
                     page.session,
                     false,
@@ -1317,16 +1320,20 @@ impl App {
         self.resume_thread(id, self.view.active != Some(id))
     }
 
+    pub fn history_unsupported(&self, provider: &str) -> bool {
+        self.projection
+            .local
+            .capabilities
+            .get(provider)
+            .is_some_and(|c| !c.history)
+    }
+
     pub fn history_available(&self, provider: &str) -> Result<(), String> {
         let catalog = &self.projection.local;
         if let Some(reason) = catalog.offline.get(provider) {
             return Err(reason.clone());
         }
-        if catalog
-            .capabilities
-            .get(provider)
-            .is_some_and(|c| !c.history)
-        {
+        if self.history_unsupported(provider) {
             return Err(format!("{provider} does not support history"));
         }
         Ok(())

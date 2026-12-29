@@ -252,13 +252,18 @@ pub struct TurnRelation {
     pub created_at: i64,
 }
 
+pub enum PageFailure {
+    Read(String),
+    Unsupported(String),
+}
+
 pub struct StoredPage {
     pub join_index: Option<usize>,
     pub recovered: Option<(usize, i64)>,
     pub session: SessionId,
     pub turns: Vec<Turn>,
     pub before: Option<i64>,
-    pub failed: Option<String>,
+    pub failed: Option<PageFailure>,
 }
 
 #[derive(Debug)]
@@ -1335,7 +1340,9 @@ impl Workspace {
         if s.loading_older {
             s.loading_older = false;
             s.prepend(page.turns);
-        } else if let Some(reason) = page.failed.filter(|_| page.turns.is_empty()) {
+        } else if page.turns.is_empty()
+            && let Some(PageFailure::Read(reason)) = page.failed
+        {
             s.fail_window(reason);
         } else {
             s.finish_window(page.turns);
@@ -1418,9 +1425,7 @@ impl Workspace {
                             segment: s.previous_conversations.len(),
                             ..Default::default()
                         });
-                        if !s.loading_older {
-                            s.drop_live(&cursor, &mut history);
-                        }
+                        s.drop_live(&cursor, &mut history);
                         let (mut turns, next) = s.backfill_page(cursor, history, older);
                         let previous = next.as_ref().is_some_and(|c| c.older.is_none());
                         s.pages = Pagination::Provider(next);

@@ -2087,6 +2087,9 @@ sys.exit(str(row))
         let mut client = agent.open();
         let mut grid = screen();
         wait_visible(&client, &mut grid, "accepted-first");
+        client.send(":lua naive.sessions.focus(1, { follow = true })\r");
+        wait_visible(&client, &mut grid, "shell does not support history");
+        wait_visible(&client, &mut grid, "accepted-first");
         client.send("i");
         wait_visible(&client, &mut grid, "INSERT");
         client.paste("second");

@@ -1741,3 +1741,76 @@ fn submit_only_backend_without_storage_settles_the_history_request() {
         History::Failed("Backend does not support history".into())
     );
 }
+
+#[tokio::test]
+async fn unsupported_legacy_head_allows_submit_and_keeps_the_import_cursor() {
+    for switched in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut initial = App::default();
+        let id = initial.workspace_mut().restore(
+            "/work".into(),
+            naive_core::Record {
+                conversation: Some(ConversationRef {
+                    provider: "echo".into(),
+                    native_id: "thread".into(),
+                }),
+                previous_conversations: if switched {
+                    vec![naive_client::Segment {
+                        conversation: thread("codex"),
+                        end: 1,
+                    }]
+                } else {
+                    vec![]
+                },
+                activity: if switched { 2 } else { 1 },
+                ..naive_core::Record::new()
+            },
+        );
+        let uuid = initial.sessions()[id.index()].uuid;
+        let mut db = Store::open(dir.path()).await.unwrap();
+        db.save(&SavedState::default(), &initial.saved_state())
+            .await
+            .unwrap();
+        let (cursor, _) = db.backfill_state(uuid).await.unwrap().unwrap();
+        drop(db);
+
+        let mut local = open(dir.path()).await.unwrap();
+        let mut loads = Loads::default();
+        let mut backend = (!switched).then(|| echo(&mut local.app));
+        let Effect::Agent(action) = local.app.dispatch(Command::Focus(id)) else {
+            panic!()
+        };
+        assert!(matches!(
+            local.saves.read(&local.app, &action),
+            ReadRoute::Queued
+        ));
+        let route = match next(&mut local, &mut loads).await {
+            Route::Provider(action) if switched => {
+                let mut reader = echo(&mut local.app);
+                let event = reader.command("echo", action).unwrap().pop().unwrap();
+                backend = Some(reader);
+                loads.provider(&mut local.app, &local.saves, Msg::Agent(event))
+            }
+            other => other,
+        };
+        let Route::Message(msg) = route else { panic!() };
+        local.app.update(msg);
+        let s = local.app.workspace().get(id).unwrap();
+        assert_eq!(s.history, History::Ready);
+        assert!(s.older_failed && s.has_older() && s.turns.is_empty());
+        assert!(
+            local
+                .app
+                .notice()
+                .unwrap()
+                .contains("does not support history")
+        );
+        submit_echo(&mut local, backend.as_mut().unwrap(), id, "continue");
+        close(local).await;
+        let mut db = Store::open(dir.path()).await.unwrap();
+        assert_eq!(db.backfill_state(uuid).await.unwrap().unwrap().0, cursor);
+        let (saved, _) = db.history(uuid, id, i64::MAX, 1).await.unwrap();
+        assert_eq!(saved.turns[0].prompt, "continue");
+        assert_eq!(saved.turns[0].items[0].text, "Echo continue");
+    }
+}
