@@ -46,6 +46,54 @@ do
 end
 
 do
+  local app = naive.headless.new { width = 140, height = 30 }
+  app:open("/work/maximized")
+  app:feed("<Esc>:vsplit<CR>")
+  app:lua([[
+    W, T = naive.windows, naive.tabs
+    first = W.current().id
+    W.open(W.current().resource, {tab=true})
+  ]])
+  app:feed(":vsplit<CR>")
+  app:lua([[
+    second = W.current().id
+    W.place(second, {maximized=true})
+  ]])
+  app:lua([[assert(W.current().zoomed); W.place(first, {maximized=true})]])
+  app:lua([[
+    assert(W.current().id == first and W.current().zoomed)
+    local resource = naive.resources.create {
+      render = function(win) return naive.ui.document {key="log", buffer=win.primary} end,
+    }
+    W.open(naive.buffers.get_or_create(resource, "log"), {float=true})
+  ]])
+  app:lua([[assert(W.current().floating); overlay = W.current().id; T.select(2)]])
+  app:lua([[assert(W.current().id == second and W.current().zoomed); W.close(overlay)]])
+  app:lua([[assert(W.current().id == second and W.current().zoomed); T.select(1)]])
+  app:lua([[assert(W.current().id == first and W.current().zoomed); W.place(first, {split="down"})]])
+  app:lua([[assert(not W.current().zoomed); T.select(2)]])
+  app:lua([[assert(W.current().id == second and W.current().zoomed); T.select(1)]])
+  app:lua([[assert(not W.current().zoomed); W.close(second)]])
+  app:lua([[assert(not W.current().zoomed); T.select(2)]])
+  app:lua([[assert(not W.current().zoomed and not T.tree().zoomed)]])
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/reveal")
+  app:feed("<Esc>")
+  app:lua([[
+    W = naive.windows
+    sibling = W.current().id
+    W.open(W.current().resource, {maximized=true})
+  ]])
+  app:lua([[assert(W.current().zoomed); W.focus(sibling)]])
+  app:lua([[assert(not W.current().zoomed); W.open(W.current().resource, {tab=true})]])
+  app:lua([[naive.tabs.select(1)]])
+  app:lua([[assert(W.current().id == sibling and not naive.tabs.tree().zoomed)]])
+end
+
+do
   local app = naive.headless.new()
   app:open("/work/guard")
   app:feed("<Esc><prefix>%<C-h><C-w>z")

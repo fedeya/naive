@@ -213,9 +213,9 @@ local function compose(ctx)
     local key = ctx.focused_group
     if tree:get(key) then
       if tree.zoomed then tree.zoomed = nil else tree.zoomed = key end
-      tree.root.children[tree.root.active].zoom = tree.zoomed
     end
   end
+  tree.root.children[tree.root.active].zoom = tree.zoomed
   ui.layout_owner = nil
   local key = M.key()
   walk(tree.root, function(node)
@@ -438,7 +438,6 @@ function workspace.action(action, moving)
       return true
     end
     tree:zoom(win.group)
-    tree.root.children[tree.root.active].zoom = tree.zoomed
   end
   return true
 end

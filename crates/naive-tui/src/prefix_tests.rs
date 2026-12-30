@@ -743,8 +743,61 @@ async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
     );
 }
 
-fn attaching_terminal() -> (App, Tui, mpsc::Sender<Input>) {
-    let (mut app, mut runtime, mut tui, tx) = setup();
+#[tokio::test]
+async fn f12_restores_a_window_opened_maximized() {
+    check_maximized_tab(false).await;
+}
+
+#[tokio::test]
+async fn f12_restores_a_window_placed_maximized() {
+    check_maximized_tab(true).await;
+}
+
+async fn check_maximized_tab(place: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("init.lua");
+    std::fs::write(
+        &file,
+        r#"
+        local W = naive.windows
+        naive.keymap.set("n", "O", function() W.open(W.current().resource, { maximized = true }) end)
+        naive.keymap.set("n", "S", function() W.split("right") end)
+        naive.keymap.set("n", "M", function() W.place(W.current().id, { maximized = true }) end)
+    "#,
+    )
+    .unwrap();
+    let (mut app, mut runtime, mut tui, tx) = setup_with(Source::Explicit(file));
+    app.dispatch(Command::Normal);
+    tui.draw(&mut app, &mut runtime);
+    let chat = app.panel();
+    let visible = |tui: &Tui| tui.hits.panels.iter().any(|(id, _)| *id == chat);
+    assert!(visible(&tui));
+    for ch in if place { "SM" } else { "O" }.chars() {
+        key(&tx, KeyCode::Char(ch));
+        let cmd = next(&mut tui, &mut app).await.unwrap();
+        runtime.update(&mut app, Msg::Command(cmd));
+        tui.draw(&mut app, &mut runtime);
+    }
+    let view = app.panel();
+    assert_ne!(view, chat);
+    assert!(!visible(&tui));
+    show_shell_tab(&mut app, &mut runtime, &mut tui);
+    key(&tx, KeyCode::F(12));
+    let toggle = next(&mut tui, &mut app).await.unwrap();
+    assert_eq!(toggle, Command::ToggleTerminal);
+    runtime.update(&mut app, Msg::Command(toggle));
+    tui.draw(&mut app, &mut runtime);
+    assert_eq!(app.panel(), view);
+    assert!(!visible(&tui), "F12 exposed the hidden sibling");
+    prefix(&tx);
+    key(&tx, KeyCode::Char('z'));
+    let zoom = next(&mut tui, &mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(zoom));
+    tui.draw(&mut app, &mut runtime);
+    assert!(visible(&tui));
+}
+
+fn show_shell_tab(app: &mut App, runtime: &mut Runtime, tui: &mut Tui) {
     app.show_new_terminal(
         14,
         TerminalSpec {
@@ -755,9 +808,14 @@ fn attaching_terminal() -> (App, Tui, mpsc::Sender<Input>) {
         TerminalPlacement::Window,
     )
     .unwrap();
-    runtime.update(&mut app, Msg::Wake);
-    tui.draw(&mut app, &mut runtime);
+    runtime.update(app, Msg::Wake);
+    tui.draw(app, runtime);
     assert_eq!(app.mode(), Mode::Terminal);
+}
+
+fn attaching_terminal() -> (App, Tui, mpsc::Sender<Input>) {
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    show_shell_tab(&mut app, &mut runtime, &mut tui);
     assert!(app.focused_terminal().is_some());
     assert!(!tui.awaiting_terminal(&app));
     tui.begin_terminal_attach(14);

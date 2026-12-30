@@ -15,7 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::Runtime;
-use crate::runtime::rendering;
+use crate::runtime::{Terminals, rendering};
 
 mod text;
 use text::TextSpec;
@@ -29,6 +29,21 @@ pub(crate) use lines::{item_key, line, lines};
 
 mod resource;
 pub(super) use resource::Resource;
+
+struct TerminalContext<'a> {
+    lua: &'a Lua,
+    previous: Option<Terminals>,
+}
+
+impl Drop for TerminalContext<'_> {
+    fn drop(&mut self) {
+        if let Some(previous) = self.previous.take() {
+            self.lua.set_app_data(previous);
+        } else {
+            self.lua.remove_app_data::<Terminals>();
+        }
+    }
+}
 
 /// Keep the reply destination independent of mutable Lua presentation fields.
 pub(super) struct RequestTarget {
@@ -271,10 +286,11 @@ impl Scene {
             .map(|session| session.get("requests"))
             .transpose()?;
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
-        lua.set_app_data(crate::runtime::Terminals::new(app));
-        let root = ui.get::<Function>("compose")?.call::<Table>(&ctx);
-        lua.remove_app_data::<crate::runtime::Terminals>();
-        let root = root?;
+        let terminal_context = TerminalContext {
+            lua,
+            previous: lua.set_app_data(Terminals::new(app)),
+        };
+        let root = ui.get::<Function>("compose")?.call::<Table>(&ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(app, root, &mut seen, 0)?;
         let mut layout: Vec<_> = layout_nodes(app, tree, width, height, self.cursor)?
@@ -428,6 +444,7 @@ impl Scene {
                 other => ready.push((other, bounds, None, slot)),
             }
         }
+        drop(terminal_context);
         ready.reverse();
         while let Some((leaf, bounds, owner, slot)) = ready.pop() {
             if owner.is_some() {

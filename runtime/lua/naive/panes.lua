@@ -325,10 +325,13 @@ local function detach(tree, path, release)
     if parent.kind == "split" then
       (release or windows.release_split)(parent.key)
     end
-    if parent.kind == "overlay" and tree.zoomed == parent.key then
-      tree.zoomed = index == 2 and parent.return_zoom or nil
-    end
     replace(tree, path, items[1])
+    if parent.kind == "overlay" then
+      local zoom = index == 2 and parent.return_zoom or nil
+      if tree.zoomed == parent.key then tree.zoomed = zoom end
+      local tab = path[1] and path[1].parent.children[path[1].index]
+      if tab and tab.zoom == parent.key then tab.zoom = zoom end
+    end
     return items[1]
   end
   if #items == 0 then
@@ -342,6 +345,7 @@ local function detach(tree, path, release)
   local active, history = adjust(parent.active), adjust(parent.history)
   parent.active = active or math.min(index, #items)
   parent.history = active and history or nil
+  if not active and parent == tree.root then tree.zoomed = items[parent.active].zoom end
   return items[parent.active]
 end
 
