@@ -14,11 +14,11 @@ fn golden<T: DeserializeOwned + Serialize>(expected: Value) -> T {
 }
 
 #[test]
-fn version_one_handshake_and_summary_exclude_private_state() {
-    assert_eq!(VERSION, 1);
-    assert!(compatible(1));
-    assert!(!compatible(0) && !compatible(2));
-    golden::<ClientFrame>(json!({"Request":{"id":1,"request":{"Hello":1}}}));
+fn version_two_handshake_and_summary_exclude_private_state() {
+    assert_eq!(VERSION, 2);
+    assert!(compatible(2));
+    assert!(!compatible(0) && !compatible(1) && !compatible(3));
+    golden::<ClientFrame>(json!({"Request":{"id":1,"request":{"Hello":2}}}));
     let mut ws = Workspace::default();
     let id = ws.restore_on_host(
         Some("lab".into()),
@@ -130,9 +130,9 @@ fn commands_and_host_services() {
         json!({"MarkRead":{"session":ID,"through":42}}),
         json!({"CachedImages":["a"]}),
         json!({"CreateSession":{"cwd":"/w","project":null,"parent_uuid":ID,
-            "backend":"p","options":{},"title":null,"links":{},"prepare":true}}),
+            "backend":"p","options":{},"title":null,"stage":null,"links":{},"conversation":null,"prepare":true}}),
         json!({"CreateSession":{"cwd":"/w","project":null,"parent_uuid":null,
-            "backend":"p","options":{},"title":null,"stage":"settled","links":{},"prepare":false}}),
+            "backend":"p","options":{},"title":null,"stage":"settled","links":{},"conversation":null,"prepare":false}}),
         json!({"PromoteSession":{"session":ID}}),
         json!({"Submit":{"session":ID,"text":"hi","origin":null}}),
         json!({"Steer":{"session":ID,"run":2,"text":"go","origin":null}}),
@@ -166,8 +166,8 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
     let at = json!({"session":0,"index":0});
     let expected = json!({"activity":0,"provider":"p","conversation":null,"outcome":null,
         "turn":{"id":at,"uuid":submission.turn_uuid,"prompt":"go","prompt_status":"Running","status":"Sending",
-            "items":[],"item_index":{},"requests":[],"origin":null,"provider_change":null,
-            "activity":null,"notice":null,"progress":"sending","draft_revision":null,"steering":null}
+            "items":[],"requests":[],"origin":null,"provider_change":null,
+            "activity":null,"notice":null,"progress":"sending"}
     });
     let mut legacy = expected.clone();
     legacy["turn"].as_object_mut().unwrap().remove("uuid");
@@ -212,8 +212,8 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
     let shared: SharedLiveTurn =
         serde_json::from_value(serde_json::to_value(live).unwrap()).unwrap();
     assert_eq!(
-        serde_json::to_value(&shared).unwrap()["turn"]["steering"],
-        json!([null, 0])
+        serde_json::to_value(&shared).unwrap()["turn"]["steering_item"],
+        json!("naive:steer:0")
     );
     viewer.set_draft(other, "steer".into());
     let run = shared.adopt(&mut viewer, other).unwrap();

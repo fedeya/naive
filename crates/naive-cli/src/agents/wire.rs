@@ -7,15 +7,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. Version 10 carries the origin of a steer apart from its text.
-pub const VERSION: u32 = 10;
+/// carry. Version 11 omits internal `Turn` indices and tracks draft recovery
+/// explicitly on `LiveTurn`.
+pub const VERSION: u32 = 11;
 
 /// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
 /// Versions before 10 ignore the origin of a steer and deliver only its text.
-/// Such a host cannot give the origin back if the workspace restarts again
-/// before that turn ends.
+/// Versions before 11 send raw internal `Turn` indices that the receiver now
+/// validates and rebuilds on decode.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 10 && matches!(version, 3..=9))
+    version == VERSION || (VERSION == 11 && matches!(version, 3..=10))
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -231,7 +232,7 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 10);
+        assert_eq!(VERSION, 11);
         assert_eq!(
             sent,
             json!([
@@ -250,22 +251,22 @@ mod tests {
         assert_eq!(
             received,
             json!([
-                { "Welcome": 10 },
+                { "Welcome": 11 },
                 { "CheckImages": ["k"] },
                 { "Image": image() },
                 { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },
                 { "Turn": [zero, {
                     "activity":0,"provider": "p", "conversation": thread, "outcome": null,
+                    "from_draft": true,
                     "turn": {
                         "uuid":turn_uuid,"id": at, "prompt": "Go", "prompt_status": "Completed", "status": "Running",
                         "started_at": started_at,
                         "items": [{ "id": "i", "info": message, "text": "t", "revision": 1 }],
-                        "item_index": { "i": 0 },
                         "requests": [{
                             "data": null, "id": "r", "kind": "k", "title": "t", "description": "d",
                             "actions": [{ "id": "a", "label": "l", "detail": null }], "responding": false,
                         }],
-                        "origin":null,"provider_change":null,"activity":null,"notice": null, "progress": null, "draft_revision": 0, "steering": null,
+                        "origin":null,"provider_change":null,"activity":null,"notice": null, "progress": null,
                     },
                 }] },
                 { "Agent": [zero, { "Turn": { "run": at, "change": { "Finished": { "Failed": "f" } } } }] },

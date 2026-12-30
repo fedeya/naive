@@ -2687,7 +2687,7 @@ name = "naive-store"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "naive-client",
+ "naive-core",
  "serde_json",
  "sqlx",
  "tempfile",

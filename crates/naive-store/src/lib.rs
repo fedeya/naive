@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use naive_client::Uuid;
+use naive_core::Uuid;
 use sqlx::{
     ConnectOptions, Connection, SqliteConnection, migrate::Migrator, sqlite::SqliteConnectOptions,
 };
@@ -163,7 +163,7 @@ async fn migrate(connection: &mut SqliteConnection) -> sqlx::Result<()> {
                 .await?;
         for id in ids {
             sqlx::query("UPDATE sessions SET uuid=?1 WHERE id=?2")
-                .bind(naive_client::Uuid::now_v7())
+                .bind(naive_core::Uuid::now_v7())
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;

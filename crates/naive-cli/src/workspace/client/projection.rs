@@ -23,18 +23,12 @@ impl Client {
         let record = naive_core::Record {
             draft: self.drafts.remove(&s.uuid).unwrap_or_default(),
             uuid: Some(s.uuid),
-            project: s.project.map(|p| p.0),
+            meta: s.meta,
             pending: matches!(s.status, S::Pending | S::Preparing | S::Queued)
                 || s.setup_error.is_some(),
-            title: s.title,
-            conversation: s.conversation,
             activity: s.activity,
             summary,
             updated_at: s.updated_at,
-            options: s.options,
-            backend: s.backend,
-            stage: s.stage,
-            links: s.links,
             parent: s
                 .parent_uuid
                 .and_then(|uuid| app.session_by_uuid(uuid))

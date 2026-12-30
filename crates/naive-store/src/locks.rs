@@ -7,7 +7,26 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use naive_client::{SessionLocks, Uuid};
+use naive_core::{SessionLocks, Uuid};
+
+#[cfg(unix)]
+fn same_file(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let fd_meta = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(path_meta) => Ok(fd_meta.dev() == path_meta.dev() && fd_meta.ino() == path_meta.ino()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn remove_if_same(file: &File, path: &Path) {
+    #[cfg(unix)]
+    if !matches!(same_file(file, path), Ok(true)) {
+        return;
+    }
+    let _ = fs::remove_file(path);
+}
 
 /// Held by an agent host while a turn is running or waiting to settle.
 /// Dropping it removes the reservation file once no other holder remains.
@@ -19,7 +38,7 @@ pub struct TurnReservation {
 impl Drop for TurnReservation {
     fn drop(&mut self) {
         if self.file.try_lock().is_ok() {
-            let _ = fs::remove_file(&self.path);
+            remove_if_same(&self.file, &self.path);
         }
     }
 }
@@ -30,9 +49,15 @@ pub fn reserve_turn(data: &Path, uuid: Uuid) -> io::Result<TurnReservation> {
     let dir = data.join("sessions");
     crate::private_dir(&dir)?;
     let path = dir.join(format!("{uuid}.turn"));
-    let file = crate::private_file(&path)?;
-    file.lock_shared()?;
-    Ok(TurnReservation { file, path })
+    loop {
+        let file = crate::private_file(&path)?;
+        file.lock_shared()?;
+        #[cfg(unix)]
+        if !same_file(&file, &path)? {
+            continue;
+        }
+        return Ok(TurnReservation { file, path });
+    }
 }
 
 /// Tracks sessions whose turns are still held by an un-adopted agent host.
@@ -49,7 +74,7 @@ fn probe_turn(path: &Path) -> bool {
     match File::options().read(true).write(true).open(path) {
         Ok(file) => match file.try_lock() {
             Ok(()) => {
-                let _ = fs::remove_file(path);
+                remove_if_same(&file, path);
                 false
             }
             Err(TryLockError::WouldBlock | TryLockError::Error(_)) => true,
@@ -88,7 +113,7 @@ impl Locks {
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
-        self.0.lock().unwrap()
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -118,5 +143,33 @@ impl SessionLocks for Locks {
         let mut inner = self.inner();
         let Inner { dir, reserved } = &mut *inner;
         reserved.retain(|uuid| probe_turn(&dir.join(format!("{uuid}.turn"))));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locks_recover_from_poison_and_reservation_survives_stale_unlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let uuid = Uuid::now_v7();
+        let first = reserve_turn(dir.path(), uuid).unwrap();
+        let second = reserve_turn(dir.path(), uuid).unwrap();
+        let locks = Locks::new(dir.path()).unwrap();
+        assert!(locks.reserved(uuid));
+
+        let poisoned = locks.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = poisoned.0.lock().unwrap();
+            panic!("poison");
+        }));
+        assert!(locks.reserved(uuid));
+        assert!(locks.has_reserved());
+        drop(first);
+        assert!(locks.reserved(uuid));
+        drop(second);
+        assert!(!locks.reserved(uuid));
+        assert!(!locks.has_reserved());
     }
 }

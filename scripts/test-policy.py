@@ -129,6 +129,17 @@ require("naive.ui")
         for kind in (None, "build"):
             self.assertTrue(list(policy["check_graph"](graph(kind))))
 
+        store_graph = lambda target: [
+            {
+                "name": "naive-store",
+                "manifest_path": "store",
+                "dependencies": [{"name": target, "kind": None}],
+            },
+            {"name": target, "manifest_path": target, "dependencies": []},
+        ]
+        self.assertFalse(list(policy["check_graph"](store_graph("naive-core"))))
+        self.assertTrue(list(policy["check_graph"](store_graph("naive-client"))))
+
 
 if __name__ == "__main__":
     unittest.main(argv=[__file__])

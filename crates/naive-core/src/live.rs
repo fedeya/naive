@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, AgentEvent, Change, ConversationRef, HistoricalTurn, Outcome, RunId, Session,
+    Action, AgentEvent, Change, ConversationRef, HistoricalTurn, Origin, Outcome, RunId, Session,
     SessionId, Status, Submission, Turn, Uuid, Workspace,
 };
 
@@ -33,6 +33,10 @@ pub struct LiveTurn {
     turn: Turn,
     /// The end of the turn, until a client has seen it.
     pub outcome: Option<Outcome>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_draft: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    steer_from_draft: bool,
 }
 
 /// A subscriber never owns the sender's draft recovery markers. Strip them
@@ -44,12 +48,12 @@ pub struct SharedLiveTurn(LiveTurn);
 
 impl From<LiveTurn> for SharedLiveTurn {
     fn from(mut live: LiveTurn) -> Self {
+        live.from_draft = false;
+        live.steer_from_draft = false;
         live.turn.draft_revision = None;
+        live.turn.steer_draft_revision = None;
         live.turn.handoff_context = None;
         live.turn.started_at = None;
-        if let Some((revision, _)) = &mut live.turn.steering {
-            *revision = None;
-        }
         Self(live)
     }
 }
@@ -86,13 +90,19 @@ impl SharedLiveTurn {
 pub struct SharedHistoryTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uuid: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
     #[serde(flatten)]
     pub history: HistoricalTurn,
 }
 
 impl SharedHistoryTurn {
     pub fn into_turn(self, id: SessionId) -> Turn {
-        let mut turn = Turn::historical(RunId::session(id), self.history);
+        let mut turn = if let Some(origin) = self.origin {
+            Turn::stored(RunId::session(id), self.history, Some(origin))
+        } else {
+            Turn::historical(RunId::session(id), self.history)
+        };
         if let Some(uuid) = self.uuid {
             turn.uuid = uuid;
         }
@@ -112,6 +122,8 @@ impl Session {
                     .flatten(),
                 turn: turn.clone(),
                 outcome: None,
+                from_draft: false,
+                steer_from_draft: false,
             }
             .into(),
         )
@@ -123,14 +135,12 @@ impl Session {
             };
             Some(SharedHistoryTurn {
                 uuid: Some(turn.uuid),
+                origin: turn.origin.clone(),
                 history: HistoricalTurn {
                     provider_change: turn.provider_change.clone(),
                     native_turn_id: turn.native_turn_id.clone(),
                     duration_ms: turn.duration_ms,
-                    prompt: turn
-                        .origin
-                        .as_ref()
-                        .map_or_else(|| turn.prompt.clone(), |o| o.attach(&turn.prompt)),
+                    prompt: turn.prompt.clone(),
                     outcome: outcome.clone(),
                     items: turn
                         .items
@@ -162,6 +172,8 @@ impl LiveTurn {
             conversation: None,
             turn,
             outcome: None,
+            from_draft: submission.from_draft,
+            steer_from_draft: false,
         }
     }
 
@@ -175,6 +187,8 @@ impl LiveTurn {
             conversation: Some(conversation),
             turn,
             outcome: None,
+            from_draft: false,
+            steer_from_draft: false,
         }
     }
 
@@ -207,7 +221,9 @@ impl LiveTurn {
     pub fn request(&mut self, action: &Action) {
         match action {
             Action::Steer { text, origin, .. } => {
-                let revision = origin.is_none().then_some(0);
+                let from_draft = origin.is_none();
+                let revision = from_draft.then_some(0);
+                self.steer_from_draft = from_draft;
                 self.turn.steer(text.clone(), origin.as_ref(), revision);
             }
             Action::Respond(response) => {
@@ -233,9 +249,11 @@ impl LiveTurn {
                 self.turn.accept();
             }
             Change::Steered(result) => {
+                self.steer_from_draft = false;
                 self.turn.settle_steer(result);
             }
             Change::Finished(outcome) => {
+                self.steer_from_draft = false;
                 self.turn.stop_timer(duration_ms);
                 self.outcome = Some(outcome);
             }
@@ -348,6 +366,8 @@ impl Session {
         let LiveTurn {
             conversation,
             mut turn,
+            from_draft,
+            steer_from_draft,
             ..
         } = live;
         self.local.joined = None;
@@ -357,23 +377,21 @@ impl Session {
             self.activity = before;
         }
         if recover_draft {
-            let steer = turn.steering.map(|(_, index)| &turn.items[index].text);
-            if (turn.draft_revision.is_some() && self.draft == turn.prompt)
-                || steer == Some(&self.draft)
+            let steer = turn.steering_text();
+            if (from_draft && self.draft == turn.prompt)
+                || (steer_from_draft && steer == Some(self.draft.as_str()))
             {
                 self.local.draft.clear();
             }
         }
-        turn.draft_revision = turn
-            .draft_revision
-            .filter(|_| turn.status == Status::Sending)
-            .map(|_| self.local.draft_revision);
+        turn.draft_revision = (recover_draft && from_draft && turn.status == Status::Sending)
+            .then_some(self.local.draft_revision);
+        turn.steer_draft_revision =
+            (recover_draft && steer_from_draft && turn.steering_item.is_some())
+                .then_some(self.local.draft_revision);
         self.background = (Some(run), 0);
         self.options_run = Some(run);
         self.dirty_options.clear();
-        if let Some((revision, _)) = &mut turn.steering {
-            *revision = revision.map(|_| self.local.draft_revision);
-        }
         let progress = turn.progress.take();
         turn.status = Status::Sending;
         self.stamp_turn(&mut turn);
@@ -382,19 +400,22 @@ impl Session {
         if let Some(reference) = conversation {
             let known = self.conversation.as_ref() == Some(&reference);
             let updated_at = self.updated_at;
-            let Turn {
-                started,
-                started_at,
-                ..
-            } = self.turns[run.index];
+            let (started, started_at) = self
+                .turns
+                .get(run.index)
+                .map_or((None, None), |t| (t.started, t.started_at));
             self.apply(run, Change::Started(reference), None);
-            self.turns[run.index].started = started;
-            self.turns[run.index].started_at = started_at;
+            if let Some(turn) = self.turns.get_mut(run.index) {
+                turn.started = started;
+                turn.started_at = started_at;
+            }
             if known {
                 self.updated_at = updated_at;
             }
         }
-        self.turns[run.index].progress = progress;
+        if let Some(turn) = self.turns.get_mut(run.index) {
+            turn.progress = progress;
+        }
         Some(run)
     }
 }
@@ -408,8 +429,11 @@ impl Workspace {
     pub fn take_steer(&mut self, run: RunId) -> Option<PendingSteer> {
         let s = self.sessions.get_mut(run.session.0)?;
         let turn = s.turns.last_mut().filter(|t| t.id == run)?;
-        let (revision, index) = turn.steering.take()?;
+        let index = turn.steer_index()?;
+        let revision = turn.steer_draft_revision.take();
+        let id = turn.steering_item.take()?;
         let item = turn.items.remove(index);
+        turn.item_index.remove(&id);
         for position in turn.item_index.values_mut() {
             if *position > index {
                 *position -= 1;
@@ -424,7 +448,9 @@ impl Workspace {
     }
 
     pub fn resolve_steer(&mut self, run: RunId, pending: PendingSteer, accepted: bool) {
-        let s = &mut self.sessions[run.session.0];
+        let Some(s) = self.sessions.get_mut(run.session.0) else {
+            return;
+        };
         if accepted {
             if s.steerable()
                 && let Some(turn) = s.turns.last_mut().filter(|t| t.id == run)
@@ -439,7 +465,9 @@ impl Workspace {
     }
 
     pub fn discard_active_turn(&mut self, id: SessionId) {
-        let s = &mut self.sessions[id.0];
+        let Some(s) = self.sessions.get_mut(id.0) else {
+            return;
+        };
         if s.active_turn().is_some() {
             s.turns.pop();
             s.history_revision += 1;
@@ -591,7 +619,10 @@ mod tests {
         ws.create("/other".into());
         let record = Record {
             draft: draft.into(),
-            conversation,
+            meta: crate::SessionMeta {
+                conversation,
+                ..Default::default()
+            },
             ..Record::new()
         };
         let id = ws.restore("/work".into(), record);
@@ -794,7 +825,10 @@ mod tests {
             "/work".into(),
             Record {
                 activity: 1,
-                conversation: Some(reference()),
+                meta: crate::SessionMeta {
+                    conversation: Some(reference()),
+                    ..Default::default()
+                },
                 ..Record::new()
             },
         );
@@ -983,5 +1017,64 @@ mod tests {
         let action = Action::Submit(ws.submit(id).unwrap());
         let wire = serde_json::to_vec(&action).unwrap();
         assert_eq!(serde_json::from_slice::<Action>(&wire).unwrap(), action);
+    }
+
+    #[test]
+    fn shared_history_turn_preserves_origin_without_xml_framing() {
+        let origin = Origin(serde_json::json!({ "kind": "report", "id": 7 }));
+        let mut ws = Workspace::default();
+        let id = ws.create("/work".into());
+        let sub = ws
+            .follow_up(id, "plain prompt".into(), Some(origin.clone()))
+            .unwrap();
+        ws.apply(AgentEvent::turn(sub.run, Change::Started(reference())));
+        ws.apply(AgentEvent::turn(
+            sub.run,
+            Change::Finished(Outcome::Completed),
+        ));
+        let shared = ws.get(id).unwrap().completed().next().unwrap();
+        assert_eq!(shared.origin, Some(origin.clone()));
+        assert_eq!(shared.history.prompt, "plain prompt");
+        let wire = serde_json::to_value(&shared).unwrap();
+        assert_eq!(wire["prompt"], "plain prompt");
+        assert_eq!(wire["origin"], origin.0);
+        let decoded: SharedHistoryTurn = serde_json::from_value(wire).unwrap();
+        let restored = decoded.into_turn(id);
+        assert_eq!(restored.prompt, "plain prompt");
+        assert_eq!(restored.origin, Some(origin));
+    }
+
+    #[test]
+    fn malformed_wire_turn_indices_never_panic() {
+        let (_, live) = running();
+        let mut value = serde_json::to_value(&live).unwrap();
+        assert!(value["turn"].get("item_index").is_none());
+        assert!(value["turn"].get("draft_revision").is_none());
+
+        let mut poisoned_index = value.clone();
+        poisoned_index["turn"]["item_index"] = serde_json::json!({ "a": 999, "bogus": 42 });
+        let mut restored: LiveTurn = serde_json::from_value(poisoned_index).unwrap();
+        restored.apply(Change::Delta {
+            item: "a".into(),
+            text: "!".into(),
+        });
+        assert_eq!(restored.turn.items[0].text, "Looking!");
+
+        let mut bad_legacy_steer = value.clone();
+        bad_legacy_steer["turn"]["steering"] = serde_json::json!([0, 999]);
+        assert!(serde_json::from_value::<LiveTurn>(bad_legacy_steer).is_err());
+
+        let mut bad_steer_item = value.clone();
+        bad_steer_item["turn"]["steering_item"] = serde_json::json!("missing-steer");
+        assert!(serde_json::from_value::<LiveTurn>(bad_steer_item).is_err());
+
+        value["turn"]["steering"] = serde_json::json!([0, 0]);
+        let mut legacy_valid: LiveTurn = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy_valid.turn.steering_item.as_deref(), Some("a"));
+        legacy_valid.apply(Change::Steered(Ok(())));
+        assert_eq!(
+            legacy_valid.turn.items[0].info.status,
+            ItemStatus::Completed
+        );
     }
 }

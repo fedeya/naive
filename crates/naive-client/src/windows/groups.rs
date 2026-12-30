@@ -79,6 +79,7 @@ impl App {
         resource: ResourceId,
         independent: bool,
         follow: Option<bool>,
+        area: Bounds,
     ) -> WindowId {
         let anchor = match (resource, follow) {
             (ResourceId::Conversation(_), Some(false)) => Some(Anchor {
@@ -98,7 +99,7 @@ impl App {
                 session: resource.session().or(self.view.active),
                 root: resource,
                 resume: matches!(resource, ResourceId::Terminal(_)).then_some((id, Mode::Terminal)),
-                area: Bounds::default(),
+                area,
                 id,
             },
         );
@@ -116,14 +117,14 @@ impl App {
         slot: LayoutSlot,
     ) -> Result<WindowId, &'static str> {
         self.validate_resource(resource)?;
-        if !self.view.windows.tabs.contains_key(&key) {
-            self.insert_tab(key.clone(), resource, false, follow);
-        }
-        let tab = self.view.windows.tabs.get_mut(&key).unwrap();
-        tab.area = area;
-        self.panels
-            .show_window(tab.id, &title, slot.layer.is_some());
-        Ok(tab.id)
+        let id = if let Some(tab) = self.view.windows.tabs.get_mut(&key) {
+            tab.area = area;
+            tab.id
+        } else {
+            self.insert_tab(key, resource, false, follow, area)
+        };
+        self.panels.show_window(id, &title, slot.layer.is_some());
+        Ok(id)
     }
 
     pub(crate) fn terminal_target(&self, target: WindowId) -> Option<(&str, Bounds)> {
@@ -148,7 +149,7 @@ impl App {
                 break key;
             }
         };
-        let id = self.insert_tab(key.clone(), resource, true, None);
+        let id = self.insert_tab(key.clone(), resource, true, None, Bounds::default());
         self.lifecycle(Event::WindowOpened {
             session: self.view.active,
             key,
@@ -337,7 +338,7 @@ impl App {
     ) -> Result<WindowId, &'static str> {
         self.validate_resource(resource)?;
         let id = self.resolve_window(window)?;
-        let view = self.panels.window(id).unwrap();
+        let view = self.panels.window(id).ok_or("Window closed")?;
         if view.resource == resource {
             return Ok(id);
         }
@@ -348,8 +349,8 @@ impl App {
         let mut next = ViewState::new(resource, None);
         next.floating = view.floating;
         self.panels.retire_children(id);
-        *self.panels.window_mut(id).unwrap() = next;
-        let tab = self.view.windows.tab_mut(id).unwrap();
+        *self.panels.window_mut(id).ok_or("Window closed")? = next;
+        let tab = self.view.windows.tab_mut(id).ok_or("Window closed")?;
         tab.resume = None;
         tab.root = resource;
         self.view.windows.last.retain(|_, last| *last != id);

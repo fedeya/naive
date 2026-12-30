@@ -3,11 +3,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use naive_client::{
-    Anchor, ContextWindow, ConversationRef, LastResult, SavedSession, SavedState, SessionLocks,
-    Summary, Uuid,
+use naive_core::{
+    Anchor, ContextWindow, ConversationRef, HistoryCursor, LastResult, SavedSession, SavedState,
+    Segment, SessionLocks, SessionMeta, Summary, Uuid,
 };
-use sqlx::{Connection, SqliteConnection};
+use sqlx::{Connection, QueryBuilder, Sqlite, SqliteConnection};
 
 use super::Store;
 
@@ -68,9 +68,18 @@ impl SessionRow {
             uuid: self.uuid,
             parent_uuid: self.parent_uuid,
             directory: decode_path(self.directory)?,
-            project: self.project.map(decode_path).transpose()?,
+            meta: SessionMeta {
+                project: self.project.map(decode_path).transpose()?,
+                title: self.title,
+                stage: self.stage,
+                links: serde_json::from_str(&self.links)
+                    .map_err(|e| sqlx::Error::Decode(e.into()))?,
+                backend: self.backend,
+                options: serde_json::from_str(&self.options)
+                    .map_err(|e| sqlx::Error::Decode(e.into()))?,
+                conversation,
+            },
             pending: self.pending,
-            title: self.title,
             draft: self.draft,
             anchor,
             anchor_item_id: self.anchor_item_id,
@@ -81,7 +90,7 @@ impl SessionRow {
             )
             .map_err(|e| sqlx::Error::Decode(e.into()))?
             .into_iter()
-            .map(|(provider, native_id, end)| naive_client::Segment {
+            .map(|(provider, native_id, end)| Segment {
                 conversation: ConversationRef {
                     provider,
                     native_id,
@@ -89,7 +98,6 @@ impl SessionRow {
                 end,
             })
             .collect(),
-            conversation,
             activity: index(self.activity)?,
             summary: Summary {
                 result: match self.last_result.as_deref() {
@@ -104,11 +112,6 @@ impl SessionRow {
             },
             anchor_window: self.anchor_window.map(index).transpose()?,
             updated_at: self.updated_at,
-            options: serde_json::from_str(&self.options)
-                .map_err(|e| sqlx::Error::Decode(e.into()))?,
-            backend: self.backend,
-            stage: self.stage,
-            links: serde_json::from_str(&self.links).map_err(|e| sqlx::Error::Decode(e.into()))?,
             context: match (self.context_used, self.context_limit) {
                 (None, None) => None,
                 (Some(used), Some(limit)) => Some(ContextWindow {
@@ -250,108 +253,11 @@ impl Store {
                 LastResult::Interrupted => "interrupted",
                 LastResult::Failed => "failed",
             });
-            if new {
-                let native = changes.iter().any(|change| change.uuid() == record.uuid);
-                let complete = record.conversation.is_none() || native;
-                let cursor = (!complete)
-                    .then(|| {
-                        serde_json::to_string(&naive_client::HistoryCursor::initial(
-                            record.previous_conversations.len(),
-                            record.activity,
-                        ))
-                    })
-                    .transpose()
-                    .map_err(|e| sqlx::Error::Encode(e.into()))?;
-                sqlx::query(
-                    "UPDATE sessions SET history_complete=?2,backfill_cursor=?3 WHERE id=?1",
-                )
-                .bind(id)
-                .bind(complete)
-                .bind(cursor)
-                .execute(&mut *tx)
-                .await?;
-            }
             let writable = !self.locks.reserved(record.uuid);
+            let reference = record.conversation.as_ref();
+            let conversation_changed =
+                writable && old.and_then(|s| s.conversation.as_ref()) != reference;
             if writable {
-                if old.is_some_and(|o| o.parent_uuid.is_some()) && record.parent_uuid.is_none() {
-                    sqlx::query("UPDATE sessions SET parent_uuid=NULL WHERE id=?1")
-                        .bind(id)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                let place = |s: &SavedSession| (s.directory.clone(), s.project.clone(), s.pending);
-                if old.map_or(record.pending, |o| place(o) != place(record)) {
-                    sqlx::query(
-                        "UPDATE sessions SET directory=?2, project=?3, pending=?4 WHERE id=?1",
-                    )
-                    .bind(id)
-                    .bind(encode_path(&record.directory)?)
-                    .bind(record.project.as_deref().map(encode_path).transpose()?)
-                    .bind(record.pending)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                if old.is_none_or(|o| {
-                    o.updated_at != record.updated_at
-                        || o.summary != record.summary
-                        || o.activity != record.activity
-                        || o.draft != record.draft
-                        || o.title != record.title
-                        || o.options != record.options
-                        || o.backend != record.backend
-                        || o.stage != record.stage
-                }) {
-                    let options = serde_json::to_string(&record.options)
-                        .map_err(|e| sqlx::Error::Encode(e.into()))?;
-                    sqlx::query(
-                        "UPDATE sessions SET draft=?2, title=?3, activity=max(activity,?4), options=?5, backend=?6,
-                           updated_at=max(updated_at,?7), stage=?8,
-                           last_result=CASE WHEN activity<=?4 THEN ?9 ELSE last_result END,
-                           completed_at=CASE WHEN activity<=?4 THEN ?10 ELSE completed_at END WHERE id=?1",
-                    )
-                        .bind(id)
-                        .bind(&record.draft)
-                        .bind(&record.title)
-                        .bind(integer(record.activity)?)
-                        .bind(options)
-                        .bind(&record.backend)
-                        .bind(record.updated_at)
-                        .bind(&record.stage)
-                        .bind(result).bind(record.summary.completed_at)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                if old.is_none_or(|o| o.links != record.links) {
-                    let links = serde_json::to_string(&record.links)
-                        .map_err(|e| sqlx::Error::Encode(e.into()))?;
-                    sqlx::query("UPDATE sessions SET links=?2 WHERE id=?1")
-                        .bind(id)
-                        .bind(links)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                if old.and_then(|o| o.context) != record.context {
-                    let tokens = |value: u64| {
-                        i64::try_from(value).map_err(|e| sqlx::Error::Encode(e.into()))
-                    };
-                    sqlx::query(
-                        "UPDATE sessions SET context_used=?2, context_limit=?3 WHERE id=?1",
-                    )
-                    .bind(id)
-                    .bind(record.context.map(|c| tokens(c.used)).transpose()?)
-                    .bind(record.context.map(|c| tokens(c.limit)).transpose()?)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                if old.map(|s| &s.provider_options) != Some(&record.provider_options) {
-                    let options = serde_json::to_string(&record.provider_options)
-                        .map_err(|e| sqlx::Error::Encode(e.into()))?;
-                    sqlx::query("UPDATE sessions SET provider_options=?2 WHERE id=?1")
-                        .bind(id)
-                        .bind(options)
-                        .execute(&mut *tx)
-                        .await?;
-                }
                 let prior = old.map_or(&[][..], |s| s.previous_conversations.as_slice());
                 let segments = &record.previous_conversations;
                 if prior != segments {
@@ -376,31 +282,150 @@ impl Store {
                             .bind(integer(segment.end)?).execute(&mut *tx).await?;
                     }
                 }
-                let reference = record.conversation.as_ref();
-                if old.and_then(|s| s.conversation.as_ref()) != reference {
-                    set_conversation(&mut tx, id, reference).await?;
+                if conversation_changed && let Some(reference) = reference {
+                    ensure_conversation(&mut tx, id, reference).await?;
                 }
-            } else if record.title.is_some() {
-                sqlx::query(
-                    "UPDATE sessions SET title=?2 WHERE id=?1 AND title IS NULL AND NOT deleted",
-                )
-                .bind(id)
-                .bind(&record.title)
-                .execute(&mut *tx)
-                .await?;
             }
-            if result.is_some() && record.summary.completed_at == 0 && !writable {
-                sqlx::query("UPDATE sessions SET last_result=?2 WHERE id=?1 AND last_result IS NULL AND activity=?3 AND NOT deleted")
-                    .bind(id).bind(result).bind(integer(record.activity)?).execute(&mut *tx).await?;
+
+            let mut query = QueryBuilder::<Sqlite>::new("UPDATE sessions SET ");
+            let mut dirty = false;
+            macro_rules! assign {
+                ($prefix:expr) => {{
+                    if dirty {
+                        query.push(", ");
+                    }
+                    dirty = true;
+                    query.push($prefix);
+                }};
+            }
+
+            if new {
+                let native = changes.iter().any(|change| change.uuid() == record.uuid);
+                let complete = record.conversation.is_none() || native;
+                let cursor = (!complete)
+                    .then(|| {
+                        serde_json::to_string(&HistoryCursor::initial(
+                            record.previous_conversations.len(),
+                            record.activity,
+                        ))
+                    })
+                    .transpose()
+                    .map_err(|e| sqlx::Error::Encode(e.into()))?;
+                assign!("history_complete = ");
+                query.push_bind(complete);
+                assign!("backfill_cursor = ");
+                query.push_bind(cursor);
+            }
+            if writable {
+                if old.is_some_and(|o| o.parent_uuid.is_some()) && record.parent_uuid.is_none() {
+                    assign!("parent_uuid = NULL");
+                }
+                let place_changed = old.map_or(record.pending, |o| {
+                    (&o.directory, &o.project, o.pending)
+                        != (&record.directory, &record.project, record.pending)
+                });
+                if place_changed {
+                    assign!("directory = ");
+                    query.push_bind(encode_path(&record.directory)?);
+                    assign!("project = ");
+                    query.push_bind(record.project.as_deref().map(encode_path).transpose()?);
+                    assign!("pending = ");
+                    query.push_bind(record.pending);
+                }
+                if old.is_none_or(|o| {
+                    o.updated_at != record.updated_at
+                        || o.summary != record.summary
+                        || o.activity != record.activity
+                        || o.draft != record.draft
+                        || o.title != record.title
+                        || o.options != record.options
+                        || o.backend != record.backend
+                        || o.stage != record.stage
+                }) {
+                    let options = serde_json::to_string(&record.options)
+                        .map_err(|e| sqlx::Error::Encode(e.into()))?;
+                    let activity = integer(record.activity)?;
+                    assign!("draft = ");
+                    query.push_bind(&record.draft);
+                    assign!("title = ");
+                    query.push_bind(&record.title);
+                    assign!("activity = max(activity, ");
+                    query.push_bind(activity).push(")");
+                    assign!("options = ");
+                    query.push_bind(options);
+                    assign!("backend = ");
+                    query.push_bind(&record.backend);
+                    assign!("updated_at = max(updated_at, ");
+                    query.push_bind(record.updated_at).push(")");
+                    assign!("stage = ");
+                    query.push_bind(&record.stage);
+                    assign!("last_result = CASE WHEN activity <= ");
+                    query
+                        .push_bind(activity)
+                        .push(" THEN ")
+                        .push_bind(result)
+                        .push(" ELSE last_result END");
+                    assign!("completed_at = CASE WHEN activity <= ");
+                    query
+                        .push_bind(activity)
+                        .push(" THEN ")
+                        .push_bind(record.summary.completed_at)
+                        .push(" ELSE completed_at END");
+                }
+                if old.is_none_or(|o| o.links != record.links) {
+                    let links = serde_json::to_string(&record.links)
+                        .map_err(|e| sqlx::Error::Encode(e.into()))?;
+                    assign!("links = ");
+                    query.push_bind(links);
+                }
+                if old.and_then(|o| o.context) != record.context {
+                    let tokens = |value: u64| {
+                        i64::try_from(value).map_err(|e| sqlx::Error::Encode(e.into()))
+                    };
+                    assign!("context_used = ");
+                    query.push_bind(record.context.map(|c| tokens(c.used)).transpose()?);
+                    assign!("context_limit = ");
+                    query.push_bind(record.context.map(|c| tokens(c.limit)).transpose()?);
+                }
+                if old.map(|s| &s.provider_options) != Some(&record.provider_options) {
+                    let options = serde_json::to_string(&record.provider_options)
+                        .map_err(|e| sqlx::Error::Encode(e.into()))?;
+                    assign!("provider_options = ");
+                    query.push_bind(options);
+                }
+                if conversation_changed {
+                    if let Some(reference) = reference {
+                        assign!(
+                            "active_conversation_id = (SELECT id FROM conversations WHERE session_id = "
+                        );
+                        query
+                            .push_bind(id)
+                            .push(" AND provider = ")
+                            .push_bind(&reference.provider)
+                            .push(" AND native_id = ")
+                            .push_bind(&reference.native_id)
+                            .push(")");
+                    } else {
+                        assign!("active_conversation_id = NULL");
+                    }
+                }
+            } else {
+                if record.title.is_some() {
+                    assign!("title = COALESCE(title, ");
+                    query.push_bind(&record.title).push(")");
+                }
+                if result.is_some() && record.summary.completed_at == 0 {
+                    assign!("last_result = CASE WHEN last_result IS NULL AND activity = ");
+                    query
+                        .push_bind(integer(record.activity)?)
+                        .push(" THEN ")
+                        .push_bind(result)
+                        .push(" ELSE last_result END");
+                }
             }
             if record.summary.read_at > old.map_or(0, |s| s.summary.read_at) {
-                sqlx::query(
-                    "UPDATE sessions SET read_at=MAX(read_at,?2) WHERE id=?1 AND NOT deleted",
-                )
-                .bind(id)
-                .bind(record.summary.read_at)
-                .execute(&mut *tx)
-                .await?;
+                assign!("read_at = MAX(read_at, ");
+                query.push_bind(record.summary.read_at).push(")");
             }
             if new
                 || old.is_some_and(|o| {
@@ -408,18 +433,23 @@ impl Store {
                         != (record.anchor, &record.anchor_item_id, record.anchor_window)
                 })
             {
-                sqlx::query(
-                    "UPDATE sessions SET anchor_turn=?2, anchor_item=?3, anchor_offset=?4,
-                       anchor_item_id=?5, anchor_window=?6 WHERE id=?1 AND NOT deleted",
-                )
-                .bind(id)
-                .bind(record.anchor.map(|a| integer(a.turn)).transpose()?)
-                .bind(record.anchor.map(|a| integer(a.item)).transpose()?)
-                .bind(record.anchor.map(|a| integer(a.offset)).transpose()?)
-                .bind(&record.anchor_item_id)
-                .bind(record.anchor_window.map(integer).transpose()?)
-                .execute(&mut *tx)
-                .await?;
+                assign!("anchor_turn = ");
+                query.push_bind(record.anchor.map(|a| integer(a.turn)).transpose()?);
+                assign!("anchor_item = ");
+                query.push_bind(record.anchor.map(|a| integer(a.item)).transpose()?);
+                assign!("anchor_offset = ");
+                query.push_bind(record.anchor.map(|a| integer(a.offset)).transpose()?);
+                assign!("anchor_item_id = ");
+                query.push_bind(&record.anchor_item_id);
+                assign!("anchor_window = ");
+                query.push_bind(record.anchor_window.map(integer).transpose()?);
+            }
+            if dirty {
+                query
+                    .push(" WHERE id = ")
+                    .push_bind(id)
+                    .push(" AND NOT deleted");
+                query.build().execute(&mut *tx).await?;
             }
         }
         if (before.active, before.previous) != (state.active, state.previous) {
@@ -489,26 +519,6 @@ async fn ensure_conversation(
     .bind(&reference.provider)
     .bind(&reference.native_id)
     .execute(&mut *connection)
-    .await?;
-    Ok(())
-}
-
-async fn set_conversation(
-    connection: &mut SqliteConnection,
-    id: i64,
-    reference: Option<&ConversationRef>,
-) -> sqlx::Result<()> {
-    if let Some(reference) = reference {
-        ensure_conversation(connection, id, reference).await?;
-    }
-    sqlx::query(
-        "UPDATE sessions SET active_conversation_id =
-         (SELECT id FROM conversations WHERE session_id=?1 AND provider=?2 AND native_id=?3) WHERE id=?1",
-    )
-    .bind(id)
-    .bind(reference.map(|r| &r.provider))
-    .bind(reference.map(|r| &r.native_id))
-    .execute(connection)
     .await?;
     Ok(())
 }

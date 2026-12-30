@@ -1,5 +1,5 @@
 use super::Store;
-use naive_client::{SearchHit, SearchPage, TurnSearch, Uuid};
+use naive_core::{SearchHit, SearchPage, TurnSearch, Uuid};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const CAP: usize = 64 << 10;

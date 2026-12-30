@@ -1,63 +1,8 @@
 //! The complete durable subset of this local client's workspace. No running
 //! tasks, command queues, pending approvals or copies of provider messages.
-use std::path::PathBuf;
+use naive_core::{Record, SavedSession, SavedState, Uuid};
 
-use naive_core::{Record, Segment, Uuid};
-
-use super::{
-    Anchor, App, Command, ContextWindow, ConversationRef, Effect, ResourceId, SessionId, Settings,
-};
-
-#[derive(Default, Debug, PartialEq, Eq)]
-pub struct SavedState {
-    /// Deleted sessions leave an empty slot. The index is local to this client.
-    /// The store maps it to a durable ID.
-    pub sessions: Vec<SavedSession>,
-    pub active: Option<usize>,
-    pub previous: Option<usize>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct SavedSession {
-    pub uuid: Uuid,
-    pub parent_uuid: Option<Uuid>,
-    pub directory: PathBuf,
-    /// Absent when the session runs in the project itself.
-    pub project: Option<PathBuf>,
-    /// The directory is not ready. Until then it names the project.
-    pub pending: bool,
-    pub title: Option<String>,
-    pub draft: String,
-    pub conversation: Option<ConversationRef>,
-    pub previous_conversations: Vec<Segment>,
-    pub provider_options: std::collections::BTreeMap<String, Settings>,
-    pub anchor: Option<Anchor>,
-    pub anchor_item_id: Option<String>,
-    /// Finished turns across every client.
-    pub activity: usize,
-    pub summary: super::Summary,
-    pub anchor_window: Option<usize>,
-    pub updated_at: i64,
-    pub options: Settings,
-    pub backend: Option<String>,
-    pub stage: Option<String>,
-    pub links: std::collections::BTreeMap<String, String>,
-    pub context: Option<ContextWindow>,
-    pub deleted: bool,
-}
-
-/// Sessions whose turns are still held by an agent process from a previous
-/// workspace stay read-only until that turn ends or this workspace adopts it.
-pub trait SessionLocks {
-    /// A host still has a turn for this session, even between workspaces.
-    fn reserved(&self, uuid: Uuid) -> bool;
-    /// This workspace adopted the surviving turn for this session.
-    fn adopt(&self, uuid: Uuid);
-    /// Whether any session still has an un-adopted turn reservation.
-    fn has_reserved(&self) -> bool;
-    /// Re-check all tracked reservations and clear any that have ended.
-    fn refresh_reserved(&self);
-}
+use super::{Anchor, App, Command, Effect, ResourceId, SessionId};
 
 pub(super) const IN_USE: &str = "Agent in shared workspace · read only";
 
@@ -94,21 +39,15 @@ impl App {
             record.directory,
             Record {
                 uuid: Some(record.uuid),
-                project: record.project,
+                meta: record.meta,
                 pending: record.pending,
                 draft: record.draft,
-                conversation: record.conversation,
                 previous_conversations: record.previous_conversations,
                 provider_options: record.provider_options,
-                title: record.title,
                 activity: record.activity,
                 summary: record.summary,
                 updated_at: record.updated_at,
-                options: record.options,
-                backend: record.backend,
                 parent,
-                stage: record.stage,
-                links: record.links,
                 context: record.context,
                 deleted: record.deleted,
             },
@@ -226,11 +165,9 @@ impl App {
                 .filter(|s| s.host.is_none())
                 .map(|s| SavedSession {
                     directory: s.directory.clone(),
-                    project: s.project.clone(),
+                    meta: s.meta(),
                     pending: s.setup.is_some(),
-                    title: s.title.clone(),
                     draft: s.draft_for_save(),
-                    conversation: s.conversation.clone(),
                     previous_conversations: s.previous_conversations.clone(),
                     provider_options: s.provider_options.clone(),
                     activity: s.activity,
@@ -243,16 +180,12 @@ impl App {
                         }
                     }),
                     updated_at: s.updated_at,
-                    options: s.options.clone(),
-                    backend: s.backend.clone(),
                     uuid: s.uuid,
                     parent_uuid: s
                         .parent
-                        .map(|id| &self.sessions()[id.index()])
+                        .and_then(|id| self.sessions().get(id.index()))
                         .filter(|parent| parent.host.is_none())
                         .map(|parent| parent.uuid),
-                    stage: s.stage.clone(),
-                    links: s.links.clone(),
                     context: s.context,
                     deleted: s.deleted,
                     anchor: self.anchor(s.id),
@@ -276,7 +209,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AgentEvent, Bounds, ItemStatus, Msg, Outcome};
+    use crate::{AgentEvent, Bounds, ConversationRef, ItemStatus, Msg, Outcome, SessionMeta};
     use naive_core::{HistoricalTurn, ItemInfo, ItemSnapshot};
 
     #[test]
@@ -317,25 +250,22 @@ mod tests {
             let (mut app, first) = App::restore(SavedState {
                 sessions: vec![SavedSession {
                     directory: "/work".into(),
-                    project: None,
+                    meta: SessionMeta {
+                        conversation: Some(conversation.clone()),
+                        ..Default::default()
+                    },
                     pending: false,
-                    title: None,
                     draft: String::new(),
                     previous_conversations: vec![],
                     provider_options: Default::default(),
-                    conversation: Some(conversation.clone()),
                     anchor: Some(old),
                     anchor_item_id: saved_id.map(String::from),
                     activity: 0,
                     summary: Default::default(),
                     anchor_window: None,
                     updated_at: 0,
-                    options: Settings::new(),
-                    backend: None,
                     uuid: Uuid::now_v7(),
                     parent_uuid: None,
-                    stage: None,
-                    links: Default::default(),
                     context: None,
                     deleted: false,
                 }],

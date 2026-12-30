@@ -113,28 +113,26 @@ impl Bench {
     fn new(count: usize) -> Self {
         let sessions = (0..count).map(|n| SavedSession {
             directory: format!("/work/project-{n}/app").into(),
-            project: None,
+            meta: naive_client::SessionMeta {
+                title: Some(format!("Conversation number {n}")),
+                conversation: Some(ConversationRef {
+                    provider: "claude".into(),
+                    native_id: n.to_string(),
+                }),
+                ..Default::default()
+            },
             pending: false,
-            title: Some(format!("Conversation number {n}")),
             draft: String::new(),
             previous_conversations: vec![],
             provider_options: Default::default(),
-            conversation: Some(ConversationRef {
-                provider: "claude".into(),
-                native_id: n.to_string(),
-            }),
             anchor: None,
             anchor_item_id: None,
             activity: 0,
             summary: Default::default(),
             anchor_window: None,
             updated_at: 0,
-            options: Default::default(),
-            backend: None,
             uuid: naive_client::Uuid::now_v7(),
             parent_uuid: None,
-            stage: None,
-            links: Default::default(),
             context: None,
             deleted: false,
         });

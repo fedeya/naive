@@ -105,10 +105,13 @@ async fn unknown_and_mismatched_providers_never_receive_saved_threads() {
         "/work".into(),
         Record {
             draft: "draft".into(),
-            conversation: Some(ConversationRef {
-                provider: "missing".into(),
-                native_id: "thread".into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "missing".into(),
+                    native_id: "thread".into(),
+                }),
+                ..Default::default()
+            },
             ..Default::default()
         },
     );

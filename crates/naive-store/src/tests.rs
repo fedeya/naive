@@ -1,7 +1,9 @@
 use super::*;
-use naive_client::{
-    Action, AgentEvent, Anchor, App, Change, Command, ContextWindow, ConversationRef, Effect,
-    HistoricalTurn, Msg, Outcome, RunId, SavedSession, SavedState, Uuid,
+use naive_core::{
+    AgentEvent, Anchor, Change, ContextWindow, ConversationRef, HistoricalTurn, ItemInfo,
+    ItemSnapshot, ItemStatus, LastResult, NewRelation, Origin, Outcome, Record, RelationDirection,
+    RelationQuery, RunId, SavedSession, SavedState, Segment, SessionMeta, Status, Summary, Turn,
+    TurnSearch, Uuid, Workspace,
 };
 
 fn reference(provider: &str, native_id: &str) -> ConversationRef {
@@ -16,13 +18,19 @@ fn two_projects() -> SavedState {
         sessions: vec![
             SavedSession {
                 directory: "/work/app-1".into(),
-                project: Some("/work/app".into()),
+                meta: SessionMeta {
+                    project: Some("/work/app".into()),
+                    title: Some("Review the API".into()),
+                    conversation: Some(reference("codex", "a")),
+                    options: [("model".to_owned(), "small".to_owned())].into(),
+                    backend: None,
+                    stage: Some("settled".into()),
+                    links: [("issue:42".into(), "done".into())].into(),
+                },
                 pending: false,
-                title: Some("Review the API".into()),
                 draft: "café 🍊".into(),
                 previous_conversations: vec![],
                 provider_options: Default::default(),
-                conversation: Some(reference("codex", "a")),
                 anchor_item_id: Some("reply".into()),
                 anchor: Some(Anchor {
                     turn: 2,
@@ -33,13 +41,9 @@ fn two_projects() -> SavedState {
                 summary: Default::default(),
                 anchor_window: None,
                 updated_at: 123456789,
-                options: [("model".to_owned(), "small".to_owned())].into(),
-                backend: None,
-                uuid: naive_client::Uuid::now_v7(),
+                uuid: Uuid::now_v7(),
                 parent_uuid: None,
-                stage: Some("settled".into()),
-                links: [("issue:42".into(), "done".into())].into(),
-                context: Some(naive_client::ContextWindow {
+                context: Some(ContextWindow {
                     used: 84_000,
                     limit: 200_000,
                 }),
@@ -47,31 +51,86 @@ fn two_projects() -> SavedState {
             },
             SavedSession {
                 directory: "/home/app".into(),
-                project: None,
+                meta: SessionMeta {
+                    project: None,
+                    title: None,
+                    conversation: None,
+                    options: [("model".to_owned(), "small".to_owned())].into(),
+                    backend: Some("other".into()),
+                    stage: None,
+                    links: Default::default(),
+                },
                 pending: true,
-                title: None,
                 draft: "draft b".into(),
                 previous_conversations: vec![],
                 provider_options: Default::default(),
-                conversation: None,
                 anchor_item_id: None,
                 anchor: None,
                 activity: 0,
                 summary: Default::default(),
                 anchor_window: None,
                 updated_at: 0,
-                options: [("model".to_owned(), "small".to_owned())].into(),
-                backend: Some("other".into()),
-                uuid: naive_client::Uuid::now_v7(),
+                uuid: Uuid::now_v7(),
                 parent_uuid: None,
-                stage: None,
-                links: Default::default(),
                 context: None,
                 deleted: false,
             },
         ],
         active: Some(1),
         previous: Some(0),
+    }
+}
+
+fn restore_workspace(state: &SavedState) -> Workspace {
+    let mut ws = Workspace::default();
+    for s in &state.sessions {
+        ws.restore(
+            s.directory.clone(),
+            Record {
+                uuid: Some(s.uuid),
+                meta: s.meta.clone(),
+                pending: s.pending,
+                draft: s.draft.clone(),
+                previous_conversations: s.previous_conversations.clone(),
+                provider_options: s.provider_options.clone(),
+                activity: s.activity,
+                summary: s.summary,
+                updated_at: s.updated_at,
+                parent: None,
+                context: s.context,
+                deleted: s.deleted,
+            },
+        );
+    }
+    ws
+}
+
+fn save_workspace(ws: &Workspace) -> SavedState {
+    SavedState {
+        sessions: ws
+            .sessions()
+            .iter()
+            .map(|s| SavedSession {
+                uuid: s.uuid,
+                parent_uuid: None,
+                directory: s.directory.clone(),
+                meta: s.meta(),
+                pending: s.setup.is_some(),
+                draft: s.draft_for_save(),
+                previous_conversations: s.previous_conversations.clone(),
+                provider_options: s.provider_options.clone(),
+                anchor: None,
+                anchor_item_id: None,
+                activity: s.activity,
+                summary: s.summary,
+                anchor_window: None,
+                updated_at: s.updated_at,
+                context: s.context,
+                deleted: s.deleted,
+            })
+            .collect(),
+        active: None,
+        previous: None,
     }
 }
 
@@ -317,77 +376,16 @@ async fn failed_upgrade_rolls_back_the_legacy_import() {
 }
 
 #[tokio::test]
-async fn reopening_restores_navigation_drafts_and_lazy_loading() {
-    let dir = tempfile::tempdir().unwrap();
-    let saved = two_projects();
-    {
-        let mut db = Store::open(dir.path()).await.unwrap();
-        db.save(&SavedState::default(), &saved).await.unwrap();
-    }
-    let mut db = Store::open(dir.path()).await.unwrap();
-    let (mut app, first) = App::restore(db.load().await.unwrap());
-    let first = app.update(Msg::Command(first)).effect;
-    assert_eq!(first, Effect::Connect("other".into(), None));
-    assert_eq!(app.saved_state(), saved);
-    assert_eq!(app.current().unwrap().draft, "draft b");
-    let request = app.update(Msg::Command(Command::Alternate));
-    let session = app.current().unwrap().id;
-    assert_eq!(
-        request.effect,
-        Effect::Agent(Action::LoadHistory {
-            follow: false,
-            session,
-            directory: "/work/app-1".into(),
-            cursor: None,
-            limit: 0,
-            conversation: reference("codex", "a")
-        })
-    );
-    assert_eq!(app.current().unwrap().draft, "café 🍊");
-    assert_eq!(app.anchor(session), saved.sessions[0].anchor);
-    assert_eq!(app.dispatch(Command::Submit), Effect::None);
-}
-
-#[tokio::test]
-async fn sessions_in_one_directory_reopen_with_separate_threads_and_drafts() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut state = two_projects();
-    state.sessions[1].directory = state.sessions[0].directory.clone();
-    state.sessions[1].conversation = Some(reference("codex", "b"));
-    Store::open(dir.path())
-        .await
-        .unwrap()
-        .save(&SavedState::default(), &state)
-        .await
-        .unwrap();
-    let loaded = Store::open(dir.path()).await.unwrap().load().await.unwrap();
-    let (mut app, first) = App::restore(loaded);
-    assert_eq!(app.saved_state(), state);
-    for (command, thread, draft) in [
-        (first, "b", "draft b"),
-        (Command::Alternate, "a", "café 🍊"),
-    ] {
-        let Effect::Agent(Action::LoadHistory { conversation, .. }) = app.dispatch(command) else {
-            panic!("expected a separate history request");
-        };
-        assert_eq!(conversation.native_id, thread);
-        assert_eq!(app.current().unwrap().draft, draft);
-    }
-}
-
-#[tokio::test]
 async fn switching_references_keeps_old_links_and_never_moves_a_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
     let first = two_projects();
     db.save(&SavedState::default(), &first).await.unwrap();
     let mut switched = db.load().await.unwrap();
-    switched.sessions[0]
-        .previous_conversations
-        .push(naive_client::Segment {
-            conversation: reference("codex", "a"),
-            end: 3,
-        });
+    switched.sessions[0].previous_conversations.push(Segment {
+        conversation: reference("codex", "a"),
+        end: 3,
+    });
     switched.sessions[0].conversation = Some(reference("another", "a"));
     db.save(&first, &switched).await.unwrap();
     assert_eq!(db.load().await.unwrap(), switched);
@@ -502,267 +500,53 @@ async fn only_one_workspace_can_open_a_data_directory_at_a_time() {
 }
 
 #[tokio::test]
-async fn interleaved_remote_sessions_keep_local_rows_across_restarts() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mut writer = Client::open(tmp.path()).await;
-    writer.app.open("/a".into());
-    writer.app.workspace_mut().restore_on_host(
-        Some("lab".into()),
-        "/remote".into(),
-        Default::default(),
-    );
-    writer.app.open("/b".into());
-    writer.edit(2, "private");
-    writer.save().await;
-    drop(writer);
-    let mut reopened = Client::open(tmp.path()).await;
-    assert_eq!(reopened.drafts(), ["", "private"]);
-    reopened.edit(1, "changed");
-    reopened.save().await;
-    drop(reopened);
-    let final_client = Client::open(tmp.path()).await;
-    assert_eq!(final_client.drafts(), ["", "changed"]);
-}
-
-struct Client {
-    db: Store,
-    app: App,
-    saved: SavedState,
-}
-
-impl Client {
-    async fn open(dir: &Path) -> Self {
-        let mut db = Store::open(dir).await.unwrap();
-        let (mut app, first) = App::restore(db.load().await.unwrap());
-        app.locks = Some(Box::new(db.locks()));
-        let saved = app.saved_state();
-        app.update(Msg::Command(first));
-        Self { db, app, saved }
-    }
-
-    async fn save(&mut self) {
-        let state = self.app.saved_state();
-        self.db.save(&self.saved, &state).await.unwrap();
-        self.saved = state;
-    }
-
-    fn edit(&mut self, index: usize, text: &str) {
-        self.app.dispatch(Command::SetDraft {
-            session: self.app.sessions()[index].id,
-            text: text.into(),
-        });
-    }
-
-    fn drafts(&self) -> Vec<&str> {
-        self.app
-            .sessions()
-            .iter()
-            .map(|s| s.draft.as_str())
-            .collect()
-    }
-
-    fn agent(&mut self, run: RunId, change: Change) {
-        self.app.update(Msg::Agent(AgentEvent::turn(run, change)));
-    }
-}
-
-#[test]
-fn steering_respects_turn_reservations_without_creating_lock_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = App::default();
-    app.open("/work".into());
-    let session = app.current().unwrap().id;
-    let uuid = app.current().unwrap().uuid;
-    let provider = app.backend(session).to_owned();
-    app.update(Msg::BackendCapabilities(
-        provider.clone(),
-        naive_client::Capabilities {
-            history: true,
-            interrupt: true,
-            respond: true,
-            steer: true,
-        },
-    ));
-    let locks = Locks::new(dir.path()).unwrap();
-    app.locks = Some(Box::new(locks));
-    assert!(!app.steerable(session));
-    assert!(
-        dir.path()
-            .join("sessions")
-            .read_dir()
-            .unwrap()
-            .next()
-            .is_none()
-    );
-
-    app.dispatch(Command::SetDraft {
-        session,
-        text: "start".into(),
-    });
-    let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
-        panic!("expected a turn");
-    };
-    app.update(Msg::Agent(AgentEvent::turn(
-        submission.run,
-        Change::Started(reference(&provider, "thread")),
-    )));
-    assert!(app.steerable(session));
-
-    let _turn = reserve_turn(dir.path(), uuid).unwrap();
-    let observer = Locks::new(dir.path()).unwrap();
-    let _owner = app.locks.replace(Box::new(observer));
-    assert!(!app.steerable(session));
-}
-
-#[tokio::test]
-async fn a_turn_reserves_its_session_after_the_writer_dies_and_sweeps_stale_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut owner = Client::open(dir.path()).await;
-    owner.app.open("/work".into());
-    owner.edit(0, "draft");
-    owner.save().await;
-    let uuid = owner.app.current().unwrap().uuid;
-    let stale_uuid = Uuid::now_v7();
-    let sessions_dir = dir.path().join("sessions");
-    fs::write(sessions_dir.join("0.lock"), b"").unwrap();
-    fs::write(sessions_dir.join(format!("{stale_uuid}.turn")), b"").unwrap();
-    let turn = reserve_turn(dir.path(), uuid).unwrap();
-    drop(owner);
-
-    let mut other = Client::open(dir.path()).await;
-    assert!(!sessions_dir.join("0.lock").exists());
-    assert!(!sessions_dir.join(format!("{stale_uuid}.turn")).exists());
-    assert!(sessions_dir.join(format!("{uuid}.turn")).exists());
-    assert!(other.app.has_external_locks());
-    let id = other.app.current().unwrap().id;
-    assert!(other.app.read_only(id));
-    other.edit(0, "overwrite");
-    assert_eq!(other.drafts(), ["draft"]);
-    assert_eq!(other.app.dispatch(Command::Submit), Effect::None);
-    drop(turn);
-    assert!(!sessions_dir.join(format!("{uuid}.turn")).exists());
-    assert!(!other.app.read_only(id));
-    assert!(!other.app.has_external_locks());
-    other.edit(0, "allowed");
-    assert_eq!(other.drafts(), ["allowed"]);
-}
-
-#[tokio::test]
-async fn adopting_a_reserved_turn_clears_external_locks() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut owner = Client::open(dir.path()).await;
-    owner.app.open("/work".into());
-    owner.edit(0, "work");
-    let Effect::Agent(Action::Submit(submission)) = owner.app.dispatch(Command::Submit) else {
-        panic!("expected submission");
-    };
-    let live = naive_client::LiveTurn::submitted("codex".into(), &submission);
-    owner.save().await;
-    let uuid = owner.app.current().unwrap().uuid;
-    let _turn = reserve_turn(dir.path(), uuid).unwrap();
-    drop(owner);
-
-    let mut reopened = Client::open(dir.path()).await;
-    let id = reopened.app.current().unwrap().id;
-    assert!(reopened.app.has_external_locks());
-    assert!(reopened.app.read_only(id));
-    assert!(reopened.app.adopt(id, live).is_some());
-    assert!(!reopened.app.has_external_locks());
-    assert!(!reopened.app.read_only(id));
-}
-
-#[tokio::test]
-async fn refreshing_external_locks_clears_a_released_orphan_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let orphan = Uuid::now_v7();
-    let turn = reserve_turn(dir.path(), orphan).unwrap();
-
-    let client = Client::open(dir.path()).await;
-    assert!(client.app.has_external_locks());
-    client.app.refresh_external_locks();
-    assert!(client.app.has_external_locks());
-    drop(turn);
-    client.app.refresh_external_locks();
-    assert!(!client.app.has_external_locks());
-}
-
-#[tokio::test]
 async fn a_deleted_session_leaves_an_empty_row_and_its_id_is_not_reused() {
     let dir = tempfile::tempdir().unwrap();
-    let mut a = Client::open(dir.path()).await;
-    a.db.save(&SavedState::default(), &two_projects())
-        .await
-        .unwrap();
-    drop(a);
-    let mut a = Client::open(dir.path()).await;
-    let [first, last] = [0, 1].map(|i| a.app.sessions()[i].id);
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let initial = two_projects();
+    db.save(&SavedState::default(), &initial).await.unwrap();
+    let before = db.load().await.unwrap();
+    let mut after = db.load().await.unwrap();
+    after.sessions[1].deleted = true;
+    let mut unsaved = two_projects().sessions.pop().unwrap();
+    unsaved.directory = "/c".into();
+    unsaved.draft = "never saved".into();
+    unsaved.deleted = true;
+    after.sessions.push(unsaved);
+    db.save(&before, &after).await.unwrap();
 
-    a.app.open("/c".into());
-    a.edit(2, "never saved");
-    let unsaved = a.app.current().unwrap().id;
-    assert!(a.app.delete(last) && a.app.delete(unsaved));
-    a.save().await;
-    assert_eq!(a.app.live_sessions().count(), 1);
+    let before = db.load().await.unwrap();
+    let mut after = db.load().await.unwrap();
+    let mut added = two_projects().sessions.pop().unwrap();
+    added.directory = "/new".into();
+    added.draft = "new".into();
+    after.sessions.push(added);
+    after.active = Some(after.sessions.len() - 1);
+    db.save(&before, &after).await.unwrap();
 
-    a.app.open("/new".into());
-    let new_index = a.app.sessions().len() - 1;
-    a.edit(new_index, "new");
-    a.save().await;
-    assert_eq!(a.app.live_sessions().count(), 2);
-    assert!(a.app.delete(first));
-    a.save().await;
-    let rows: Vec<(i64, Vec<u8>, String, Option<String>)> =
-        sqlx::query_as("SELECT id, directory, draft, title FROM sessions WHERE deleted")
-            .fetch_all(&mut a.db.connection)
-            .await
-            .unwrap();
+    let before = db.load().await.unwrap();
+    let mut after = db.load().await.unwrap();
+    after.sessions[0].deleted = true;
+    db.save(&before, &after).await.unwrap();
+
+    let rows: Vec<(i64, Vec<u8>, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, directory, draft, title FROM sessions WHERE deleted ORDER BY id",
+    )
+    .fetch_all(&mut db.connection)
+    .await
+    .unwrap();
     assert_eq!(
         rows,
         [(0, vec![], "".into(), None), (1, vec![], "".into(), None)]
     );
     let conversations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations")
-        .fetch_one(&mut a.db.connection)
+        .fetch_one(&mut db.connection)
         .await
         .unwrap();
     assert_eq!(conversations, 0);
-    drop(a);
-    let c = Client::open(dir.path()).await;
-    assert_eq!(c.app.current().unwrap().draft, "new");
-}
-
-#[tokio::test]
-async fn reserved_sessions_reject_metadata_edits_until_released() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut a = Client::open(dir.path()).await;
-    a.app.open("/work".into());
-    a.edit(0, "draft");
-    a.save().await;
-    let uuid = a.app.sessions()[0].uuid;
-    let turn = reserve_turn(dir.path(), uuid).unwrap();
-    drop(a);
-
-    let mut b = Client::open(dir.path()).await;
-    let id = b.app.sessions()[0].id;
-    assert!(!b.app.set_stage(id, Some("settled".into())));
-    assert!(!b.app.set_link(id, "issue:42".into(), Some("open".into())));
-    assert!(!b.app.delete(id));
-    assert!(b.app.notice().unwrap().contains("read only"));
-    drop(turn);
-    assert!(b.app.set_stage(id, Some("review".into())));
-    assert!(b.app.set_link(id, "issue:42".into(), Some("open".into())));
-    b.save().await;
-    drop(b);
-
-    let mut c = Client::open(dir.path()).await;
-    let id = c.app.sessions()[0].id;
-    assert_eq!(c.app.sessions()[0].stage.as_deref(), Some("review"));
-    assert_eq!(c.app.sessions()[0].links["issue:42"], "open");
-    assert!(c.app.set_link(id, "issue:42".into(), None));
-    c.save().await;
-    drop(c);
-
-    let d = Client::open(dir.path()).await;
-    assert!(d.app.sessions()[0].links.is_empty());
+    drop(db);
+    let loaded = Store::open(dir.path()).await.unwrap().load().await.unwrap();
+    assert_eq!(loaded.sessions[loaded.active.unwrap()].draft, "new");
 }
 
 /// Text keeps the number of its byte, as in the databases from before rows
@@ -770,10 +554,14 @@ async fn reserved_sessions_reject_metadata_edits_until_released() {
 #[tokio::test]
 async fn positions_in_a_long_text_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let mut client = Client::open(dir.path()).await;
-    client.app.open("/work".into());
-    client.save().await;
-    drop(client);
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let initial = SavedState {
+        sessions: vec![two_projects().sessions.pop().unwrap()],
+        active: Some(0),
+        previous: None,
+    };
+    db.save(&SavedState::default(), &initial).await.unwrap();
+    drop(db);
     let bytes = [1, 8192, 8193, 8194, (1 << 20) + 1, (1 << 20) + 2];
     let mut offsets = vec![0];
     for byte in bytes {
@@ -788,18 +576,19 @@ async fn positions_in_a_long_text_survive_a_restart() {
             item: 1,
             offset,
         };
-        let mut client = Client::open(dir.path()).await;
-        let mut state = client.app.saved_state();
+        let mut store = Store::open(dir.path()).await.unwrap();
+        let before = store.load().await.unwrap();
+        let mut state = store.load().await.unwrap();
         state.sessions[0].anchor = Some(anchor);
-        client.db.save(&client.saved, &state).await.unwrap();
-        drop(client);
-        let mut db = connect(dir.path()).await;
+        store.save(&before, &state).await.unwrap();
+        drop(store);
+        let mut conn = connect(dir.path()).await;
         let saved: i64 = sqlx::query_scalar("SELECT anchor_offset FROM sessions")
-            .fetch_one(&mut db)
+            .fetch_one(&mut conn)
             .await
             .unwrap();
         assert_eq!(saved, i64::try_from(offset).unwrap());
-        db.close().await.unwrap();
+        conn.close().await.unwrap();
         let state = Store::open(dir.path()).await.unwrap().load().await.unwrap();
         assert_eq!(state.sessions[0].anchor, Some(anchor));
         loaded.push(state.sessions[0].anchor.unwrap());
@@ -836,398 +625,6 @@ async fn private_files_and_non_utf8_paths_round_trip() {
 }
 
 #[tokio::test]
-async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
-    use naive_client::{History, LastResult};
-    let dir = tempfile::tempdir().unwrap();
-    let mut owner = Client::open(dir.path()).await;
-    owner.app.open("/app".into());
-    owner.edit(0, "work");
-    let Effect::Agent(Action::Submit(task)) = owner.app.dispatch(Command::Submit) else {
-        panic!("expected submission")
-    };
-    let thread = reference("codex", "background");
-    owner.agent(task.run, Change::Started(thread.clone()));
-    owner.app.open("/other".into());
-    owner.agent(task.run, Change::Finished(Outcome::Completed));
-    owner.save().await;
-    drop(owner);
-    let mut reader = Client::open(dir.path()).await;
-    let s = &reader.app.sessions()[0];
-    assert_eq!(s.history, History::Unloaded);
-    assert_eq!(s.summary.result, Some(LastResult::Completed));
-    assert!(s.summary.unread());
-    let session = s.id;
-    reader.app.load_history(session);
-    reader.app.update(Msg::Agent(AgentEvent::History {
-        session,
-        conversation: thread,
-        older: Some("before".into()),
-        result: Ok(vec![HistoricalTurn {
-            provider_change: None,
-            native_turn_id: None,
-            duration_ms: None,
-            prompt: "work".into(),
-            items: vec![],
-            outcome: Outcome::Completed,
-        }]),
-    }));
-    assert!(reader.app.sessions()[0].summary.unread());
-    reader.app.dispatch(Command::Focus(session));
-    let anchor = Anchor {
-        turn: 0,
-        item: 0,
-        offset: Anchor::before(1, 7),
-    };
-    reader.app.dispatch(Command::Read {
-        session,
-        window: reader.app.panels.transcript(),
-        anchor: Some(anchor),
-    });
-    reader.save().await;
-    let state = reader.db.load().await.unwrap();
-    assert_eq!(state.sessions[0].anchor_window, Some(1));
-    assert_eq!(state.sessions[0].anchor, Some(anchor));
-    assert!(!state.sessions[0].summary.unread());
-    let (mut app, first) = App::restore(state);
-    assert!(matches!(
-        app.dispatch(first),
-        Effect::Agent(Action::LoadHistory { limit: 1, .. })
-    ));
-}
-
-#[tokio::test]
-async fn context_use_follows_the_conversation_across_restarts() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut owner = Client::open(dir.path()).await;
-    owner.app.open("/app".into());
-    let submit = |owner: &mut Client, thread: &str| {
-        owner.edit(0, "work");
-        let Effect::Agent(Action::Submit(task)) = owner.app.dispatch(Command::Submit) else {
-            panic!("expected submission")
-        };
-        owner.agent(task.run, Change::Started(reference("codex", thread)));
-        task.run
-    };
-    let report = |owner: &mut Client, run, used| {
-        let context = ContextWindow { used, limit: 200 };
-        let event = AgentEvent::Context { run, context };
-        owner.app.update(Msg::Agent(event)).persist
-    };
-    let used = |client: &Client| client.app.sessions()[0].context.map(|c| c.used);
-
-    let first = submit(&mut owner, "one");
-    assert!(report(&mut owner, first, 80));
-    assert!(!report(&mut owner, first, 80), "nothing new to save");
-    owner.agent(first, Change::Finished(Outcome::Completed));
-    assert!(report(&mut owner, first, 90));
-    owner.save().await;
-    drop(owner);
-    let mut owner = Client::open(dir.path()).await;
-    assert_eq!(used(&owner), Some(90));
-    let id = owner.app.sessions()[0].id;
-    let one_turn = || HistoricalTurn {
-        provider_change: None,
-        native_turn_id: None,
-        duration_ms: None,
-        prompt: "work".into(),
-        items: vec![],
-        outcome: Outcome::Completed,
-    };
-    owner.app.update(Msg::Agent(AgentEvent::History {
-        session: id,
-        conversation: reference("codex", "one"),
-        older: None,
-        result: Ok(vec![one_turn()]),
-    }));
-
-    let second = submit(&mut owner, "one");
-    assert_eq!(used(&owner), Some(90));
-    assert!(!report(&mut owner, first, 10), "an earlier run");
-    assert!(report(&mut owner, second, 120));
-    owner.agent(second, Change::Finished(Outcome::Completed));
-    owner.save().await;
-    drop(owner);
-    let mut owner = Client::open(dir.path()).await;
-    assert_eq!(used(&owner), Some(120));
-    let id = owner.app.sessions()[0].id;
-    owner.app.update(Msg::Agent(AgentEvent::History {
-        session: id,
-        conversation: reference("codex", "one"),
-        older: None,
-        result: Ok(vec![one_turn(), one_turn()]),
-    }));
-
-    let third = submit(&mut owner, "two");
-    assert_eq!(used(&owner), None);
-    owner.agent(third, Change::Finished(Outcome::Completed));
-    owner.save().await;
-    drop(owner);
-    assert_eq!(used(&Client::open(dir.path()).await), None);
-}
-
-#[tokio::test]
-async fn reported_session_options_persist_and_respect_user_edits_and_backend_switches() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut owner = Client::open(dir.path()).await;
-    owner.app.open("/app".into());
-    let id = owner.app.current().unwrap().id;
-    let submit = |owner: &mut Client| {
-        owner.edit(0, "work");
-        let Effect::Agent(Action::Submit(task)) = owner.app.dispatch(Command::Submit) else {
-            panic!("expected submission")
-        };
-        owner.agent(task.run, Change::Started(reference("antigravity", "s1")));
-        task.run
-    };
-    let report = |owner: &mut Client, run, pairs: &[(&str, &str)]| {
-        let options = pairs
-            .iter()
-            .map(|(k, v)| ((*k).into(), (*v).into()))
-            .collect();
-        owner
-            .app
-            .update(Msg::Agent(AgentEvent::Options { run, options }))
-    };
-
-    let first = submit(&mut owner);
-    owner
-        .app
-        .workspace_mut()
-        .set_option(id, "model".into(), "claude".into());
-    let update = report(
-        &mut owner,
-        first,
-        &[
-            ("model", "gemini"),
-            ("reasoning", "high"),
-            ("mode", "default"),
-        ],
-    );
-    assert!(update.redraw && update.persist);
-    assert_eq!(
-        owner.app.sessions()[0]
-            .options
-            .get("model")
-            .map(String::as_str),
-        Some("claude"),
-        "user edit during the turn wins over the backend report"
-    );
-    assert_eq!(
-        owner.app.sessions()[0]
-            .options
-            .get("reasoning")
-            .map(String::as_str),
-        Some("high")
-    );
-    let duplicate = report(&mut owner, first, &[("reasoning", "high")]);
-    assert!(!duplicate.redraw && !duplicate.persist);
-
-    owner.agent(first, Change::Finished(Outcome::Completed));
-    let late = report(&mut owner, first, &[("mode", "plan")]);
-    assert!(late.redraw && late.persist);
-    owner.save().await;
-
-    let reloaded = read_sessions(dir.path()).await.unwrap();
-    assert_eq!(
-        reloaded[0].options.get("reasoning").map(String::as_str),
-        Some("high")
-    );
-    assert_eq!(
-        reloaded[0].options.get("mode").map(String::as_str),
-        Some("plan")
-    );
-
-    let second = submit(&mut owner);
-    assert!(!report(&mut owner, first, &[("mode", "auto")]).persist);
-    assert!(report(&mut owner, second, &[("mode", "auto")]).persist);
-    owner.agent(second, Change::Finished(Outcome::Completed));
-
-    assert!(
-        owner
-            .app
-            .workspace_mut()
-            .set_backend(id, "codex".into(), true)
-    );
-    assert!(!report(&mut owner, second, &[("mode", "default")]).persist);
-}
-
-#[tokio::test]
-async fn session_uuids_link_children_across_promotion_and_deletion() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut b = Client::open(dir.path()).await;
-    b.app.open("/a".into());
-    b.app.open("/b".into());
-    let parent = b.app.current().unwrap().id;
-    let uuid = b.app.current().unwrap().uuid;
-    assert_eq!(uuid.get_version_num(), 7);
-    b.app.create_child(parent, Default::default()).unwrap();
-    let child_uuid = b.app.current().unwrap().uuid;
-    assert_ne!(child_uuid, uuid);
-    b.save().await;
-    drop(b);
-
-    let mut b = Client::open(dir.path()).await;
-    let assert_link = |app: &App| {
-        let session = &app.sessions()[app.session_by_uuid(child_uuid).unwrap().index()];
-        assert_eq!(session.parent, Some(app.session_by_uuid(uuid).unwrap()));
-    };
-    assert_link(&b.app);
-    let parent = b.app.session_by_uuid(uuid).unwrap();
-    let child = b.app.session_by_uuid(child_uuid).unwrap();
-    assert!(b.app.promote(child));
-    b.app.create_child(parent, Default::default()).unwrap();
-    let second = b.app.current().unwrap().uuid;
-    let second_index = b.app.sessions().len() - 1;
-    b.edit(second_index, "keep me");
-    b.save().await;
-    assert!(b.app.delete(parent));
-    b.save().await;
-    drop(b);
-
-    let c = Client::open(dir.path()).await;
-    assert!(c.app.session_by_uuid(uuid).is_none());
-    for key in [child_uuid, second] {
-        let session = &c.app.sessions()[c.app.session_by_uuid(key).unwrap().index()];
-        assert_eq!(session.parent, None);
-        if key == second {
-            assert_eq!(session.draft, "keep me");
-        }
-    }
-}
-
-#[tokio::test]
-async fn restoring_a_window_across_handovers_reads_each_thread_in_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut db = Store::open(dir.path()).await.unwrap();
-    let mut saved = two_projects();
-    let record = &mut saved.sessions[0];
-    let first = reference("codex", "a");
-    let second = reference("claude", "b");
-    let third = first.clone();
-    record
-        .provider_options
-        .insert("claude".into(), [("model".into(), "chosen".into())].into());
-    record.previous_conversations = vec![
-        naive_client::Segment {
-            conversation: first.clone(),
-            end: 1,
-        },
-        naive_client::Segment {
-            conversation: second.clone(),
-            end: 2,
-        },
-    ];
-    record.conversation = Some(third.clone());
-    record.backend = Some("opencode".into());
-    record.anchor_window = Some(3);
-    db.save(&SavedState::default(), &saved).await.unwrap();
-    let loaded = db.load().await.unwrap();
-    assert_eq!(loaded, saved);
-    let (mut app, _) = App::restore(loaded);
-    let mut effect = app.dispatch(Command::Alternate);
-    let session = app.current().unwrap().id;
-    for (expected, remaining, prompt, before, older) in [
-        (
-            third,
-            1,
-            "<naive-context bytes=4>\n🍊\n</naive-context>\n\nthird",
-            None,
-            Some("codex-page"),
-        ),
-        (second, 2, "second", None, None),
-        (first, 1, "first", Some("codex-page"), None),
-    ] {
-        let Effect::Agent(Action::LoadHistory {
-            conversation,
-            cursor,
-            limit,
-            ..
-        }) = effect
-        else {
-            panic!("{effect:?}")
-        };
-        assert_eq!(conversation, expected);
-        assert_eq!(limit, remaining);
-        assert_eq!(cursor.as_deref(), before);
-        effect = app
-            .update(Msg::Agent(AgentEvent::History {
-                session,
-                conversation,
-                older: older.map(String::from),
-                result: Ok(vec![HistoricalTurn {
-                    provider_change: None,
-                    native_turn_id: None,
-                    duration_ms: None,
-                    prompt: prompt.into(),
-                    items: vec![],
-                    outcome: Outcome::Completed,
-                }]),
-            }))
-            .effect;
-    }
-    let s = app.current().unwrap();
-    assert_eq!(
-        s.turns
-            .iter()
-            .map(|t| t.prompt.as_str())
-            .collect::<Vec<_>>(),
-        ["first", "second", "third"]
-    );
-    assert!(!s.has_older());
-    assert_eq!(app.backend(session), "opencode");
-    app.dispatch(Command::SetBackend {
-        options: Default::default(),
-        remember: true,
-        session,
-        backend: "claude".into(),
-    });
-    assert_eq!(app.current().unwrap().unseen_turns(), Some(1));
-    assert_eq!(app.current().unwrap().options["model"], "chosen");
-    let Effect::Agent(Action::Submit(submit)) = app.dispatch(Command::Submit) else {
-        panic!()
-    };
-    assert_eq!(submit.conversation, None);
-    assert_eq!(
-        app.current()
-            .unwrap()
-            .previous_segment()
-            .unwrap()
-            .conversation,
-        reference("claude", "b")
-    );
-    assert_eq!(submit.text, "café 🍊");
-}
-
-#[tokio::test]
-async fn checking_busy_status_does_not_create_lock_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut first = Client::open(dir.path()).await;
-    first.app.open("/work/a".into());
-    first.save().await;
-    drop(first);
-
-    let sessions_dir = dir.path().join("sessions");
-    for entry in std::fs::read_dir(&sessions_dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "lock") {
-            std::fs::remove_file(path).unwrap();
-        }
-    }
-    let second = Client::open(dir.path()).await;
-    let id = second.app.sessions()[0].id;
-    assert!(!second.app.read_only(id));
-    let locks: Vec<_> = std::fs::read_dir(&sessions_dir)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == "lock"))
-        .collect();
-    assert!(
-        locks.is_empty(),
-        "read_only check created lock files: {locks:?}"
-    );
-}
-
-#[tokio::test]
 async fn history_migrates_v16_and_separates_imports_from_new_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let mut conn = connect(dir.path()).await;
@@ -1243,12 +640,12 @@ async fn history_migrates_v16_and_separates_imports_from_new_sessions() {
         .await
         .unwrap();
     sqlx::query("INSERT INTO sessions(id,directory,draft,uuid) VALUES(0,x'61','legacy',?)")
-        .bind(naive_client::Uuid::now_v7())
+        .bind(Uuid::now_v7())
         .execute(&mut conn)
         .await
         .unwrap();
     sqlx::query("INSERT INTO sessions(id,directory,draft,uuid) VALUES(1,x'62','existing',?)")
-        .bind(naive_client::Uuid::now_v7())
+        .bind(Uuid::now_v7())
         .execute(&mut conn)
         .await
         .unwrap();
@@ -1302,29 +699,25 @@ async fn history_migrates_v16_and_separates_imports_from_new_sessions() {
 
 #[tokio::test]
 async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
-    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Origin, Uuid};
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
-    let mut app = App::default();
-    app.open("/work".into());
-    let session = app.current().unwrap().id;
-    let uuid = app.current().unwrap().uuid;
+    let mut ws = Workspace::default();
+    let session = ws.open("/work".into());
+    let uuid = ws.get(session).unwrap().uuid;
     let origin = Origin(serde_json::json!({"kind":"plugin"}));
-    let Effect::Agent(Action::Submit(submit)) =
-        app.submit_shared(session, "hello".into(), Some(origin.clone()))
-    else {
-        panic!()
-    };
+    let submit = ws
+        .follow_up(session, "hello".into(), Some(origin.clone()))
+        .unwrap();
     let run = submit.run;
-    app.update(Msg::Agent(AgentEvent::turn(
+    ws.apply(AgentEvent::turn(
         run,
         Change::Started(reference("codex", "a")),
-    )));
-    let started = app.saved_state();
+    ));
+    let started = save_workspace(&ws);
     db.save_history(
         &SavedState::default(),
         &started,
-        vec![Boundary::capture(app.current().unwrap()).unwrap()],
+        vec![Boundary::capture(ws.get(session).unwrap()).unwrap()],
     )
     .await
     .unwrap();
@@ -1346,7 +739,7 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
     db.save_history(
         &started,
         &started,
-        vec![Boundary::capture(app.current().unwrap()).unwrap()],
+        vec![Boundary::capture(ws.get(session).unwrap()).unwrap()],
     )
     .await
     .unwrap();
@@ -1367,26 +760,26 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
     .into_iter()
     .enumerate()
     {
-        app.update(Msg::Agent(AgentEvent::turn(
+        ws.apply(AgentEvent::turn(
             run,
             Change::Item(ItemSnapshot {
                 id: i.to_string(),
                 info: ItemInfo::message(ItemStatus::Completed),
                 text: Some(text),
             }),
-        )));
+        ));
     }
-    app.update(Msg::Agent(AgentEvent::Turn {
+    ws.apply(AgentEvent::Turn {
         run,
         change: Change::Finished(Outcome::Failed("oops".into())),
         joined_uuid: None,
         native_turn_id: None,
         duration_ms: Some(52),
-    }));
+    });
     db.save_history(
         &started,
-        &app.saved_state(),
-        vec![Boundary::capture(app.current().unwrap()).unwrap()],
+        &save_workspace(&ws),
+        vec![Boundary::capture(ws.get(session).unwrap()).unwrap()],
     )
     .await
     .unwrap();
@@ -1406,7 +799,7 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
     assert_eq!(turn.origin.as_ref(), Some(&origin));
     assert_eq!(
         turn.status,
-        naive_client::Status::Finished(Outcome::Failed("oops".into()))
+        Status::Finished(Outcome::Failed("oops".into()))
     );
     assert_eq!(turn.items[0].text, inline);
     assert_eq!(turn.items[1].text, large);
@@ -1543,13 +936,12 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
 
 #[tokio::test]
 async fn imported_media_is_tracked_and_backfill_sequences_decrease() {
-    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Turn};
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
     let state = two_projects();
     db.save(&SavedState::default(), &state).await.unwrap();
-    let (app, _) = App::restore(state);
-    let s = &app.sessions()[0];
+    let ws = restore_workspace(&state);
+    let s = &ws.sessions()[0];
     let media = serde_json::json!({"thumbnail":{"graphic":"sample","rgba":"AAAA"}});
     db.set_media(Media {
         export: |key| {
@@ -1629,7 +1021,6 @@ async fn imported_media_is_tracked_and_backfill_sequences_decrease() {
 
 #[tokio::test]
 async fn repeated_backfills_keep_shared_blobs_until_all_sessions_delete() {
-    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Turn};
     let dir = tempfile::tempdir().unwrap();
     let mut first = Store::open(dir.path()).await.unwrap();
     let mut state = two_projects();
@@ -1637,10 +1028,10 @@ async fn repeated_backfills_keep_shared_blobs_until_all_sessions_delete() {
     first.save(&SavedState::default(), &state).await.unwrap();
     drop(first);
     let mut store = Store::open(dir.path()).await.unwrap();
-    let (app, _) = App::restore(store.load().await.unwrap());
+    let ws = restore_workspace(&store.load().await.unwrap());
     let body = format!("shared {}🍊 tail", "é".repeat(32764));
     let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
-    for s in app.sessions() {
+    for s in ws.sessions() {
         let thread = s.conversation.as_ref().unwrap();
         let (_, pending) = store.history(s.uuid, s.id, i64::MAX, 1).await.unwrap();
         assert_eq!(pending.unwrap().next, 0);
@@ -1731,13 +1122,11 @@ fn external(prompt: &str, id: Option<&str>) -> HistoricalTurn {
 
 #[tokio::test]
 async fn sync_preserves_native_metadata_and_counts_repeated_attempts() {
-    use naive_client::{Origin, Turn};
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
     let state = two_projects();
-    let (app, _) = App::restore(state);
-    let state = app.saved_state();
-    let s = &app.sessions()[0];
+    let ws = restore_workspace(&state);
+    let s = &ws.sessions()[0];
     let thread = s.conversation.clone().unwrap();
     let make = |h| Turn::historical(RunId::session(s.id), h);
     let mut original = make(external("same", None));
@@ -1829,10 +1218,10 @@ async fn incomplete_lists_providers_and_checks_running_without_a_lock() {
     assert!(rows.contains(&(codex, "codex".into())));
     let uuid = claude;
     let (raw, b) = db.backfill_state(uuid).await.unwrap().unwrap();
-    let (app, _) = App::restore(state);
-    let s = &app.sessions()[1];
+    let ws = restore_workspace(&state);
+    let s = &ws.sessions()[1];
     let thread = s.conversation.clone().unwrap();
-    let make = || naive_client::Turn::historical(RunId::session(s.id), external("one", None));
+    let make = || Turn::historical(RunId::session(s.id), external("one", None));
     assert!(
         db.backfill_if_idle(
             uuid,
@@ -1889,8 +1278,8 @@ async fn initial_sync_completes_an_empty_import_and_rejects_divergence() {
     let mut db = Store::open(dir.path()).await.unwrap();
     let state = two_projects();
     db.save(&SavedState::default(), &state).await.unwrap();
-    let (app, _) = App::restore(state);
-    let s = &app.sessions()[0];
+    let ws = restore_workspace(&state);
+    let s = &ws.sessions()[0];
     let thread = s.conversation.as_ref().unwrap();
     let sync = || vec![external("first", None), external("last", None)];
     let initial = db.sync_tail(s.uuid, thread.clone()).await.unwrap();
@@ -1923,7 +1312,6 @@ async fn initial_sync_completes_an_empty_import_and_rejects_divergence() {
 
 #[tokio::test]
 async fn sync_matches_status_changes_and_steers_without_duplicating_them() {
-    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Origin, Turn};
     for (stored, reported, steer) in [
         (Outcome::Failed("lost".into()), Outcome::Completed, false),
         (Outcome::Interrupted, Outcome::Completed, false),
@@ -1932,8 +1320,9 @@ async fn sync_matches_status_changes_and_steers_without_duplicating_them() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Store::open(dir.path()).await.unwrap();
-        let (app, _) = App::restore(two_projects());
-        let s = &app.sessions()[0];
+        let state = two_projects();
+        let ws = restore_workspace(&state);
+        let s = &ws.sessions()[0];
         let thread = s.conversation.clone().unwrap();
         let mut h = external("question", None);
         h.outcome = stored;
@@ -1956,7 +1345,7 @@ async fn sync_matches_status_changes_and_steers_without_duplicating_them() {
                 )
             })
             .collect();
-        db.save_history(&SavedState::default(), &app.saved_state(), changes)
+        db.save_history(&SavedState::default(), &state, changes)
             .await
             .unwrap();
         let mut history = vec![external("first", None), external("question", None)];
@@ -1985,13 +1374,12 @@ async fn sync_matches_status_changes_and_steers_without_duplicating_them() {
 async fn backfill_leaves_the_external_suffix_for_manual_sync() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
-    let (app, _) = App::restore(two_projects());
-    let state = app.saved_state();
-    let s = &app.sessions()[0];
+    let state = two_projects();
+    let ws = restore_workspace(&state);
+    let s = &ws.sessions()[0];
     let thread = s.conversation.clone().unwrap();
     db.save(&SavedState::default(), &state).await.unwrap();
-    let turn =
-        |prompt| naive_client::Turn::historical(RunId::session(s.id), external(prompt, None));
+    let turn = |prompt| Turn::historical(RunId::session(s.id), external(prompt, None));
     db.save_history(
         &state,
         &state,
@@ -2038,11 +1426,11 @@ async fn sync_refuses_an_unloaded_reused_conversation_before_backfill() {
     let uuid = s.uuid;
     s.activity = 5;
     s.previous_conversations = vec![
-        naive_client::Segment {
+        Segment {
             conversation: thread.clone(),
             end: 2,
         },
-        naive_client::Segment {
+        Segment {
             conversation: reference("claude", "b"),
             end: 4,
         },
@@ -2073,8 +1461,8 @@ async fn corrupt_cursor_only_fails_its_own_page() {
     );
 }
 
-fn search(query: &str) -> naive_client::TurnSearch {
-    naive_client::TurnSearch {
+fn search(query: &str) -> TurnSearch {
+    TurnSearch {
         query: query.into(),
         sessions: None,
         limit: 20,
@@ -2084,7 +1472,6 @@ fn search(query: &str) -> naive_client::TurnSearch {
 
 #[tokio::test]
 async fn history_search_migrates_v17_and_quotes_user_input() {
-    use naive_client::Uuid;
     let dir = tempfile::tempdir().unwrap();
     let mut conn = connect(dir.path()).await;
     for m in MIGRATOR.iter().take_while(|m| m.version <= 17) {
@@ -2195,10 +1582,10 @@ async fn search_keeps_recent_matches_ahead_of_late_backfill() {
     let mut db = Store::open(dir.path()).await.unwrap();
     let state = two_projects();
     db.save(&SavedState::default(), &state).await.unwrap();
-    let (app, _) = App::restore(db.load().await.unwrap());
-    let s = &app.sessions()[0];
+    let ws = restore_workspace(&db.load().await.unwrap());
+    let s = &ws.sessions()[0];
     let thread = s.conversation.clone().unwrap();
-    let make = |q| naive_client::Turn::historical(RunId::session(s.id), external(q, None));
+    let make = |q| Turn::historical(RunId::session(s.id), external(q, None));
     let latest = make("match today");
     let uuid = latest.uuid;
     db.save_history(
@@ -2254,15 +1641,14 @@ async fn search_repetitive_bodies_on_a_full_page() {
 
 #[tokio::test]
 async fn search_normalizes_indexed_text_and_skips_leading_variation_selectors() {
-    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Turn};
     use unicode_normalization::UnicodeNormalization;
 
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
     let state = two_projects();
     db.save(&SavedState::default(), &state).await.unwrap();
-    let (app, _) = App::restore(db.load().await.unwrap());
-    let s = &app.sessions()[0];
+    let ws = restore_workspace(&db.load().await.unwrap());
+    let s = &ws.sessions()[0];
     let korean = "한국".nfd().collect::<String>();
     let mut history = external(&format!("⚠️Warning Việt Nam {korean}"), None);
     history.items.push(ItemSnapshot {
@@ -2293,8 +1679,8 @@ async fn search_normalizes_indexed_text_and_skips_leading_variation_selectors() 
     }
 }
 
-fn relation(from: Uuid, to: Uuid, kind: &str) -> naive_client::NewRelation {
-    naive_client::NewRelation {
+fn relation(from: Uuid, to: Uuid, kind: &str) -> NewRelation {
+    NewRelation {
         from,
         to,
         kind: kind.into(),
@@ -2302,8 +1688,8 @@ fn relation(from: Uuid, to: Uuid, kind: &str) -> naive_client::NewRelation {
     }
 }
 
-fn about(sessions: &[Uuid]) -> naive_client::RelationQuery {
-    naive_client::RelationQuery {
+fn about(sessions: &[Uuid]) -> RelationQuery {
+    RelationQuery {
         sessions: sessions.to_vec(),
         ..Default::default()
     }
@@ -2372,7 +1758,6 @@ async fn turn_relations_migrate_v18_and_keep_saved_turns() {
 
 #[tokio::test]
 async fn turn_relations_round_trip_by_turn_session_direction_and_kind() {
-    use naive_client::{RelationDirection, RelationQuery};
     let dir = tempfile::tempdir().unwrap();
     let (mut db, state, [first, second, third]) = related_store(dir.path()).await;
     let [one, two] = [state.sessions[0].uuid, state.sessions[1].uuid];
@@ -2445,7 +1830,6 @@ async fn turn_relations_round_trip_by_turn_session_direction_and_kind() {
 
 #[tokio::test]
 async fn relations_that_could_not_be_read_back_are_refused_before_the_write() {
-    use naive_client::NewRelation;
     let dir = tempfile::tempdir().unwrap();
     let (mut db, _, [first, _, third]) = related_store(dir.path()).await;
     let nested =
@@ -2457,7 +1841,7 @@ async fn relations_that_could_not_be_read_back_are_refused_before_the_write() {
         let saved = db.relate_turns(kept).await.unwrap().unwrap();
         assert_eq!(saved.data, Some(data));
     }
-    let query = || naive_client::RelationQuery {
+    let query = || RelationQuery {
         turns: vec![first],
         ..Default::default()
     };
@@ -2478,7 +1862,6 @@ async fn relations_that_could_not_be_read_back_are_refused_before_the_write() {
 
 #[tokio::test]
 async fn turn_relations_come_in_bounded_pages() {
-    use naive_client::RelationQuery;
     let dir = tempfile::tempdir().unwrap();
     let (mut db, state, _) = related_store(dir.path()).await;
     let total = RelationQuery::MAX_LIMIT + 1;
@@ -2586,7 +1969,7 @@ async fn turn_relations_use_indexes_for_lookups_and_cascades() {
     db.relate_turns(relation(first, first, "self"))
         .await
         .unwrap();
-    let query = naive_client::RelationQuery {
+    let query = RelationQuery {
         turns: vec![first],
         ..Default::default()
     };
@@ -2621,4 +2004,184 @@ async fn turn_relations_are_readable_during_an_open_write() {
     writing.commit().await.unwrap();
     let found = reader.turn_relations(query()).await.unwrap();
     assert_eq!(found[0].kind, "after");
+}
+
+#[tokio::test]
+async fn batched_history_loads_multi_turn_items_and_media_in_order_and_surfaces_corrupt_data_blobs()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let state = two_projects();
+    db.save(&SavedState::default(), &state).await.unwrap();
+    let ws = restore_workspace(&state);
+    let s = &ws.sessions()[0];
+    let thread = s.conversation.clone().unwrap();
+
+    db.set_media(Media {
+        export: |key| Ok(Some(format!("img:{key}").into_bytes())),
+        restore: |_| Ok(()),
+    });
+
+    let mut turns = Vec::new();
+    for t in 0..4 {
+        let mut items = Vec::new();
+        for o in 0..3 {
+            let mut info = ItemInfo::message(ItemStatus::Completed);
+            if t == 2 && o == 1 {
+                info.data = serde_json::json!({
+                    "thumbnail": { "graphic": "pic-a", "rgba": "AAAA" }
+                })
+                .into();
+            }
+            items.push(ItemSnapshot {
+                id: format!("t{t}-i{o}"),
+                info,
+                text: Some(format!("turn {t} item {o}")),
+            });
+        }
+        turns.push(Turn::stored(
+            RunId::session(s.id),
+            HistoricalTurn {
+                provider_change: None,
+                native_turn_id: Some(format!("n{t}")),
+                duration_ms: Some(10 + t as u64),
+                prompt: format!("prompt {t}"),
+                items,
+                outcome: Outcome::Completed,
+            },
+            None,
+        ));
+    }
+    let changes = turns
+        .into_iter()
+        .map(|turn| Boundary::imported(s.uuid, thread.clone(), turn))
+        .collect();
+    db.save_history(&state, &state, changes).await.unwrap();
+
+    let (page, _) = db.history(s.uuid, s.id, i64::MAX, 10).await.unwrap();
+    assert_eq!(page.turns.len(), 4);
+    for (t, turn) in page.turns.iter().enumerate() {
+        assert_eq!(turn.prompt, format!("prompt {t}"));
+        let texts: Vec<_> = turn.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                format!("turn {t} item 0"),
+                format!("turn {t} item 1"),
+                format!("turn {t} item 2")
+            ]
+        );
+    }
+    assert_eq!(
+        page.turns[2].items[1].info.data["thumbnail"]["graphic"],
+        "pic-a"
+    );
+
+    let data_hash: String = sqlx::query_scalar("SELECT hash FROM blobs WHERE kind='data'")
+        .fetch_one(&mut db.connection)
+        .await
+        .unwrap();
+    let blob_path = db.blobs.join(&data_hash);
+    fs::write(&blob_path, b"corrupt-zstd").unwrap();
+    assert!(db.history(s.uuid, s.id, i64::MAX, 10).await.is_err());
+
+    let bad_json = b"not json";
+    let bad_hash = blobs::write(&db.blobs, bad_json).unwrap();
+    sqlx::query("INSERT INTO blobs(hash,kind,bytes,created_at) VALUES(?,'data',?,1)")
+        .bind(&bad_hash)
+        .bind(bad_json.len() as i64)
+        .execute(&mut db.connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE turn_items SET data_blob=? WHERE data_blob=?")
+        .bind(&bad_hash)
+        .bind(&data_hash)
+        .execute(&mut db.connection)
+        .await
+        .unwrap();
+    assert!(db.history(s.uuid, s.id, i64::MAX, 10).await.is_err());
+
+    fs::remove_file(db.blobs.join(&bad_hash)).unwrap();
+    let (missing_ok, _) = db.history(s.uuid, s.id, i64::MAX, 10).await.unwrap();
+    assert!(missing_ok.turns[2].items[1].info.data.is_null());
+}
+
+#[tokio::test]
+async fn consolidated_save_updates_writable_and_reserved_sessions_accurately() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let mut state = two_projects();
+    let parent_uuid = state.sessions[0].uuid;
+    state.sessions[1].parent_uuid = Some(parent_uuid);
+    db.save(&SavedState::default(), &state).await.unwrap();
+
+    let before = db.load().await.unwrap();
+    let mut after = db.load().await.unwrap();
+    let s = &mut after.sessions[1];
+    s.parent_uuid = None;
+    s.directory = "/moved/app".into();
+    s.project = Some("/moved".into());
+    s.pending = false;
+    s.draft = "updated draft".into();
+    s.title = Some("Consolidated title".into());
+    s.activity = 5;
+    s.updated_at = 999_999;
+    s.stage = Some("active".into());
+    s.options.insert("model".into(), "large".into());
+    s.backend = Some("claude".into());
+    s.links.insert("pr:1".into(), "open".into());
+    s.context = Some(ContextWindow {
+        used: 1200,
+        limit: 8000,
+    });
+    s.provider_options
+        .insert("codex".into(), [("effort".into(), "high".into())].into());
+    s.conversation = Some(reference("claude", "conv-1"));
+    s.summary = Summary {
+        result: Some(LastResult::Completed),
+        completed_at: 999_999,
+        read_at: 500_000,
+    };
+    s.anchor = Some(Anchor {
+        turn: 4,
+        item: 2,
+        offset: 10,
+    });
+    s.anchor_item_id = Some("item-2".into());
+    s.anchor_window = Some(6);
+    db.save(&before, &after).await.unwrap();
+    assert_eq!(db.load().await.unwrap(), after);
+
+    let reserved_uuid = after.sessions[0].uuid;
+    let _turn = reserve_turn(dir.path(), reserved_uuid).unwrap();
+    drop(db);
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let before = db.load().await.unwrap();
+    let mut attempt = db.load().await.unwrap();
+    attempt.sessions[0].draft = "blocked".into();
+    attempt.sessions[0].title = Some("blocked title".into());
+    attempt.sessions[0].summary.read_at = 777;
+    attempt.sessions[0].summary.result = Some(LastResult::Completed);
+    attempt.sessions[0].anchor = Some(Anchor {
+        turn: 1,
+        item: 0,
+        offset: 0,
+    });
+    db.save(&before, &attempt).await.unwrap();
+    let loaded = db.load().await.unwrap();
+    assert_eq!(loaded.sessions[0].draft, "café 🍊");
+    assert_eq!(loaded.sessions[0].title.as_deref(), Some("Review the API"));
+    assert_eq!(loaded.sessions[0].summary.read_at, 777);
+    assert_eq!(
+        loaded.sessions[0].summary.result,
+        Some(LastResult::Completed)
+    );
+    assert_eq!(
+        loaded.sessions[0].anchor,
+        Some(Anchor {
+            turn: 1,
+            item: 0,
+            offset: 0,
+        })
+    );
 }

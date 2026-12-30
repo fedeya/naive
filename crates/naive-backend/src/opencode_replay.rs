@@ -527,10 +527,13 @@ fn saved_session() -> (Workspace, naive_core::SessionId) {
     let id = ws.restore(
         "/other".into(),
         Record {
-            conversation: Some(ConversationRef {
-                provider: "opencode".into(),
-                native_id: "s".into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "opencode".into(),
+                    native_id: "s".into(),
+                }),
+                ..Default::default()
+            },
             ..Default::default()
         },
     );
@@ -722,10 +725,13 @@ fn antigravity_replays_prompts_without_instruction_blocks() {
     let id = ws.restore(
         "/project".into(),
         Record {
-            conversation: Some(ConversationRef {
-                provider: "antigravity".into(),
-                native_id: "s".into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "antigravity".into(),
+                    native_id: "s".into(),
+                }),
+                ..Default::default()
+            },
             ..Default::default()
         },
     );
@@ -769,10 +775,13 @@ fn antigravity_loads_over_acp_without_opencode_api() {
     let id = ws.restore(
         "/other".into(),
         Record {
-            conversation: Some(ConversationRef {
-                provider: "antigravity".into(),
-                native_id: "s".into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "antigravity".into(),
+                    native_id: "s".into(),
+                }),
+                ..Default::default()
+            },
             ..Default::default()
         },
     );

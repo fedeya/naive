@@ -340,6 +340,7 @@ pub enum Status {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "WireTurn")]
 pub struct Turn {
     #[serde(default = "crate::Uuid::now_v7")]
     pub uuid: crate::Uuid,
@@ -363,6 +364,7 @@ pub struct Turn {
     #[serde(skip)]
     pub(crate) started: Option<std::time::Instant>,
     pub items: Vec<Item>,
+    #[serde(skip)]
     pub(crate) item_index: HashMap<String, usize>,
     pub requests: Vec<Request>,
     pub notice: Option<String>,
@@ -378,9 +380,98 @@ pub struct Turn {
     pub structure_revision: u64,
     #[serde(skip)]
     pub(crate) observed: bool,
+    #[serde(skip)]
     pub(crate) draft_revision: Option<u64>,
-    /// The draft revision to restore on rejection, if it came from there.
-    pub(crate) steering: Option<(Option<u64>, usize)>,
+    /// Item ID of an unacknowledged follow-up prompt within `items`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) steering_item: Option<String>,
+    /// The draft revision to restore on rejection, if the pending steer came from there.
+    #[serde(skip)]
+    pub(crate) steer_draft_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct WireTurn {
+    #[serde(default = "crate::Uuid::now_v7")]
+    uuid: crate::Uuid,
+    #[serde(default)]
+    native_turn_id: Option<String>,
+    id: RunId,
+    prompt: String,
+    provider_change: Option<(String, String)>,
+    origin: Option<Origin>,
+    #[serde(default)]
+    handoff_context: Option<String>,
+    prompt_status: ItemStatus,
+    status: Status,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+    #[serde(default)]
+    started_at: Option<i64>,
+    items: Vec<Item>,
+    requests: Vec<Request>,
+    notice: Option<String>,
+    progress: Option<String>,
+    activity: Option<String>,
+    #[serde(default)]
+    steering_item: Option<String>,
+    #[serde(default)]
+    steering: Option<(Option<u64>, usize)>,
+}
+
+impl TryFrom<WireTurn> for Turn {
+    type Error = &'static str;
+
+    fn try_from(wire: WireTurn) -> Result<Self, Self::Error> {
+        let item_index: HashMap<String, usize> = if matches!(wire.status, Status::Finished(_)) {
+            HashMap::new()
+        } else {
+            wire.items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (item.id.clone(), index))
+                .collect()
+        };
+        let steering_item = match (wire.steering_item, wire.steering) {
+            (Some(id), _) => {
+                if !wire.items.iter().any(|item| item.id == id) {
+                    return Err("invalid steering item");
+                }
+                Some(id)
+            }
+            (None, Some((_, index))) => {
+                let item = wire.items.get(index).ok_or("invalid steering index")?;
+                Some(item.id.clone())
+            }
+            (None, None) => None,
+        };
+        Ok(Self {
+            uuid: wire.uuid,
+            native_turn_id: wire.native_turn_id,
+            id: wire.id,
+            prompt: wire.prompt,
+            provider_change: wire.provider_change,
+            origin: wire.origin,
+            handoff_context: wire.handoff_context,
+            prompt_status: wire.prompt_status,
+            status: wire.status,
+            duration_ms: wire.duration_ms,
+            started_at: wire.started_at,
+            started: None,
+            items: wire.items,
+            item_index,
+            requests: wire.requests,
+            notice: wire.notice,
+            progress: wire.progress,
+            activity: wire.activity,
+            key: 0,
+            structure_revision: 0,
+            observed: false,
+            draft_revision: None,
+            steering_item,
+            steer_draft_revision: None,
+        })
+    }
 }
 
 impl Turn {
@@ -480,7 +571,8 @@ impl Turn {
             notice: None,
             observed: false,
             draft_revision,
-            steering: None,
+            steering_item: None,
+            steer_draft_revision: None,
             progress: None,
             activity: None,
             key: 0,
@@ -488,19 +580,35 @@ impl Turn {
         }
     }
 
+    pub(crate) fn steer_index(&self) -> Option<usize> {
+        let id = self.steering_item.as_deref()?;
+        self.item_index
+            .get(id)
+            .copied()
+            .filter(|&index| self.items.get(index).is_some_and(|item| item.id == id))
+            .or_else(|| self.items.iter().position(|item| item.id == id))
+    }
+
+    pub(crate) fn steering_text(&self) -> Option<&str> {
+        let index = self.steer_index()?;
+        self.items.get(index).map(|item| item.text.as_str())
+    }
+
     fn item(&mut self, id: String) -> (&mut Item, bool) {
-        let before = self.items.len();
-        let index = self.item_index.entry(id).or_insert_with_key(|key| {
-            self.items.push(Item {
-                id: key.clone(),
-                info: ItemInfo::message(ItemStatus::Running),
-                text: String::new(),
-                revision: 0,
-            });
-            self.items.len() - 1
+        if let Some(&index) = self.item_index.get(&id)
+            && index < self.items.len()
+        {
+            return (&mut self.items[index], false);
+        }
+        let index = self.items.len();
+        self.items.push(Item {
+            id: id.clone(),
+            info: ItemInfo::message(ItemStatus::Running),
+            text: String::new(),
+            revision: 0,
         });
-        let added = self.items.len() != before;
-        (&mut self.items[*index], added)
+        self.item_index.insert(id, index);
+        (&mut self.items[index], true)
     }
 
     fn snapshot(&mut self, snapshot: ItemSnapshot) {
@@ -619,9 +727,19 @@ impl Turn {
 
     pub(crate) fn push_steer(&mut self, mut item: Item, draft_revision: Option<u64>) {
         let index = self.items.len();
-        item.id = format!("naive:steer:{index}");
+        let mut suffix = index;
+        let id = loop {
+            let candidate = format!("naive:steer:{suffix}");
+            if !self.items.iter().any(|existing| existing.id == candidate) {
+                break candidate;
+            }
+            suffix += 1;
+        };
+        item.id.clone_from(&id);
         self.items.push(item);
-        self.steering = Some((draft_revision, index));
+        self.item_index.insert(id.clone(), index);
+        self.steering_item = Some(id);
+        self.steer_draft_revision = draft_revision;
         self.progress = Some("sending".into());
         self.notice = None;
         self.structure_revision += 1;
@@ -631,9 +749,12 @@ impl Turn {
         &mut self,
         result: Result<(), String>,
     ) -> Option<(Option<u64>, usize)> {
-        let steering = self.steering.take()?;
+        let index = self.steer_index();
+        let revision = self.steer_draft_revision.take();
+        self.steering_item.take()?;
         self.progress = None;
-        let item = &mut self.items[steering.1];
+        let index = index?;
+        let item = self.items.get_mut(index)?;
         item.revision += 1;
         item.info.status = match result {
             Ok(()) => ItemStatus::Completed,
@@ -643,7 +764,7 @@ impl Turn {
             }
         };
         self.structure_revision += 1;
-        Some(steering)
+        Some((revision, index))
     }
 
     pub(crate) fn stop_timer(&mut self, duration_ms: Option<u64>) {
@@ -675,6 +796,8 @@ impl Turn {
             }
         }
         self.item_index = HashMap::new();
+        self.steering_item = None;
+        self.steer_draft_revision = None;
         self.status = Status::Finished(outcome);
         self.structure_revision += 1;
         self.progress = None;
@@ -761,10 +884,10 @@ impl Session {
             {
                 return turn.prompt.clone();
             }
-            if let Some((revision, index)) = turn.steering
-                && revision == Some(self.local.draft_revision)
+            if turn.steer_draft_revision == Some(self.local.draft_revision)
+                && let Some(text) = turn.steering_text()
             {
-                return turn.items[index].text.clone();
+                return text.to_owned();
             }
         }
         self.draft.clone()
@@ -834,7 +957,7 @@ impl Session {
     /// Whether another message can join the running turn.
     pub fn steerable(&self) -> bool {
         self.latest()
-            .is_some_and(|turn| turn.status == Status::Running && turn.steering.is_none())
+            .is_some_and(|turn| turn.status == Status::Running && turn.steering_item.is_none())
     }
 
     pub(crate) fn steer(
@@ -919,10 +1042,11 @@ impl Session {
                 let Some((revision, index)) = turn.settle_steer(result) else {
                     return false;
                 };
-                if turn.items[index].info.status == ItemStatus::Failed
+                if let Some(item) = turn.items.get(index)
+                    && item.info.status == ItemStatus::Failed
                     && Some(self.local.draft_revision) == revision
                 {
-                    self.local.draft.clone_from(&turn.items[index].text);
+                    self.local.draft.clone_from(&item.text);
                 }
             }
             Change::Finished(outcome) => {
@@ -936,9 +1060,13 @@ impl Session {
                         ItemStatus::Interrupted
                     };
                 }
-                if let Some((revision, index)) = turn.steering.take() {
-                    if revision == Some(self.local.draft_revision) {
-                        self.local.draft.clone_from(&turn.items[index].text);
+                let steer_index = turn.steer_index();
+                let steer_revision = turn.steer_draft_revision.take();
+                if turn.steering_item.take().is_some() {
+                    if steer_revision == Some(self.local.draft_revision)
+                        && let Some(item) = steer_index.and_then(|index| turn.items.get(index))
+                    {
+                        self.local.draft.clone_from(&item.text);
                     }
                 } else if (turn.status == Status::Sending || matches!(outcome, Outcome::Failed(_)))
                     && Some(self.local.draft_revision) == turn.draft_revision

@@ -3,10 +3,13 @@ mod item;
 mod live;
 mod options;
 pub mod path;
+mod state;
 mod turn;
 pub use item::*;
 pub use live::*;
 pub use options::*;
+pub use state::*;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub use turn::*;
@@ -270,6 +273,7 @@ pub struct StoredPage {
 enum Pagination {
     Stored(Option<i64>),
     Provider(Option<HistoryCursor>),
+    Remote { has_older: bool },
 }
 
 #[derive(Debug)]
@@ -343,24 +347,27 @@ impl Session {
     fn new(id: SessionId, host: Option<String>, directory: PathBuf, record: Record) -> Self {
         let Record {
             uuid,
-            project,
+            meta,
             pending,
             draft,
-            conversation,
             previous_conversations,
             provider_options,
-            title,
             activity,
             summary,
             updated_at,
-            options,
-            backend,
-            stage,
             parent,
-            links,
             context,
             deleted,
         } = record;
+        let SessionMeta {
+            project,
+            title,
+            stage,
+            links,
+            backend,
+            options,
+            conversation,
+        } = meta;
         Self {
             id,
             uuid: uuid.unwrap_or_else(Uuid::now_v7),
@@ -408,6 +415,31 @@ impl Session {
         }
     }
 
+    pub fn meta(&self) -> SessionMeta {
+        SessionMeta {
+            project: self.project.clone(),
+            title: self.title.clone(),
+            stage: self.stage.clone(),
+            links: self.links.clone(),
+            backend: self.backend.clone(),
+            options: self.options.clone(),
+            conversation: self.conversation.clone(),
+        }
+    }
+
+    pub(crate) fn apply_meta(&mut self, meta: SessionMeta) {
+        self.title = meta.title;
+        self.links = meta.links;
+        self.project = meta.project;
+        self.stage = meta.stage;
+        self.backend = meta.backend;
+        if self.options != meta.options {
+            self.options = meta.options;
+            self.options_revision += 1;
+        }
+        self.conversation = meta.conversation;
+    }
+
     /// Whether work is in progress that a deletion would leave behind.
     pub fn busy(&self) -> bool {
         self.syncing
@@ -453,14 +485,16 @@ impl Session {
     pub fn stored_before(&self) -> Option<i64> {
         match self.pages {
             Pagination::Stored(before) => before,
-            Pagination::Provider(_) => None,
+            Pagination::Provider(_) | Pagination::Remote { .. } => None,
         }
     }
 
     pub fn has_older(&self) -> bool {
         matches!(
             self.pages,
-            Pagination::Stored(Some(_)) | Pagination::Provider(Some(_))
+            Pagination::Stored(Some(_))
+                | Pagination::Provider(Some(_))
+                | Pagination::Remote { has_older: true }
         )
     }
 
@@ -577,6 +611,8 @@ impl Session {
         match &self.pages {
             Pagination::Stored(_) => self.stored_request(limit),
             Pagination::Provider(cursor) => self.backfill_request(cursor.as_ref()?, limit),
+            Pagination::Remote { has_older: true } => self.stored_request(limit),
+            Pagination::Remote { has_older: false } => None,
         }
     }
 
@@ -687,25 +723,33 @@ pub fn valid_title(title: &str) -> Option<String> {
 #[derive(Debug, Default)]
 pub struct Record {
     pub uuid: Option<Uuid>,
-    pub project: Option<PathBuf>,
+    pub meta: SessionMeta,
     /// Still needs a directory before sending the first prompt.
     pub pending: bool,
     pub draft: String,
-    pub conversation: Option<ConversationRef>,
     pub previous_conversations: Vec<Segment>,
     pub provider_options: std::collections::BTreeMap<String, Settings>,
-    pub title: Option<String>,
     pub activity: usize,
     pub summary: Summary,
     /// Last session activity in Unix microseconds, or zero for legacy sessions.
     pub updated_at: i64,
-    pub options: Settings,
-    pub backend: Option<String>,
-    pub stage: Option<String>,
     pub parent: Option<SessionId>,
-    pub links: std::collections::BTreeMap<String, String>,
     pub context: Option<ContextWindow>,
     pub deleted: bool,
+}
+
+impl Deref for Record {
+    type Target = SessionMeta;
+
+    fn deref(&self) -> &Self::Target {
+        &self.meta
+    }
+}
+
+impl DerefMut for Record {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.meta
+    }
 }
 
 fn now_micros() -> i64 {
@@ -737,8 +781,10 @@ impl Workspace {
     }
 
     pub(crate) fn touch_summary(&mut self, id: SessionId) {
-        self.summary_revision += 1;
-        self.sessions[id.0].summary_revision += 1;
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            self.summary_revision += 1;
+            session.summary_revision += 1;
+        }
     }
 
     pub fn set_local_history(&mut self, enabled: bool) {
@@ -753,7 +799,9 @@ impl Workspace {
         setup: Option<Setup>,
         background: usize,
     ) {
-        let s = &mut self.sessions[id.0];
+        let Some(s) = self.sessions.get_mut(id.0) else {
+            return;
+        };
         s.advertised = status;
         s.background.1 = background;
         if !matches!(
@@ -765,32 +813,29 @@ impl Workspace {
         self.touch_summary(id);
     }
     pub fn project(&mut self, id: SessionId, directory: PathBuf, record: Record) {
-        let s = &mut self.sessions[id.0];
+        let Some(s) = self.sessions.get_mut(id.0) else {
+            return;
+        };
         s.directory = directory;
-        s.title = record.title;
-        s.links = record.links;
-        s.project = record.project;
-        s.stage = record.stage;
-        s.backend = record.backend;
-        if s.options != record.options {
-            s.options = record.options;
-            s.options_revision += 1;
-        }
+        s.apply_meta(record.meta);
         s.summary = record.summary;
         s.activity = record.activity;
         s.updated_at = record.updated_at;
         s.context = record.context;
-        s.conversation = record.conversation;
         s.parent = record.parent;
         s.revision += 1;
         self.touch_summary(id);
     }
 
     pub fn observe_queue(&mut self, id: SessionId, text: String) {
-        let s = &mut self.sessions[id.0];
+        let Some(s) = self.sessions.get_mut(id.0) else {
+            return;
+        };
         if s.turns.is_empty() {
             s.push_prompt(Some(text));
-            s.turns[0].observed = true;
+            if let Some(turn) = s.turns.first_mut() {
+                turn.observed = true;
+            }
             self.touch_summary(id);
         }
     }
@@ -806,7 +851,9 @@ impl Workspace {
     }
 
     pub fn replace_turns(&mut self, id: SessionId, turns: impl Iterator<Item = Turn>, older: bool) {
-        let s = &mut self.sessions[id.0];
+        let Some(s) = self.sessions.get_mut(id.0) else {
+            return;
+        };
         s.turns = turns
             .enumerate()
             .map(|(index, mut turn)| {
@@ -815,11 +862,7 @@ impl Workspace {
                 turn
             })
             .collect();
-        s.pages = Pagination::Provider(older.then(|| HistoryCursor {
-            older: Some("daemon".into()),
-            segment: s.previous_conversations.len(),
-            ..Default::default()
-        }));
+        s.pages = Pagination::Remote { has_older: older };
         s.history = History::Ready;
         s.loading_older = false;
         s.seen_activity = s.activity;
@@ -1187,11 +1230,15 @@ impl Workspace {
     }
 
     pub fn restore_window(&mut self, id: SessionId, limit: usize) {
-        self.sessions[id.0].local.restore_limit = Some(limit);
+        if let Some(s) = self.sessions.get_mut(id.0) {
+            s.local.restore_limit = Some(limit);
+        }
     }
 
     pub fn unload_history(&mut self, id: SessionId, anchored: bool) -> bool {
-        let s = &mut self.sessions[id.0];
+        let Some(s) = self.sessions.get_mut(id.0) else {
+            return false;
+        };
         if s.busy() || s.loading_older || s.history != History::Ready || s.conversation.is_none() {
             return false;
         }
@@ -1269,7 +1316,9 @@ impl Workspace {
     }
 
     pub fn set_syncing(&mut self, id: SessionId, syncing: bool) {
-        self.sessions[id.0].local.syncing = syncing;
+        if let Some(s) = self.sessions.get_mut(id.0) {
+            s.local.syncing = syncing;
+        }
     }
 
     pub fn append_history(
@@ -1279,7 +1328,9 @@ impl Workspace {
         activity: usize,
         at: i64,
     ) {
-        let s = &mut self.sessions[id.0];
+        let Some(s) = self.sessions.get_mut(id.0) else {
+            return;
+        };
         let Some(last) = turns.last() else { return };
         s.local.committed = Some(last.uuid);
         if let Status::Finished(outcome) = &last.status {
@@ -1332,7 +1383,12 @@ impl Workspace {
             s.summary_revision += 1;
         }
         let before_summary = s.summary_revision;
-        s.pages = Pagination::Stored(page.before);
+        s.pages = match s.pages {
+            Pagination::Remote { .. } => Pagination::Remote {
+                has_older: page.before.is_some(),
+            },
+            _ => Pagination::Stored(page.before),
+        };
         s.older_failed = page.failed.is_some();
         if s.loading_older {
             s.loading_older = false;
@@ -1560,7 +1616,10 @@ mod tests {
         let session = ws.restore(
             "/work".into(),
             Record {
-                conversation: Some(current.clone()),
+                meta: SessionMeta {
+                    conversation: Some(current.clone()),
+                    ..Default::default()
+                },
                 previous_conversations: vec![Segment {
                     conversation: previous.clone(),
                     end: 1,
@@ -1624,7 +1683,10 @@ mod tests {
         let session = ws.restore(
             "/work".into(),
             Record {
-                conversation: Some(current.clone()),
+                meta: SessionMeta {
+                    conversation: Some(current.clone()),
+                    ..Default::default()
+                },
                 previous_conversations: vec![Segment {
                     conversation: ConversationRef {
                         provider: "codex".into(),
@@ -1675,7 +1737,10 @@ mod tests {
         let session = ws.restore(
             "/work".into(),
             Record {
-                conversation: Some(thread("codex")),
+                meta: SessionMeta {
+                    conversation: Some(thread("codex")),
+                    ..Default::default()
+                },
                 activity: 6,
                 previous_conversations: vec![
                     Segment {
@@ -1735,7 +1800,10 @@ mod tests {
         let session = ws.restore(
             "/work".into(),
             Record {
-                conversation: Some(a.clone()),
+                meta: SessionMeta {
+                    conversation: Some(a.clone()),
+                    ..Default::default()
+                },
                 activity: 5,
                 previous_conversations: [a.clone(), b.clone(), a.clone(), b.clone()]
                     .into_iter()
@@ -1800,7 +1868,10 @@ mod tests {
         let load = |prompt: String, items| {
             let mut ws = Workspace::default();
             let record = Record {
-                conversation: Some(conversation.clone()),
+                meta: SessionMeta {
+                    conversation: Some(conversation.clone()),
+                    ..Default::default()
+                },
                 ..Record::default()
             };
             let session = ws.restore("/work".into(), record);
@@ -1897,7 +1968,10 @@ mod tests {
         let session = ws.restore(
             "/work".into(),
             Record {
-                conversation: Some(conversation.clone()),
+                meta: SessionMeta {
+                    conversation: Some(conversation.clone()),
+                    ..Default::default()
+                },
                 ..Record::new()
             },
         );
@@ -1918,6 +1992,8 @@ mod tests {
             .map(|t| t.key)
             .collect();
         assert_eq!(first_keys, vec![1, 2]);
+        assert!(!ws.get(session).unwrap().has_older());
+        assert!(ws.load_older(session).is_none());
 
         ws.replace_history(session, vec![hist("reloaded")], true);
         let replaced_keys: Vec<u64> = ws
@@ -1928,14 +2004,18 @@ mod tests {
             .map(|t| t.key)
             .collect();
         assert_eq!(replaced_keys, vec![3]);
-
-        assert!(ws.load_older(session).is_some());
-        ws.apply(AgentEvent::History {
+        assert!(matches!(
+            ws.load_older(session),
+            Some(Action::LoadHistory { cursor: None, .. })
+        ));
+        assert!(ws.apply_stored(StoredPage {
             session,
-            conversation: conversation.clone(),
-            older: None,
-            result: Ok(vec![hist("older")]),
-        });
+            turns: vec![Turn::historical(RunId::session(session), hist("older"))],
+            before: None,
+            join_index: None,
+            recovered: None,
+            failed: None,
+        }));
         let backfilled_keys: Vec<u64> = ws
             .get(session)
             .unwrap()
@@ -1944,6 +2024,7 @@ mod tests {
             .map(|t| t.key)
             .collect();
         assert_eq!(backfilled_keys, vec![4, 3]);
+        assert!(!ws.get(session).unwrap().has_older());
 
         let sub = ws.follow_up(session, "live".into(), None).unwrap();
         ws.apply(AgentEvent::turn(
@@ -1954,6 +2035,10 @@ mod tests {
         assert_eq!(live_key, 5);
 
         ws.sessions[session.0].history = History::Loading;
+        ws.sessions[session.0].pages = Pagination::Provider(Some(HistoryCursor {
+            segment: 0,
+            ..Default::default()
+        }));
         ws.apply(AgentEvent::History {
             session,
             conversation,
@@ -1968,5 +2053,65 @@ mod tests {
             .map(|t| t.key)
             .collect();
         assert_eq!(final_keys, vec![6, 7, 8, 5]);
+    }
+
+    #[test]
+    fn remote_pagination_never_emits_a_bogus_cursor_and_ignores_out_of_bounds_ids() {
+        let mut ws = Workspace::default();
+        let conversation = ConversationRef {
+            provider: "codex".into(),
+            native_id: "thread".into(),
+        };
+        let session = ws.restore(
+            "/work".into(),
+            Record {
+                meta: SessionMeta {
+                    conversation: Some(conversation),
+                    ..Default::default()
+                },
+                ..Record::new()
+            },
+        );
+        ws.replace_history(session, vec![], true);
+        assert_eq!(ws.get(session).unwrap().stored_before(), None);
+        assert!(ws.get(session).unwrap().has_older());
+        assert!(matches!(
+            ws.load_older(session),
+            Some(Action::LoadHistory { cursor: None, .. })
+        ));
+        assert!(ws.apply_stored(StoredPage {
+            session,
+            turns: vec![],
+            before: Some(0),
+            join_index: None,
+            recovered: None,
+            failed: None,
+        }));
+        assert!(ws.get(session).unwrap().has_older());
+        assert_eq!(ws.get(session).unwrap().stored_before(), None);
+        assert!(matches!(
+            ws.load_older(session),
+            Some(Action::LoadHistory { cursor: None, .. })
+        ));
+        assert!(ws.apply_stored(StoredPage {
+            session,
+            turns: vec![],
+            before: None,
+            join_index: None,
+            recovered: None,
+            failed: None,
+        }));
+        assert!(!ws.get(session).unwrap().has_older());
+        assert!(ws.load_older(session).is_none());
+
+        let missing = SessionId(99);
+        ws.advertise(missing, None, None, 0);
+        ws.project(missing, "/x".into(), Record::default());
+        ws.observe_queue(missing, "q".into());
+        ws.replace_history(missing, vec![], false);
+        ws.restore_window(missing, 1);
+        assert!(!ws.unload_history(missing, false));
+        ws.set_syncing(missing, true);
+        ws.append_history(missing, vec![], 1, 1);
     }
 }

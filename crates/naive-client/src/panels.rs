@@ -194,7 +194,9 @@ impl Panels {
     }
 
     pub fn attach(&mut self, id: PanelId, window: WindowId) {
-        self.registry.entries.get_mut(&id).unwrap().owner = Some(window);
+        if let Some(panel) = self.registry.entries.get_mut(&id) {
+            panel.owner = Some(window);
+        }
     }
 
     pub fn window(&self, id: WindowId) -> Option<&ViewState> {
@@ -214,14 +216,19 @@ impl Panels {
 
     pub(crate) fn add_window(&mut self, title: String, state: ViewState) -> WindowId {
         let id = self.register(title);
-        self.registry.entries.get_mut(&id).unwrap().view = Some(state);
+        if let Some(panel) = self.registry.entries.get_mut(&id) {
+            panel.view = Some(state);
+        }
         id
     }
 
     pub(crate) fn show_window(&mut self, id: WindowId, title: &str, floating: bool) {
-        let panel = self.registry.entries.get_mut(&id).unwrap();
-        title.clone_into(&mut panel.title);
-        panel.view.as_mut().unwrap().floating = floating;
+        if let Some(panel) = self.registry.entries.get_mut(&id) {
+            title.clone_into(&mut panel.title);
+            if let Some(view) = panel.view.as_mut() {
+                view.floating = floating;
+            }
+        }
     }
 
     pub(crate) fn set_transcript(&mut self, window: Option<WindowId>) {

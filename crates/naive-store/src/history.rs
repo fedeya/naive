@@ -5,7 +5,7 @@ mod search;
 pub use search::SearchReader;
 mod sync;
 use super::{Store, blobs};
-use naive_client::{
+use naive_core::{
     ConversationRef, HistoricalTurn, HistoryCursor, ItemInfo, ItemSnapshot, ItemStatus, Origin,
     Outcome, RunId, Session, SessionId, SessionLocks, Status, StoredPage, Turn, Uuid,
 };
@@ -116,6 +116,13 @@ struct StoredItem {
     text_blob: Option<String>,
     text_bytes: i64,
     truncated: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredItemRow {
+    turn_id: i64,
+    #[sqlx(flatten)]
+    item: StoredItem,
 }
 
 fn encode(e: serde_json::Error) -> Error {
@@ -401,10 +408,13 @@ impl StoredItem {
             _ => return Err(Error::Decode("Unknown item status".into())),
         };
         let data = if let Some(hash) = self.data_blob {
-            blobs::payload(dir, &hash, 64 << 20)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default()
+            match blobs::payload(dir, &hash, 64 << 20) {
+                Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .map(Into::into)
+                    .map_err(decode)?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Default::default(),
+                Err(err) => return Err(Error::Decode(err.into())),
+            }
         } else {
             self.data_json
                 .map(|s| s.parse())
@@ -532,29 +542,51 @@ impl Store {
         } else {
             None
         };
-        let mut data = Vec::new();
+        rows.reverse();
         let mut graphics = std::collections::BTreeSet::new();
-        for row in rows.into_iter().rev() {
-            let items = sqlx::query_as::<_, StoredItem>(
-                "SELECT item_id,kind,status,title,data_json,data_blob,text,text_blob,text_bytes,truncated
+        let data = if rows.is_empty() {
+            Vec::new()
+        } else {
+            let turn_ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+            let turn_ids_json = serde_json::to_string(&turn_ids).map_err(encode)?;
+            let all_items = sqlx::query_as::<_, StoredItemRow>(
+                "SELECT turn_id,item_id,kind,status,title,data_json,data_blob,text,text_blob,text_bytes,truncated
                  FROM turn_items
-                 WHERE turn_id=?
-                 ORDER BY ordinal",
+                 WHERE turn_id IN (SELECT value FROM json_each(?1))
+                 ORDER BY turn_id, ordinal",
             )
-            .bind(row.id)
+            .bind(turn_ids_json)
             .fetch_all(&mut *tx)
             .await?;
-            if self.media.is_some() && items.iter().any(|i| i.data_blob.is_some()) {
+            let mut items_by_turn: std::collections::HashMap<i64, Vec<StoredItem>> =
+                std::collections::HashMap::with_capacity(rows.len());
+            let mut media_turns = Vec::new();
+            for row in all_items {
+                let turn_id = row.turn_id;
+                let has_data_blob = row.item.data_blob.is_some();
+                if self.media.is_some() && has_data_blob && media_turns.last() != Some(&turn_id) {
+                    media_turns.push(turn_id);
+                }
+                items_by_turn.entry(turn_id).or_default().push(row.item);
+            }
+            if self.media.is_some() && !media_turns.is_empty() {
+                let media_ids_json = serde_json::to_string(&media_turns).map_err(encode)?;
                 let hashes = sqlx::query_scalar::<_, String>(
-                    "SELECT hash FROM turn_blobs JOIN blobs USING(hash) WHERE turn_id=? AND kind='image'",
+                    "SELECT DISTINCT hash FROM turn_blobs JOIN blobs USING(hash)
+                     WHERE turn_id IN (SELECT value FROM json_each(?1)) AND kind='image'",
                 )
-                .bind(row.id)
+                .bind(media_ids_json)
                 .fetch_all(&mut *tx)
                 .await?;
                 graphics.extend(hashes);
             }
-            data.push((row, items));
-        }
+            rows.into_iter()
+                .map(|row| {
+                    let items = items_by_turn.remove(&row.id).unwrap_or_default();
+                    (row, items)
+                })
+                .collect()
+        };
         tx.commit().await?;
         let dir = self.blobs.clone();
         let media = self.media;

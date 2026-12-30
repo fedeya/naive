@@ -19,7 +19,6 @@ pub use modal::{Modal, ModalAction, TextSelection};
 pub use net::{HttpHead, HttpResult, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec, UdpSpec};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
-pub use state::{SavedSession, SavedState, SessionLocks};
 pub use terminals::{
     Foreground, LiveTerminal, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalScroll,
     TerminalSpec, TerminalSplit,
@@ -30,12 +29,13 @@ pub use windows::{
 };
 
 pub use naive_core::{
-    Action, AdvertisedTurn, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef,
-    HistoricalTurn, History, HistoryCursor, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult,
-    LiveTurn, NewRelation, OptionChoice, OptionSpec, Origin, Outcome, RelationDirection,
-    RelationQuery, RelationRequest, Request, RequestAction, ResourceId, Response, RunId, SearchHit,
-    SearchPage, Segment, Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status,
-    StoredPage, Submission, Summary, Turn, TurnRelation, TurnSearch, Uuid, valid_title,
+    Action, AdvertisedTurn, AgentEvent, Anchor, Capabilities, Change, ContextWindow,
+    ConversationRef, HistoricalTurn, History, HistoryCursor, Item, ItemInfo, ItemSnapshot,
+    ItemStatus, LastResult, LiveTurn, NewRelation, OptionChoice, OptionSpec, Origin, Outcome,
+    RelationDirection, RelationQuery, RelationRequest, Request, RequestAction, ResourceId,
+    Response, RunId, SavedSession, SavedState, SearchHit, SearchPage, Segment, Session, SessionId,
+    SessionLocks, SessionMeta, Settings, Setup, SharedLiveTurn, SharedValue, Status, StoredPage,
+    Submission, Summary, Turn, TurnRelation, TurnSearch, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -103,75 +103,6 @@ pub enum Event {
 pub type Startup = Box<dyn Fn(&Session) -> Result<SessionStart, String>>;
 pub type SplitHandler = Box<dyn Fn(&str, Option<&str>) -> bool>;
 pub type Listener = Box<dyn Fn(Event) -> Result<Vec<String>, String>>;
-
-/// A position in an append-only turn. Item zero is the prompt. Offset zero
-/// marks the heading, followed by one-based byte offsets in the item's text.
-/// Rows without text, such as gaps and images, use `Anchor::before`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Anchor {
-    pub turn: usize,
-    pub item: usize,
-    /// The same number on every system, whatever the size of its pointers.
-    pub offset: u64,
-}
-
-impl Anchor {
-    const DISPLAY: usize = 1 << (usize::BITS - 2);
-
-    pub fn is_display(self) -> bool {
-        self.item & Self::DISPLAY != 0
-    }
-
-    /// SQLite stores a 45-bit byte position and a 16-bit row index below this flag.
-    const FILLER: u64 = 1 << 61;
-    const FILLER_ROWS: u32 = 16;
-
-    /// The offset after everything in an item, and the last one SQLite can keep.
-    pub const END: u64 = i64::MAX as u64;
-
-    /// The offset of a row without text. It comes before this byte and after
-    /// all the earlier ones, so it never takes the place of any text. Values
-    /// that do not fit stop at the last one.
-    pub fn before(byte: usize, row: usize) -> u64 {
-        let byte = (byte as u64).min((Self::FILLER - 1) >> Self::FILLER_ROWS);
-        let row = (row as u64).min((1 << Self::FILLER_ROWS) - 1);
-        Self::FILLER | byte << Self::FILLER_ROWS | row
-    }
-
-    /// Whether this is the position of a row without text.
-    pub fn is_filler(self) -> bool {
-        self.offset & !(Self::FILLER - 1) == Self::FILLER
-    }
-
-    /// Whether this is the heading or a byte of the text.
-    pub fn is_text(self) -> bool {
-        self.offset < Self::FILLER
-    }
-
-    /// Reading order.
-    fn key(self) -> (usize, usize, u64, bool, u64) {
-        let (byte, row) = if self.is_filler() {
-            let place = self.offset & (Self::FILLER - 1);
-            let rows = (1 << Self::FILLER_ROWS) - 1;
-            (place >> Self::FILLER_ROWS, place & rows)
-        } else {
-            (self.offset, 0)
-        };
-        (self.turn, self.item, byte, !self.is_filler(), row)
-    }
-}
-
-impl Ord for Anchor {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.key().cmp(&other.key())
-    }
-}
-
-impl PartialOrd for Anchor {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -578,11 +509,10 @@ impl App {
                 .copied()
                 .filter(|&id| self.panels.owner(id) == owner && self.panels.focusable(id))
                 .min_by_key(|&id| {
-                    let panel = self.panels.get(id).unwrap();
-                    (
-                        Some(id) != saved,
-                        panel.input.is_none() && panel.list.is_none() && !panel.scrollable,
-                    )
+                    let passive = self.panels.get(id).is_none_or(|panel| {
+                        panel.input.is_none() && panel.list.is_none() && !panel.scrollable
+                    });
+                    (Some(id) != saved, passive)
                 })
             {
                 self.focus_panel(id);
@@ -700,83 +630,81 @@ impl App {
             Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
             Msg::Net(id, event) => Effect::Ui(UiEvent::Net(id, event)),
-            Msg::Resolved(id, result) if self.placing.contains_key(&id) => {
-                let (session, project) = self.placing.remove(&id).unwrap();
-                match result {
-                    Ok(directory) => {
-                        self.projection.workspace.place(session, directory, project);
-                        if self.view.active == Some(session) && self.awaiting_terminal(session) {
-                            self.start_terminal(session)
-                        } else {
-                            self.send_queued(session)
+            Msg::Resolved(id, result) => {
+                if let Some((session, project)) = self.placing.remove(&id) {
+                    match result {
+                        Ok(directory) => {
+                            self.projection.workspace.place(session, directory, project);
+                            if self.view.active == Some(session) && self.awaiting_terminal(session)
+                            {
+                                self.start_terminal(session)
+                            } else {
+                                self.send_queued(session)
+                            }
                         }
-                    }
-                    Err(reason) => {
-                        self.fail_setup(session, reason);
-                        Effect::None
-                    }
-                }
-            }
-            Msg::Resolved(id, result) if self.launching.contains_key(&id) => {
-                let new = self.launching.remove(&id).unwrap();
-                let result = result
-                    .map_err(|reason| format!("Could not open directory · {reason}"))
-                    .and_then(|directory| self.create_at(directory, new));
-                let (result, effect) = match result {
-                    Ok((session, effect)) => (Ok(session), effect),
-                    Err(reason) => (Err(reason), Effect::None),
-                };
-                self.launched.push((id, result));
-                effect
-            }
-            Msg::Resolved(id, result) if self.moving.contains_key(&id) => {
-                let (session, followed) = self.moving.remove(&id).unwrap();
-                let result = result.map(|directory| {
-                    let from = self.projection.workspace.relocate(session, directory)?;
-                    self.record(session, |s| WorkspaceCommand::MoveSession {
-                        session: s.uuid,
-                        cwd: s.directory.clone(),
-                    });
-                    Some(Move {
-                        session,
-                        from,
-                        followed,
-                    })
-                });
-                self.moves.push((id, result));
-                Effect::None
-            }
-            Msg::Resolved(id, result)
-                if self
-                    .view
-                    .opening
-                    .as_ref()
-                    .is_some_and(|(pending, ..)| *pending == id) =>
-            {
-                let (_, intent, host) = self.view.opening.take().unwrap();
-                match (result, intent) {
-                    (Ok(cwd), OpenIntent::Terminal(argv, split)) => {
-                        return Update {
-                            effect: Effect::Terminal(TerminalSpec { host, cwd, argv }, split),
-                            persist: false,
-                            redraw: true,
-                        };
-                    }
-                    (Ok(path), OpenIntent::Create(new)) => match self.create_at(path, new) {
-                        Ok((_, effect)) => effect,
                         Err(reason) => {
-                            self.view.notice = Some(reason);
+                            self.fail_setup(session, reason);
                             Effect::None
                         }
-                    },
-                    (Ok(path), OpenIntent::Resume) => match host {
-                        Some(host) => Effect::Ui(UiEvent::ProjectResolved(host, path)),
-                        None => self.open(path),
-                    },
-                    (Err(reason), _) => {
-                        self.view.notice = Some(format!("Could not open directory · {reason}"));
-                        Effect::None
                     }
+                } else if let Some(new) = self.launching.remove(&id) {
+                    let result = result
+                        .map_err(|reason| format!("Could not open directory · {reason}"))
+                        .and_then(|directory| self.create_at(directory, new));
+                    let (result, effect) = match result {
+                        Ok((session, effect)) => (Ok(session), effect),
+                        Err(reason) => (Err(reason), Effect::None),
+                    };
+                    self.launched.push((id, result));
+                    effect
+                } else if let Some((session, followed)) = self.moving.remove(&id) {
+                    let result = result.map(|directory| {
+                        let from = self.projection.workspace.relocate(session, directory)?;
+                        self.record(session, |s| WorkspaceCommand::MoveSession {
+                            session: s.uuid,
+                            cwd: s.directory.clone(),
+                        });
+                        Some(Move {
+                            session,
+                            from,
+                            followed,
+                        })
+                    });
+                    self.moves.push((id, result));
+                    Effect::None
+                } else if let Some((_, intent, host)) =
+                    self.view.opening.take_if(|(pending, ..)| *pending == id)
+                {
+                    match (result, intent) {
+                        (Ok(cwd), OpenIntent::Terminal(argv, split)) => {
+                            return Update {
+                                effect: Effect::Terminal(TerminalSpec { host, cwd, argv }, split),
+                                persist: false,
+                                redraw: true,
+                            };
+                        }
+                        (Ok(path), OpenIntent::Create(new)) => match self.create_at(path, new) {
+                            Ok((_, effect)) => effect,
+                            Err(reason) => {
+                                self.view.notice = Some(reason);
+                                Effect::None
+                            }
+                        },
+                        (Ok(path), OpenIntent::Resume) => match host {
+                            Some(host) => Effect::Ui(UiEvent::ProjectResolved(host, path)),
+                            None => self.open(path),
+                        },
+                        (Err(reason), _) => {
+                            self.view.notice = Some(format!("Could not open directory · {reason}"));
+                            Effect::None
+                        }
+                    }
+                } else {
+                    return Update {
+                        effect: Effect::None,
+                        redraw: false,
+                        persist: false,
+                    };
                 }
             }
             Msg::Agent(event) => {
@@ -898,7 +826,7 @@ impl App {
                 self.projection.local.offline.insert(provider, reason);
                 Effect::None
             }
-            Msg::Discovered(..) | Msg::Resolved(..) => {
+            Msg::Discovered(..) => {
                 return Update {
                     effect: Effect::None,
                     redraw: false,
@@ -1170,14 +1098,16 @@ impl App {
             directory.clone(),
             Record {
                 uuid,
-                conversation: new.conversation,
-                stage: new.stage,
-                title: new.title,
-                links: new.links,
+                meta: SessionMeta {
+                    project: new.project.filter(|project| *project != directory),
+                    title: new.title,
+                    stage: new.stage,
+                    links: new.links,
+                    backend: new.backend,
+                    options: new.options,
+                    conversation: new.conversation,
+                },
                 parent: new.parent,
-                project: new.project.filter(|project| *project != directory),
-                backend: new.backend,
-                options: new.options,
                 pending: new.prepare,
                 draft,
                 ..Record::new()
@@ -1274,14 +1204,17 @@ impl App {
         let host = source.host.clone();
         let existing_thread = conversation.is_some();
         let record = Record {
-            conversation,
-            title: opts.title,
-            links: opts.links,
+            meta: SessionMeta {
+                project,
+                title: opts.title,
+                links: opts.links,
+                backend: Some(backend.to_owned()),
+                options,
+                conversation,
+                ..Default::default()
+            },
             parent: (!opts.detached).then_some(parent),
-            project,
             pending: opts.prepare,
-            backend: Some(backend.to_owned()),
-            options,
             draft,
             ..Record::new()
         };
@@ -2311,7 +2244,8 @@ impl App {
         let start = self
             .on_enter
             .as_ref()
-            .map(|enter| enter(self.current().unwrap()));
+            .zip(self.current())
+            .map(|(enter, session)| enter(session));
         self.view.pending_terminal = None;
         match start {
             Some(Ok(SessionStart::Terminal(argv))) => {
@@ -2364,14 +2298,19 @@ impl App {
     }
 
     pub fn start_terminal(&mut self, id: SessionId) -> Effect {
-        if !self.awaiting_terminal(id) {
+        let Some(session) = self.projection.workspace.get(id) else {
             return Effect::None;
-        }
-        let session = self.projection.workspace.get(id).unwrap();
+        };
         if session.setup.is_some() {
             return Effect::None;
         }
-        let (_, argv) = self.view.pending_terminal.take().unwrap();
+        let Some((_, argv)) = self
+            .view
+            .pending_terminal
+            .take_if(|(owner, _)| *owner == id)
+        else {
+            return Effect::None;
+        };
         Effect::Terminal(
             TerminalSpec {
                 host: session.host.clone(),
@@ -2392,11 +2331,10 @@ impl App {
             self.view.notice = Some(error.clone());
             return Effect::None;
         }
-        if self.capabilities(id).is_none() {
-            return Effect::Connect(
-                self.backend(id).to_owned(),
-                self.sessions()[id.index()].host.clone(),
-            );
+        if self.capabilities(id).is_none()
+            && let Some(session) = self.sessions().get(id.index())
+        {
+            return Effect::Connect(self.backend(id).to_owned(), session.host.clone());
         }
         Effect::None
     }
@@ -2409,7 +2347,9 @@ impl App {
         let mut before = self.take_draft_edits(current);
         let previous = current.draft.clone();
         let effect = self.dispatch(Command::SetDraft { session, text });
-        let current = self.projection.workspace.get(session).unwrap();
+        let Some(current) = self.projection.workspace.get(session) else {
+            return effect;
+        };
         if current.draft != previous {
             if before.len() == UNDO_LIMIT {
                 before.remove(0);
@@ -2789,71 +2729,6 @@ mod tests {
         assert_eq!(app.prefetch_candidate(), Some(below));
         app.forget(below);
         assert_eq!(app.prefetch_candidate(), None);
-    }
-
-    #[test]
-    fn rows_without_text_sort_between_the_bytes_around_them() {
-        let at = |item, offset| Anchor {
-            turn: 0,
-            item,
-            offset,
-        };
-        let last_byte = ((Anchor::FILLER - 1) >> Anchor::FILLER_ROWS).min(usize::MAX as u64);
-        let sorted = [
-            at(1, 0),
-            at(1, Anchor::before(1, 0)),
-            at(1, Anchor::before(1, 999)),
-            at(1, 1),
-            at(1, 34),
-            at(1, Anchor::before(35, 0)),
-            at(1, 35),
-            at(1, last_byte - 1),
-            at(1, Anchor::before(usize::MAX, 0)),
-            at(1, Anchor::before(usize::MAX, usize::MAX)),
-            at(1, last_byte),
-            at(1, Anchor::FILLER - 1),
-            at(1, Anchor::FILLER << 1),
-            at(1, Anchor::END - 1),
-            at(1, Anchor::END),
-            at(2, 0),
-            at(2, Anchor::END),
-        ];
-        for (i, a) in sorted.iter().enumerate() {
-            for (j, b) in sorted.iter().enumerate() {
-                assert_eq!(a.cmp(b), i.cmp(&j), "{a:?} {b:?}");
-                assert_eq!(a.cmp(b).is_eq(), a == b);
-            }
-        }
-        let fillers = sorted.iter().filter(|at| at.is_filler());
-        assert_eq!(fillers.count(), 5);
-        assert!(at(1, 0).is_text() && at(1, last_byte).is_text());
-        assert!(!at(1, Anchor::END).is_text() && !at(1, Anchor::END).is_filler());
-    }
-
-    /// These numbers are in the database of the user, on any system.
-    #[test]
-    fn rows_without_text_keep_their_order_and_number_in_a_long_text() {
-        assert_eq!(Anchor::before(1, 7), 0x2000_0000_0001_0007);
-        assert_eq!(Anchor::before(8193, 0), 0x2000_0000_2001_0000);
-        assert_eq!(Anchor::before((1 << 20) + 1, 999), 0x2000_0010_0001_03e7);
-        assert_eq!(Anchor::END, 0x7fff_ffff_ffff_ffff);
-        let at = |offset| Anchor {
-            turn: 0,
-            item: 1,
-            offset,
-        };
-        for start in [8 << 10, 1 << 20, (1 << 31) + 1] {
-            let places: Vec<_> = (start..start + 4)
-                .flat_map(|byte| {
-                    let gap = [0, 1, 999].map(|row| at(Anchor::before(byte, row)));
-                    gap.into_iter().chain([at(byte as u64)])
-                })
-                .collect();
-            assert!(places.is_sorted_by(|a, b| a < b), "{places:x?}");
-            for (i, place) in places.iter().enumerate() {
-                assert_eq!(places.partition_point(|row| row <= place), i + 1);
-            }
-        }
     }
 
     #[test]
