@@ -15,7 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::Runtime;
-use crate::runtime::{Terminals, rendering};
+use crate::runtime::{FrameState, Terminals, rendering};
 
 mod text;
 use text::TextSpec;
@@ -153,6 +153,22 @@ impl Scene {
     pub fn invalidate(&mut self, app: &App, msg: &Msg) {
         match msg {
             Msg::Command(Command::Float(..)) => {}
+            Msg::Command(Command::Normal) if app.mode() == naive_client::Mode::Terminal => {}
+            Msg::Command(Command::EnterTerminal(id)) if *id == app.panel() => {}
+            Msg::Command(Command::Insert | Command::Normal)
+                if app.panel() == app.panels.prompt()
+                    && app.field_focused()
+                    && app.current().is_some() =>
+            {
+                if self.panes.iter().any(|p| {
+                    p.id == app.panel()
+                        && p.input
+                            .as_ref()
+                            .is_some_and(|input| !input.conceal.is_empty())
+                }) {
+                    self.size = None;
+                }
+            }
             Msg::Command(Command::Read {
                 window,
                 session,
@@ -321,6 +337,7 @@ impl Scene {
             .iter()
             .filter(|(id, p)| {
                 *id != app.panels.native_transcript()
+                    && *id != app.panels.statusline()
                     && p.key.is_none()
                     && p.view.is_none()
                     && (*id != app.panels.native_prompt() || app.current().is_some())
@@ -1042,9 +1059,11 @@ impl Workspace for Runtime {
         width: u16,
         height: u16,
         cursor: DraftCursor,
+        mode: naive_ui::EffectiveMode,
         title: &mut dyn FnMut(ResourceId) -> Option<String>,
     ) -> &[Pane] {
         self.bind_hooks(app);
+        FrameState::sync(&self.lua, app, Some(mode));
         let size = Some((width, height));
         let scene = &mut self.scene;
         scene.covered = None;
@@ -1211,6 +1230,7 @@ impl Workspace for Runtime {
                     app.notify(format!("Lua · {error} (cleanup: {cleanup})"));
                 }
             }
+            FrameState::sync(&self.lua, app, None);
         }
         let vim = scene.modal_input(app.panel());
         for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
@@ -1255,6 +1275,7 @@ impl Workspace for Runtime {
                         return turn_error(error);
                     }
                     app.notify(format!("Lua · {error}"));
+                    FrameState::sync(&self.lua, app, None);
                     Default::default()
                 }));
             }
@@ -2215,8 +2236,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     ctx.set("sessions", sessions)?;
     let surfaces = lua.create_table()?;
     surfaces.set("header", app.panels.header().get())?;
-    surfaces.set("mode", app.panels.mode().get())?;
-    surfaces.set("statusline", app.panels.statusline().get())?;
     if let Some(session) = active {
         ctx.set(
             "draft",

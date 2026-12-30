@@ -21,7 +21,7 @@ end
 cursor("item1", nil)
 app:feed("V3j")
 cursor("item2", "item1")
-assert(app:screen():find("VISUAL", 1, true), app:screen())
+assert(app:screen():find("V-LINE", 1, true), app:screen())
 assert(shaded() == "0 1 2 3", shaded())
 app:lua('assert(naive.ui.document_state("results").anchor)')
 app:feed("c")

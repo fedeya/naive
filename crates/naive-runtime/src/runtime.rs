@@ -553,7 +553,45 @@ impl Runtime {
             })?,
         )?;
         api.set("terminals", terminals)?;
+        api.set(
+            "mode",
+            lua.create_function(|lua, ()| {
+                use naive_client::modal::Shape;
+                use naive_ui::EffectiveMode::*;
+                Ok(
+                    match lua.app_data_ref::<FrameState>().map_or(Normal, |s| s.mode) {
+                        Normal => "normal",
+                        Insert => "insert",
+                        Terminal => "terminal",
+                        Replace => "replace",
+                        Visual(Shape::Character) => "visual",
+                        Visual(Shape::Line) => "visual_line",
+                        Visual(Shape::Block) => "visual_block",
+                    },
+                )
+            })?,
+        )?;
+        api.set(
+            "notice",
+            lua.create_function(|lua, ()| {
+                lua.app_data_ref::<FrameState>()
+                    .and_then(|s| s.notice.as_deref().map(|n| lua.create_string(n)))
+                    .transpose()
+            })?,
+        )?;
         let panels = lua.create_table()?;
+        panels.set(
+            "current",
+            lua.create_function(|lua, ()| {
+                let Some(state) = lua.app_data_ref::<FrameState>() else {
+                    return Ok(None);
+                };
+                let panel = lua.create_table()?;
+                panel.set("title", state.title.as_str())?;
+                panel.set("terminal_id", state.terminal)?;
+                Ok(Some(panel))
+            })?,
+        )?;
         panels.set(
             "neighbor",
             lua.create_function(|lua, name: String| {
@@ -2750,6 +2788,54 @@ fn direction(name: &str) -> mlua::Result<Direction> {
     })
 }
 
+pub(crate) struct FrameState {
+    panel: naive_client::PanelId,
+    float: Option<naive_client::FloatId>,
+    base: naive_ui::EffectiveMode,
+    mode: naive_ui::EffectiveMode,
+    title: String,
+    terminal: Option<u64>,
+    notice: Option<String>,
+}
+
+impl FrameState {
+    pub fn sync(lua: &Lua, app: &App, editor: Option<naive_ui::EffectiveMode>) {
+        let panel = app.panel();
+        let float = app.float().map(|f| f.id());
+        let base = naive_ui::EffectiveMode::current(app);
+        let mut state = lua.remove_app_data::<Self>().unwrap_or(Self {
+            panel,
+            float,
+            base,
+            mode: base,
+            title: String::new(),
+            terminal: None,
+            notice: None,
+        });
+        if (state.panel, state.float, state.base) != (panel, float, base) {
+            state.panel = panel;
+            state.float = float;
+            state.base = base;
+            state.mode = base;
+        }
+        if let Some(mode) = editor {
+            state.mode = mode;
+        }
+        state.title.clear();
+        if let Some(panel) = app.panels.get(panel) {
+            state.title.push_str(&panel.title);
+        }
+        state.terminal = app.focused_terminal().and_then(|t| match t.resource {
+            naive_client::ResourceId::Terminal(id) => Some(id),
+            _ => None,
+        });
+        if state.notice.as_deref() != app.notice() {
+            state.notice = app.notice().map(str::to_owned);
+        }
+        lua.set_app_data(state);
+    }
+}
+
 /// Let Lua read the client until the call returns.
 pub(crate) fn with_client<R>(
     lua: &Lua,
@@ -2760,6 +2846,7 @@ pub(crate) fn with_client<R>(
     if let Some(current) = app.current() {
         lua.set_app_data(current.directory.clone());
     }
+    FrameState::sync(lua, app, None);
     lua.set_app_data(Terminals::new(app));
     lua.set_app_data(Neighbors::new(app));
     lua.set_app_data(std::mem::take(&mut app.panels));

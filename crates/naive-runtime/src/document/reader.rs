@@ -301,7 +301,7 @@ impl Layout {
 pub(super) struct Motion {
     pub cursor: Option<Point>,
     pub anchor: Option<Point>,
-    shape: Option<Shape>,
+    pub(super) shape: Option<Shape>,
     pub find: Option<(char, char)>,
     pub goal: Option<(bool, usize)>,
 }

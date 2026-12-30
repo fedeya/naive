@@ -62,7 +62,7 @@ return function(ctx, components, window)
       if win.following and not read.anchor then win.cursor = nil end
     end
   end
-  status = components.statusline and components.statusline(ctx, workspace and "workspace" or nil)
+  status = components.statusline and components.statusline(ctx, workspace and "workspace" or nil, header ~= nil and header ~= false)
   local height = ctx.height
     - ui.cells(header and header.height or 0, ctx.height)
     - ui.cells(status and status.height or 0, ctx.height)

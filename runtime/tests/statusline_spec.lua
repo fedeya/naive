@@ -1,6 +1,103 @@
 local t = require("test")
 local statusline = require("naive.components.statusline")
 
+local bar = require("naive.statusline")
+local ui = naive.ui
+
+local function draw(node, width)
+  local line = node.text(width, 1)[1]
+  local text = ""
+  for _, span in ipairs(line) do text = text .. span.text end
+  assert(naive.str.width(text) <= width, text)
+  return text, line
+end
+
+local function context()
+  local s = { id = 1, active = true, status = "done", provider = "codex", ready = true, cwd = "/work/app" }
+  return { active = 1, session = s, sessions = { s }, terminals = {}, width = 120, height = 24 }
+end
+
+t.it("renders live modes, Home and notices from the same node", function()
+  local mode, notice = "normal"
+  naive.mode = function() return mode end
+  naive.notice = function() return notice end
+  local node = statusline({ width = 120, sessions = {}, terminals = { {} } })
+  for key, label in pairs({ normal = "NORMAL", insert = "INSERT", visual = "VISUAL", visual_line = "V-LINE",
+      visual_block = "V-BLOCK", replace = "REPLACE", terminal = "TERMINAL" }) do
+    mode = key
+    local text, spans = draw(node, 120)
+    t.eq(" " .. label .. " ", spans[1].text)
+    assert(spans[1].bold and text:find("Home") and text:find("Terminals · 1"))
+    t.eq(" " .. label:sub(1, 1) .. " ", draw(node, 3))
+  end
+  notice = "Quit?\nConfirm"
+  local text = draw(node, 60)
+  assert(text:find("Quit? Confirm", 1, true) and not text:find("Home") and not text:find("Terminals"))
+end)
+
+t.it("allows plugins to replace, insert and prioritize measured variants", function()
+  t.eq(naive.statusline, bar)
+  local show = true
+  bar.register("custom", { priority = 90, cond = function() return show end, render = function()
+    return { { ui.span("界界界") }, { ui.span("界") } }
+  end })
+  bar.setup({ left = { "custom" }, center = {}, right = {}, separators = { item = "|" } })
+  bar.add("left", function() return { ui.span("low") }, 10 end, { index = 1 })
+  local node = statusline(context())
+  t.eq("low|界界界", draw(node, 10))
+  t.eq("界界界", draw(node, 8))
+  t.eq("界", draw(node, 4))
+  show = false
+  t.eq("low", draw(node, 4))
+  bar.register("custom", function() return { ui.span("new") } end)
+  bar.add("right", bar.components.mode)
+  local text = draw(statusline(context()), 40)
+  assert(text:find("low|new") and text:find("NORMAL"))
+  bar.setup({ left = { "mode" }, right = { "custom" }, separators = { left = "›", right = "‹" } })
+  local edges = draw(statusline(context()), 40)
+  assert(edges:find("NORMAL ›") and edges:find("‹ new"), edges)
+  t.eq(40, naive.str.width(edges))
+  bar.setup({ separators = "none" })
+  assert(draw(statusline(context()), 60):find("NORMAL"))
+end)
+
+t.it("keeps the mode, remote computer and request as details yield", function()
+  local ctx = context()
+  ctx.session.host, ctx.session.cwd = "studio", "/work/very/long/directory/界界/app"
+  ctx.sessions[2] = { status = "needs_input" }
+  ctx.sessions[3] = { busy = true, status = "working" }
+  ctx.session.context = { used = 81, limit = 100 }
+  ctx.terminals = { { id = 7, host = "lab", cwd = "/shell" } }
+  naive.g.statusline_git = false
+  local notice, panel
+  naive.notice = function() return notice end
+  naive.panels.current = function() return panel end
+  local node = statusline(ctx)
+  for _, width in ipairs({ 120, 80, 60, 40 }) do
+    local text = draw(node, width)
+    assert(text:find("NORMAL") and text:find("@studio") and text:find("1 awaiting input"), text)
+    if width == 120 then assert(text:find("1 running") and text:find("ctx 81%%") and text:find("Terminals")) end
+    if width == 60 then assert(not text:find("running") and text:find("…")) end
+    if width == 40 then assert(not text:find("Done")) end
+  end
+  for width = 1, 120 do draw(node, width) end
+  notice = "Confirm?"
+  local text = draw(node, 40)
+  assert(text:find("@studio") and text:find("1 pending") and text:find("Confirm") and not text:find("app"), text)
+  naive.mode = function() return "terminal" end
+  text = draw(node, 40)
+  assert(text:find("TERMINAL") and text:find("@studio") and text:find("1 pending") and text:find("Conf"), text)
+  notice, panel = nil, { title = "Inspector" }
+  assert(draw(node, 120):find("Inspector"))
+  panel = { title = "Terminal", terminal_id = 7 }
+  text = draw(node, 120)
+  assert(text:find("@lab") and text:find("/shell") and not text:find("@studio"))
+  ctx.session.busy = true
+  assert(draw(node, 120):find("Agent working"))
+  ctx.session.status = "needs_input"
+  assert(draw(node, 120):find("Agent awaiting input"))
+end)
+
 t.it("puts Git next to the mode, activity on the right and the agent in the composer", function()
   naive.g.statusline_git = false
   local session = {
@@ -13,33 +110,20 @@ t.it("puts Git next to the mode, activity on the right and the agent in the comp
   }
   local ctx = {
     active = 1, session = session, sessions = { session, { busy = true, status = "working" } },
-    terminals = {}, surfaces = { mode = 1, statusline = 2 }, width = 120, height = 24,
+    terminals = {}, width = 120, height = 24,
   }
   local function layout()
-    local parts = {}
-    for i, node in ipairs(statusline(ctx)) do
-      if node.kind == "surface" then
-        parts[i] = node.id
-      else
-        local text = ""
-        for _, span in ipairs(node.text[1]) do text = text .. span.text end
-        t.eq(naive.str.width(text), node.width)
-        parts[i] = { node.key, node.text[1].background, text }
-      end
-    end
-    return parts
+    return draw(statusline(ctx), ctx.width)
   end
-  local links = { "status-git", "statusline.git", "  #123 open  " }
-  local activity = { "status-activity", "panel", "  ● Working · ↗ 1 running  " }
-  t.eq({ 1, links, { "status-edge", "panel", "\u{e0bc}" }, 2, activity }, layout())
+  local text, spans = layout()
+  t.eq(" NORMAL ", spans[1].text)
+  assert(text:find("#123 open ") and text:find("● Working · ↗ 1 running"))
   naive.g.statusline_icons = false
-  t.eq({ 1, links, 2, activity }, layout())
+  assert(not layout():find(""))
   session.links = {}
-  t.eq({ 2, activity }, layout())
+  assert(not layout():find("#123"))
   session.conversation_provider, session.status = "claude", "sending"
-  t.eq("  ◌ Sending · ↗ 1 running  ", layout()[2][3])
-  ctx.width = 45
-  t.eq("surface", statusline(ctx).kind)
+  assert(layout():find("◌ Sending · ↗ 1 running"))
 
   local pickers = require("naive.pickers")
   local opened = {}
@@ -127,60 +211,58 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   t.eq(last, #calls)
 end)
 
-t.it("shows unpushed commits and context use while they fit", function()
+local function mock_git()
   package.loaded["naive.components.status_git"] = function()
     return { branch = "feature", added = 42, removed = 7, ahead = 2 }
   end
-  package.loaded["naive.components.statusline"] = nil
-  local render = require("naive.components.statusline")
+  package.loaded["naive.statusline"] = nil
   naive.g.statusline_icons = false
-  local session = {
-    id = 1, active = true, provider = "codex", status = "done", options = {}, links = {}, ready = true,
-    context = { used = 84000, limit = 200000 },
-  }
-  local function sections(width, scope)
-    local found = {}
-    for _, node in ipairs(render({
-      active = 1, session = session, sessions = { session }, terminals = {},
-      surfaces = { mode = 1, statusline = 2 }, width = width, height = 24,
-    }, scope)) do
-      if node.text then
-        local text, style = "", nil
-        for _, span in ipairs(node.text[1]) do
-          text = text .. span.text
-          if span.text:find("^ctx") then style = span.style end
-        end
-        found[node.key] = { text, style }
-      end
-    end
-    return found
+  return require("naive.statusline")
+end
+
+t.it("shows unpushed commits and context use while they fit", function()
+  local git = mock_git()
+  local ctx = context()
+  ctx.session.context = { used = 84000, limit = 200000 }
+  local function check(label, style)
+    local text, spans = draw(git.render(ctx), 120)
+    assert(text:find("⎇ feature +42 -7 ↑2", 1, true) and text:find("✓ Done"))
+    t.eq(label, spans[#spans - 1].text)
+    t.eq(style, spans[#spans - 1].style)
   end
-  local wide = sections(120)
-  t.eq({ "  ⎇ feature +42 -7 ↑2  " }, wide["status-git"])
-  t.eq({ "  ✓ Done · ctx 42%  ", "muted" }, wide["status-activity"])
-  t.eq({ " ⎇ feature ↑2 " }, sections(56)["status-git"])
-  session.context.used = 160000
-  t.eq({ "  ✓ Done · ctx 80%  ", "warning" }, sections(120)["status-activity"])
-  t.eq(nil, sections(120, "workspace")["status-activity"])
+  check("ctx 42%", "muted")
+  ctx.session.context.used = 160000
+  check("ctx 80%", "warning")
+  assert(not draw(git.render(ctx, "workspace"), 120):find("ctx"))
+  git.setup({ left = { "git" }, center = {}, right = {} })
+  local node = git.render(ctx)
+  t.eq(" ⎇ feature ↑2 ", draw(node, 14))
+  t.eq(" ⎇ feature ", draw(node, 11))
+  t.eq("", draw(node, 10))
 end)
 
-t.it("opens each tracked PR from its own status span", function()
-  naive.g.statusline_git = false
+t.it("routes every visible action including each PR and Git statistic", function()
+  local git = mock_git()
+  local ctx = context()
   local url = "https://github.com/demo/app/pull/"
-  local session = {
-    id = 1, active = true, provider = "codex", status = "done", options = {},
-    links = { [url .. "3"] = "open", [url .. "1"] = "merged", [url .. "2"] = "unlinked" },
-  }
-  local bar = statusline({
-    active = 1, session = session, sessions = { session }, terminals = {},
-    surfaces = { statusline = 1 }, width = 120, height = 24,
-  })
+  ctx.session.links = { [url .. "3"] = "open", [url .. "1"] = "merged", [url .. "2"] = "unlinked" }
+  ctx.terminals = { {} }
+  ctx.sessions[2] = { status = "needs_input" }
+  ctx.sessions[3] = { status = "working", busy = true }
   local opened = {}
-  require("naive.links").open = function(link) opened[#opened + 1] = link end
-  for _, span in ipairs(bar[2].text[1]) do
-    if span.on_click then span.on_click() end
+  local function record(name) opened[#opened + 1] = name end
+  require("naive.links").open = record
+  require("naive.windows").diff_right = function() record("diff") end
+  for _, name in ipairs({ "projects", "requests", "open", "sessions" }) do
+    require("naive.pickers")[name] = function() record(name) end
   end
-  t.eq({ url .. "1", url .. "3" }, opened)
+  local _, spans = draw(git.render(ctx), 180)
+  for _, span in ipairs(spans) do if span.on_click then span.on_click() end end
+  t.eq({ "diff", "diff", "diff", "diff", url .. "1", url .. "3", "projects", "requests", "open", "sessions", "sessions" }, opened)
+  ctx.session.status = "needs_input"
+  local activity = git.components.activity(ctx)
+  activity[1].on_click()
+  t.eq("requests", opened[#opened])
 end)
 
 t.it("releases mounted Git work on detach, narrow layouts and disable", function()
@@ -202,7 +284,7 @@ t.it("releases mounted Git work on detach, narrow layouts and disable", function
     load = nil
     naive.ui._track(true, render, {
       active = 1, session = session, sessions = { session }, terminals = {},
-      surfaces = { mode = 1, statusline = 2 }, width = width, height = 24,
+      width = width, height = 24,
     })
     naive.state._finish_demands()
     if load then load() end

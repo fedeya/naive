@@ -7,7 +7,7 @@ end
 app:feed('<Esc><Esc>"ayiz')
 app:lua([[local r = naive.registers.get("a"); assert(r.text == "q1\na1\nq2\na2",r.text)]])
 app:feed("viz")
-assert(app:screen():find("VISUAL", 1, true))
+assert(app:screen():find("V-LINE", 1, true))
 app:feed('yired green blue<Esc>0"b2y2ih')
 app:lua([[assert(naive.registers.get("b").text == "red ")]])
 app:feed('wvizy')

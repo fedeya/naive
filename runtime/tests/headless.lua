@@ -2190,7 +2190,7 @@ assert(not review:screen():find("▎ new", 1, true), review:screen())
 review:feed("z4")
 assert(review:screen():find("▎ new", 1, true) and review:screen():find("▎ y", 1, true), review:screen())
 review:feed("gg3jVj")
-assert(review:screen():find("VISUAL", 1, true), review:screen())
+assert(review:screen():find("V-LINE", 1, true), review:screen())
 review:feed("y")
 review:lua([[
   local copied = naive.registers.get().text
@@ -2907,4 +2907,29 @@ do
   app:resize(60, 18)
   app:feed("X")
   assert(app:screen():find("Patch hunk", 1, true), app:screen())
+end
+
+do
+  local app = naive.headless.new({ width = 80, height = 20 })
+  app:open("/work/gamma")
+  app:submit("Review")
+  app:notify("reply", { session = 1, text = "First line\nSecond line" })
+  local function check(keys, mode, label)
+    app:feed(keys)
+    assert(app:lua("=naive.mode()") == string.format("%q", mode), app:screen())
+    local row = app:screen():match("([^\n]+)%s*$")
+    assert(row:find(" " .. label .. " ", 1, true) == 1, row)
+  end
+  check("<Esc><Esc>", "normal", "NORMAL")
+  check("v", "visual", "VISUAL")
+  check("<Esc>V", "visual_line", "V-LINE")
+  check("<Esc><C-v>", "visual_block", "V-BLOCK")
+  check("<Esc>iExample", "insert", "INSERT")
+  check("<Esc>v", "visual", "VISUAL")
+  check("<Esc>V", "visual_line", "V-LINE")
+  check("<Esc><C-v>", "visual_block", "V-BLOCK")
+  check("<Esc>R", "replace", "REPLACE")
+  check("<Esc>:", "insert", "INSERT")
+  check("abc<Esc>v", "visual", "VISUAL")
+  check("<Esc><Esc><Esc><C-w>t", "terminal", "TERMINAL")
 end

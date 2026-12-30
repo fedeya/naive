@@ -338,16 +338,24 @@ fn workspace(
 ) {
     let palette = &Palette(layout.theme());
     let body = frame.area();
-    let cursor = if app.panel() == app.panels.prompt() && app.float().is_none() {
-        editors
-            .vim(app)
-            .map(|editor| editor.draft_cursor(Some(app.mode())))
-            .unwrap_or_default()
+    let mode = naive_ui::EffectiveMode::current(app);
+    let (cursor, mode) = if let Some(float) = app.float() {
+        (
+            naive_ui::DraftCursor::Inactive,
+            editors.float(float).effective_mode(mode),
+        )
+    } else if app.panel() == app.panels.prompt()
+        && let Some(editor) = editors.vim(app)
+    {
+        (
+            editor.draft_cursor(Some(app.mode())),
+            editor.effective_mode(mode),
+        )
     } else {
-        naive_ui::DraftCursor::Inactive
+        (naive_ui::DraftCursor::Inactive, mode)
     };
     let mut polls_local_titles = false;
-    let panes = layout.compose_with_titles(app, body.width, body.height, cursor, &mut |id| {
+    let panes = layout.compose_with_titles(app, body.width, body.height, cursor, mode, &mut |id| {
         let shared = titles.get(&id);
         if let Some(process) = shared.and_then(|title| title.process.as_ref()) {
             return Some(process.clone());
@@ -436,10 +444,6 @@ fn draw_layer<'a>(
 ) -> Option<Position> {
     let mut cursor = None;
     let body = frame.area();
-    let mut status = None;
-    let mut badge = None;
-    let mut has_header = false;
-    let mut visual = app.visual_selection().then_some(" VISUAL ");
     for pane in panes {
         let id = pane.id;
         let bounds = pane.bounds;
@@ -450,7 +454,6 @@ fn draw_layer<'a>(
             bounds.height,
         );
         if id == app.panels.header() {
-            has_header = true;
             header_line(palette, frame, app, area);
             hits.targets.push((area, Command::Pick));
             continue;
@@ -459,12 +462,17 @@ fn draw_layer<'a>(
             styled_text(frame, palette, hits, id, area, text);
             continue;
         }
-        if id == app.panels.mode() {
-            badge = Some(area);
-            continue;
-        }
         if id == app.panels.statusline() {
-            status = Some(area);
+            let notice = app
+                .notice()
+                .unwrap_or_default()
+                .replace(char::is_control, " ");
+            frame.render_widget(
+                Paragraph::new(notice)
+                    .fg(palette.fg("text"))
+                    .bg(palette.bg("panel")),
+                area,
+            );
             continue;
         }
         hits.panels.push((id, area));
@@ -524,7 +532,7 @@ fn draw_layer<'a>(
                 ..Default::default()
             };
             if let Some(draft) = editors.draft(app) {
-                let inner = input_area(palette, frame, app, id, area, &view, None);
+                let inner = input_area(palette, frame, app, id, area, &view, false);
                 cursor = field(
                     palette,
                     frame,
@@ -538,30 +546,7 @@ fn draw_layer<'a>(
             hits.targets.push((area, Command::Insert));
             hits.enter.push((id, Command::Insert));
         } else {
-            cursor = widget(
-                palette,
-                frame,
-                app,
-                editors,
-                hits,
-                (pane, area),
-                &mut visual,
-            )
-            .or(cursor);
-        }
-    }
-    if let Some(area) = badge {
-        mode_badge(palette, frame, app, area, visual);
-    }
-    if let Some(mut status) = status {
-        if badge.is_none() {
-            let width = mode_label(app, palette, visual).0.len() as u16;
-            let [badge, rest] = Layout::horizontal([Length(width), Fill(1)]).areas(status);
-            mode_badge(palette, frame, app, badge, visual);
-            status = rest;
-        }
-        if let Some(project) = status_line(palette, frame, app, status, has_header) {
-            hits.targets.push((project, Command::Pick));
+            cursor = widget(palette, frame, app, editors, hits, (pane, area)).or(cursor);
         }
     }
     cursor
@@ -617,16 +602,15 @@ fn widget(
     editors: &mut Editors,
     hits: &mut Hits,
     (pane, area): (&naive_ui::Pane, Rect),
-    visual: &mut Option<&'static str>,
 ) -> Option<Position> {
     let id = pane.id;
     let mut cursor = None;
     if let Some(panel) = app.panels.get(id) {
         if let Some(view) = &pane.input {
-            if view.vim && id == app.panel() {
-                *visual = editors.vim(app).and_then(|editor| editor.mode_label());
-            }
-            let inner = input_area(palette, frame, app, id, area, view, *visual);
+            let visual = view.vim
+                && id == app.panel()
+                && editors.vim_for(app, id).is_some_and(|e| e.visual());
+            let inner = input_area(palette, frame, app, id, area, view, visual);
             if let Some(footer) = &view.footer {
                 let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
                 input_footer(palette, frame, id, row, footer, hits);
@@ -691,7 +675,7 @@ fn input_area(
     id: PanelId,
     area: Rect,
     view: &InputView,
-    visual: Option<&'static str>,
+    visual: bool,
 ) -> Rect {
     let focused = app.panel() == id;
     let mut area = area;
@@ -702,7 +686,12 @@ fn input_area(
     }
     let area = if view.border {
         let border = if focused && app.float().is_none() {
-            mode_style(palette, app.mode(), visual).1
+            palette.fg(match app.mode() {
+                Mode::Insert => "insert",
+                Mode::Terminal => "terminal",
+                Mode::Normal if visual => "visual",
+                Mode::Normal => "normal",
+            })
         } else {
             palette.fg("muted")
         };
@@ -819,144 +808,6 @@ fn field(
     };
     frame.render_widget(Paragraph::new(line).scroll((0, scroll as u16)), area);
     focused.then(|| Position::new(area.x + (input.visual_cursor() - scroll) as u16, area.y))
-}
-
-fn mode_style(
-    palette: &Palette,
-    mode: Mode,
-    visual: Option<&'static str>,
-) -> (&'static str, Color) {
-    match (mode, visual) {
-        (Mode::Normal, Some(label)) => (label, palette.fg("visual")),
-        (Mode::Normal, None) => (" NORMAL ", palette.fg("normal")),
-        (Mode::Insert, label) => (label.unwrap_or(" INSERT "), palette.fg("insert")),
-        (Mode::Terminal, _) => (" TERMINAL ", palette.fg("terminal")),
-    }
-}
-
-fn project_path(palette: &Palette, directory: &std::path::Path) -> Line<'static> {
-    static HOME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    let short = HOME
-        .get_or_init(std::env::home_dir)
-        .as_deref()
-        .and_then(|home| directory.strip_prefix(home).ok())
-        .map(|tail| std::path::Path::new("~").join(tail));
-    let path = short.as_deref().unwrap_or(directory);
-    Line::from(path.to_string_lossy().replace(char::is_control, " ")).fg(palette.fg("text"))
-}
-
-fn status_details(palette: &Palette, app: &App, available: usize) -> Line<'static> {
-    let pending = app
-        .sessions()
-        .iter()
-        .filter(|s| {
-            Some(s.id) != app.current().map(|c| c.id)
-                && s.active_turn().is_some_and(|t| !t.requests.is_empty())
-        })
-        .count();
-    let mut right = Line::default();
-    if pending > 0 {
-        let alert = format!("  {pending} awaiting input ");
-        if alert.len() <= available {
-            right.push_span(alert.fg(palette.fg("warning")));
-        } else {
-            right.push_span(format!(" {pending} pending ").fg(palette.fg("warning")));
-        }
-    }
-    if app.notice().is_some() {
-        return right;
-    }
-    let mut detail = |text: &str, tone| {
-        let span = format!("  {text} ").fg(tone);
-        if right.width() + span.width() <= available {
-            right.push_span(span);
-        }
-    };
-    if let Some(panel) = app.panels.get(app.panel())
-        && app.current().is_some()
-        && app.focused_terminal().is_none()
-        && !matches!(
-            panel.title.as_str(),
-            "Prompt" | "Transcript" | "Sessions" | "Requests" | "Terminal" | ""
-        )
-    {
-        detail(&panel.title, palette.fg("muted"));
-    }
-    if app.terminal_layout()
-        && let Some(session) = app.current()
-    {
-        if session
-            .active_turn()
-            .is_some_and(|turn| !turn.requests.is_empty())
-        {
-            detail("Agent awaiting input", palette.fg("warning"));
-        } else if session.busy() {
-            detail("Agent working", palette.fg("info"));
-        }
-    }
-    if !app.terminals().is_empty() {
-        detail(
-            &format!("Terminals · {}", app.terminals().len()),
-            palette.fg("info"),
-        );
-    }
-    right
-}
-
-fn mode_label(app: &App, palette: &Palette, visual: Option<&'static str>) -> (&'static str, Color) {
-    let mode = app.float().map_or(app.mode(), |float| float.mode);
-    mode_style(palette, mode, visual)
-}
-
-/// Center the label so a wider surface keeps its neighbors in place across modes.
-fn mode_badge(
-    palette: &Palette,
-    frame: &mut Frame,
-    app: &App,
-    area: Rect,
-    visual: Option<&'static str>,
-) {
-    let (label, color) = mode_label(app, palette, visual);
-    let text = Line::from(label.fg(palette.bg("base")).bold()).centered();
-    frame.render_widget(Paragraph::new(text).bg(color), area);
-}
-
-fn status_line(
-    palette: &Palette,
-    frame: &mut Frame,
-    app: &App,
-    area: Rect,
-    has_header: bool,
-) -> Option<Rect> {
-    frame.render_widget(Block::new().bg(palette.bg("panel")), area);
-
-    let gap = if has_header || app.notice().is_some() {
-        0
-    } else {
-        2
-    };
-    let available = usize::from(area.width.saturating_sub(gap + 6));
-    let right = status_details(palette, app, available);
-    let [left, details] = Layout::horizontal([Fill(1), Length(right.width() as u16)]).areas(area);
-    frame.render_widget(right, details);
-    if let Some(notice) = app.notice() {
-        frame.render_widget(
-            format!("  {}", notice.replace(char::is_control, " ")).fg(palette.fg("text")),
-            left,
-        );
-        return None;
-    }
-    if has_header {
-        return None;
-    }
-    let [_, directory] = Layout::horizontal([Length(gap), Fill(1)]).areas(left);
-    let path = match focused_directory(app) {
-        Some(directory) => project_path(palette, directory),
-        None => Line::from("Home").fg(palette.fg("text")),
-    };
-    let width = path.width().min(usize::from(directory.width)) as u16;
-    path_line(palette, frame, path, directory);
-    Some(Rect { width, ..directory })
 }
 
 #[cfg(test)]

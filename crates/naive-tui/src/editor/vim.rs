@@ -113,15 +113,13 @@ impl Vim {
         self.visual.is_some()
     }
 
-    pub fn mode_label(&self) -> Option<&'static str> {
-        if self.replacing {
-            return Some(" REPLACE ");
+    pub fn effective_mode(&self, mode: naive_ui::EffectiveMode) -> naive_ui::EffectiveMode {
+        use naive_ui::EffectiveMode::*;
+        match mode {
+            Insert | Normal if self.replacing => Replace,
+            Normal => self.visual.map_or(Normal, |(_, kind)| Visual(kind)),
+            _ => mode,
         }
-        Some(match self.visual?.1 {
-            Kind::Character => " VISUAL ",
-            Kind::Line => " V-LINE ",
-            Kind::Block => " V-BLOCK ",
-        })
     }
 
     fn cancel(&mut self) {

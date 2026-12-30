@@ -441,6 +441,7 @@ impl Mount {
                 .anchor
                 .as_ref()
                 .map(|p| ItemId::Integer(layout.key(p.row))),
+            reader.state.shape.unwrap_or_default(),
         );
         let cursorline = match self.node.get::<Value>("cursorline")? {
             Value::Nil | Value::Boolean(false) => None,

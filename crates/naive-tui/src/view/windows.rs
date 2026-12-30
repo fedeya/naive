@@ -169,8 +169,14 @@ fn status_project_tracks_visible_path_and_opens_the_picker() {
         });
         input::command(app, hits, &mut PendingKeys::default(), &event)
     };
-    assert!(matches!(click(&screen.app, &hits, 10), Some(Command::Pick)));
-    assert!(matches!(click(&screen.app, &hits, 23), Some(Command::Pick)));
+    assert!(matches!(
+        click(&screen.app, &hits, 10),
+        Some(Command::Activate(..))
+    ));
+    assert!(matches!(
+        click(&screen.app, &hits, 23),
+        Some(Command::Activate(..))
+    ));
     assert!(click(&screen.app, &hits, 3).is_none());
     let (hits, lines) = screen.render(100);
     assert_eq!(
@@ -178,10 +184,15 @@ fn status_project_tracks_visible_path_and_opens_the_picker() {
         "INSERT   /some/very/long/path/to/project"
     );
     assert!(click(&screen.app, &hits, 99).is_none());
+    let open = click(&screen.app, &hits, 11).unwrap();
+    screen.runtime.update(&mut screen.app, Msg::Command(open));
+    assert!(screen.app.float().is_some());
+    screen.lua("naive.ui.close()");
 
     screen.app.notify("Saved".into());
     let (hits, lines) = screen.render(24);
     assert_eq!(lines.last().unwrap().trim(), "INSERT   Saved");
+    assert!(click(&screen.app, &hits, 10).is_none());
     assert!(
         !hits
             .targets
@@ -974,7 +985,7 @@ fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
                 },
               }
             end,
-          }, ui.row { height = 1, ui.surface(ctx.surfaces.statusline), ui.surface(ctx.surfaces.mode, { width = 12 }) } }
+          }, require("naive.components.statusline")(ctx) }
         end)
     "#,
     );
@@ -983,8 +994,7 @@ fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
         (24, [(1, "left"), (2, "long"), (15, "long"), (22, "wide")]),
     ] {
         let (hits, lines) = screen.render(width);
-        assert!(lines.last().unwrap().ends_with("   NORMAL   "), "{lines:?}");
-        assert!(!lines.last().unwrap().starts_with(" NORMAL"));
+        assert!(lines.last().unwrap().starts_with(" NORMAL "), "{lines:?}");
         let y = lines.len() as u16 - 2;
         let at = |x| {
             hits.targets
@@ -1178,7 +1188,7 @@ fn turn_cursor_and_selection_stay_with_the_window() {
     screen.keys("V");
     screen.keys("[t");
     let (_, lines) = screen.render(120);
-    assert!(lines.last().unwrap().contains("VISUAL"));
+    assert!(lines.last().unwrap().contains("V-LINE"));
     assert!(lines.last().unwrap().contains("turns 1–2"), "{lines:?}");
     assert!(!lines[0].contains("Transcript"));
     screen.lua("naive.windows.split('right')");
@@ -2806,7 +2816,13 @@ fn prepend_selection(whole: bool) {
     assert_ne!(screen.app.load_older(session, 1), Effect::None);
     page(&mut screen, "earlier", None);
     assert_eq!(visible(&mut screen), before);
-    assert!(screen.render(120).1.join("").contains("VISUAL"));
+    assert!(
+        screen
+            .render(120)
+            .1
+            .join("")
+            .contains(if whole { "V-LINE" } else { "VISUAL" })
+    );
     screen.keys("y");
     if whole {
         assert!(
@@ -3586,4 +3602,16 @@ fn layout_overlay_hides_only_covered_field_cursors() {
 #[test]
 fn layout_overlay_hides_only_covered_vim_cursors() {
     check_overlay_input_cursor(true);
+}
+
+#[test]
+fn failing_layout_renders_the_core_notice_in_the_emergency_row() {
+    let mut screen = projected_screen(r#"naive.ui.root(function() error("broken layout") end)"#);
+    let (_, lines) = screen.render(100);
+    let row = lines.last().unwrap();
+    assert!(
+        row.starts_with("Lua · ") && row.contains("broken layout"),
+        "{row}"
+    );
+    assert!(lines.join("").contains("Prompt"));
 }
