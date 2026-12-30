@@ -1730,6 +1730,61 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn lua_panes_keep_the_same_shell_after_hiding_and_retiring_its_view() {
+        let agent = Agent::new();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(agent.dir().join("config.lua"))
+            .unwrap()
+            .write_all(
+                br#"
+        naive.on_client(function()
+          local tree
+          local ui = naive.ui
+          naive.keymap.set("n", "<prefix>Q", function()
+            if not tree then
+              tree = require("naive.panes").new("test", {
+                kind = "tabs", name = "tools", children = {
+                  { kind = "window", key = "agent", resource = naive.sessions.list({ active = true })[1].conversation },
+                },
+              })
+              ui.root(function(ctx)
+                local count = #tree.root.children
+                local label = tree.root.active == 2 and "Live shell" or count == 2 and "Hidden shell" or "View closed"
+                return ui.column { ui.text(label, {height = 1}), tree:render(ctx) }
+              end)
+            end
+            tree:open(naive.terminals.list()[1].resource, {group = "tools"})
+          end)
+          naive.keymap.set("n", "<prefix>Y", function() tree:previous() end)
+          naive.keymap.set("n", "<prefix>X", function() tree:close() end)
+        end)
+        "#,
+            )
+            .unwrap();
+        let mut viewer = agent.open();
+        let mut grid = viewer.open_project();
+        viewer.send("\x1b");
+        wait_visible(&viewer, &mut grid, "NORMAL");
+        viewer.send(" t");
+        wait_visible(&viewer, &mut grid, "TERMINAL");
+        viewer.send("token=429000; echo $((token + 1))\r");
+        wait_visible(&viewer, &mut grid, "429001");
+        viewer.send("\x1b[24~");
+        wait_visible(&viewer, &mut grid, "NORMAL");
+        viewer.send("\x01Q");
+        wait_visible(&viewer, &mut grid, "Live shell");
+        for (key, label, sum) in [("Y", "Hidden shell", 2), ("X", "View closed", 3)] {
+            viewer.send(&format!("\x01{key}"));
+            wait_visible(&viewer, &mut grid, label);
+            viewer.send("\x01Q");
+            wait_visible(&viewer, &mut grid, "Live shell");
+            viewer.send(&format!("echo $((token + {sum}))\r"));
+            wait_visible(&viewer, &mut grid, &(429000 + sum).to_string());
+        }
+    }
+
+    #[test]
     fn hidden_shell_alerts_reach_lua_once_per_emission() {
         let agent = Agent::new();
         let mut config = fs::OpenOptions::new()
