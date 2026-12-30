@@ -310,3 +310,28 @@ t.it("unwatches without unlinking and refuses to schedule an already terminal PR
   t.eq({ false, "merged", 0 }, { done.watching, done.state, #schedules.list(session) })
   assert(done.next:find("already merged", 1, true), done.next)
 end)
+
+t.it("verifies a cached closed PR against GitHub before refusing or resuming watch", function()
+  local session, _, pass, _, watch = world({ [url] = "closed" })
+  local github_api = require("naive.github.api")
+  local orig_pull, orig_wait = github_api.pull, naive.tools.wait
+  local live_state = "CLOSED"
+  github_api.pull = function(target, done)
+    t.eq(url, target)
+    done({ state = live_state })
+  end
+  naive.tools.wait = function(_, fn)
+    pass(0)
+    return fn()
+  end
+  local ok, err = pcall(function()
+    local still_closed = watch()
+    t.eq({ false, "closed", 0 }, { still_closed.watching, still_closed.state, #schedules.list(session) })
+
+    live_state = "OPEN"
+    local reopened = watch()
+    t.eq({ true, "open", 1 }, { reopened.watching, session.links[url], #schedules.list(session) })
+  end)
+  github_api.pull, naive.tools.wait = orig_pull, orig_wait
+  assert(ok, err)
+end)

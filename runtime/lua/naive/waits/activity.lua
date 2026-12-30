@@ -1,6 +1,7 @@
 local schedules = require("naive.schedules")
 local prompts = require("naive.scheduled_prompts")
 local github = require("naive.github")
+local github_api = require("naive.github.api")
 local api = require("naive.review.api")
 
 local M = {
@@ -13,7 +14,7 @@ local M = {
 }
 local kind = "activity"
 local report = "naive:report"
-local pattern = require("naive.github.api").pull_url
+local pattern = github_api.pull_url
 
 ---@class Naive.WatchState
 ---@field since string When the last known comment was written, in ISO 8601.
@@ -244,6 +245,38 @@ schedules.register(kind, {
   end,
 })
 
+local function cancel_watches(session_id, url)
+  local session = naive.sessions.list({ id = session_id })[1]
+  local matched, count = nil, 0
+  if session then
+    for _, entry in ipairs(schedules.list(session)) do
+      if entry.action == kind and entry.args.url:lower() == url:lower() then
+        matched = matched or entry.args.url
+        schedules.cancel(session_id, entry.id)
+        count = count + 1
+      end
+    end
+  end
+  return matched, count
+end
+
+local function start_watch(session_id, url)
+  cancel_watches(session_id, url)
+  local entry = wait(session_id, url, { since = os.date("!%Y-%m-%dT%H:%M:%SZ") --[[@as string]] })
+  poll.soon(30)
+  return {
+    schedule_id = entry.id, url = url, watching = true,
+    next = "End your turn. Naive wakes you when checks fail or pass, somebody comments or a conflict appears. Do not poll.",
+  }
+end
+
+local function terminal_reply(url, state)
+  return {
+    url = url, watching = false, state = state,
+    next = ("This pull request is already %s, so there is nothing to watch. Report that and end your turn."):format(state),
+  }
+end
+
 ---Watch a pull request for a session until it merges, closes or the watch is
 ---cancelled. Watching it again starts over.
 ---@param ctx Naive.AgentContext
@@ -252,7 +285,6 @@ function M.watch(ctx, args)
   assert(naive.g.github ~= false, "The user has disabled GitHub checks")
   assert(type(args.url) == "string" and args.url:match(pattern) and #args.url <= 512,
     "Expected https://github.com/owner/repo/pull/number")
-  local session = naive.sessions.list({ id = ctx.session })[1]
   local known_url, known_state
   for link_url, state in pairs(ctx.links or {}) do
     if link_url:lower() == args.url:lower() then
@@ -260,32 +292,42 @@ function M.watch(ctx, args)
       break
     end
   end
-  if known_state == "merged" or known_state == "closed" then
-    if session then
-      for _, entry in ipairs(schedules.list(session)) do
-        if entry.action == kind and entry.args.url:lower() == known_url:lower() then
-          schedules.cancel(ctx.session, entry.id)
+  if known_state == "merged" then
+    cancel_watches(ctx.session, known_url)
+    return terminal_reply(known_url, "merged")
+  end
+  if known_state == "closed" then
+    local resolved, deadline = nil, os.time() + 15
+    naive.defer(0, function()
+      github_api.pull(known_url, function(pull, err)
+        if not pull then
+          resolved = { err = err or "Pull request unavailable" }
+          return
         end
+        if pull.state == "MERGED" or pull.state == "CLOSED" then
+          local st = pull.state:lower()
+          cancel_watches(ctx.session, known_url)
+          if st ~= known_state then naive.sessions.set_link(ctx.session, known_url, st) end
+          resolved = { value = terminal_reply(known_url, st) }
+          return
+        end
+        naive.sessions.set_link(ctx.session, known_url, "open")
+        resolved = { value = start_watch(ctx.session, known_url) }
+      end)
+    end, true)
+    local function check()
+      if resolved then
+        if resolved.err then error(resolved.err, 0) end
+        return resolved.value
       end
+      if os.time() >= deadline then error("GitHub took too long to answer", 0) end
+      return naive.tools.wait(50, check)
     end
-    return {
-      url = known_url, watching = false, state = known_state,
-      next = ("This pull request is already %s, so there is nothing to watch. Report that and end your turn."):format(known_state),
-    }
+    return check()
   end
   local url = github.link(ctx, { url = args.url }).url
   assert(url:match(pattern), "Expected https://github.com/owner/repo/pull/number")
-  if session then
-    for _, entry in ipairs(schedules.list(session)) do
-      if entry.action == kind and entry.args.url:lower() == url:lower() then schedules.cancel(ctx.session, entry.id) end
-    end
-  end
-  local entry = wait(ctx.session, url, { since = os.date("!%Y-%m-%dT%H:%M:%SZ") --[[@as string]] })
-  poll.soon(30)
-  return {
-    schedule_id = entry.id, url = url, watching = true,
-    next = "End your turn. Naive wakes you when checks fail or pass, somebody comments or a conflict appears. Do not poll.",
-  }
+  return start_watch(ctx.session, url)
 end
 
 ---Stop watching a pull request for this session without unlinking it.
@@ -294,17 +336,7 @@ end
 function M.unwatch(ctx, args)
   assert(type(args.url) == "string" and args.url:match(pattern) and #args.url <= 512,
     "Expected https://github.com/owner/repo/pull/number")
-  local session = naive.sessions.list({ id = ctx.session })[1]
-  local matched, count = nil, 0
-  if session then
-    for _, entry in ipairs(schedules.list(session)) do
-      if entry.action == kind and entry.args.url:lower() == args.url:lower() then
-        matched = matched or entry.args.url
-        schedules.cancel(ctx.session, entry.id)
-        count = count + 1
-      end
-    end
-  end
+  local matched, count = cancel_watches(ctx.session, args.url)
   return { url = matched or args.url, watching = false, was_watching = count > 0 }
 end
 

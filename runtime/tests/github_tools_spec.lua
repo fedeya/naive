@@ -103,6 +103,21 @@ local function sample_snapshot()
         conclusion = "FAILURE",
         detailsUrl = "https://ci.example.com/builds/99",
       },
+      {
+        name = "aborted-job",
+        status = "COMPLETED",
+        conclusion = "CANCELLED",
+        detailsUrl = "https://github.com/acme/app/actions/runs/900/job/123458",
+      },
+      {
+        name = "queued-job",
+        status = "QUEUED",
+        detailsUrl = "https://github.com/acme/app/actions/runs/900/job/123459",
+      },
+      {
+        context = "deploy-preview",
+        state = "PENDING",
+      },
     },
   }
 end
@@ -142,12 +157,13 @@ t.it("reads a linked PR summary and optional sections via pull_request_read", fu
 
   local ok, err = pcall(function()
     local summary = call("pull_request_read", {})
-    t.eq({ "Add annotations", "OPEN", "abcdef1234567890", 1, 0, 2 }, {
+    t.eq({ "Add annotations", "OPEN", "abcdef1234567890", 1, 2, 1, 2 }, {
       summary.title,
       summary.state,
       summary.head_sha,
       summary.checks.passed,
       summary.checks.pending,
+      summary.checks.cancelled,
       #summary.checks.failed,
     })
     t.eq(7, summary.stack.number)
@@ -156,7 +172,13 @@ t.it("reads a linked PR summary and optional sections via pull_request_read", fu
 
     local full = call("pull_request_read", { include = { "body", "checks", "comments", "threads", "files" } })
     t.eq("Detailed description", full.body)
-    t.eq({ 3, "123456" }, { #full.check_runs, full.check_runs[1].job_id })
+    t.eq({ 6, "COMPLETED", "123456", "QUEUED", "IN_PROGRESS" }, {
+      #full.check_runs,
+      full.check_runs[1].status,
+      full.check_runs[1].job_id,
+      full.check_runs[5].status,
+      full.check_runs[6].status,
+    })
     t.eq({ 2, "comment", "review" }, { #full.comments, full.comments[1].kind, full.comments[2].kind })
     t.eq({ 1, "t1" }, { #full.threads, full.threads[1].id })
     t.eq({ 1, "a.lua" }, { #full.files, full.files[1].path })

@@ -114,8 +114,17 @@ local function normalize_check(node)
   if type(name) ~= "string" or name == "" then
     return nil
   end
-  local conclusion = node.conclusion or node.state
-  local status = node.status or (conclusion == "PENDING" or conclusion == "EXPECTED") and "IN_PROGRESS" or "COMPLETED"
+  local conclusion = type(node.conclusion) == "string" and node.conclusion
+    or type(node.state) == "string" and node.state
+    or nil
+  local status
+  if type(node.status) == "string" and node.status ~= "" then
+    status = node.status
+  elseif conclusion == nil or conclusion == "PENDING" or conclusion == "EXPECTED" then
+    status = "IN_PROGRESS"
+  else
+    status = "COMPLETED"
+  end
   local workflow = type(node.checkSuite) == "table"
       and type(node.checkSuite.workflowRun) == "table"
       and type(node.checkSuite.workflowRun.workflow) == "table"
@@ -133,7 +142,7 @@ local function normalize_check(node)
 end
 
 local function summarize_checks(rollup, state)
-  local passed, pending, skip_count = 0, 0, 0
+  local passed, pending, skip_count, cancel_count = 0, 0, 0, 0
   local failed, runs = naive.json.decode("[]"), naive.json.decode("[]")
   for _, node in ipairs(rollup or {}) do
     local item = normalize_check(node)
@@ -144,9 +153,11 @@ local function summarize_checks(rollup, state)
         failed[#failed + 1] = item.name
       elseif c == "SUCCESS" then
         passed = passed + 1
+      elseif c == "CANCELLED" then
+        cancel_count = cancel_count + 1
       elseif skipped[c] then
         skip_count = skip_count + 1
-      else
+      elseif item.status ~= "COMPLETED" then
         pending = pending + 1
       end
     end
@@ -156,6 +167,7 @@ local function summarize_checks(rollup, state)
     passed = passed,
     pending = pending,
     skipped = skip_count > 0 and skip_count or nil,
+    cancelled = cancel_count > 0 and cancel_count or nil,
     failed = failed,
   },
     runs
