@@ -1,6 +1,3 @@
----@type table<Naive.SessionId, {outcome: Naive.Outcome, turn_uuid: string, delegated: boolean}>
-local waiting = {}
-
 local moves = require("naive.moves")
 local schedules = require("naive.schedules")
 local M = {}
@@ -78,28 +75,31 @@ if naive.role == "client" then
   end, { host = true })
 end
 
-local group = naive.group("idle", { clear = true, role = "daemon" })
-group:on("session.finish", function(event)
+local scope = naive.scope("idle", { clear = true, role = "daemon" })
+local waiting = {}
+scope:on("session.finish", function(event)
   local session = event.session
-  if event.outcome == "completed" and moves.pending(session.id) then
-    waiting[session.id] = nil
-    return
+  local id = session.id
+  if waiting[id] then
+    waiting[id]()
+    waiting[id] = nil
   end
+  if event.outcome == "completed" and moves.pending(id) then return end
   local ended = { outcome = event.outcome, turn_uuid = event.turn_uuid, delegated = M.delegated(session) }
-  if (session.background or 0) > 0 then
-    waiting[session.id] = ended
-  else
-    waiting[session.id] = nil
-    emit(session, ended)
-  end
+  if (session.background or 0) == 0 then return emit(session, ended) end
+  waiting[id] = scope:watch(naive.sessions.state(session), function(current, previous)
+    local replaced = current.revision ~= previous.revision
+    if not replaced and (current.busy or (current.background or 0) > 0) then return end
+    waiting[id]()
+    waiting[id] = nil
+    if replaced then return end
+    local latest = naive.sessions.list({ id = id })[1]
+    if latest then return emit(latest, ended) end
+    local fallback = {}
+    for key, value in pairs(session) do fallback[key] = value end
+    fallback.background, fallback.busy = current.background, current.busy
+    emit(fallback, ended)
+  end)
 end, { desc = "Report agents without background work" })
-
-group:on("session.background", function(event)
-  local session = event.session
-  local ended = waiting[session.id]
-  if not ended or session.busy or session.background > 0 then return end
-  waiting[session.id] = nil
-  emit(session, ended)
-end, { desc = "Report agents whose background work ended" })
 
 return M

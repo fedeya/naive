@@ -1,15 +1,25 @@
 local schedules = require("naive.schedules")
 local M = {}
+local task = naive.task
+
+local function sleep(ms, hold)
+  if hold then return naive.sleep(ms) end
+  task.wait(function(done)
+    naive.defer(ms, done, false)
+    return function() naive.cancel_timer(done) end
+  end)
+end
 
 ---@param kind string The `on` of the waits, whose `key` is a pull request URL.
 ---@param seconds fun(): integer Between rounds of lookups.
----@param lookup fun(url: string, done: fun(problem?: string)) Report what happened, then call `done`. A problem means that GitHub gave no answer.
+---@param lookup fun(url: string): string? Return a problem if GitHub gave no answer.
 ---@param wanted? fun(entry: Naive.Schedule): boolean Leave out waits that cannot use an answer now.
 function M.new(kind, seconds, lookup, wanted)
   ---@type table<string, integer>
   local failures = {}
-  local checked = 0
-  local polling = false
+  local scope = naive.scope("schedules", { role = "daemon" })
+  local wake = naive.stream.new()
+  local due = 0
 
   local function report(url, problem)
     for _, entry in ipairs(schedules.waiting(kind)) do
@@ -20,59 +30,76 @@ function M.new(kind, seconds, lookup, wanted)
     end
   end
 
-  local function poll(urls)
-    polling = true
-    local function check(i)
-      local url = urls[i]
-      if not url then
-        polling = false
-        return
+  local function check(url)
+    local problem = lookup(url)
+    if not problem then
+      if (failures[url] or 0) >= 3 then report(url) end
+      failures[url] = nil
+    else
+      failures[url] = (failures[url] or 0) + 1
+      if failures[url] == 3 then
+        report(url, problem)
+        naive.notify("Cannot check " .. url .. " · " .. problem)
       end
-      lookup(url, function(problem)
-        if not problem then
-          if (failures[url] or 0) >= 3 then report(url) end
-          failures[url] = nil
-        else
-          failures[url] = (failures[url] or 0) + 1
-          if failures[url] == 3 then
-            report(url, problem)
-            naive.notify("Cannot check " .. url .. " · " .. problem)
-          end
+    end
+  end
+
+  local function enabled()
+    return naive.g.schedules ~= false and naive.g.github ~= false
+  end
+
+  local function round()
+    if not enabled() then return end
+    local entries = schedules.waiting(kind)
+    if #entries == 0 then return end
+    if os.time() >= due then
+      due = os.time() + seconds()
+      local urls, seen = {}, {}
+      for _, entry in ipairs(entries) do
+        local url = entry.wait.key
+        if not seen[url] and (not wanted or wanted(entry)) then
+          seen[url] = true
+          urls[#urls + 1] = url
         end
-        check(i + 1)
-      end)
+      end
+      table.sort(urls)
+      for _, url in ipairs(urls) do
+        if not enabled() then return end
+        check(url)
+      end
+      entries = schedules.waiting(kind)
+      if #entries == 0 then return end
     end
-    check(1)
+    local delay = math.max(1, due - os.time())
+    for _, entry in ipairs(entries) do
+      if (failures[entry.wait.key] or 0) < 3 then return delay, true end
+    end
+    return delay, false
   end
 
-  local function scan()
-    if naive.g.schedules == false or naive.g.github == false then return end
-    local urls, seen, waiting, hold = {}, {}, false, false
-    for _, entry in ipairs(schedules.waiting(kind)) do
-      local url = entry.wait.key
-      waiting = true
-      hold = hold or (failures[url] or 0) < 3
-      if not seen[url] and (not wanted or wanted(entry)) then
-        seen[url] = true
-        urls[#urls + 1] = url
+  scope:spawn(function()
+    local delay = wake:next()
+    while true do
+      local hold
+      if not delay then delay, hold = round() end
+      if delay then
+        delay = task.race {
+          function() return wake:next() end,
+          function() sleep(delay * 1000, hold ~= false) end,
+        }
+      else
+        delay = wake:next()
       end
     end
-    if not waiting then return end
-    table.sort(urls)
-    local now = os.time()
-    if not polling and now >= checked + seconds() then
-      checked = now
-      poll(urls)
-    end
-    naive.defer(math.max(1, checked + seconds() - now) * 1000, scan, hold)
-  end
+  end)
 
-  ---Look now, after a delay, or when the next round is due.
-  ---@param delay? integer Seconds.
+  local function scan() wake:emit(nil) end
   local function soon(delay)
-    if delay then checked = os.time() - seconds() + delay end
-    naive.defer(math.max(1, delay or 1) * 1000, scan, true)
+    if delay then due = os.time() + delay end
+    wake:emit(math.max(1, delay or 1))
   end
+  scope:on("daemon.start", scan)
+  scope:on("session.enter", scan)
   return { scan = scan, soon = soon }
 end
 

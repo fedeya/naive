@@ -34,12 +34,10 @@ function M.awaits(session, url)
   return false
 end
 
-local poll = require("naive.waits.poll").new(kind, function() return M.poll_seconds end, function(url, done)
-  api.pull(url, function(pull, err)
-    if err then return done(err) end
-    if pull.state ~= "OPEN" then M.resolved(url, pull.state == "MERGED") end
-    done()
-  end)
+local poll = require("naive.waits.poll").new(kind, function() return M.poll_seconds end, function(url)
+  local pull, err = naive.task.wait(function(done) api.pull(url, done) end)
+  if err then return err end
+  if pull.state ~= "OPEN" then M.resolved(url, pull.state == "MERGED") end
 end)
 
 ---What to pass as the `wait` of a schedule that runs once this pull request
@@ -50,14 +48,12 @@ function M.wait(url)
   assert(naive.g.github ~= false, "The user has disabled GitHub checks")
   assert(type(url) == "string" and #url <= 512 and number(url),
     "Expected https://github.com/owner/repo/pull/number")
-  poll.soon(0)
   return { on = kind, key = url, name = "#" .. number(url), when = "when " .. url .. " merges or closes" }
 end
 
-local group = naive.group("schedules", { role = "daemon" })
-group:on("session.enter", function() poll.scan() end, { desc = "Check the pull requests that schedules wait for" })
-group:on("daemon.start", function() poll.scan() end, { desc = "Check the pull requests that schedules wait for" })
-group:on("github.merged", function(event)
+local scope = naive.scope("schedules", { role = "daemon" })
+scope:on(schedules._added, function(on) if on == kind then poll.soon(0) end end)
+scope:on("github.merged", function(event)
   if naive.g.schedules == false then return end
   for _, url in ipairs(event.urls) do M.resolved(url, true) end
 end, { desc = "Run schedules that waited for a merge" })

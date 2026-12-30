@@ -25,7 +25,7 @@
 ---@field event? table What happened, as `happened` reported it.
 ---@field session? Naive.Session Whose it is, in `waiting`.
 
-local M = {}
+local M = { _added = naive.stream.new() }
 local prefix = "naive:schedule:"
 ---@type table<string, Naive.ScheduleAction>
 local actions = {}
@@ -198,6 +198,7 @@ function M.add(id, spec)
   while session.links[prefix .. number] do number = number + 1 end
   entry.id = tostring(number)
   M.save(id, entry)
+  if entry.wait then M._added:emit(entry.wait.on) end
   arm(1)
   return entry
 end

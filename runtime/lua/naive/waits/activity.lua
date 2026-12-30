@@ -193,30 +193,30 @@ end
 ---@param url string
 local function number(url) return "#" .. url:match("(%d+)$") end
 
-local poll = require("naive.waits.poll").new(kind, function() return M.poll_seconds end, function(url, done)
+local poll = require("naive.waits.poll").new(kind, function() return M.poll_seconds end, function(url)
   local repo, id = url:match(pattern)
-  if not repo then return done("Invalid pull request") end
-  api.activity({ repo = repo, number = id }, function(pull, problem, viewer)
-    if not pull or not viewer then return done(problem or "Not signed in to GitHub") end
-    for _, entry in ipairs(schedules.waiting(kind)) do
-      local session = entry.session
-      if entry.wait.key == url and pull.state ~= "OPEN" then
-        schedules.cancel(session.id, entry.id)
-      elseif entry.wait.key == url and not session.busy then
-        local before = naive.json.encode(entry.wait.state)
-        local state, wake, notice = M.compare(entry.wait.state, pull, viewer)
-        if notice then naive.notify(number(url) .. " · " .. notice .. " · " .. (session.title or "Untitled session")) end
-        if wake then
-          schedules.happened(kind, function(other, owner) return owner.id == session.id and other.id == entry.id end,
-            { text = wake.text, label = number(url) .. " " .. wake.label, final = wake.final, state = state })
-        elseif naive.json.encode(state) ~= before then
-          entry.wait.state = state
-          schedules.save(session.id, entry)
-        end
+  if not repo then return "Invalid pull request" end
+  local pull, problem, viewer = naive.task.wait(function(done)
+    api.activity({ repo = repo, number = id }, done)
+  end)
+  if not pull or not viewer then return problem or "Not signed in to GitHub" end
+  for _, entry in ipairs(schedules.waiting(kind)) do
+    local session = entry.session
+    if entry.wait.key == url and pull.state ~= "OPEN" then
+      schedules.cancel(session.id, entry.id)
+    elseif entry.wait.key == url and not session.busy then
+      local before = naive.json.encode(entry.wait.state)
+      local state, wake, notice = M.compare(entry.wait.state, pull, viewer)
+      if notice then naive.notify(number(url) .. " · " .. notice .. " · " .. (session.title or "Untitled session")) end
+      if wake then
+        schedules.happened(kind, function(other, owner) return owner.id == session.id and other.id == entry.id end,
+          { text = wake.text, label = number(url) .. " " .. wake.label, final = wake.final, state = state })
+      elseif naive.json.encode(state) ~= before then
+        entry.wait.state = state
+        schedules.save(session.id, entry)
       end
     end
-    done()
-  end)
+  end
 end, function(entry)
   return not entry.session.busy
 end)
@@ -241,7 +241,6 @@ schedules.register(kind, {
     if again then return again end
     if event.final and session.links[report] then naive.sessions.set_link(session.id, report, "pending") end
     wait(session.id, url, event.state)
-    poll.soon()
   end,
 })
 
@@ -267,8 +266,7 @@ function M.watch(ctx, args)
   }
 end
 
-local group = naive.group("schedules", { role = "daemon" })
-group:on("session.enter", function() poll.scan() end, { desc = "Check the pull requests that sessions watch" })
-group:on("daemon.start", function() poll.scan() end, { desc = "Check the pull requests that sessions watch" })
+local scope = naive.scope("schedules", { role = "daemon" })
+scope:on(schedules._added, function(on) if on == kind then poll.soon() end end)
 
 return M

@@ -991,3 +991,71 @@ t.it("merges only a confirmed native prefix and refuses shifted dependencies", f
   assert(result:find("Stack changed"))
   t.eq(1, writes)
 end)
+
+t.it("ticks pending Checks only on display, refreshes on return and cancels on disposal", function(app)
+  app:open("/work/demo")
+  local timers, queue, reads = {}, {}, 0
+  local stub <close> = t.stub(naive, {
+    defer = function(ms, run)
+      if ms == 0 then table.insert(queue, run) else timers[run] = ms end
+    end,
+    cancel_timer = function(run) timers[run] = nil end,
+  })
+  local model
+  local remote <close> = t.stub(require("naive.review.api"), {
+    read = function(pr, done)
+      model = pr
+      reads = reads + 1
+      done({ title = "Demo", state = "OPEN", headRefName = "topic", baseRefName = "main",
+        headRefOid = "a", baseRefOid = "b", changedFiles = 0, additions = 0, deletions = 0,
+        statusCheckRollup = { { id = "test", status = "IN_PROGRESS" } } })
+    end,
+    stack = function(_, done) done({}) end,
+    threads = function(_, done) done({}) end,
+  })
+  act.later = function()
+    while #queue > 0 do table.remove(queue, 1)() end
+  end
+  local function frame()
+    app:panes(120, 30)
+    app:feed("L")
+  end
+  local function timer(ms)
+    for run, delay in pairs(timers) do if delay == ms then return run end end
+  end
+  local function advance(ms)
+    local run = assert(timer(ms), "missing timer " .. ms)
+    timers[run] = nil
+    act.answer = run
+    app:feed("T")
+  end
+  act.open = function() require("naive.review").open("https://github.com/demo/app/pull/1") end
+  app:feed("P")
+  frame()
+  t.eq(1, reads)
+  frame()
+  app:feed("gs")
+  frame()
+  local before = model.clock:get()
+  advance(1000)
+  t.eq(before + 1, model.clock:get())
+  app:feed("gb")
+  frame()
+  assert(not timer(1000))
+  app:feed("gs")
+  frame()
+  assert(timer(1000))
+  app:open("/work/another")
+  frame()
+  assert(not model.visible:get() and not timer(1000))
+  advance(20000)
+  t.eq(1, reads)
+  act.find = function() naive.sessions.focus(model.session) end
+  app:feed("Z")
+  frame()
+  t.eq(2, reads)
+  assert(timer(1000))
+  app:feed("q")
+  frame()
+  assert(model.scope.closed and not timer(1000) and not timer(20000))
+end)
