@@ -67,17 +67,6 @@ local function discover(publish)
         end
         publish {
           { id = "model", name = "Model", default = choices[1].id, choices = choices },
-          {
-            id = "mode",
-            name = "Mode",
-            default = "default",
-            choices = {
-              { id = "default", label = "Default" },
-              { id = "accept-edits", label = "Accept edits" },
-              { id = "auto", label = "Auto" },
-              { id = "plan", label = "Plan" },
-            },
-          },
         }
       end,
     })
@@ -99,11 +88,45 @@ end
 
 local opening, closing = "<naive-instructions>\n", "\n</naive-instructions>"
 
+local permissions = {
+  {
+    id = "default",
+    mode = "default",
+    label = "Agent rules",
+    detail = "Follow your Antigravity permission rules",
+  },
+  {
+    id = "workspace",
+    mode = "accept-edits",
+    label = "Edit project",
+    detail = "Edits files, asks for other commands",
+  },
+  {
+    id = "plan",
+    mode = "plan",
+    label = "Plan",
+    detail = "Plan carefully before making changes",
+  },
+  {
+    id = "auto",
+    mode = "auto",
+    label = "Auto",
+    detail = "Approves safe edits and commands",
+  },
+  {
+    id = "full",
+    full = true,
+    label = "Full access",
+    detail = "Skip tool permission prompts",
+  },
+}
+
 return acp {
   name = "Antigravity",
   program = "agy",
   full_flag = "--dangerously-skip-permissions",
   full_detail = "Skip tool permission prompts",
+  permissions = permissions,
   reasoning = "thought_level",
   nested_reasoning = true,
   steering = "prompt",

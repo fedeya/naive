@@ -24,6 +24,13 @@ local function servers(server)
 end
 
 local function permission_spec(agent)
+  if agent.permissions then
+    local choices = {}
+    for _, entry in ipairs(agent.permissions) do
+      choices[#choices + 1] = { id = entry.id, label = entry.label, detail = entry.detail }
+    end
+    return { id = "permissions", name = "Permissions", default = "default", strict = true, choices = choices }
+  end
   return {
     id = "permissions", name = "Permissions", default = "default", strict = true,
     choices = {
@@ -249,7 +256,16 @@ local function connect(agent, flags)
   flags = flags or {}
   local name = agent.name
   local cleanup = agent.cleanup
-  local keys = { mode = "mode", model = "model", [agent.reasoning] = "reasoning" }
+  local perm_by_id, perm_by_mode
+  if agent.permissions then
+    perm_by_id, perm_by_mode = {}, {}
+    for _, entry in ipairs(agent.permissions) do
+      perm_by_id[entry.id] = entry
+      if entry.mode then perm_by_mode[entry.mode] = entry.id end
+    end
+  end
+  local keys = { model = "model", [agent.reasoning] = "reasoning" }
+  if not perm_by_id then keys.mode = "mode" end
   local order = { "mode", "model", agent.reasoning }
   local api, conversations, runs, clock, catalog = {}, {}, {}, 0, {}
   local publish, described, cancel_suggestion
@@ -366,6 +382,13 @@ local function connect(agent, flags)
       local value = conv.settings[acp_key]
       if type(value) == "string" and value:find("%S") then
         values[option_id] = value
+        any = true
+      end
+    end
+    if perm_by_mode then
+      local permission = conv.full and "full" or perm_by_mode[conv.settings.mode]
+      if permission then
+        values.permissions = permission
         any = true
       end
     end
@@ -666,10 +689,19 @@ local function connect(agent, flags)
   function api.submit(run, text, cwd, native_id, chosen, integration)
     chosen = chosen or {}
     local level = chosen.permissions or "default"
-    if level ~= "default" and level ~= "full" then
-      return run:finish("failed", name .. " cannot enforce this permissions setting · " .. chosen.permissions)
+    local perm, full
+    if perm_by_id then
+      perm = perm_by_id[level]
+      if not perm then
+        return run:finish("failed", name .. " cannot enforce this permissions setting · " .. level)
+      end
+      full = perm.full == true
+    else
+      if level ~= "default" and level ~= "full" then
+        return run:finish("failed", name .. " cannot enforce this permissions setting · " .. level)
+      end
+      full = level == "full"
     end
-    local full = level == "full"
     local instructions = integration and integration.instructions or nil
     local server = integration and integration.server or nil
     local server_key = worker.json.encode(servers(server))
@@ -840,7 +872,18 @@ local function connect(agent, flags)
         return prompt(text, nil, true)
       end
       conv.applying = true
-      local wanted = chosen[keys[key]]
+      local wanted
+      if key == "mode" and perm then
+        if perm.full then
+          wanted = conv.settings.mode == "plan" and "default" or nil
+        elseif perm.id == "default" then
+          wanted = conv.settings.mode and perm.mode or nil
+        else
+          wanted = perm.mode
+        end
+      else
+        wanted = chosen[keys[key]]
+      end
       if key == agent.reasoning and not conv.settings[key] then return apply(index + 1) end
       if not wanted or wanted == "current" or conv.settings[key] == wanted then
         return apply(index + 1)

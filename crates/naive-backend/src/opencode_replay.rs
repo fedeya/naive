@@ -231,7 +231,8 @@ fn antigravity_uses_base_models_and_acp_thinking_levels() {
     let [Output::Options(specs)] = &catalog[..] else {
         panic!("{catalog:?}")
     };
-    check_permissions(specs);
+    check_antigravity_permissions(specs);
+    assert_eq!(specs.len(), 2);
     assert_eq!(specs[0].id, "model");
     assert_eq!(specs[0].default, "m");
     assert_eq!(specs[0].choices.len(), 2);
@@ -247,7 +248,7 @@ fn antigravity_uses_base_models_and_acp_thinking_levels() {
     assert_eq!(levels, ["low", "high"]);
     assert_eq!(specs[0].choices[1].id, "o-neon");
     assert!(specs[0].choices[1].options.is_empty());
-    assert_eq!(specs[1].id, "mode");
+    assert_eq!(specs[1].id, "permissions");
     assert_eq!(specs[1].default, "default");
 
     let mut ws = Workspace::default();
@@ -273,7 +274,7 @@ fn antigravity_uses_base_models_and_acp_thinking_levels() {
     else {
         panic!("{output:?}")
     };
-    check_permissions(specs);
+    check_antigravity_permissions(specs);
     assert_eq!(specs[0].id, "model");
     assert_eq!(specs[0].choices[0].options[0].id, "reasoning");
     assert_eq!(set["method"], "session/set_config_option");
@@ -1217,6 +1218,21 @@ fn check_permissions(specs: &[naive_core::OptionSpec]) {
             .map(|c| c.id.as_str())
             .collect::<Vec<_>>(),
         ["default", "full"]
+    );
+}
+
+fn check_antigravity_permissions(specs: &[naive_core::OptionSpec]) {
+    let permissions = specs.last().unwrap();
+    assert_eq!(permissions.id, "permissions");
+    assert!(permissions.strict);
+    assert_eq!(permissions.default, "default");
+    assert_eq!(
+        permissions
+            .choices
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["default", "workspace", "plan", "auto", "full"]
     );
 }
 
@@ -2352,14 +2368,14 @@ fn antigravity_preserves_per_model_thinking_levels_and_syncs_config_updates() {
     let mut ws = Workspace::default();
     let id = ws.open("/project".into());
     ws.set_option(id, "model".into(), "orchestrator".into());
-    ws.set_option(id, "mode".into(), "plan".into());
+    ws.set_option(id, "permissions".into(), "workspace".into());
     ws.set_draft(id, "hello".into());
     let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
     let config = json!([
         {"id":"model","name":"Model","type":"select","currentValue":"orchestrator",
          "options":[{"value":"gemini-neon","name":"Gemini Neon"},{"value":"orchestrator","name":"Orchestrator"}]},
-        {"id":"mode","name":"Mode","type":"select","currentValue":"plan",
-         "options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}
+        {"id":"mode","name":"Mode","type":"select","currentValue":"default",
+         "options":[{"value":"default","name":"Default"},{"value":"accept-edits","name":"Accept edits"},{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}]}
     ]);
     let mut output = p
         .receive(json!({"id":new["id"],"result":{"sessionId":"s","configOptions":config}}))
@@ -2367,29 +2383,102 @@ fn antigravity_preserves_per_model_thinking_levels_and_syncs_config_updates() {
     let Output::Options(merged) = output.remove(0) else {
         panic!("expected updated catalog")
     };
+    assert_eq!(merged.len(), 2);
+    check_antigravity_permissions(&merged);
     assert_eq!(merged[0].choices[0].id, "gemini-neon");
     assert_eq!(merged[0].choices[0].options[0].choices.len(), 3);
     assert!(merged[0].choices[1].options.is_empty());
-    let prompt = send(&mut ws, output);
+    let set_mode = send(&mut ws, output);
+    assert_eq!(set_mode["method"], "session/set_config_option");
+    assert_eq!(
+        set_mode["params"],
+        json!({"sessionId":"s","configId":"mode","value":"accept-edits"})
+    );
+    let mut accepted = config.clone();
+    accepted[1]["currentValue"] = json!("accept-edits");
+    let mut after_set = p
+        .receive(json!({"id":set_mode["id"],"result":{"configOptions":accepted}}))
+        .unwrap();
+    assert!(matches!(after_set.remove(0), Output::Options(_)));
+    let prompt = send(&mut ws, after_set);
     assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(
+        ws.get(id)
+            .unwrap()
+            .options
+            .get("permissions")
+            .map(String::as_str),
+        Some("workspace")
+    );
 
-    let exited_plan = json!([
+    let switched_to_plan = json!([
         {"id":"model","name":"Model","type":"select","currentValue":"orchestrator",
          "options":[{"value":"gemini-neon","name":"Gemini Neon"},{"value":"orchestrator","name":"Orchestrator"}]},
-        {"id":"mode","name":"Mode","type":"select","currentValue":"default",
-         "options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}
+        {"id":"mode","name":"Mode","type":"select","currentValue":"plan",
+         "options":[{"value":"default","name":"Default"},{"value":"accept-edits","name":"Accept edits"},{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}]}
     ]);
     let mut update_out = p
         .receive(json!({
             "method":"session/update",
-            "params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":exited_plan}}
+            "params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":switched_to_plan}}
         }))
         .unwrap();
     assert!(matches!(update_out.remove(0), Output::Options(_)));
     assert!(apply(&mut ws, update_out).is_empty());
     assert_eq!(
-        ws.get(id).unwrap().options.get("mode").map(String::as_str),
-        Some("default")
+        ws.get(id)
+            .unwrap()
+            .options
+            .get("permissions")
+            .map(String::as_str),
+        Some("plan")
+    );
+    apply(
+        &mut ws,
+        p.receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+            .unwrap(),
+    );
+
+    let first_process = p.process;
+    ws.set_option(id, "permissions".into(), "full".into());
+    ws.set_draft(id, "execute".into());
+    let output = p.command(Action::Submit(ws.submit(id).unwrap())).unwrap();
+    let mut iter = output.into_iter();
+    assert!(matches!(
+        iter.next(),
+        Some(Output::Process(process::Request::Close(closed))) if closed == first_process
+    ));
+    let Some(Output::Event(event)) = iter.next() else {
+        panic!("expected connection progress")
+    };
+    assert!(ws.apply(event));
+    let resume = p.handshake(iter.as_slice(), false, &mut ws, true);
+    assert_eq!(resume["method"], "session/resume");
+    let mut resumed = p
+        .receive(
+            json!({"id":resume["id"],"result":{"sessionId":"s","configOptions":switched_to_plan}}),
+        )
+        .unwrap();
+    assert!(matches!(resumed.remove(0), Output::Options(_)));
+    let exit_plan = send(&mut ws, resumed);
+    assert_eq!(exit_plan["method"], "session/set_config_option");
+    assert_eq!(
+        exit_plan["params"],
+        json!({"sessionId":"s","configId":"mode","value":"default"})
+    );
+    let mut after_exit = p
+        .receive(json!({"id":exit_plan["id"],"result":{"configOptions":config}}))
+        .unwrap();
+    assert!(matches!(after_exit.remove(0), Output::Options(_)));
+    let prompt2 = send(&mut ws, after_exit);
+    assert_eq!(prompt2["method"], "session/prompt");
+    assert_eq!(
+        ws.get(id)
+            .unwrap()
+            .options
+            .get("permissions")
+            .map(String::as_str),
+        Some("full")
     );
 }
 
