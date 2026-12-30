@@ -133,6 +133,7 @@ fn older_images_fill_the_space_above_the_latest_turn() {
                         Options::default(),
                         &mut ui,
                         &mut Default::default(),
+                        &Default::default(),
                     );
                 })
                 .unwrap();
@@ -208,6 +209,7 @@ fn scrolling_up_requests_older_turns_even_when_the_page_fits() {
                 Options::default(),
                 &mut ui,
                 &mut Default::default(),
+                &Default::default(),
             )
         })
         .unwrap();

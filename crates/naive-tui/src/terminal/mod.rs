@@ -69,23 +69,19 @@ pub enum TerminalCommand {
 }
 enum Endpoint {
     Local(PtyHost),
-    Shared(
-        u64,
-        mpsc::UnboundedSender<TerminalCommand>,
-        RefCell<Option<String>>,
-    ),
+    Shared(u64, mpsc::UnboundedSender<TerminalCommand>),
 }
 impl Endpoint {
     fn foreground_process(&self) -> Option<String> {
         match self {
             Self::Local(p) => p.foreground_process(),
-            Self::Shared(_, _, name) => name.borrow().clone(),
+            Self::Shared(..) => None,
         }
     }
     fn write(&self, bytes: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
         match self {
             Self::Local(p) => p.write(bytes),
-            Self::Shared(id, tx, _) => tx
+            Self::Shared(id, tx) => tx
                 .send(TerminalCommand::Write(*id, bytes))
                 .map_err(|_| TrySendError::Disconnected(vec![])),
         }
@@ -139,7 +135,7 @@ impl Responder {
     }
     pub fn process(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<TerminalAlert>) {
         self.0.vt_write(bytes);
-        let (reply, mut alerts) = drain(&mut self.0);
+        let (reply, mut alerts, _) = drain(&mut self.0);
         limit_alerts(&mut alerts, &mut self.2);
         (reply, alerts)
     }
@@ -294,7 +290,7 @@ impl Terminal {
         drain(&mut emulator);
         let hold = hold(&mut emulator).map_err(io::Error::other)?;
         Ok(Self {
-            pty: Rc::new(Endpoint::Shared(id, tx, RefCell::default())),
+            pty: Rc::new(Endpoint::Shared(id, tx)),
             proposed: None,
             emulator,
             hold,
@@ -309,11 +305,6 @@ impl Terminal {
             last_bell: None,
             started: Instant::now(),
         })
-    }
-    pub(super) fn set_process(&self, name: Option<String>) {
-        if let Endpoint::Shared(_, _, process) = &*self.pty {
-            process.replace(name);
-        }
     }
     pub(super) fn viewport_offset(&self) -> Option<u64> {
         if self.emulator.is_viewport_active().unwrap_or(true) {
@@ -384,14 +375,14 @@ impl Terminal {
         })
     }
 
-    pub fn process(&mut self, bytes: &[u8], visible: bool) {
+    pub fn process(&mut self, bytes: &[u8], visible: bool) -> Option<String> {
         {
             let mut hold = self.hold.borrow_mut();
             hold.visible = visible;
             hold.dirty = true;
         }
         self.emulator.vt_write(bytes);
-        self.flush_replies();
+        self.flush_replies()
     }
 
     /// Follow the cells of the outer terminal that sets the layout. One that
@@ -492,8 +483,8 @@ impl Terminal {
         Ok(())
     }
 
-    fn flush_replies(&mut self) {
-        let (bytes, mut alerts) = drain(&mut self.emulator);
+    fn flush_replies(&mut self) -> Option<String> {
+        let (bytes, mut alerts, title) = drain(&mut self.emulator);
         limit_alerts(&mut alerts, &mut self.last_bell);
         self.alerts
             .extend(alerts.into_iter().take(ALERTS - self.alerts.len()));
@@ -503,10 +494,11 @@ impl Terminal {
         {
             self.warning = Some("Terminal busy · reply not sent".into());
         }
+        title
     }
 
     fn resize(&mut self, size: PtySize) -> io::Result<()> {
-        if let Endpoint::Shared(id, tx, _) = &*self.pty {
+        if let Endpoint::Shared(id, tx) = &*self.pty {
             if self.proposed != Some(size) {
                 tx.send(TerminalCommand::Resize(*id, size))
                     .map_err(io::Error::other)?;
@@ -699,16 +691,18 @@ fn limit_alerts(alerts: &mut Vec<TerminalAlert>, last_bell: &mut Option<Instant>
     alerts.truncate(ALERTS);
 }
 
-fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
+fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>, Option<String>) {
     const CLIPBOARD: &[u8] = b"\x1bP1+r4D73=";
     let mut bytes = Vec::new();
     let mut alerts = Vec::new();
+    let mut title = None;
     for event in term.events() {
         match event {
             VtEvent::PtyWrite(reply) if reply.starts_with(CLIPBOARD) => {
                 bytes.extend_from_slice(b"\x1bP0+r4D73\x1b\\");
             }
             VtEvent::PtyWrite(mut reply) => bytes.append(&mut reply),
+            VtEvent::TitleChanged(value) => title = Some(value),
             VtEvent::Bell => alerts.push(TerminalAlert::Bell),
             VtEvent::DesktopNotification { title, body } => {
                 alerts.push(TerminalAlert::Notification { title, body });
@@ -716,7 +710,7 @@ fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
             _ => {}
         }
     }
-    (bytes, alerts)
+    (bytes, alerts, title)
 }
 
 pub(super) use input::Action;

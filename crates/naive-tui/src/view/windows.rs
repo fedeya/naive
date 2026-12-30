@@ -68,6 +68,7 @@ impl Screen {
                 Options::default(),
                 &mut self.runtime,
                 &mut Default::default(),
+                &Default::default(),
             );
         })
         .unwrap();
@@ -362,6 +363,7 @@ fn lua_can_restyle_the_same_terminal_without_replacing_the_editor() {
                 Options::default(),
                 &mut screen.runtime,
                 &mut Default::default(),
+                &Default::default(),
             );
         })
         .unwrap();
@@ -3070,6 +3072,7 @@ fn document_link_cells_keep_underlines_across_wraps() {
                     Options::default(),
                     &mut screen.runtime,
                     &mut Default::default(),
+                    &Default::default(),
                 );
             })
             .unwrap();
@@ -3509,6 +3512,7 @@ fn layout_overlay_hides_only_covered_terminal_cursors() {
                 Options::default(),
                 &mut screen.runtime,
                 &mut children,
+                &Default::default(),
             );
         })
         .unwrap();
@@ -3557,6 +3561,7 @@ fn check_overlay_input_cursor(vim: bool) {
                 Options::default(),
                 &mut screen.runtime,
                 &mut Default::default(),
+                &Default::default(),
             );
             assert_eq!(hits.overlays.len(), 1);
             assert_eq!(hits.vim, vim.then_some(panel));

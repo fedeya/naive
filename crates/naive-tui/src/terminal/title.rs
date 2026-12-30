@@ -9,7 +9,11 @@ impl Terminal {
     pub fn title(&self) -> String {
         self.pty
             .foreground_process()
-            .unwrap_or_else(|| self.emulator.title().unwrap_or_default().trim().to_owned())
+            .unwrap_or_else(|| self.osc_title().to_owned())
+    }
+
+    pub fn osc_title(&self) -> &str {
+        self.emulator.title().unwrap_or_default().trim()
     }
 
     /// Lets plugins ask without keeping the PTY open after it closes.
