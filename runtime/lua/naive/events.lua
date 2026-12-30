@@ -96,13 +96,15 @@ end
 ---@param callback function
 ---@param opts? Naive.ListenerOptions
 ---@return fun()
----@overload fun(self: Naive.EventGroup, name: "session.create"|"session.enter", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "storage.ready", callback: fun(), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "session.create"|"session.enter"|"session.synced", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "terminal.open_requested", callback: fun(event: Naive.TerminalOpenEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "terminal.bell", callback: fun(event: Naive.TerminalEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "yank", callback: fun(event: Naive.YankEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "put", callback: fun(event: Naive.PutEvent), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "jump", callback: fun(event: Naive.JumpEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.idle", callback: fun(event: Naive.IdleEvent), opts?: Naive.ListenerOptions): fun()

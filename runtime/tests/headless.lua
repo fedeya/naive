@@ -108,7 +108,7 @@ assert(not ui:screen():find("Sessions"))
 ui:feed(":lua print('split'); naive.windows.split('right')<CR>")
 eventually(ui, function() return ui:screen():find("• split", 1, true) end)
 assert(not ui:screen():find("Transcript ·", 1, true), ui:screen())
-ui:feed("<leader>wz")
+ui:feed("<C-w>z")
 assert(ui:screen():find("zoom") and not ui:screen():find("live"), ui:screen())
 
 local history = naive.headless.new({ width = 132, height = 16 })
@@ -164,7 +164,7 @@ local stop = naive.headless.new()
 stop:open("/work/background")
 stop:submit("Keep working")
 stop:open("/work/current")
-for _, keys in ipairs({ "<prefix>x", "<Esc><leader>x", "<Esc>:interrupt<CR>", "<C-c>" }) do
+for _, keys in ipairs({ "<prefix>x", "<Esc>gax", "<Esc>:interrupt<CR>", "<C-c>" }) do
   stop:submit("Check this")
   stop:feed("<Esc>idraft")
   assert(stop:screen():find("Ctrl-a x interrupt", 1, true), stop:screen())
@@ -323,13 +323,13 @@ select_row(1)
 lead:feed("<CR>")
 assert(lead:screen():find("Conversation no longer exists"), lead:screen())
 assert(lead:inspect().session == 1)
-for _, keys in ipairs({ "<leader>wv", "<leader>ws", "<CR>" }) do
+for _, keys in ipairs({ "<C-w>v", "<C-w>s", "<CR>" }) do
   select_row(2)
   lead:feed(keys)
   assert(lead:inspect().session == 2, keys .. lead:screen())
   assert(lead:screen():find("Read the parser"), lead:screen())
   assert((lead:screen():find("Deleted task") ~= nil) == (keys ~= "<CR>"), keys .. lead:screen())
-  lead:feed("<Esc><leader>ab")
+  lead:feed("<Esc>gu")
   assert(lead:inspect().session == 1, keys .. lead:screen())
   if keys ~= "<CR>" then lead:lua("naive.windows.close(naive.windows.find({ resource = naive.sessions.list()[2].conversation }).id)") end
 end
@@ -337,7 +337,7 @@ end
 local chat = naive.headless.new()
 chat:open("/work/project")
 chat:submit("Review the parser")
-chat:feed("<Esc><leader>ag")
+chat:feed("<Esc>gag")
 assert(chat:screen():find("Wait for the current turn"))
 chat:notify("reply", { session = 1, text = "Check unicode 🍊" })
 chat:lua([[
@@ -353,9 +353,9 @@ chat:lua([[
     end
   end)
 ]])
-chat:feed("<leader>agclaude<CR>")
+chat:feed("gagclaude<CR>")
 assert(chat:screen():find(" Claude *\n") and not chat:screen():find("Codex → Claude"), chat:screen())
-chat:feed("<leader>agcodex<CR>")
+chat:feed("gagcodex<CR>")
 eventually(chat, function()
   return chat:lua("=table.concat(switches, ',')") == '"codex/claude,claude/codex"'
 end)
@@ -363,7 +363,7 @@ assert(chat:lua("=submissions") == "0")
 chat:submit("One more check")
 assert(not chat:screen():find("Codex → Claude", 1, true), chat:screen())
 chat:notify("reply", { session = 1, text = "Parser is ready" })
-chat:feed("<Esc><leader>agclaude<CR>")
+chat:feed("<Esc>gagclaude<CR>")
 assert(chat:lua("=calls") == "0")
 chat:submit("Continue")
 assert(chat:screen():find("─  Codex → Claude  ─", 1, true), chat:screen())
@@ -381,7 +381,7 @@ assert(chat:lua("=captured"):find("Check unicode 🍊"))
 assert(chat:lua("=captured"):find("Parser is ready"))
 assert(chat:screen():find("Review the parser") and chat:screen():find("Continue"))
 chat:notify("reply", { session = 1, text = "Added parser checks" })
-chat:feed("<Esc><leader>agcodex<CR>")
+chat:feed("<Esc>gagcodex<CR>")
 assert(chat:screen():find(" Codex *\n") and not chat:screen():find("Claude → Codex"), chat:screen())
 assert(chat:lua("=calls") == "1")
 chat:submit("Review those tests")
@@ -408,9 +408,9 @@ chat:lua([[
     event.context = "Custom project notes"
   end)
 ]])
-chat:feed("<Esc><leader>agclaude<CR>")
+chat:feed("<Esc>gagclaude<CR>")
 assert(chat:screen():find(" Codex *\n") and not chat:screen():find("Selected Claude"), chat:screen())
-chat:feed("<leader>agclaude<CR>")
+chat:feed("gagclaude<CR>")
 assert(chat:screen():find("Selected Claude *\n"), chat:screen())
 assert(chat:lua("=replacement") == "nil")
 chat:submit("With my own plugin")
@@ -782,7 +782,7 @@ approvals:feed("<Down><CR>")
 assert(approvals:screen():find("Unsupported form") and not approvals:screen():find("2  Decline"))
 approvals:feed("1<CR>")
 assert(approvals:lua('=decision == "second/decline"') == "true")
-approvals:feed("<leader>ay")
+approvals:feed("gay")
 assert(approvals:lua('=decision == "first/approve"') == "true")
 
 local split = naive.headless.new({ width = 100, height = 24 })
@@ -828,7 +828,7 @@ do
   assert(app:inspect().mode == "Terminal" and app:inspect().focused == shell.id)
   app:feed("<C-h>")
   assert(app:inspect().focused == pane(app, "Transcript").id)
-  app:feed("<leader>wrl<CR>")
+  app:feed("<C-w>rl<CR>")
   assert(pane(app, "Terminal").bounds[3] == shell.bounds[3])
   app:feed("idraft<prefix>wr<Right><Esc>!")
   assert(app:lua("=naive.sessions.draft(1)") == '"draft!"')
@@ -967,7 +967,7 @@ do
   app:submit("Inspect changes")
   app:notify("approval", { session = 1, text = "Run tests?" })
   eventually(app, function() return app:screen():find("Run tests?", 1, true) end)
-  app:feed("<Esc>iKeep this<Esc><leader>wv")
+  app:feed("<Esc>iKeep this<Esc><C-w>v")
   local function check(right)
     local prompt = pane(app, "Prompt")
     assert((prompt.bounds[1] >= 75) == right and prompt.bounds[2] == 0, app:screen())
@@ -987,14 +987,14 @@ local views = naive.headless.new({ width = 60, height = 18 })
 views:open("/work/chat")
 views:submit("Inspect")
 views:notify("reply", { session = 1, text = "Hello" })
-views:feed("<Esc><leader>wv")
+views:feed("<Esc><C-w>v")
 local right = pane(views, "Prompt")
 assert(right.bounds[1] == 30 and right.bounds[3] == 30)
 views:feed("<C-h>")
 local left = pane(views, "Prompt")
 assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 29)
 
-views:feed("<leader>ws")
+views:feed("<C-w>s")
 assert(views:screen():find("─┤"), views:screen())
 
 local function dividers(app)
@@ -1045,12 +1045,12 @@ local focus, marks = pane(views, "Prompt").bounds, dividers(views)
 local edge = focus[1] + focus[3]
 assert(marks[edge .. "," .. focus[2]] == "active", views:screen())
 assert(marks["0,8"] == "active" and marks[edge .. ",0"] == "idle", views:screen())
-views:feed("<C-l><leader>ws")
+views:feed("<C-l><C-w>s")
 assert(views:screen():find("─┼─"), views:screen())
-views:feed("<leader>wz")
+views:feed("<C-w>z")
 assert(not views:screen():find("┼"), views:screen())
 views:resize(24, 18)
-views:feed("<leader>wz")
+views:feed("<C-w>z")
 assert(not views:screen():find("│"), views:screen())
 views:resize(25, 18)
 assert(views:screen():find("─┼─"), views:screen())
@@ -1110,7 +1110,7 @@ assert(not alerts:screen():find("Indexed"))
 
 local floats = naive.headless.new({ width = 80, height = 24 })
 floats:open("/work/pickers")
-floats:feed("<Esc><leader>s")
+floats:feed("<Esc><prefix>s")
 assert(floats:inspect().dialog)
 floats:lua('naive.notify("Build finished", { duration = 100 })')
 floats:wait(150)
@@ -1154,7 +1154,10 @@ floats:lua([[
 ]])
 floats:feed("<leader>")
 floats:wait(350)
-assert(floats:screen():find("Pinned hint") and floats:screen():find("+ Windows", 1, true), floats:screen())
+assert(floats:screen():find("Pinned hint") and floats:screen():find("Switch session or project", 1, true), floats:screen())
+floats:feed("<Esc><C-w>")
+floats:wait(350)
+assert(floats:screen():find("Ctrl-w · Windows", 1, true) and floats:screen():find("Split right", 1, true), floats:screen())
 floats:resize(54, 10)
 assert(floats:screen():find("Pinned hint"))
 floats:feed("<Esc>")
@@ -1358,7 +1361,7 @@ tasks:lua([[
   local keys = require("naive.subagents").keys
   keys.right, keys.below = "<C-y>", nil
 ]])
-tasks:feed("<leader>as")
+tasks:feed("gas")
 local hints = tasks:screen()
 assert(hints:find("Ctrl-y right", 1, true), hints)
 assert(not hints:find("Ctrl-v", 1, true) and not hints:find("Ctrl-s", 1, true), hints)
@@ -1371,7 +1374,7 @@ local function agent_picker(width, height)
   app:submit("Review token rotation")
   app:notify("agent", { session = 1, text = "Trace expiry" })
   app:notify("agent", { session = 1, text = "Check tests" })
-  app:feed("<Esc><leader>as")
+  app:feed("<Esc>gas")
   return app
 end
 
@@ -1386,14 +1389,14 @@ do
   app:type("Keep my draft")
   app:feed("<prefix>ab")
   assert(app:inspect().session == 1)
-  app:feed("<C-k>ggj<leader>wv")
+  app:feed("<C-k>ggj<C-w>v")
   assert(app:screen():find("Keep my draft") and app:screen():find("Review token rotation"), app:screen())
   assert(app:inspect().sessions == 2)
   app:feed("<C-h>")
   assert(app:inspect().session == 1)
   app:feed("<C-l>")
   assert(app:inspect().session == 2)
-  app:feed("<leader>wc")
+  app:feed("<C-w>c")
   assert(app:inspect().session == 1)
   app:feed("ggj<CR>")
   assert(app:inspect().session == 2)
@@ -1411,10 +1414,10 @@ do
   app:feed("expiry<CR>")
   eventually(app, function() return app:inspect().session == 2 end)
   app:notify("reply", { session = 2, text = "Saved reply" })
-  app:feed("<leader>ab")
+  app:feed("gu")
   app:lua("naive.sessions.focus(2)")
   assert(app:screen():find("Saved reply") and app:lua("=naive.sessions.list()[2].busy") == "false")
-  app:feed("<leader>ab<leader>asexpiry<CR>")
+  app:feed("gugasexpiry<CR>")
   assert(app:inspect().sessions == 2 and app:inspect().session == 2, app:screen())
   eventually(app, function() return app:lua("=naive.sessions.list()[2].busy") == "true" end)
   app:notify("reply", { session = 2, text = "Resumed reply" })
@@ -1443,7 +1446,9 @@ for _, step in ipairs({
   assert(not app:screen():find(" · live", 1, true), app:screen())
   assert(child.bounds[axis] >= parent.bounds[axis] + parent.bounds[axis + 2], app:screen())
   assert(child.id == state.focused and composer.resource.session == 2)
-  assert(main.bounds[1] == parent.bounds[1] and main.bounds[2] == parent.bounds[2] + parent.bounds[4])
+  local footer = 2
+  assert(main.bounds[1] == parent.bounds[1])
+  assert(main.bounds[2] == parent.bounds[2] + parent.bounds[4] + footer, app:screen())
   assert(composer.bounds[2] + composer.bounds[4] == state.size[2] - 1, app:screen())
   assert(not app:screen():find("Subagent ·", 1, true), app:screen())
 end
@@ -1473,9 +1478,9 @@ do
     assert(win.id == original.id and win.group == original.group)
     assert(win.resource.session == 2 and #w.list() == 1)
   ]])
-  app:feed("<leader>ab")
+  app:feed("gu")
   app:lua("assert(w.current().id == original.id and w.current().resource == original.resource)")
-  app:feed("<leader>astests<C-t>")
+  app:feed("gastests<C-t>")
   eventually(app, function() return app:inspect().session == 2 end)
   assert(app:screen():find("2: Check tests", 1, true), app:screen())
   app:lua([[
@@ -1483,7 +1488,7 @@ do
     assert(child.group ~= original.group and not w.get(original.id).visible)
     assert(naive.tabs.count() == 2)
   ]])
-  app:feed("<leader>ab")
+  app:feed("gu")
   app:lua("assert(w.current().id == original.id and w.session() == 1); naive.tabs.next()")
   app:lua("assert(w.current().id == child.id and w.session() == 2); w.close()")
   app:lua("assert(w.current().id == original.id and not w.get(child.id))")
@@ -1586,14 +1591,14 @@ do
   ]])
   app:feed("<Esc><C-h>a<CR>")
   app:lua('assert(naive.sessions.turns(1)[2].prompt == "Parent follow-up")')
-  app:feed("<Esc><leader>astests<C-v>")
+  app:feed("<Esc>gastests<C-v>")
   assert(app:inspect().session == 2 and app:lua("=#naive.windows.list()") == "2", app:screen())
   app:resize(46, 14)
   assert(app:screen():find("Subagent") and not app:screen():find("Parent finished"), app:screen())
-  app:feed("<leader>ab")
+  app:feed("gu")
   assert(app:inspect().session == 1 and not app:screen():find("Subagent"), app:screen())
   app:resize(144, 28)
-  app:feed("<C-l><leader>wc")
+  app:feed("<C-l><C-w>c")
   assert(app:inspect().session == 1 and app:lua("=#naive.windows.list()") == "1", app:screen())
   app:notify("reply", { session = 2, text = "Child completed in background" })
   app:lua('assert(not naive.sessions.list()[2].busy)')
@@ -1647,9 +1652,9 @@ do
     naive.windows.open(a, { reuse = true })
   ]])
   assert(app:inspect().session == 1 and app:lua("=naive.resources.visible(second_draft)") == "true", app:screen())
-  app:feed("<leader>wz")
+  app:feed("<C-w>z")
   assert(app:lua("=naive.resources.visible(second_draft)") == "false", app:screen())
-  app:feed("<leader>wz")
+  app:feed("<C-w>z")
   assert(app:lua("=naive.resources.visible(second_draft)") == "true", app:screen())
   app:lua('naive.windows.close(naive.windows.find { resource = b }.id)')
   app:lua('assert(not naive.windows.find { resource = b, visible = true } and naive.sessions.draft(2) == "Draft for second")')
@@ -1998,7 +2003,7 @@ review:feed("gg3jVj")
 assert(review:screen():find("VISUAL", 1, true), review:screen())
 review:feed("y")
 review:lua([[
-  local copied = require("naive.modal").get().text
+  local copied = naive.registers.get().text
   assert(copied == "-old\n+new = function() return 42 end", copied)
   assert(naive.ui.cursor().list and not naive.ui.cursor().anchor)
 ]])
@@ -2165,7 +2170,7 @@ review:lua([[
   assert(at == "Changes")
   assert(naive.windows.current().state.document.buffer == first.state.document.buffer)
 ]])
-review:feed("z1gs<leader>wx<leader>wz")
+review:feed("z1gs<C-w>x<C-w>z")
 assert(review:screen():find("CI results") and not review:screen():find("Files %(1%)"), review:screen())
 review:feed("q")
 review:feed("X")
@@ -2266,21 +2271,23 @@ do
   assert(app:inspect().clipboard == "aaa")
   app:feed("V")
   app:lua([[
-    local selected = naive.ui.selection()
-    assert(selected.text(selected.items) == "+aaa")
+    local selected
+    assert(naive.ui.document_action(naive.ui.cursor().list,function(c) selected=c.reader end))
+    assert(selected:copy() == "+aaa")
     saved = selected
     naive.windows.current().state.model.refresh()
   ]])
   app:lua([[
-    assert(not saved.text(saved.items))
-    local current = naive.ui.selection()
-    assert(current.text(current.items) == "+aaa")
+    assert(not saved:copy())
+    local current
+    assert(naive.ui.document_action(naive.ui.cursor().list,function(c) current=c.reader end))
+    assert(current:copy() == "+aaa")
     head = "bbb"
     naive.windows.current().state.model.refresh()
   ]])
   app:lua([[
     assert(not naive.ui.cursor().anchor)
-    assert(require("naive.objects").get().text == "aaa")
+    assert(naive.registers.get().text == "aaa")
   ]])
   app:wait(20)
   assert(app:inspect().clipboard == "aaa")
@@ -2295,10 +2302,9 @@ results:lua([[
     title = "Test results",
     on_close = function(id) closed[id] = true end,
     render = function(win)
-      local buf = ui.buffer()
-      for i = 1, 20 do buf:line("Case " .. i) end
-      buf:map("q", function() naive.windows.close() end)
-      return buf:view { key = "cases", title = "Test results" }
+      local rows={}
+      for i=1,20 do rows[i]={id=tostring(i),text={naive.ui.span("Case " .. i)}} end
+      return require("naive.ui.rows").view(win.resource,"cases", { q={function() naive.windows.close() end} }):document(rows,{key="cases",reader=win:key("cases"),title="Test results"})
     end,
   }
   naive.windows.open(report, { split = "right" })
@@ -2314,15 +2320,15 @@ results:lua([[
   naive.tabs.previous()
 ]])
 results:lua('assert(hidden_key); naive.ui.set_cursor(hidden_key, 9)')
-results:lua('assert(naive.ui.cursor().id == 3 and not closed[b.id]); naive.tabs.next()')
-results:lua('assert(naive.ui.cursor().id == 5 and not closed[a.id])')
+results:lua('assert(tonumber(naive.ui.document_state(naive.ui.cursor().list).cursor.item) == 3 and not closed[b.id]); naive.tabs.next()')
+results:lua('assert(tonumber(naive.ui.document_state(naive.ui.cursor().list).cursor.item) == 5 and not closed[a.id])')
 results:feed("q")
 results:wait(25)
-results:lua('assert(closed[b.id] and not closed[a.id] and naive.ui.cursor().id == 3)')
+results:lua('assert(closed[b.id] and not closed[a.id] and tonumber(naive.ui.document_state(naive.ui.cursor().list).cursor.item) == 3)')
 results:feed("q")
 results:wait(25)
 results:lua('assert(closed[a.id]); naive.windows.open(report, { split = "down" })')
-results:lua('assert(naive.windows.current().id ~= a.id and naive.ui.cursor().id == 1)')
+results:lua('assert(naive.windows.current().id ~= a.id and tonumber(naive.ui.document_state(naive.ui.cursor().list).cursor.item) == 1)')
 
 local browser = naive.headless.new({ width = 130, height = 28 })
 browser:open("/work/views")
@@ -2346,9 +2352,9 @@ browser:lua([[
         resource:on("visible", count, { once = true })
       end,
       render = function(win)
-        local buf = naive.ui.buffer()
-        for i = 1, 10 do buf:line("Test " .. i) end
-        return buf:view { key = "tests" }
+        local rows={}
+      for i=1,10 do rows[i]={id=tostring(i),text={naive.ui.span("Test " .. i)}} end
+      return require("naive.ui.rows").view(win.resource,"tests"):document(rows,{key="tests",reader=win:key("tests"),title=""})
       end,
     }
   end
@@ -2372,7 +2378,7 @@ browser:lua([[
 ]])
 browser:wait(25)
 browser:lua([[
-  assert(w.current().id == saved.id and naive.ui.cursor().id == 4 and registrations == 3)
+  assert(w.current().id == saved.id and tonumber(naive.ui.document_state(naive.ui.cursor().list).cursor.item) == 4 and registrations == 3)
   w.open(saved.resource, { split = "down" })
 ]])
 browser:lua([[
@@ -2416,9 +2422,9 @@ browser:lua([[
     return r.get_or_create {
       scope = "client", uri = "tests://package",
       render = function(win)
-        local buf = naive.ui.buffer()
-        buf:line("Suite")
-        return buf:view { key = "suite" }
+        local rows={}
+      for i=1,1 do rows[i]={id=tostring(i),text={naive.ui.span("Suite")}} end
+      return require("naive.ui.rows").view(win.resource,"suite"):document(rows,{key="suite",reader=win:key("suite"),title=""})
       end,
     }
   end
@@ -2482,9 +2488,9 @@ decorated:lua([[
   report = R.get_or_create {
     uri = "checks://project", title = "Checks",
     render = function(win)
-      local buf = naive.ui.buffer()
-      buf:line("All tests passed")
-      return buf:view { key = "body" }
+      local rows={}
+      for i=1,1 do rows[i]={id=tostring(i),text={naive.ui.span("All tests passed")}} end
+      return require("naive.ui.rows").view(win.resource,"body"):document(rows,{key="body",reader=win:key("body"),title=""})
     end,
   }
   watch(report)
@@ -2536,9 +2542,9 @@ root_view:lua([[
   resource = naive.resources.create {
     title = "Outline",
     render = function(win)
-      local buf = ui.buffer()
-      buf:line("Root view")
-      return buf:view { key = "outline" }
+      local rows={}
+      for i=1,1 do rows[i]={id=tostring(i),text={naive.ui.span("Root view")}} end
+      return require("naive.ui.rows").view(win.resource,"outline"):document(rows,{key="outline",reader=win:key("outline"),title=""})
     end,
   }
   assert(naive.resources.get_or_create { uri = resource.uri } == resource)
@@ -2633,7 +2639,7 @@ do
     assert(surface == case[2] and backdrop == plain)
     app:lua("remove()")
   end
-  app:feed("<leader>wr")
+  app:feed("<C-w>r")
   assert(colors(1, 28) == "#222222", app:screen())
   app:feed("<Esc>")
   app:lua('naive.notify("Saved")')
@@ -2674,14 +2680,14 @@ do
     for _, line in ipairs({ "┌", "╭", "╔" }) do assert(not text:find(line, 1, true), text) end
   end
   for _, size in ipairs({ { 120, 32 }, { 90, 30 }, { 48, 14 } }) do
-    for _, keys in ipairs({ ":", " s", " n", ":colorscheme<CR>", ":plugins<CR>", " ,", " " }) do
+    for _, keys in ipairs({ ":", "<prefix>s", " n", ":colorscheme<CR>", ":plugins<CR>", "<prefix>,", " " }) do
       local plain = bordered("default", keys, size[1], size[2])
       local boxed = bordered("rounded", keys, size[1], size[2])
       assert(not plain:find("╭", 1, true), plain)
       local _, opened = boxed:gsub("╭", "")
       local _, closed = boxed:gsub("╯", "")
       assert(opened > 0 and opened == closed, keys .. "\n" .. boxed)
-      if size[2] >= 20 and keys ~= " s" then
+      if size[2] >= 20 and keys ~= "<prefix>s" then
         local bare = boxed:gsub("[╭╮╰╯]", "")
         for _, label in ipairs({ "Commands", "Colorscheme", "Plugins", "Rename tab", "Esc close" }) do
           assert((plain:find(label, 1, true) ~= nil) == (bare:find(label, 1, true) ~= nil), boxed)

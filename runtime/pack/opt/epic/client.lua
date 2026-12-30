@@ -94,12 +94,15 @@ local function markdown(block, text)
     return block.lines
   end
   local lines = {}
-  for i, spans in ipairs(ui.markdown(text, nil, { logical = true })) do
+  for i, spans in ipairs(ui.markdown(text, nil, { logical = true, actions = require("naive.links").actions("message", text) })) do
     lines[i] = {
       id = tostring(i),
       spans = spans,
-      prefix = spans.prefix and ui.span(spans.prefix, "muted"),
-      continuation = spans.continuation and ui.span(spans.continuation, "muted"),
+      prefix = spans.prefix_spans,
+      background = spans.background,
+      padding = spans.background ~= nil,
+      wrap_words = not spans.background,
+      continuation = spans.continuation_span,
       fill = spans.rule and ui.span("─", "muted"),
     }
   end
@@ -581,17 +584,19 @@ local resource = {
           heading[3] = detail(delivery .. tokens)
         end
         heading[#heading + 1] = {}
+        local reader = win:key("epic")
         return ui.column {
-          ui.text(heading, { key = "heading", height = #heading }),
+          ui.text(heading, { key = "heading", height = #heading, dim_with = reader }),
           ui.document {
             key = "epic",
             title = "Epic",
+            on_link = require("naive.links").open,
             buffer = reply and draft or buffer,
             navigate = reply and reply.navigate,
             cursorline = true,
             activate_on_click = true,
           },
-          ui.text({ { ui.span(naive.str.truncate(help, win.width), "muted") } }, { key = "help", height = 1 }),
+          ui.text({ { ui.span(naive.str.truncate(help, win.width), "muted") } }, { key = "help", height = 1, dim_with = reader }),
         }
       end,
     }

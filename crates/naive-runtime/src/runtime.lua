@@ -8,7 +8,6 @@
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
----@field list fun(key: string): Naive.List?, integer?, table?
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
@@ -102,13 +101,14 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@field follow? boolean
 ---@field list_cursor? {list: string, id: Naive.Id, anchor?: Naive.Id}
 ---@field links? {id: integer, key: string, state?: string}[]
+---@field relations? table[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
 ---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"search"|"backfill"|"sync"|"open"|"edit"|"release"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -131,9 +131,24 @@ end
 function naive.ui.set_cursor(list, id, anchor)
   request("list_cursor", { list = list, id = id, anchor = anchor })
 end
-local list_spec = naive.modal.list.spec
-naive.ui.selection, list_spec.position, list_spec.select = require("naive.ui.selection").new(lent.list)
 
+local text = lent.draft_keys
+text.passthrough = { y = true, ['"'] = true }
+text.normal = {
+  i = "insert", a = "append", I = "first_insert", A = "end_insert",
+  o = "below", O = "above", R = "replace", X = "backspace", J = "join",
+  ["~"] = "case", x = "cut", s = "substitute", D = "cut_end", C = "change_end",
+  u = "undo", ["\18"] = "redo",
+}
+text.visual = { x = "delete", s = "change", I = "block_insert", A = "block_append" }
+text.operators = { d = "delete", c = "change" }
+require("naive.text_keys")(text)
+text.field_motions = { j = "row_down", k = "row_up", gj = "down", gk = "up" }
+text.field_operator_motions = { j = "down", k = "up", gj = "row_down", gk = "row_up" }
+text.arguments.r = "replace_char"
+text.normal["."], text.visual["."] = "repeat", "ignore"
+
+text.copied = require("naive.defaults.registers").yanked
 local context = {}
 function context:motion(to, shape, rule)
   return { kind = "motion", last = to, shape = shape, rule = rule }
@@ -741,7 +756,30 @@ function naive.windows.set_turn(cursor, selection)
   assert(selection == nil or (math.type(selection) == "integer" and selection > 0), "expected a selection index")
   local win = naive.windows.current()
   if win and win.state and win.state.set_turn and win.state.set_turn(cursor, selection) then return end
-  request("window", { action = "set_turn", cursor = cursor - 1, selection = selection and selection - 1 })
+  naive.notify("Turn outside loaded history")
+end
+
+local function move_turn(step)
+  local win = naive.windows.current()
+  local at = win and (win.cursor or win.anchor_turn)
+  if not at or not win.state or not win.state.set_turn then return end
+  local anchor = win.selection_start
+  if step == 0 then
+    if anchor then anchor = nil else anchor = at end
+  end
+  win.state.set_turn(math.max(1, at + step), anchor)
+end
+
+function naive.windows.previous_turn()
+  move_turn(-1)
+end
+
+function naive.windows.next_turn()
+  move_turn(1)
+end
+
+function naive.windows.select_turn()
+  move_turn(0)
 end
 
 ---@param amount integer
@@ -759,7 +797,7 @@ function naive.windows.resize_cells(direction, cells)
   request("window", { action = "resize_cells", direction = direction, amount = cells })
 end
 
-for _, action in ipairs({ "swap", "zoom", "previous_turn", "next_turn", "select_turn" }) do
+for _, action in ipairs({ "swap", "zoom" }) do
   naive.windows[action] = function() request("window", { action = action }) end
 end
 
@@ -859,6 +897,94 @@ function naive.sessions.load(id, done)
   local function load(resume) request("load", { id = session_id(id), done = resume }) end
   if done then return load(done) end
   tasks.wait(load)
+end
+
+---@overload fun(query: string, done: Naive.SearchCallback)
+---@param query string
+---@param opts? Naive.SearchOptions
+---@param done? Naive.SearchCallback
+---@return Naive.SearchPage? page
+---@return string? reason
+function naive.sessions.search(query, opts, done)
+  if type(opts) == "function" then done, opts = opts, nil end
+  opts = opts or {}
+  assert(type(query) == "string", "expected a search query")
+  local limit, offset = opts.limit or 20, opts.offset or 0
+  assert(math.type(limit) == "integer" and limit > 0, "expected a positive limit")
+  assert(math.type(offset) == "integer" and offset >= 0, "expected a nonnegative offset")
+  local function search(resume)
+    request("search", { query = query, sessions = opts.sessions, limit = math.min(limit, 100), offset = offset, done = resume })
+  end
+  if done then return search(done) end
+  return tasks.wait(search)
+end
+
+---@param spec table
+---@param done? fun(relations: Naive.TurnRelation[]?, reason: string?)
+local function relations(spec, done)
+  local function stage(resume)
+    assert(pending, "call this function from an action callback")
+    spec.done = resume
+    pending.relations = pending.relations or {}
+    table.insert(pending.relations, spec)
+  end
+  if done then return stage(done) end
+  return tasks.wait(stage)
+end
+
+---@param relation Naive.NewTurnRelation
+---@param done? Naive.RelateCallback
+---@return Naive.TurnRelation? relation
+---@return string? reason
+function naive.sessions.relate_turns(relation, done)
+  assert(type(relation.from) == "string" and type(relation.to) == "string", "expected two turn UUIDs")
+  assert(type(relation.kind) == "string" and relation.kind ~= "", "expected a relation kind")
+  local spec = { from = relation.from, to = relation.to, kind = relation.kind, data = relation.data }
+  if done then
+    return relations(spec, function(saved, reason) return done(saved and saved[1], reason) end)
+  end
+  local saved, reason = relations(spec)
+  return saved and saved[1], reason
+end
+
+local directions = { outgoing = true, incoming = true, both = true }
+
+---@param query Naive.TurnRelationQuery
+---@param done? Naive.TurnRelationsCallback
+---@return Naive.TurnRelation[]? relations
+---@return string? reason
+function naive.sessions.turn_relations(query, done)
+  assert(query.turns or query.sessions, "expected turns or sessions")
+  local direction = query.direction or "both"
+  assert(directions[direction], "expected outgoing, incoming or both")
+  assert(query.kind == nil or type(query.kind) == "string", "expected a relation kind")
+  local limit, offset = query.limit, query.offset
+  assert(limit == nil or math.type(limit) == "integer" and limit > 0, "expected a positive limit")
+  assert(offset == nil or math.type(offset) == "integer" and offset >= 0, "expected a nonnegative offset")
+  return relations({
+    turns = query.turns, sessions = query.sessions, direction = direction, kind = query.kind,
+    limit = limit, offset = offset,
+  }, done)
+end
+
+function naive.sessions.incomplete(done)
+  local function list(resume) request("backfill", { done = resume }) end
+  if done then return list(done) end
+  return tasks.wait(list)
+end
+
+function naive.sessions.backfill(id, done)
+  local function page(resume) request("backfill", { id = session_id(id), done = resume }) end
+  if done then return page(done) end
+  return tasks.wait(page)
+end
+
+---@param id Naive.SessionId
+---@param done? fun(count: integer?, reason: string?)
+function naive.sessions.sync(id, done)
+  local function sync(resume) request("sync", { id = session_id(id), done = resume }) end
+  if done then return sync(done) end
+  return tasks.wait(sync)
 end
 
 ---@param id Naive.SessionId
@@ -1012,11 +1138,6 @@ end
 function naive.sessions.create(opts, done)
   assert(done == nil or type(done) == "function", "expected a creation callback")
   local parent = opts.parent and session_id(opts.parent)
-  assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
-  assert(not (opts.tab and opts.split), "choose a window or a split")
-  if opts.resource and not opts.tab and not opts.fresh then
-    return request("open", { resource = opts.resource, split = opts.split })
-  end
   local host = opts.host
   if parent then
     local source = assert(naive.sessions.list({ id = parent })[1], "unknown parent")
@@ -1169,6 +1290,7 @@ naive.on = events.on
 naive.emit = events.emit
 naive.dispatch = events.dispatch
 naive.remote = require("naive.remote")
+if naive.role ~= "daemon" then naive.locations = require("naive.locations") end
 
 function hooks.before_submit(event, state)
   state.task = tasks.spawn(function() naive.dispatch("session.before_submit", event) end)
@@ -1202,10 +1324,14 @@ end
 local fields = {
   ["session.start"] = "untitled", ["session.backend_changed"] = "from", ["session.request"] = "request_id",
   ["session.finish"] = "outcome", ["session.directory"] = "cwd", ["session.signal"] = "data",
+  ["session.moved"] = "from",
 }
-return invoke, function(name, session, value, followed)
+local extras = {
+  ["session.start"] = "turn_uuid", ["session.finish"] = "turn_uuid", ["session.moved"] = "followed",
+}
+return invoke, function(name, session, value, extra)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
-  if name == "session.moved" then event.from, event.followed = value, followed end
+  if extras[name] then event[extras[name]] = extra end
   naive.emit(name, event)
 end, hooks

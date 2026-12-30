@@ -29,17 +29,17 @@ This setting applies to empty sessions. Saved conversations, drafts, side chats 
 | `Ctrl-a c` | Start an independent shell in a new tab. |
 | `Ctrl-a 1` … `Ctrl-a 9` | Select a tab by number. |
 | `Ctrl-a a c` | Open or focus the agent prompt in this session. |
-| `Ctrl-a L`, `Space l` | Switch to the last tab. The previous `Ctrl-a l` now moves a divider right. |
+| `Ctrl-a L`, `F12` | Switch to the last tab. The previous `Ctrl-a l` now moves a divider right. |
 | `Ctrl-a h/j/k/l` | Move a divider left, down, up or right. Repeat within 500 ms without pressing the prefix again. |
-| `Ctrl-a [` / `Ctrl-a ]` | Cycle through all tabs, including those beyond 9. |
-| `Ctrl-a %` / `Ctrl-a "` | Start a fresh shell on the right or below. From the composer this splits the conversation. In a terminal tab, `Ctrl-a w v` and `Ctrl-a w s` also start fresh shells. |
+| `Ctrl-a [` / `Ctrl-a ]` | Cycle through all tabs, including those beyond 9. In normal mode, `gt` and `gT` also cycle tabs. |
+| `Ctrl-a %` / `Ctrl-a "` | Start a fresh shell on the right or below. From the composer this splits the conversation. In a terminal tab, `Ctrl-a w v` and `Ctrl-a w s` (or `Ctrl-w v` / `Ctrl-w s` in normal mode) also start fresh shells. |
 | `Ctrl-a w h/j/k/l` | Move left, down, up or right, including from a running program. |
 | `Ctrl-a z` | Zoom or restore the focused pane. |
 | `Ctrl-a ,` | Rename the tab. Submit an empty name for the automatic title. |
 | `Ctrl-a X` | Close a tab. Resume hidden programs with `Ctrl-a o`. Closing the agent tab keeps the conversation and draft. |
 | `Ctrl-a b` / `Ctrl-a B` | Toggle the sidebar or the tab bar across sessions. |
 
-These examples use the default `<prefix>` of `Ctrl-a`. Most [Lua mappings](guide.md#lua-keybindings) also work under `<leader>` in normal mode. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`. With comma as leader, `,,` still switches sessions. Use `:tabrename` or bind another key for renaming.
+These examples use the default `<prefix>` of `Ctrl-a`. In normal mode, window commands live under `Ctrl-w` and tabs cycle with `gt` / `gT`, keeping `<leader>` clean. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`.
 
 Opening a second tab shows the tab bar beside the sidebar, above the main windows. Drag the sidebar divider to resize it for all tabs in this client. Zooming a split fills the main area and keeps the sidebar visible. On macOS and Linux the automatic title follows the focused pane's foreground process when available. Each terminal uses its entire pane, including the last row. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
 
@@ -49,11 +49,11 @@ Use `Ctrl-a t` for a shell or `Ctrl-a e` for Neovim. Both focus a matching windo
 
 ## Edit alongside the agent
 
-1. Focus a conversation in normal mode. Press `<leader>we` for Neovim on the right or `<leader>wt` for a shell below. Both use the current project directory.
+1. Focus a conversation in normal mode. Press `Ctrl-w e` for Neovim on the right or `Ctrl-w t` for a shell below. Both use the current project directory.
 2. Use `Ctrl-h/j/k/l` to move left, down, up or right while typing in a terminal. Moving into a terminal transfers the keyboard immediately. If there is no neighbor in that direction, the program receives the key. For example, `Ctrl-l` still clears the shell in the rightmost pane.
-3. Drag a divider with the left mouse button, or press `Ctrl-a h h` to widen a shell on the right by ten columns. The nearest divider moves left, down or up by five cells, or right by ten. Repeat `h/j/k/l` within half a second, with or without Ctrl. Any other key works as usual. For more time between steps, press `Ctrl-a w r` to enter resize mode. The arrow keys also work there. Press `Esc` or `Enter` to finish.
-4. To stay in the same window in normal mode, press `Ctrl-\` followed by `Ctrl-n`. Use `<leader>wz` to zoom, `<leader>wx` to swap, and `<leader>w+` or `<leader>w-` to resize. Press `i`, `Enter` or click inside the terminal to resume typing.
-5. Press `<leader>wc` in normal mode to close a split. Reopen it with the same shortcut to recover the running process. If the process exits, Naive removes all its windows, including those in other sessions.
+3. Drag a divider with the left mouse button, or press `Ctrl-a h h` to widen a shell on the right by ten columns. The nearest divider moves left, down or up by five cells, or right by ten. Repeat `h/j/k/l` within half a second, with or without Ctrl. Any other key works as usual. For more time between steps, press `Ctrl-w r` or `Ctrl-a w r` to enter resize mode. The arrow keys also work there. Press `Esc` or `Enter` to finish.
+4. To stay in the same window in normal mode, press `Ctrl-\` followed by `Ctrl-n`. Use `Ctrl-w z` to zoom, `Ctrl-w x` to swap, and `Ctrl-w +` or `Ctrl-w -` to resize. Press `i`, `Enter` or click inside the terminal to resume typing.
+5. Press `Ctrl-w c` in normal mode to close a split. Reopen it with the same shortcut to recover the running process. If the process exits, Naive removes all its windows, including those in other sessions.
 
 An interactive program can have one visible size at a time. Repeating the shortcut focuses an existing visible window for that program. Session changes keep the layout and release keyboard capture. The agent can continue streaming throughout.
 
@@ -87,7 +87,7 @@ The function takes no arguments and runs before the key goes anywhere. Keep it f
 
 ## Review a Git diff
 
-Press `<leader>gd` or run `:diff` to open `git diff` on the right in the session's working directory. This shows unstaged changes to tracked files.
+Press `gd` or run `:diff` to open `git diff` on the right in the session's working directory. This shows unstaged changes to tracked files.
 
 Run `:diff main` to review changes since your branch diverged from `main`. This includes committed, staged and unstaged changes to tracked files. You can also use another branch, a remote-tracking branch like `origin/main`, a tag or a commit.
 
@@ -130,7 +130,7 @@ return {
 
 The example maps `Ctrl-h/j/k/l` in Neovim normal mode only. It stops at the outer edge. If you already have custom mappings, add the integration directory to `runtimepath` and put `"smart-splits-backend-naive"` first in your existing `mux.backend` list instead of loading the example. The backend itself sets no mappings. It supports smart-splits resize actions too.
 
-Try `<leader>we` from a conversation, then run `:rightbelow vsplit` in Neovim. Press `Ctrl-h` twice. The first press goes to the left editor window, the second to the transcript. Press `Ctrl-l` to return straight to the editor. Without the integration, `Ctrl-\` followed by `Ctrl-n` always releases the keyboard to Naive. This also works in programs that use those directional keys for other commands.
+Try `Ctrl-w e` from a conversation, then run `:rightbelow vsplit` in Neovim. Press `Ctrl-h` twice. The first press goes to the left editor window, the second to the transcript. Press `Ctrl-l` to return straight to the editor. Without the integration, `Ctrl-\` followed by `Ctrl-n` always releases the keyboard to Naive. This also works in programs that use those directional keys for other commands.
 
 To run the [backend tests](../integrations/smart-splits-backend-naive/test.lua) from the repository root, use `nvim --clean --headless -l integrations/smart-splits-backend-naive/test.lua /path/to/smart-splits.nvim`. The test uses a clean configuration and a simulated host.
 
@@ -158,9 +158,9 @@ Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_T
 1. Leave a draft in the composer and press `Esc`. You can also start without an agent by pressing `Esc` twice at the first project picker.
 2. Type `:edit ~/.config` and press `Enter`. Naive starts Neovim there, without creating an agent thread.
 3. Make an unsaved edit and press `F12`. Check your original draft and reading position. Use `<leader>t` to open a shell in the project. Run a command and return with `F12`.
-4. Press `<leader>o` and pick the running editor. Check its unsaved buffer, cursor and undo history. Press `F12` twice to switch back and forth.
+4. Press `Ctrl-a o` (or run `:open`) and pick the running editor. Check its unsaved buffer, cursor and undo history. Press `F12` twice to switch back and forth.
 
-`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use the directory where you ran `naive` when there is no active agent session. `<leader>e`, `<leader>we` and [file links](transcript.md#open-a-link) share one Neovim per directory. `<leader>t` reuses the most recently used program matching the resolved launch directory and exact command arguments. Each process has its own resource ID, so the picker can distinguish identical commands. A shell and an editor in the same directory are distinct. The status path shows the focused terminal’s launch directory. Running `cd` inside the shell leaves that path and the process identity unchanged.
+`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use the directory where you ran `naive` when there is no active agent session. `<leader>e`, `Ctrl-w e` and [file links](transcript.md#open-a-link) share one Neovim per directory. `<leader>t` reuses the most recently used program matching the resolved launch directory and exact command arguments. Each process has its own resource ID, so the picker can distinguish identical commands. A shell and an editor in the same directory are distinct. The status path shows the focused terminal’s launch directory. Running `cd` inside the shell leaves that path and the process identity unchanged.
 
 Use `<prefix>` in a terminal tab or split to run a [global shortcut](guide.md#controls). For example, `Ctrl-a s` opens the session picker over the program. Dismiss the picker to keep typing there. In a split, `Ctrl-a w z` toggles zoom and keeps keyboard focus. Press `Ctrl-a Ctrl-a` to send a single `Ctrl-a` to the program, for example to move to the beginning of a shell command.
 
@@ -199,7 +199,7 @@ end, { desc = "files" })
 - **Images.** With an outer terminal that draws them, the PTY and the emulator learn the size of a cell in pixels, and Ghostty stores the images a program sends. Each frame, the [image reader](../crates/naive-tui/src/terminal/images.rs) copies the placements in view and the [painter](../crates/naive-tui/src/graphics.rs) of each attached terminal draws them as its own images. See [how the pixels travel](#images-and-the-kitty-graphics-protocol).
 - **Capabilities.** The child sees `xterm-256color` and true color. Naive disables host clipboard writes and image transfers from files outside the temporary directory. It reports pixel sizes only with an outer terminal that draws images. It does not advertise the clipboard to programs that ask. Only the attached client writes to stdout.
 
-The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. The [engine evaluation](../spikes/terminal-engine/README.md) includes the macOS override for 1.1.0. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
+The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
 
 ## Lua shortcuts available today
 

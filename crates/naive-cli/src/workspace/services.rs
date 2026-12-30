@@ -43,7 +43,7 @@ pub fn images(event: &E) -> Vec<String> {
             result: Ok(R::Older { turns, .. }),
             ..
         } => {
-            for item in turns.iter().flat_map(|t| &t.items) {
+            for item in turns.iter().flat_map(|t| &t.history.items) {
                 collect(&item.info.data, &mut keys)
             }
         }
@@ -55,7 +55,7 @@ pub fn images(event: &E) -> Vec<String> {
         _ => {}
     }
     fn snapshot_images(snapshot: &SessionSnapshot, keys: &mut Vec<String>) {
-        for item in snapshot.turns.iter().flat_map(|t| &t.items) {
+        for item in snapshot.turns.iter().flat_map(|t| &t.history.items) {
             collect(&item.info.data, keys)
         }
         if let Some(live) = &snapshot.live {
@@ -84,7 +84,6 @@ pub(super) fn cached(peer: &mut Peer, keys: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 pub async fn handle(request: C) -> Answer {
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let reply = match request {
         C::ListProjects => R::Projects(
             tokio::task::spawn_blocking(|| {
@@ -101,53 +100,6 @@ pub async fn handle(request: C) -> Answer {
                 .await
                 .map_err(err)?,
         )),
-        C::ListFiles { cwd, query, limit } => {
-            let paths = tokio::task::spawn_blocking(move || {
-                naive_runtime::list_files(
-                    cwd.0.to_string_lossy().into_owned(),
-                    &query,
-                    limit.min(10000) as usize,
-                )
-            })
-            .await
-            .map_err(err)??;
-            R::Files(paths.into_iter().map(|p| HostPath(p.into())).collect())
-        }
-        C::ReadFile {
-            path,
-            offset,
-            limit,
-        } => {
-            let mut file = tokio::fs::File::open(path.0).await.map_err(err)?;
-            file.seek(io::SeekFrom::Start(offset)).await.map_err(err)?;
-            let mut bytes = vec![];
-            let limit = limit.min(naive_protocol::frame::LIMIT);
-            file.take(u64::from(limit) + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(err)?;
-            let eof = bytes.len() <= limit as usize;
-            bytes.truncate(limit as usize);
-            return Ok((
-                R::File {
-                    len: bytes.len() as u32,
-                    eof,
-                },
-                bytes,
-            ));
-        }
-        C::GitStatus(cwd) => {
-            let output = tokio::process::Command::new("git")
-                .args(["status", "--porcelain=v1", "-z"])
-                .current_dir(cwd.0)
-                .output()
-                .await
-                .map_err(err)?;
-            if !output.status.success() {
-                return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-            }
-            R::GitStatus(output.stdout)
-        }
         _ => return Err("Unknown host service".into()),
     };
     Ok((reply, vec![]))

@@ -3,28 +3,40 @@ use crate::{Input, Tui, View, input};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use naive_client::Outcome;
 use naive_client::{Action, AgentEvent, Change, Effect, Msg, PendingKeys, WindowAction};
 use naive_runtime::{Runtime, config::Source};
 use ratatui::{Terminal, backend::TestBackend};
 
+mod history;
 mod positions;
 
 /// A position in a text.
+fn cursor_row(runtime: &mut Runtime, app: &mut App, height: u16) -> usize {
+    let panes = runtime.compose(app, 80, height);
+    let view = panes
+        .iter()
+        .find(|p| p.id == app.panel())
+        .unwrap()
+        .document
+        .as_ref()
+        .unwrap();
+    view.top
+        + view
+            .rows
+            .iter()
+            .position(|row| row.cursor.is_some())
+            .unwrap()
+}
+
 fn byte(anchor: naive_client::Anchor) -> usize {
     assert!(anchor.is_text());
     anchor.offset.try_into().unwrap()
 }
 
-const SURFACE: &str = include_str!("../../../../runtime/tests/transcript_surface.lua");
-
-fn surface_screen() -> Screen {
-    projected_screen(SURFACE)
-}
-
 struct Screen {
     app: App,
     runtime: Runtime,
-    transcripts: Transcripts,
 }
 
 impl Screen {
@@ -36,7 +48,6 @@ impl Screen {
         Self {
             app,
             runtime: config.runtime,
-            transcripts: Transcripts::default(),
         }
     }
 
@@ -48,7 +59,6 @@ impl Screen {
                 frame,
                 &mut self.app,
                 &mut Editors::default(),
-                &mut self.transcripts,
                 Options::default(),
                 &mut self.runtime,
                 &mut Default::default(),
@@ -73,12 +83,23 @@ impl Screen {
         );
     }
 
+    fn item(&mut self) -> usize {
+        self.render(120);
+        self.lua("=naive.windows.current().anchor_item")
+            .trim()
+            .parse()
+            .unwrap()
+    }
     fn keys(&mut self, keys: &str) {
         let (hits, _) = self.render(120);
         let mut pending = PendingKeys::default();
         let mut handled = false;
-        for ch in keys.chars() {
-            let event = Event::Key(KeyEvent::from(KeyCode::Char(ch)));
+        for token in naive_client::parse_keys(keys).unwrap() {
+            let event = if let Some(ch) = naive_client::Keymap::control_chord(&token) {
+                Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
+            } else {
+                Event::Key(KeyEvent::from(KeyCode::Char(token.chars().next().unwrap())))
+            };
             if let Some(cmd) = input::command(&self.app, &hits, &mut pending, &event) {
                 assert_eq!(
                     self.runtime.update(&mut self.app, Msg::Command(cmd)).effect,
@@ -185,7 +206,7 @@ fn optional_header_owns_the_project_without_duplicating_it() {
 
 #[test]
 fn transcript_pages_by_visible_height_and_arrows_move_one_row() {
-    let mut screen = surface_screen();
+    let mut screen = Screen::new();
     let run = screen.start("Inspect");
     screen.runtime.update(
         &mut screen.app,
@@ -212,9 +233,10 @@ fn transcript_pages_by_visible_height_and_arrows_move_one_row() {
     let mut step = |event| {
         let (hits, _) = screen.render(120);
         screen.event(&hits, event);
-        screen.app.view_anchor(panel, run.session).map(byte)
+        screen.render(120);
+        Some(cursor_row(&mut screen.runtime, &mut screen.app, 18))
     };
-    let row = "line 00\n".len();
+    let row = 1;
     let first = step(Event::Key(KeyCode::Up.into())).unwrap();
     assert_eq!(step(ctrl('b')), Some(first - page * row));
     assert_eq!(
@@ -229,12 +251,12 @@ fn transcript_pages_by_visible_height_and_arrows_move_one_row() {
         step(Event::Key(KeyCode::Down.into())),
         Some(first - (page - 1) * row)
     );
-    assert_eq!(step(ctrl('f')), None);
+    assert_eq!(step(ctrl('f')), Some(first + 1));
 }
 
 #[test]
 fn block_motion_crosses_turns_and_skips_wrapped_bodies() {
-    let mut screen = surface_screen();
+    let mut screen = Screen::new();
     let run = screen.start("First");
     for change in [
         Change::Final {
@@ -250,17 +272,22 @@ fn block_motion_crosses_turns_and_skips_wrapped_bodies() {
     screen.start("Second");
     let mut motion = |key: &str| {
         screen.keys(key);
-        let view = screen.app.panels.window(screen.app.panel()).unwrap();
-        let at = view.block.unwrap();
-        (at.turn, at.item)
+        let item = screen.item();
+        let turn: usize = screen
+            .lua("=naive.windows.current().anchor_turn")
+            .trim()
+            .parse()
+            .unwrap();
+        (turn - 1, item)
     };
-    assert_eq!(motion("k"), (0, 1));
-    assert_eq!(motion("k"), (0, 0));
-    assert_eq!(motion("j"), (0, 1));
-    assert_eq!(motion("j"), (1, 0));
+    assert_eq!(motion("{"), (0, 1));
+    assert_eq!(motion("{"), (0, 0));
+    assert_eq!(motion("}"), (0, 1));
+    assert_eq!(motion("}"), (1, 0));
     assert_eq!(motion("gg"), (0, 0));
     assert!(screen.render(120).1.join("").contains("First"));
     screen.keys("G");
+    screen.render(120);
     assert_eq!(
         screen.app.view_anchor(screen.app.panel(), run.session),
         None
@@ -270,8 +297,9 @@ fn block_motion_crosses_turns_and_skips_wrapped_bodies() {
 
 #[test]
 fn block_motion_reveals_a_prompt_when_only_its_padding_is_visible() {
-    let mut screen = surface_screen();
+    let mut screen = Screen::new();
     let run = screen.start("First");
+    screen.confirm(run);
     for change in [
         Change::Final {
             item: "answer".into(),
@@ -285,10 +313,11 @@ fn block_motion_reveals_a_prompt_when_only_its_padding_is_visible() {
     }
     screen.start("Second");
     screen.keys("gg");
-    screen.keys("j");
+    screen.keys("}");
     assert!(!screen.render(120).1.join("").contains("› Second"));
-    screen.keys("j");
-    assert!(screen.render(120).1.join("").contains("› Second"));
+    screen.keys("}");
+    let lines = screen.render(120).1;
+    assert!(lines.join("").contains("› Second"), "{lines:?}");
 }
 
 #[test]
@@ -323,7 +352,6 @@ fn lua_can_restyle_the_same_terminal_without_replacing_the_editor() {
                 frame,
                 &mut screen.app,
                 &mut Editors::default(),
-                &mut screen.transcripts,
                 Options::default(),
                 &mut screen.runtime,
                 &mut Default::default(),
@@ -460,7 +488,7 @@ fn a_full_conversation_leaves_a_gap_above_the_quiet_composer() {
 
 #[test]
 fn wheel_and_stream_target_distinct_windows_after_resizing() {
-    let mut screen = surface_screen();
+    let mut screen = Screen::new();
     let run = screen.start("Inspect the output");
     let delta = |text| {
         Msg::Agent(AgentEvent::turn(
@@ -475,7 +503,7 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
         &mut screen.app,
         delta((0..40).map(|n| format!("line {n:02}\n")).collect()),
     );
-    screen.keys(" wv");
+    screen.keys("<C-w>v");
     let (hits, lines) = screen.render(120);
     assert_eq!(lines.join("").matches("line 39").count(), 2);
     let left = hits.panels[1].0;
@@ -493,12 +521,13 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
         modifiers: KeyModifiers::NONE,
     });
     screen.event(&hits, wheel);
+    screen.render(120);
     let anchored = screen.app.view_anchor(left, run.session).unwrap();
     assert_eq!(screen.app.panel(), right);
     assert_eq!(screen.app.view_anchor(right, run.session), None);
     let (_, lines) = screen.render(120);
     let first = lines[3].split("line ").nth(1).unwrap()[..2].to_string();
-    screen.keys(" w+");
+    screen.keys("<C-w>+");
     screen
         .runtime
         .update(&mut screen.app, delta("new content\nfinal line".into()));
@@ -513,6 +542,7 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
     );
     assert_eq!(screen.app.panel(), left);
     screen.keys("G");
+    screen.render(120);
     assert!(screen.app.view_anchor(left, run.session).is_none());
     assert_eq!(
         screen.render(120).1.join("").matches("final line").count(),
@@ -520,7 +550,7 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
     );
 }
 
-async fn scrolling_tui(height: u16, surface: bool) -> (App, Runtime, Tui, impl Fn(Event)) {
+async fn scrolling_tui(height: u16) -> (App, Runtime, Tui, impl Fn(Event)) {
     let mut app = App::default();
     app.open("/app".into());
     let session = app.current().unwrap().id;
@@ -529,11 +559,9 @@ async fn scrolling_tui(height: u16, surface: bool) -> (App, Runtime, Tui, impl F
     app.dispatch(Command::Submit);
     app.dispatch(Command::Normal);
     let source = naive_runtime::config::Source::Bundled;
-    let mut runtime = if surface {
-        surface_screen().runtime
-    } else {
-        source.load().unwrap().runtime
-    };
+    let config = source.load().unwrap();
+    app.keymap = config.keymap;
+    let mut runtime = config.runtime;
     let (inputs, rx) = tokio::sync::mpsc::channel(64);
     let mut tui = Tui::new(rx);
     let (close, _closed) = tokio::sync::oneshot::channel();
@@ -555,7 +583,7 @@ async fn scrolling_tui(height: u16, surface: bool) -> (App, Runtime, Tui, impl F
 #[tokio::test]
 async fn spinner_wakes_a_silent_turn_and_stops_when_it_finishes() {
     use tokio::time::{Duration, timeout};
-    let (mut app, mut runtime, mut tui, _send) = scrolling_tui(24, false).await;
+    let (mut app, mut runtime, mut tui, _send) = scrolling_tui(24).await;
     let run = app.current().unwrap().active_turn().unwrap().id;
     assert!(tui.hits.redraw_at.is_some());
     assert_eq!(
@@ -571,6 +599,40 @@ async fn spinner_wakes_a_silent_turn_and_stops_when_it_finishes() {
         Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
     );
     tui.draw(&mut app, &mut runtime);
+    assert!(tui.hits.redraw_at.is_none());
+}
+
+#[tokio::test]
+async fn spinner_keeps_redrawing_behind_an_open_dialog() {
+    use tokio::time::{Duration, timeout};
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
+    let run = app.current().unwrap().active_turn().unwrap().id;
+    send(Event::Key(KeyEvent::new(
+        KeyCode::Char(':'),
+        KeyModifiers::NONE,
+    )));
+    let command = tui.next_command(&mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(command));
+    tui.draw(&mut app, &mut runtime);
+    assert!(tui.hits.dialog.is_some());
+    assert!(tui.hits.targets.is_empty());
+    assert!(tui.hits.panels.is_empty());
+    assert!(tui.hits.redraw_at.is_some());
+    assert_eq!(
+        timeout(Duration::from_secs(1), tui.next_command(&mut app))
+            .await
+            .unwrap(),
+        None
+    );
+    tui.draw(&mut app, &mut runtime);
+    assert!(tui.hits.dialog.is_some());
+    assert!(tui.hits.redraw_at.is_some());
+    runtime.update(
+        &mut app,
+        Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
+    );
+    tui.draw(&mut app, &mut runtime);
+    assert!(tui.hits.dialog.is_some());
     assert!(tui.hits.redraw_at.is_none());
 }
 
@@ -755,6 +817,109 @@ fn activity_has_one_blank_row_above_it_when_history_fills_the_window() {
 }
 
 #[test]
+fn broken_layout_keeps_the_latest_turn_visible_and_interruptible() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect the workspace");
+    screen.confirm(run);
+    say(&mut screen, run, "Partial reply".into());
+    screen.lua("saved = naive.ui.root(); naive.ui.root(function() error('boom') end)");
+    let (hits, lines) = screen.render(80);
+    let text = lines.join("\n");
+    assert!(text.contains("Inspect the workspace"), "{text}");
+    assert!(text.contains("Partial reply"), "{text}");
+    assert!(
+        text.contains("Running") && text.contains("Ctrl-a x interrupt"),
+        "{text}"
+    );
+    assert_eq!(hits.interrupt, Some(Command::Interrupt(run)));
+    assert!(hits.redraw_at.is_some());
+    say(
+        &mut screen,
+        run,
+        format!("\n{}Latest line", "more\n".repeat(40)),
+    );
+    let text = screen.render(60).1.join("\n");
+    assert!(
+        text.contains("Latest line") && text.contains("interrupt"),
+        "{text}"
+    );
+    screen.app.update(Msg::BackendCapabilities(
+        "codex".into(),
+        naive_client::Capabilities {
+            history: true,
+            interrupt: false,
+            steer: false,
+            respond: false,
+        },
+    ));
+    let (hits, lines) = screen.render(60);
+    assert_eq!(hits.interrupt, None);
+    let text = lines.join("");
+    assert!(
+        text.contains("Running") && !text.contains("Ctrl-a x interrupt"),
+        "{text}"
+    );
+    screen.change(run, Change::Finished(Outcome::Completed));
+    let (hits, lines) = screen.render(60);
+    assert_eq!(hits.interrupt, None);
+    assert!(hits.redraw_at.is_none());
+    assert!(!lines.join("").contains("Ctrl-a x interrupt"));
+    screen.lua("naive.ui.root(saved)");
+    assert!(screen.render(80).1.join("").contains("Latest line"));
+}
+
+#[tokio::test]
+async fn broken_layout_still_routes_the_interrupt_chord() {
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(14).await;
+    let run = app.interrupt_target().unwrap();
+    runtime
+        .run_action(
+            &mut app,
+            "naive.eval",
+            "run",
+            "naive.ui.root(function() error('boom') end)",
+        )
+        .unwrap();
+    tui.draw(&mut app, &mut runtime);
+    send(Event::Key(KeyEvent::new(
+        KeyCode::Char('a'),
+        KeyModifiers::CONTROL,
+    )));
+    send(Event::Key(KeyCode::Char('x').into()));
+    let command = tui.next_command(&mut app).await.unwrap();
+    let update = runtime.update(&mut app, Msg::Command(command));
+    assert_eq!(update.effect, Effect::Agent(Action::Interrupt(run)));
+}
+
+#[test]
+fn document_up_binding_uses_local_k_while_arrow_moves_one_row() {
+    let mut screen = Screen::new();
+    screen.lua(
+        r#"
+        local ui = naive.ui
+        local owner = naive.resources.create { render = function() end }
+        local buffer = naive.buffers.get_or_create(owner, "keys")
+        buffer:replace { { id = "one", lines = { { id = "a", text = "one" }, { id = "b", text = "two" } } } }
+        calls = 0
+        naive.keymap.set("n", "k", function() calls = calls + 1 end, { buffer = buffer })
+        ui.root(function() return ui.document { key = "keys", buffer = buffer } end)
+    "#,
+    );
+    let hits = screen.render(80).0;
+    screen.event(&hits, Event::Key(KeyCode::Down.into()));
+    assert_eq!(cursor_row(&mut screen.runtime, &mut screen.app, 18), 1);
+    let hits = screen.render(80).0;
+    let up = input::binding_command(&screen.app, &hits, Binding::Up).unwrap();
+    screen.runtime.update(&mut screen.app, Msg::Command(up));
+    assert_eq!(screen.lua("=calls").trim(), "1");
+    let hits = screen.render(80).0;
+    screen.event(&hits, Event::Key(KeyCode::Up.into()));
+    screen.render(80);
+    assert_eq!(screen.lua("=calls").trim(), "1");
+    assert_eq!(cursor_row(&mut screen.runtime, &mut screen.app, 18), 0);
+}
+
+#[test]
 fn spinner_shares_the_interrupt_row_and_keeps_the_draft_clear() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect");
@@ -786,7 +951,7 @@ fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
         r#"
         local ui = naive.ui
         ui.root(function(ctx)
-          return ui.column { ui.surface(ctx.surfaces.transcript), ui.input {
+          return ui.column { require("naive.components.transcript")(ctx), ui.input {
             key = "draft", buffer = ctx.draft, vim = true, height = 2, on_submit = function() end,
             footer = function()
               return {
@@ -883,7 +1048,7 @@ fn hiding_the_footer_keeps_the_interrupt_binding() {
 fn narrow_splits_keep_the_spinner_and_stop_action_while_sending() {
     let mut screen = Screen::new();
     screen.start("Inspect");
-    screen.keys(" wv");
+    screen.keys("<C-w>v");
     let (hits, lines) = screen.render(36);
     for start in [0, 18] {
         assert!(
@@ -901,10 +1066,10 @@ fn narrow_splits_keep_the_spinner_and_stop_action_while_sending() {
 }
 
 #[tokio::test]
-async fn transcript_scroll_moves_a_quarter_page_per_keypress() {
+async fn transcript_scroll_moves_a_half_page_per_keypress() {
     for height in [14, 24, 50] {
-        let (mut app, mut runtime, mut tui, send) = scrolling_tui(height, true).await;
-        let session = app.current().unwrap().id;
+        let (mut app, mut runtime, mut tui, send) = scrolling_tui(height).await;
+        let start = cursor_row(&mut runtime, &mut app, height);
         let page = tui
             .hits
             .scrolls
@@ -914,7 +1079,7 @@ async fn transcript_scroll_moves_a_quarter_page_per_keypress() {
             .1
             .area
             .height;
-        let rows = (f64::from(page) / 4.0).round() as usize;
+        let rows = usize::from(page / 2).max(1);
         let mut offsets = Vec::new();
         for key in ['u', 'u', 'd', 'd'] {
             send(Event::Key(KeyEvent::new(
@@ -922,14 +1087,14 @@ async fn transcript_scroll_moves_a_quarter_page_per_keypress() {
                 KeyModifiers::CONTROL,
             )));
             let cmd = tui.next_command(&mut app).await.unwrap();
-            app.dispatch(cmd);
+            runtime.update(&mut app, Msg::Command(cmd));
             tui.draw(&mut app, &mut runtime);
-            offsets.push(app.anchor(session).map(byte));
+            offsets.push(cursor_row(&mut runtime, &mut app, height));
         }
-        let first = offsets[0].unwrap();
-        assert_eq!(offsets[1], Some(first - rows * "line 100\n".len()));
-        assert_eq!(offsets[2], Some(first));
-        assert_eq!(offsets[3], None);
+        assert_eq!(
+            offsets,
+            [start - rows, start - 2 * rows, start - rows, start]
+        );
     }
 }
 
@@ -937,7 +1102,7 @@ async fn transcript_scroll_moves_a_quarter_page_per_keypress() {
 async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
     use futures_util::FutureExt;
 
-    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24, true).await;
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
     let session = app.current().unwrap().id;
     let wheel = Event::Mouse(MouseEvent {
         kind: MouseEventKind::ScrollUp,
@@ -948,33 +1113,32 @@ async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
     let mut next = |app: &mut App| {
         let command = tui.next_command(app).now_or_never().flatten();
         if let Some(command) = command.clone() {
-            app.dispatch(command);
+            runtime.update(app, Msg::Command(command));
         }
         tui.draw(app, &mut runtime);
         command
     };
-    let top = |app: &App| byte(app.anchor(session).unwrap());
+    let history = app.panel();
+    let top = |app: &App| byte(app.view_anchor(history, session).unwrap());
 
     for _ in 0..4 {
         send(wheel.clone());
         next(&mut app);
     }
     let expected = top(&app);
-    app.dispatch(Command::Read {
-        window: app.panels.transcript(),
-        session,
-        anchor: None,
-    });
+    send(Event::Key(KeyCode::Char('G').into()));
     next(&mut app);
-
     for _ in 0..4 {
         send(wheel.clone());
     }
     send(Event::Key(KeyCode::Char('i').into()));
     next(&mut app);
     assert_eq!(top(&app), expected);
-    assert_eq!(next(&mut app), Some(Command::Insert));
+    assert!(matches!(next(&mut app), Some(Command::ReaderAction(..))));
+    assert_eq!(app.mode(), Mode::Insert);
 
+    send(Event::Key(KeyCode::Esc.into()));
+    next(&mut app);
     for _ in 0..40 {
         send(wheel.clone());
     }
@@ -988,7 +1152,7 @@ async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
 
 #[test]
 fn turn_cursor_and_selection_stay_with_the_window() {
-    let mut screen = surface_screen();
+    let mut screen = Screen::new();
     for prompt in ["first", "second", "third"] {
         let run = screen.start(prompt);
         screen.runtime.update(
@@ -999,21 +1163,25 @@ fn turn_cursor_and_selection_stay_with_the_window() {
     screen.render(120);
     let left = screen.app.panel();
     screen.keys("[t");
-    screen.keys("v");
-    screen.keys("k");
+    screen.keys("V");
+    screen.keys("[t");
     let (_, lines) = screen.render(120);
     assert!(lines.last().unwrap().contains("VISUAL"));
-    assert!(lines.last().unwrap().contains("turns 1–2"));
+    assert!(lines.last().unwrap().contains("turns 1–2"), "{lines:?}");
     assert!(!lines[0].contains("Transcript"));
-    screen.keys(" wv");
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Command(Command::Window(WindowAction::SplitRight)),
+    );
     let right = screen.app.panel();
     let (_, lines) = screen.render(120);
-    assert!(lines[0].contains("turns 1–2"));
+    assert!(lines.join("").contains("turns 1–2"), "{lines:?}");
     assert!(lines.last().unwrap().contains("NORMAL"));
-    let view = screen.app.panels.window(left).unwrap();
-    assert_eq!((view.cursor, view.selection), (Some(0), Some(1)));
-    assert!(view.selected(0) && view.selected(1) && !view.selected(2));
-    assert!(screen.app.panels.window(right).unwrap().cursor.is_none());
+    screen.lua(&format!("local s=naive.ui.document_state('@window:{}:naive.history'); assert(s.anchor and s.anchor.item~=s.cursor.item)",left.get()));
+    screen.lua(&format!(
+        "local s=assert(naive.ui.document_state('@window:{}:naive.history')); assert(not s.anchor)",
+        right.get()
+    ));
     screen.runtime.update(
         &mut screen.app,
         Msg::Command(Command::Window(WindowAction::Close)),
@@ -1021,8 +1189,11 @@ fn turn_cursor_and_selection_stay_with_the_window() {
     assert_eq!(screen.app.panel(), left);
     let (hits, _) = screen.render(120);
     screen.event(&hits, Event::Key(KeyEvent::from(KeyCode::Esc)));
-    let view = screen.app.panels.window(left).unwrap();
-    assert!(view.cursor.is_none() && view.selection.is_none());
+    screen.render(120);
+    screen.lua(&format!(
+        "local s=assert(naive.ui.document_state('@window:{}:naive.history')); assert(not s.anchor)",
+        left.get()
+    ));
 }
 
 #[test]
@@ -1128,7 +1299,7 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
     for input in ["key", "click", "enter"] {
         let mut screen = Screen::new();
         let run = screen.start("Review");
-        screen.keys(" wv");
+        screen.keys("<C-w>v");
         let request = Request {
             data: Default::default(),
             id: "check".into(),
@@ -1212,7 +1383,7 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
 fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     let mut screen = Screen::new();
     let run = screen.start("Test the dialog");
-    screen.keys(" wv");
+    screen.keys("<C-w>v");
     let (base, _) = screen.render(190);
     let focused = screen.app.panel();
     let saved = screen.app.saved_state();
@@ -1237,7 +1408,7 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     assert_eq!(text.matches("Item").count(), 3);
     assert!(text.contains("Test the dialog"));
     assert!(hits.panels.is_empty() && hits.interrupt.is_none());
-    assert!(hits.redraw_at.is_none());
+    assert!(hits.redraw_at.is_some());
     let click = |column, row| {
         Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -1270,10 +1441,10 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
 
 #[test]
 fn thinking_blocks_can_be_selected_before_the_summary_arrives() {
-    use naive_client::{Binding, ItemInfo, ItemSnapshot, ItemStatus};
-    let mut screen = surface_screen();
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus};
+    let mut screen = Screen::new();
     let run = screen.start("Inspect");
-    for text in ["", "Checking the files"] {
+    for text in ["", "Checking the files\nsecond\nlast"] {
         let change = Change::Item(ItemSnapshot {
             id: "thought".into(),
             info: ItemInfo {
@@ -1288,40 +1459,30 @@ fn thinking_blocks_can_be_selected_before_the_summary_arrives() {
             .runtime
             .update(&mut screen.app, Msg::Agent(AgentEvent::turn(run, change)));
         screen.keys("gg");
-        screen.keys("j");
-        let (hits, _) = screen.render(120);
-        let view = screen.app.panels.window(screen.app.panel()).unwrap();
-        assert_eq!(view.block.unwrap().item, 1);
+        screen.keys("}");
+        assert_eq!(screen.item(), 1);
+        screen.keys("za");
+        let drawn = screen.render(120).1.join("");
         assert_eq!(
-            hits.bindings
-                .iter()
-                .any(|(panel, key, _)| *panel == screen.app.panel() && *key == Binding::ToggleFold),
-            !text.is_empty()
+            drawn.contains("Checking the files"),
+            !text.is_empty(),
+            "{drawn}"
         );
-        assert_eq!(
-            hits.targets
-                .iter()
-                .any(|(_, cmd)| matches!(cmd, Command::Block { toggle: true, .. })),
-            !text.is_empty()
-        );
+        if !text.is_empty() {
+            screen.keys("za");
+            let preview = screen.render(120).1.join("");
+            assert!(!preview.contains("Checking the files"));
+            assert!(preview.contains("second") && preview.contains("last"));
+        } else {
+            assert!(drawn.contains("· Thinking…"), "{drawn}");
+        }
     }
-    screen.keys("za");
-    assert_eq!(
-        screen
-            .app
-            .panels
-            .window(screen.app.panel())
-            .unwrap()
-            .expanded
-            .len(),
-        1
-    );
 }
 
 #[test]
 fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
     use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Outcome};
-    let mut screen = surface_screen();
+    let mut screen = Screen::new();
     let run = screen.start("Inspect");
     for id in ["alpha", "beta"] {
         let change = Change::Item(ItemSnapshot {
@@ -1342,35 +1503,25 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
         &mut screen.app,
         Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
     );
-    screen.keys(" wv");
+    screen.keys("<C-w>v");
     let right = screen.app.panel();
     screen.keys("[i");
     screen.keys("za");
-    screen.keys("j");
-    assert_eq!(
-        screen.app.panels.window(right).unwrap().block.unwrap().item,
-        2
-    );
-    screen.keys("k");
-    assert_eq!(
-        screen.app.panels.window(right).unwrap().block.unwrap().item,
-        1
-    );
+    screen.keys("]i");
+    assert_eq!(screen.item(), 2);
+    screen.keys("[i");
+    assert_eq!(screen.item(), 1);
     let (hits, lines) = screen.render(121);
     let left = hits.panels[1].0;
     assert_ne!(left, right);
     assert_eq!(lines.join("").matches("body-alpha").count(), 1);
     assert!(screen.app.view_anchor(left, run.session).is_none());
-    let block = |screen: &Screen, id| screen.app.panels.window(id).unwrap().block;
-    assert!(block(&screen, left).is_none() && block(&screen, right).is_some());
-    let (rect, _) = hits
-        .targets
+    let rect = hits
+        .documents
         .iter()
-        .find(|(_, cmd)| {
-            matches!(cmd,
-        Command::Block {window, target, ..} if *window == left && target.item == 2)
-        })
-        .unwrap();
+        .find(|(id, r, _)| *id == left && lines[r.y as usize].contains("Read beta"))
+        .unwrap()
+        .1;
     screen.event(
         &hits,
         Event::Mouse(MouseEvent {
@@ -1384,11 +1535,13 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
     let (_, lines) = screen.render(121);
     assert_eq!(lines.join("").matches("body-alpha").count(), 1);
     assert_eq!(lines.join("").matches("body-beta").count(), 1);
+    assert_eq!(screen.item(), 2);
     screen.keys("za");
     let (_, lines) = screen.render(94);
-    assert!(!lines.join("").contains("body-beta"));
+    assert!(!lines.join("").contains("body-beta"), "{lines:?}");
     assert_eq!(lines.join("").matches("body-alpha").count(), 1);
     screen.keys("G");
+    screen.render(120);
     assert_eq!(screen.app.view_anchor(left, run.session), None);
 }
 
@@ -1568,7 +1721,8 @@ fn tools_appear_and_remain_navigable_after_a_queued_prompt() {
         app.dispatch(Command::SubmitDraft(session));
         screen.app = app;
         assert!(screen.app.current().unwrap().queued());
-        assert!(screen.render(120).1.join("").contains("› Inspect"));
+        let queued = screen.render(120).1.join("");
+        assert!(queued.contains("Inspect"), "{queued}");
 
         let Effect::Open(id, path) = screen.app.place(session, "/tree".into(), None) else {
             panic!("expected checkout resolution")
@@ -1735,7 +1889,7 @@ fn custom_conversations_bind_projection_and_live_actions_to_each_split() {
     let run = screen.start("Inspect");
     screen.confirm(run);
     add_call(&mut screen, run, "alpha");
-    screen.keys(" wv");
+    screen.keys("<C-w>v");
     let (hits, lines) = screen.render(120);
     let text = lines.join("\n");
     assert!(hits.redraw_at.is_some());
@@ -1810,13 +1964,12 @@ fn equal_splits_project_independently_and_reordered_items_keep_their_identity() 
     let text = lines.join("");
     assert_eq!(text.matches("Read alpha").count(), 1, "{text}");
     assert_eq!(text.matches("Inspect").count(), 1);
-    let (rect, _) = hits
-        .targets
+    let rect = hits
+        .documents
         .iter()
-        .find(|(_, cmd)| {
-            matches!(cmd, Command::Block { target, toggle: true, .. } if target.is_display())
-        })
-        .unwrap();
+        .find(|(_, r, _)| r.x < 60 && lines[r.y as usize].contains("Outer"))
+        .unwrap()
+        .1;
     screen.event(
         &hits,
         Event::Mouse(MouseEvent {
@@ -1880,9 +2033,7 @@ fn empty_and_invalid_projections_are_local_to_a_turn() {
 #[test]
 fn scrolling_to_a_display_key_survives_expansion_and_updates_to_a_later_turn() {
     let mut screen = projected_screen(
-        &[
-            SURFACE,
-            r#"
+        &[r#"
         local ui = naive.ui
         local finished = 0
         naive.transcript.render = function(turn)
@@ -1896,11 +2047,11 @@ fn scrolling_to_a_display_key_survives_expansion_and_updates_to_a_later_turn() {
           end
           return { ui.item(turn.prompt), ui.text(("line\n"):rep(50), {key = "tail"}) }
         end
-    "#,
-        ]
+    "#]
         .join("\n"),
     );
     let run = screen.start("First");
+    screen.confirm(run);
     add_call(&mut screen, run, "alpha");
     screen.runtime.update(
         &mut screen.app,
@@ -1913,24 +2064,19 @@ fn scrolling_to_a_display_key_survives_expansion_and_updates_to_a_later_turn() {
     let later = screen.start("Second");
     screen.keys("gg");
     let panel = screen.app.panel();
-    for _ in 0..10 {
-        let (hits, _) = screen.render(120);
-        if screen
-            .app
-            .view_anchor(panel, run.session)
-            .is_some_and(|a| a.is_display())
-        {
-            break;
-        }
-        screen.event(&hits, Event::Key(KeyCode::Down.into()));
-    }
+    screen.keys("}");
+    screen.render(120);
     let top = screen.app.view_anchor(panel, run.session).unwrap();
-    assert!(top.is_display());
     assert_eq!(screen.app.saved_state().sessions[0].anchor, Some(top));
+    assert!(
+        screen
+            .lua("=naive.ui.document_state(naive.ui.cursor().list).cursor.item")
+            .contains("history")
+    );
     let row = |lines: &[String]| {
         lines
             .iter()
-            .position(|line| line.contains("History 1"))
+            .position(|line| line.contains("History "))
             .unwrap()
     };
     let before = row(&screen.render(120).1);
@@ -1970,7 +2116,7 @@ async fn draft_placeholder_wraps_and_local_insert_keys_leave_the_draft_editable(
     let mut screen = projected_screen(source);
     let (_, lines) = screen.render(30);
     assert!(lines.join("").contains("conversation"), "{lines:?}");
-    let (mut app, _, mut tui, send) = scrolling_tui(24, false).await;
+    let (mut app, _, mut tui, send) = scrolling_tui(24).await;
     let runtime = &mut screen.runtime;
     tui.draw(&mut app, runtime);
     let panel = app.panels.prompt();
@@ -1992,7 +2138,7 @@ async fn slash_menu_completes_the_draft_before_running_a_command() {
     use KeyCode::*;
     use futures_util::FutureExt;
 
-    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24, false).await;
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
     let panel = app.panels.prompt();
     runtime.update(&mut app, Msg::Command(Command::EditField(panel)));
     tui.draw(&mut app, &mut runtime);
@@ -2100,7 +2246,7 @@ fn slash_menu_renders_clickable_rows_above_the_prompt() {
 
 #[tokio::test]
 async fn passive_views_block_covered_clicks_and_keep_the_keyboard_focus() {
-    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24, false).await;
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
     let panels = tui.hits.panels.clone();
     let focus = app.panel();
     runtime
@@ -2143,8 +2289,8 @@ fn say(screen: &mut Screen, run: naive_client::RunId, text: String) {
 }
 
 #[test]
-fn moving_between_visible_blocks_keeps_following_the_end() {
-    let mut screen = surface_screen();
+fn explicit_navigation_pauses_following_until_end() {
+    let mut screen = Screen::new();
     let run = screen.start("Inspect");
     say(&mut screen, run, "line\n".repeat(40));
     add_call(&mut screen, run, "alpha");
@@ -2153,21 +2299,26 @@ fn moving_between_visible_blocks_keeps_following_the_end() {
     let panel = screen.app.panel();
     for key in ["k", "j", "k"] {
         screen.keys(key);
-        assert_eq!(screen.app.view_anchor(panel, run.session), None, "{key}");
-        add_call(&mut screen, run, &format!("later-{key}"));
     }
-    let selected = screen.app.panels.window(panel).unwrap().block;
-    assert!(selected.is_some());
+    let selected = screen.item();
+    assert!(screen.app.view_anchor(panel, run.session).is_some());
+    add_call(&mut screen, run, "later");
+    assert_eq!(screen.item(), selected);
+    let text = screen.render(120).1.join("");
+    assert!(!text.contains("Read later"), "{text}");
+    screen.keys("G");
     add_call(&mut screen, run, "gamma");
     let text = screen.render(120).1.join("");
-    assert!(text.contains("Read gamma"), "{text}");
-    assert!(!text.contains("New messages"), "{text}");
-    assert_eq!(screen.app.panels.window(panel).unwrap().block, selected);
+    assert!(
+        text.contains("Read gamma") && !text.contains("New messages"),
+        "{text}"
+    );
+    assert_eq!(screen.app.view_anchor(panel, run.session), None);
 }
 
 #[test]
 fn reaching_the_end_without_scrolling_resumes_following() {
-    let mut screen = surface_screen();
+    let mut screen = Screen::new();
     let run = screen.start("Inspect");
     say(&mut screen, run, "Short reply\n".into());
     add_call(&mut screen, run, "alpha");
@@ -2194,6 +2345,7 @@ fn reaching_the_end_without_scrolling_resumes_following() {
     assert!(screen.render(40).1.join("").contains("New messages"));
     assert!(anchor(&screen).is_some());
     let (hits, _) = screen.render(160);
+    screen.render(160);
     assert_eq!(anchor(&screen), None);
     assert!(hits.redraw_at.is_some());
     assert!(!screen.render(160).1.join("").contains("New messages"));
@@ -2261,6 +2413,10 @@ fn linked_screen(setup: &str) -> Screen {
           opened = ("%s %d %d"):format(link, position.line, position.column)
           return true
         end)
+        local open = naive.transcript.on_click
+        naive.transcript.on_click = function(value)
+          if recording then clicked=value else open(value) end
+        end
         right = {}
         SETUP
         require("naive.defaults").setup {
@@ -2306,11 +2462,28 @@ impl Screen {
     fn places(&mut self) -> [Vec<(Rect, String)>; 2] {
         let hits = self.render(120).0;
         let mut found = [vec![], vec![]];
-        for (rect, command) in hits.targets {
-            if let Command::TranscriptAction(_, value) = command {
-                found[usize::from(rect.x >= 50)].push((rect, value.to_string()));
+        self.lua("recording=true");
+        for (id, rect, _) in hits.documents {
+            let Some((_, Command::Activate(_, Some(key)))) =
+                hits.targets.iter().find(|(r, _)| *r == rect)
+            else {
+                continue;
+            };
+            let side = usize::from(rect.x >= 50);
+            let mut previous = String::new();
+            for x in 0..rect.width {
+                self.runtime.update(
+                    &mut self.app,
+                    Msg::Command(Command::ClickItem(id, key.clone(), x)),
+                );
+                let value = self.lua("if clicked then print(clicked) clicked=nil end");
+                if !value.is_empty() && value != previous {
+                    found[side].push((Rect::new(rect.x + x, rect.y, 1, 1), value.clone()));
+                }
+                previous = value;
             }
         }
+        self.lua("recording=false");
         found
     }
 
@@ -2383,7 +2556,7 @@ fn equal_messages_and_other_projections_find_their_own_links() {
     let run = screen.start("Look");
     screen.delta(run, "one", "See src/a.rs:1");
     assert_eq!(screen.links(), [["./src/a.rs\n1"], ["./src/a.rs\n1"]]);
-    assert_eq!(screen.calls(), "3");
+    assert_eq!(screen.calls(), "2");
 }
 
 #[test]
@@ -2475,6 +2648,8 @@ fn another_lua_state_finds_the_targets_again() {
 fn links_follow_their_message_when_older_turns_arrive() {
     use naive_client::{ConversationRef, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus};
     let turn = |id: &str, line: usize| HistoricalTurn {
+        provider_change: None,
+        native_turn_id: None,
         duration_ms: None,
         prompt: "Look".into(),
         items: vec![ItemSnapshot {
@@ -2513,7 +2688,7 @@ fn links_follow_their_message_when_older_turns_arrive() {
     page(&mut screen, None, vec![turn("first", 2)]);
     let links = ["./src/a.rs\n2:7", "./src/a.rs\n1:7"];
     let places = screen.places();
-    assert_eq!(screen.calls(), "2");
+    assert_eq!(screen.calls(), "1");
     for side in places {
         assert_eq!(side.iter().map(|(_, v)| v).collect::<Vec<_>>(), links);
         for ((at, _), line) in side.iter().zip([2, 1]) {
@@ -2555,6 +2730,8 @@ fn prepend_selection(whole: bool) {
                 conversation: conversation.clone(),
                 older: older.map(Into::into),
                 result: Ok(vec![HistoricalTurn {
+                    provider_change: None,
+                    native_turn_id: None,
                     prompt: prompt.into(),
                     duration_ms: None,
                     outcome: Outcome::Completed,
@@ -2658,7 +2835,33 @@ fn native_history_latency() {
             );
         }),
     );
-    let mut worst = std::time::Duration::ZERO;
+    let mut s = new();
+    let run = s.start("Review");
+    s.confirm(run);
+    s.change(
+        run,
+        Change::Item(ItemSnapshot {
+            id: "patch".into(),
+            info: ItemInfo {
+                kind: "edit".into(),
+                status: ItemStatus::Running,
+                title: "Edit  main.go".into(),
+                data: Default::default(),
+            },
+            text: Some(format!(
+                "@@ -0,0 +1,10000 @@\n{}",
+                "+1234567890123456789012345678\n".repeat(10_000)
+            )),
+        }),
+    );
+    assert!(s.render(120).1.join("").contains("9985 more lines"));
+    let mut worst = measure(
+        "reply delta with 300 KB running edit",
+        Box::new(|i| {
+            s.delta(run, "answer", "x");
+            assert!(s.render(120).1.join("").contains(&"x".repeat(i + 1)));
+        }),
+    );
     for bytes in [500_000, 2_000_000] {
         let mut s = new();
         let run = s.start("Inspect");
@@ -2733,6 +2936,8 @@ fn reading_position(large: bool) {
         conversation: session.conversation.clone().unwrap(),
         older: None,
         result: Ok(vec![naive_client::HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
             prompt: "Read".into(),
             duration_ms: None,
             outcome: Outcome::Completed,
@@ -2805,5 +3010,362 @@ fn native_history_expands_searchable_output_once_across_widths() {
     screen.keys("za");
     assert!(!screen.render(120).1.join("").contains("body-cache"));
     screen.keys("G");
+    screen.render(120);
     assert!(!screen.render(120).1.join("").contains("Read cache"));
+}
+
+#[test]
+fn document_link_cells_keep_underlines_across_wraps() {
+    let mut screen = Screen::new();
+    let run = screen.start("Check");
+    screen.confirm(run);
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::turn(
+            run,
+            Change::Final {
+                item: "reply".into(),
+                text: "See src/main.rs and https://example.com".into(),
+            },
+        )),
+    );
+    for width in [30, 82] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 22)).unwrap();
+        terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    &mut screen.app,
+                    &mut Editors::default(),
+                    Options::default(),
+                    &mut screen.runtime,
+                    &mut Default::default(),
+                );
+            })
+            .unwrap();
+        let links: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .filter(|c| c.modifier.contains(ratatui::style::Modifier::UNDERLINED))
+            .map(|c| c.symbol())
+            .collect();
+        assert_eq!(links, "src/main.rshttps://example.com");
+    }
+}
+
+#[test]
+fn unconfirmed_prompts_keep_the_delivery_label_inside_the_box() {
+    for (outcome, label) in [
+        (Outcome::Interrupted, "Not confirmed"),
+        (Outcome::Failed("offline".into()), "Send failed"),
+    ] {
+        let mut screen = Screen::new();
+        let run = screen.start("Check");
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::turn(run, Change::Finished(outcome))),
+        );
+        let lines = screen.render(70).1;
+        let prompt = lines
+            .iter()
+            .position(|line| line.contains("› Check"))
+            .unwrap();
+        assert_eq!(lines[prompt + 1].trim_end(), format!("    {label}"));
+    }
+}
+
+fn paged_screen(turns: usize) -> (Screen, impl Fn(&mut Screen, Option<&str>, usize)) {
+    use naive_client::{ConversationRef, HistoricalTurn, ItemInfo, ItemSnapshot, ItemStatus};
+    let mut screen = Screen::new();
+    let conversation = ConversationRef {
+        provider: "codex".into(),
+        native_id: "local".into(),
+    };
+    let mut saved = screen.app.saved_state();
+    saved.sessions[0].conversation = Some(conversation.clone());
+    let (app, focus) = App::restore(saved);
+    let keymap = std::mem::replace(&mut screen.app, app).keymap;
+    screen.app.keymap = keymap;
+    screen.app.dispatch(focus);
+    let session = screen.app.current().unwrap().id;
+    let page = move |screen: &mut Screen, older: Option<&str>, turns: usize| {
+        let turn = |i: usize| HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
+            duration_ms: None,
+            prompt: format!(
+                "{} {i:03}",
+                if older.is_some() { "Question" } else { "Older" }
+            ),
+            items: vec![ItemSnapshot {
+                id: format!("answer-{older:?}-{i}"),
+                info: ItemInfo::message(ItemStatus::Completed),
+                text: Some("Answer\n".repeat(3)),
+            }],
+            outcome: Outcome::Completed,
+        };
+        let event = AgentEvent::History {
+            session,
+            conversation: conversation.clone(),
+            older: older.map(Into::into),
+            result: Ok((1..=turns).map(turn).collect()),
+        };
+        screen.runtime.update(&mut screen.app, Msg::Agent(event));
+    };
+    page(&mut screen, Some("older"), turns);
+    screen.app.dispatch(Command::Normal);
+    screen.render(120);
+    (screen, page)
+}
+
+#[test]
+fn motions_and_searches_stay_put_while_a_conversation_loads() {
+    let mut screen = Screen::new();
+    let mut saved = screen.app.saved_state();
+    saved.sessions[0].conversation = Some(naive_client::ConversationRef {
+        provider: "codex".into(),
+        native_id: "local".into(),
+    });
+    let (app, focus) = App::restore(saved);
+    let keymap = std::mem::replace(&mut screen.app, app).keymap;
+    screen.app.keymap = keymap;
+    screen.app.dispatch(focus);
+    screen.app.dispatch(Command::Normal);
+    let before = screen.render(120).1;
+    assert!(
+        before.join("\n").contains("Loading history…"),
+        "{before:#?}"
+    );
+    for keys in [
+        "[i", "]i", "[t", "]t", "{", "}", "yit", "/x<CR>", "n", "gg", "G",
+    ] {
+        screen.keys(keys);
+        assert_eq!(screen.app.notice(), None, "{keys}");
+        screen.render(120);
+    }
+}
+
+fn fling(screen: &mut Screen, up: bool, steps: usize) {
+    let (hits, _) = screen.render(120);
+    let panel = screen.app.panel();
+    let scroll = &hits.scrolls.iter().find(|(id, _)| *id == panel).unwrap().1;
+    let steps = vec![
+        if up {
+            &scroll.wheel_up
+        } else {
+            &scroll.wheel_down
+        }
+        .last();
+        steps
+    ];
+    for command in steps.into_iter().flatten() {
+        let command = Msg::Command(command.clone());
+        screen.runtime.update(&mut screen.app, command);
+    }
+}
+
+#[test]
+fn flings_cross_every_deferred_page_in_both_directions() {
+    let (mut screen, _) = paged_screen(60);
+    let question = |screen: &mut Screen| {
+        let text = screen.render(120).1.join("\n");
+        let numbers = text.split("› Question ").skip(1);
+        let numbers: Vec<usize> = numbers.map(|s| s[..3].parse().unwrap()).collect();
+        numbers
+    };
+    for steps in [1, 6, 12] {
+        for up in [true, false] {
+            let end = if up { 1 } else { 60 };
+            let mut before = question(&mut screen);
+            for _ in 0..200 {
+                fling(&mut screen, up, steps);
+                let after = question(&mut screen);
+                if let (Some(a), Some(b)) = (before.first(), after.first()) {
+                    assert!(
+                        if up { b <= a } else { b >= a },
+                        "{steps} {before:?} {after:?}"
+                    );
+                }
+                before = after;
+                if before.contains(&end) {
+                    break;
+                }
+            }
+            assert!(before.contains(&end), "{steps} {up} stalls at {before:?}");
+        }
+    }
+}
+
+#[test]
+fn every_way_to_the_first_turn_asks_for_older_ones() {
+    for keys in ["gg", "k", "gk", "[t", "{", "u", "b", "wheel"] {
+        let (mut screen, page) = paged_screen(12);
+        assert!(screen.render(120).0.fill_history.is_none());
+        for _ in 0..200 {
+            match keys {
+                "wheel" => fling(&mut screen, true, 1),
+                "u" | "b" => {
+                    let (hits, _) = screen.render(120);
+                    let key = KeyEvent::new(
+                        KeyCode::Char(keys.chars().next().unwrap()),
+                        KeyModifiers::CONTROL,
+                    );
+                    screen.event(&hits, Event::Key(key));
+                }
+                _ => screen.keys(keys),
+            }
+            if screen.render(120).0.fill_history.is_some() {
+                break;
+            }
+        }
+        let (hits, lines) = screen.render(120);
+        let text = lines.join("\n");
+        assert!(
+            lines[1].contains("› Question 001"),
+            "{keys}: the top row is cut\n{text}"
+        );
+        let Some(command @ Command::FillHistory { .. }) = hits.fill_history else {
+            panic!("{keys}: no request\n{text}");
+        };
+        let update = screen
+            .runtime
+            .update(&mut screen.app, Msg::Command(command));
+        assert!(
+            matches!(update.effect, Effect::Agent(Action::LoadHistory { .. })),
+            "{keys}"
+        );
+        page(&mut screen, None, 5);
+        let (hits, after) = screen.render(120);
+        assert!(hits.fill_history.is_none());
+        let pane = |lines: &[String]| -> Vec<String> {
+            let rows = lines[..12].iter();
+            rows.map(|line| line.chars().skip(31).collect()).collect()
+        };
+        assert_eq!(
+            pane(&after),
+            pane(&lines),
+            "{keys}: older turns move the text"
+        );
+        screen.keys("gg");
+        assert!(screen.render(120).1[1].contains("› Older 001"));
+    }
+}
+
+#[test]
+fn replaced_history_does_not_fail_with_invalid_item_offset() {
+    let mut screen = Screen::new();
+    let session = screen.app.current().unwrap().id;
+    let reply = |text: &str| naive_client::ItemSnapshot {
+        id: "answer".into(),
+        info: naive_client::ItemInfo::message(naive_client::ItemStatus::Completed),
+        text: Some(text.into()),
+    };
+    let turn = |prompt: &str, text: &str| naive_client::HistoricalTurn {
+        provider_change: None,
+        native_turn_id: None,
+        duration_ms: None,
+        prompt: prompt.into(),
+        items: vec![reply(text)],
+        outcome: Outcome::Completed,
+    };
+    screen.app.workspace_mut().replace_history(
+        session,
+        vec![turn("First", &"long response ".repeat(20))],
+        false,
+    );
+    let (_, initial) = screen.render(100);
+    assert!(initial.join("\n").contains("long response"));
+
+    screen
+        .app
+        .workspace_mut()
+        .replace_history(session, vec![turn("Reloaded", "short")], false);
+    let (hits, lines) = screen.render(100);
+    let rendered = lines.join("\n");
+    assert!(
+        !rendered.contains("invalid item offset"),
+        "unexpected error:\n{rendered}"
+    );
+    assert!(rendered.contains("Reloaded"), "{rendered}");
+    assert!(rendered.contains("short"), "{rendered}");
+
+    let click = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 40,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    });
+    if let Some(cmd) = input::command(&screen.app, &hits, &mut PendingKeys::default(), &click) {
+        screen.runtime.update(&mut screen.app, Msg::Command(cmd));
+    }
+    let (_, after_click) = screen.render(100);
+    let after = after_click.join("\n");
+    assert!(
+        !after.contains("invalid item offset"),
+        "error on click:\n{after}"
+    );
+    assert!(after.contains("short"), "{after}");
+}
+
+#[test]
+fn history_reload_behind_live_turn_keeps_streaming_without_offset_error() {
+    let mut screen = Screen::new();
+    let session = screen.app.current().unwrap().id;
+    let first = screen.start("Earlier");
+    screen.confirm(first);
+    for change in [
+        Change::Final {
+            item: "answer".into(),
+            text: "first answer".into(),
+        },
+        Change::Finished(Outcome::Completed),
+    ] {
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Agent(AgentEvent::turn(first, change)));
+    }
+    let live = screen.start("Streaming");
+    screen.confirm(live);
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::turn(
+            live,
+            Change::Delta {
+                item: "answer".into(),
+                text: "part1".into(),
+            },
+        )),
+    );
+    screen.render(100);
+
+    let reply = |text: &str| naive_client::ItemSnapshot {
+        id: "answer".into(),
+        info: naive_client::ItemInfo::message(naive_client::ItemStatus::Completed),
+        text: Some(text.into()),
+    };
+    let hist = |prompt: &str, text: &str| naive_client::HistoricalTurn {
+        provider_change: None,
+        native_turn_id: None,
+        duration_ms: None,
+        prompt: prompt.into(),
+        items: vec![reply(text)],
+        outcome: Outcome::Completed,
+    };
+    screen.app.workspace_mut().replace_history(
+        session,
+        vec![
+            hist("Older", &"very long historical body ".repeat(20)),
+            hist("Earlier", "first answer"),
+        ],
+        false,
+    );
+    let (_, lines) = screen.render(100);
+    let rendered = lines.join("\n");
+    assert!(
+        !rendered.contains("invalid item offset"),
+        "unexpected error:\n{rendered}"
+    );
+    assert!(rendered.contains("first answer"), "{rendered}");
 }

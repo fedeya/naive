@@ -11,7 +11,7 @@ pub struct RunId {
     pub index: usize,
 }
 
-/// The provider owns the transcript. This pair identifies it across processes.
+/// Identify a provider conversation across processes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationRef {
     pub provider: String,
@@ -37,14 +37,36 @@ pub enum History {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoricalTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_change: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     pub prompt: String,
     pub items: Vec<ItemSnapshot>,
     pub outcome: Outcome,
 }
 
+impl HistoricalTurn {
+    /// Only older prompts carry an origin frame. Without one, the prompt decides.
+    pub fn matches_prompt(&self, id: Option<&str>, prompt: &str, origin: Option<&Origin>) -> bool {
+        if let (Some(a), Some(b)) = (id, &self.native_turn_id) {
+            return a == b;
+        }
+        let source = Prompt::decode(self.prompt.clone());
+        source.origin.is_none_or(|source| Some(&source) == origin) && source.text == prompt
+    }
+
+    /// The prompt as the user or a plugin wrote it.
+    pub fn text(&self) -> String {
+        Prompt::decode(self.prompt.clone()).text
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submission {
+    #[serde(default = "crate::Uuid::now_v7")]
+    pub turn_uuid: crate::Uuid,
     /// Durable count before the turn, for replay after a lost acknowledgement.
     pub(crate) activity: usize,
     pub conversation: Option<ConversationRef>,
@@ -71,8 +93,27 @@ impl Submission {
     }
 }
 
-pub(crate) fn original_prompt(text: &str) -> Option<&str> {
-    Some(unframe(text, "context")?.1)
+/// A prompt without the frames that Naive has sent before it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Prompt {
+    pub origin: Option<Origin>,
+    pub handoff_context: Option<String>,
+    pub text: String,
+}
+
+impl Prompt {
+    pub fn decode(text: String) -> Self {
+        let (origin, text) = Origin::detach(text);
+        let (handoff_context, text) = match unframe(&text, "context") {
+            Some((context, prompt)) => (Some(context.to_owned()), prompt.to_owned()),
+            None => (None, text),
+        };
+        Self {
+            origin,
+            handoff_context,
+            text,
+        }
+    }
 }
 
 /// Split a frame that starts the text from what follows it.
@@ -88,7 +129,8 @@ fn unframe<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
 }
 
 /// What a plugin says about a prompt that it wrote. Naive gives it no meaning.
-/// The provider owns the history, so it travels with the prompt.
+/// The store keeps it. Agents never receive it, but older provider histories
+/// and snapshots for viewers carry it in a frame before the prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin(pub serde_json::Value);
 
@@ -139,6 +181,8 @@ pub enum Action {
     Steer {
         run: RunId,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<Origin>,
     },
     Interrupt(RunId),
     Respond(Response),
@@ -163,6 +207,10 @@ pub enum AgentEvent {
     Turn {
         run: RunId,
         change: Change,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_turn_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        joined_uuid: Option<crate::Uuid>,
         /// Whole-turn elapsed time supplied with Change::Finished.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
@@ -288,15 +336,25 @@ pub enum Status {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default = "crate::Uuid::now_v7")]
+    pub uuid: crate::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_turn_id: Option<String>,
     pub id: RunId,
     pub prompt: String,
     /// Providers on either side of a native conversation boundary.
     pub provider_change: Option<(String, String)>,
     pub origin: Option<Origin>,
+    /// What the agent received before the prompt after a switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_context: Option<String>,
     pub prompt_status: ItemStatus,
     pub status: Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// Unix milliseconds at acceptance, for a process that takes over the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
     #[serde(skip)]
     pub(crate) started: Option<std::time::Instant>,
     pub items: Vec<Item>,
@@ -307,6 +365,9 @@ pub struct Turn {
     pub progress: Option<String>,
     /// Temporary backend activity independent of prompt delivery.
     pub activity: Option<String>,
+    /// Monotonic client-local turn identity within a session.
+    #[serde(skip)]
+    pub key: u64,
     /// Increments when turn structure or item metadata changes, excluding plain text deltas.
     #[serde(skip)]
     pub structure_revision: u64,
@@ -318,18 +379,55 @@ pub struct Turn {
 }
 
 impl Turn {
+    pub(crate) fn identify(
+        &mut self,
+        joined_uuid: Option<crate::Uuid>,
+        native_turn_id: Option<String>,
+    ) {
+        if let Some(uuid) = joined_uuid {
+            self.uuid = uuid;
+        }
+        if native_turn_id.is_some() {
+            self.native_turn_id = native_turn_id;
+        }
+    }
+
+    pub fn matches_history(&self, other: &HistoricalTurn) -> bool {
+        other.matches_prompt(
+            self.native_turn_id.as_deref(),
+            &self.prompt,
+            self.origin.as_ref(),
+        )
+    }
+
     pub fn active(&self) -> bool {
         matches!(self.status, Status::Sending | Status::Running)
     }
 
-    pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
-        let (origin, prompt) = Origin::detach(source.prompt);
-        let prompt = original_prompt(&prompt)
-            .map(str::to_owned)
-            .unwrap_or(prompt);
-        let mut turn = Self::new(id, prompt, None);
-        turn.items.reserve(source.items.len());
+    pub fn stored(id: RunId, source: HistoricalTurn, origin: Option<Origin>) -> Self {
+        let mut turn = Self::new(id, source.prompt, None);
         turn.origin = origin;
+        turn.prompt_status = ItemStatus::Completed;
+        turn.items = source
+            .items
+            .into_iter()
+            .map(|item| Item {
+                id: item.id,
+                info: item.info,
+                text: item.text.unwrap_or_default(),
+                revision: 0,
+            })
+            .collect();
+        turn.status = Status::Finished(source.outcome);
+        turn.duration_ms = source.duration_ms;
+        turn.native_turn_id = source.native_turn_id;
+        turn.provider_change = source.provider_change;
+        turn
+    }
+
+    pub fn historical(id: RunId, source: HistoricalTurn) -> Self {
+        let mut turn = Self::framed(id, source.prompt);
+        turn.items.reserve(source.items.len());
         turn.prompt_status = ItemStatus::Completed;
         for mut snapshot in source.items {
             if snapshot.info.kind == "prompt"
@@ -344,6 +442,16 @@ impl Turn {
             turn.snapshot(snapshot);
         }
         turn.finish(source.outcome, source.duration_ms);
+        turn.provider_change = source.provider_change;
+        turn.native_turn_id = source.native_turn_id;
+        turn
+    }
+
+    pub(crate) fn framed(id: RunId, prompt: String) -> Self {
+        let prompt = Prompt::decode(prompt);
+        let mut turn = Self::new(id, prompt.text, None);
+        turn.origin = prompt.origin;
+        turn.handoff_context = prompt.handoff_context;
         turn
     }
 
@@ -351,11 +459,15 @@ impl Turn {
         Self {
             id,
             prompt,
+            uuid: crate::Uuid::now_v7(),
+            native_turn_id: None,
             provider_change: None,
             origin: None,
+            handoff_context: None,
             prompt_status: ItemStatus::Running,
             status: Status::Queued,
             duration_ms: None,
+            started_at: None,
             started: None,
             items: Vec::new(),
             item_index: HashMap::new(),
@@ -366,6 +478,7 @@ impl Turn {
             steering: None,
             progress: None,
             activity: None,
+            key: 0,
             structure_revision: 0,
         }
     }
@@ -470,6 +583,7 @@ impl Turn {
     pub(crate) fn accept(&mut self) {
         if self.status == Status::Sending {
             self.started = Some(std::time::Instant::now());
+            self.started_at = Some(crate::now_micros() / 1000);
         }
         self.status = Status::Running;
         self.progress = None;
@@ -528,14 +642,23 @@ impl Turn {
     }
 
     pub(crate) fn stop_timer(&mut self, duration_ms: Option<u64>) {
-        let started = self.started.take();
-        self.duration_ms = duration_ms
-            .or(self.duration_ms)
-            .or_else(|| u64::try_from(started?.elapsed().as_millis()).ok());
+        self.duration_ms = duration_ms.or_else(|| self.elapsed_ms());
+        self.started = None;
+    }
+
+    /// Prefer the monotonic clock while the process that accepted the turn lives.
+    pub fn elapsed_ms(&self) -> Option<u64> {
+        self.duration_ms.or_else(|| {
+            if let Some(started) = self.started {
+                return u64::try_from(started.elapsed().as_millis()).ok();
+            }
+            u64::try_from((crate::now_micros() / 1000).saturating_sub(self.started_at?)).ok()
+        })
     }
 
     fn finish(&mut self, outcome: Outcome, duration_ms: Option<u64>) {
         self.stop_timer(duration_ms);
+        self.notice = None;
         for item in &mut self.items {
             if item.info.status == ItemStatus::Running {
                 item.info.status = if item.info.kind == "message" && outcome == Outcome::Completed {
@@ -552,7 +675,6 @@ impl Turn {
         self.progress = None;
         self.activity = None;
         self.requests.clear();
-        self.notice = None;
     }
 }
 
@@ -650,13 +772,19 @@ impl Session {
         };
         let revision = prompt.is_none().then_some(self.local.draft_revision);
         let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.local.draft));
-        self.turns.push(Turn::new(run, text, revision));
+        let mut turn = Turn::new(run, text, revision);
+        self.stamp_turn(&mut turn);
+        self.turns.push(turn);
         self.background = (Some(run), 0);
         self.revision += 1;
     }
 
     pub(crate) fn submit(&mut self, prompt: Option<String>) -> Option<Submission> {
-        if self.setup.is_some() || self.history != History::Ready || self.active_turn().is_some() {
+        if self.syncing
+            || self.setup.is_some()
+            || self.history != History::Ready
+            || self.active_turn().is_some()
+        {
             return None;
         }
         if self.queued() {
@@ -675,10 +803,12 @@ impl Session {
             .as_ref()
             .filter(|r| r.provider == self.provider_or(""))
             .cloned();
+        self.local.joined = None;
         let turn = self.turns.last_mut()?;
         turn.status = Status::Sending;
         turn.progress = Some("sending".into());
         Some(Submission {
+            turn_uuid: turn.uuid,
             activity: self.activity,
             conversation,
             run: turn.id,
@@ -711,8 +841,11 @@ impl Session {
         let turn = self.turns.last_mut()?;
         turn.steer(text.clone(), origin.as_ref(), revision);
         self.revision += 1;
-        let text = origin.map_or(text.clone(), |origin| origin.attach(&text));
-        Some(Action::Steer { run: turn.id, text })
+        Some(Action::Steer {
+            run: turn.id,
+            text,
+            origin,
+        })
     }
 
     pub(crate) fn apply(&mut self, run: RunId, change: Change, duration_ms: Option<u64>) -> bool {
@@ -725,10 +858,11 @@ impl Session {
             {
                 return false;
             }
-            let (origin, prompt) = Origin::detach(prompt);
-            self.push_prompt(Some(prompt));
+            let prompt = Prompt::decode(prompt);
+            self.push_prompt(Some(prompt.text));
             let turn = self.turns.last_mut().unwrap();
-            turn.origin = origin;
+            turn.origin = prompt.origin;
+            turn.handoff_context = prompt.handoff_context;
             turn.status = Status::Running;
             turn.prompt_status = ItemStatus::Completed;
             return true;
@@ -796,9 +930,12 @@ impl Session {
                     self.local.draft.clone_from(&turn.prompt);
                 }
                 if turn.status == Status::Running {
-                    if self.segment == self.previous_conversations.len() {
-                        self.segment_read += 1;
+                    if let crate::Pagination::Provider(Some(cursor)) = &mut self.pages
+                        && cursor.segment == self.previous_conversations.len()
+                    {
+                        cursor.segment_read += 1;
                     }
+                    self.local.committed = Some(turn.uuid);
                     self.activity += 1;
                     if self.history != History::Loading {
                         self.seen_activity = self.activity;

@@ -179,6 +179,15 @@ fn replay_interleaved_projects_interrupt_and_followup() {
         }
     }
     assert!(continued && interrupt_sent);
+    assert_eq!(
+        ws.get(b)
+            .unwrap()
+            .latest()
+            .unwrap()
+            .native_turn_id
+            .as_deref(),
+        Some("turn2")
+    );
     let turns = &ws.get(a).unwrap().turns;
     assert_eq!(turns[0].items.len(), 1);
     assert_eq!(turns[0].items[0].text, chunks);
@@ -808,7 +817,7 @@ fn only_a_refused_resume_can_retry_before_sending_the_prompt() {
 fn paged_history_is_read_before_resuming_and_sending() {
     let (mut ws, session, mut p) = restored_with_limit(2);
     let first = p.receive(
-        json!({"id":1,"result":{"data":[{"status":"completed","items":[
+        json!({"id":1,"result":{"data":[{"id":"native-turn","status":"completed","items":[
         {"type":"userMessage","content":[{"type":"text","text":"hello"}]},
         {"type":"agentMessage","id":"msg","text":"world"},
         {"type":"userMessage","id":"more","content":[{"type":"text","text":"follow up"}]}
@@ -826,6 +835,10 @@ fn paged_history_is_read_before_resuming_and_sending() {
     assert!(ws.apply(ev));
     let saved = ws.get(session).unwrap();
     assert_eq!(saved.turns[1].prompt, "hello");
+    assert_eq!(
+        saved.turns[1].native_turn_id.as_deref(),
+        Some("native-turn")
+    );
     assert_eq!(saved.turns[1].items[0].text, "world");
     assert_eq!(saved.turns[1].items[1].info.kind, "prompt");
     assert_eq!(saved.turns[1].items[1].text, "follow up");
@@ -998,48 +1011,6 @@ fn malformed_actions_do_not_reserve_ids_and_resolved_ids_cannot_be_reused() {
                 text: None,
             }))
             .is_empty()
-    );
-}
-
-#[test]
-fn older_decline_handlers_receive_only_the_original_request_id() {
-    let (mut protocol, run, output) = local_adapter(
-        r#"
-        return {
-          capabilities = { decline = true },
-          connect = function() return {
-            submit = function(run)
-              run:started("thread")
-              run:requested("old", "Review changes")
-            end,
-            decline = function(run, id)
-              assert(id == "old")
-              run:resolved(id)
-            end,
-          } end,
-        }
-    "#,
-    );
-    let [
-        _,
-        Output::Event(AgentEvent::Turn {
-            change: Change::Requested(request),
-            ..
-        }),
-    ] = &output[..]
-    else {
-        panic!()
-    };
-    assert_eq!(request.actions.len(), 1);
-    assert_eq!(request.actions[0].id, "decline");
-    let events = protocol.command(Action::Respond(naive_core::Response {
-        run,
-        request: request.id.clone(),
-        action: "decline".into(),
-        text: None,
-    }));
-    assert!(
-        matches!(&events[..], [Output::Event(AgentEvent::Turn { change: Change::Resolved(id), .. })] if id == "old")
     );
 }
 
@@ -1394,6 +1365,7 @@ fn steer_requires_confirmation_for_the_same_turn() {
     let steer = || Action::Steer {
         run,
         text: "also test".into(),
+        origin: Some(naive_core::Origin(json!({"kind":"report"}))),
     };
     let output = p.command(steer());
     assert!(

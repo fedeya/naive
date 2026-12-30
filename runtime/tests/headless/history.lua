@@ -14,7 +14,7 @@ app:notify("append", { text = "See [report](https://example.org)." })
 app:notify("finish", {})
 app:submit("More")
 app:notify("append", { text = ("more text\n"):rep(50) .. "live" })
-app:feed("<Esc><C-k>G<leader>wv")
+app:feed("<Esc><C-k>G<C-w>v")
 app:lua([[naive.windows.resize_cells("right",18)]])
 app:feed("gg]iza")
 app:lua([[
@@ -364,3 +364,67 @@ for y = 0, 8 do
   assert(idle[y][60] ~= active, "no line without the focus on row " .. y)
 end
 assert(idle[1][60] == idle[0][60] and idle[1][1] == idle[0][1], "the prompt box returns")
+
+local rules = naive.headless.new { width = 50, height = 24, backend = "history" }
+rules:open("/work/rules")
+rules:lua("naive.g.hide_sidebar = true")
+rules:submit("Rules")
+rules:notify("append", { text = "Before\n\n---\n\n> Quoted\n>\n> ---\n>\n> More\n\n- Item\n\n  ***\n\nAfter" })
+for _, width in ipairs { 50, 34 } do
+  rules:resize(width, 24)
+  local color = rules:lua("=naive.ui.highlight.get('muted').fg"):match("#%x+")
+  local bars = {}
+  for x, y, symbol, fg in rules:cells() do
+    if symbol == "─" then
+      assert(fg == color, tostring(fg))
+      local bar = bars[#bars]
+      if not bar or bar.y ~= y then
+        bar = { y = y, first = x, count = 0 }
+        bars[#bars + 1] = bar
+      end
+      bar.count, bar.last = bar.count + 1, x
+    end
+  end
+  assert(#bars == 3, rules:screen())
+  for _, bar in ipairs(bars) do
+    assert(bar.last == width - 3 and bar.count == bar.last - bar.first + 1, rules:screen())
+  end
+  assert(bars[1].first == 2 and bars[2].first == 4 and bars[3].first == 4, rules:screen())
+end
+rules:feed("<Esc><C-k>ggVGy")
+rules:lua([[
+  local text = naive.registers.get().text
+  assert(text:find("Before", 1, true) and text:find("After", 1, true) and not text:find("─", 1, true), text)
+]])
+
+local links = naive.headless.new { width = 90, height = 24 }
+links:open("/work/links")
+links:lua([[
+  naive.g.hide_sidebar = true
+  opened = {}
+  require("naive.links").register(function(link, pos)
+    opened[#opened + 1] = link .. (pos and pos.line and (":" .. pos.line) or "")
+    return true
+  end)
+]])
+links:submit("Check src/main.rs:42 first")
+links:notify("reply", {
+  session = 1,
+  text = "Read [the guide](https://example.org/guide) or visit https://example.org/plain today.\n\n- [x] See [checklist link](https://example.org/check)",
+})
+links:feed("<Esc><C-k>gg")
+links:feed("gx")
+assert(links:screen():find("No link under cursor", 1, true), links:screen())
+links:feed("fsgx")
+links:lua([[assert(opened[#opened] == "./src/main.rs:42", tostring(opened[#opened]))]])
+links:feed("/the guide<CR>gx")
+links:lua([[assert(opened[#opened] == "https://example.org/guide", tostring(opened[#opened]))]])
+links:feed("/checklist link<CR>gx")
+links:lua([[assert(opened[#opened] == "https://example.org/check", tostring(opened[#opened]))]])
+links:feed("/https://example.org/plain<CR>viWgx")
+links:lua([[assert(opened[#opened] == "https://example.org/plain", tostring(opened[#opened]))]])
+links:lua([[assert(not naive.ui.document_state("@window:" .. naive.windows.current().id .. ":naive.history").anchor)]])
+links:feed("<C-j>iOpen https://example.org/draft now<Esc>0fhgx")
+links:lua([[assert(opened[#opened] == "https://example.org/draft", tostring(opened[#opened]))]])
+links:feed("0gx")
+assert(links:screen():find("No link under cursor", 1, true), links:screen())

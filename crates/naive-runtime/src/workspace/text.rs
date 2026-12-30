@@ -85,7 +85,7 @@ pub(super) fn styled_text(
     for row in rows.sequence_values::<Value>().take(height.into()) {
         let row = row?;
         span_actions(&row, actions)?;
-        text.lines.push(super::list::styled(row)?);
+        text.lines.push(super::lines::styled(row)?);
     }
     text.clickable = actions.iter().map(Option::is_some).collect();
     Ok(text)

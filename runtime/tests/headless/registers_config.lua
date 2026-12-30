@@ -81,9 +81,8 @@ map("n", "Q", function(ctx)
     operated = value.text
   end, { default = "it" })
 end, { buffer = log })
-map("x", "T", function()
-  local rows = ui.selection()
-  picked = rows.text(rows.items)
+map("x", "T", function(ctx)
+  picked = ctx.reader:copy()
 end, { buffer = log })
 
 naive.group("yank-history", { clear = true }):on("yank", function(event)

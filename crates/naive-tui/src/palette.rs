@@ -1,7 +1,7 @@
 //! Convert the workspace's resolved colors and spans to Ratatui styles.
 use std::rc::Rc;
 
-use naive_ui::{Span, TextStyle, Theme};
+use naive_ui::{Span, Theme};
 use ratatui::{
     buffer::Cell,
     style::{Color, Modifier, Stylize},
@@ -53,6 +53,15 @@ impl Palette {
             .map_or(Color::Reset, rgb)
     }
 
+    /// Backgrounds that panels without focus keep.
+    pub fn lit(&self) -> Vec<Color> {
+        let styles = self.0.styles.values();
+        styles
+            .filter(|paint| paint.lit)
+            .filter_map(|paint| paint.bg.map(rgb))
+            .collect()
+    }
+
     /// Shade selected text. Themes without a color for it reverse the cell.
     pub fn select(&self, cell: &mut Cell) {
         let color = self.bg("text.selected");
@@ -81,10 +90,6 @@ impl Palette {
 
     pub fn span<'a>(&self, s: &'a Span) -> ratatui::text::Span<'a> {
         self.styled(&s.text, &s.style, s.bold, s.italic)
-    }
-
-    pub fn text<'a>(&self, (s, style): (&'a str, TextStyle)) -> ratatui::text::Span<'a> {
-        self.styled(s, style.tone, style.bold, style.italic)
     }
 
     fn styled<'a>(

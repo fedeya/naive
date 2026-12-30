@@ -5,7 +5,8 @@ mod terminal;
 pub mod wire;
 use crate::Agents;
 use naive_client::{
-    Action, AgentEvent, App, Command, Effect, History, Msg, NewSession, Response, RunId, Uuid,
+    Action, AgentEvent, App, Command, Effect, History, Msg, NewSession, Response, RunId, SessionId,
+    Uuid,
 };
 use naive_protocol::{
     ClientFrame, ClientRequest as C, DaemonEvent as E, DaemonReply as R, HostPath, Provider,
@@ -44,13 +45,11 @@ impl Input {
                 ClientFrame::Request {
                     request: C::CreateSession { .. }
                         | C::Submit { .. }
-                        | C::ImportSession { .. }
                         | C::SetTitle { .. }
                         | C::PromoteSession { .. }
                         | C::SetStage { .. }
                         | C::SetLink { .. }
                         | C::SetBackend { .. }
-                        | C::SetOption { .. }
                         | C::MarkRead { .. }
                         | C::DeleteSession(_),
                     ..
@@ -108,6 +107,36 @@ fn session_snapshot(s: &naive_core::Session, default: &str) -> SessionSnapshot {
         live: s.shared_turn(default).map(Box::new),
     }
 }
+enum HistoryLoad {
+    Recent,
+    Follow,
+    Older,
+}
+
+struct PendingHistory {
+    id: u64,
+    older_only: bool,
+    follow: bool,
+    load: Option<HistoryLoad>,
+}
+
+impl PendingHistory {
+    fn start(&mut self, app: &mut App, runtime: &mut Runtime, id: SessionId) {
+        if !app.sessions()[id.index()].syncing
+            && let Some(load) = self.load.take()
+        {
+            runtime.enqueue(match load {
+                HistoryLoad::Recent => app.load_history(id),
+                HistoryLoad::Follow if app.history_unsupported(app.backend(id)) => {
+                    app.load_history(id)
+                }
+                HistoryLoad::Follow => app.follow_history(id),
+                HistoryLoad::Older => app.load_older(id, 10),
+            });
+        }
+    }
+}
+
 pub struct Hub {
     id: Uuid,
     peers: HashMap<u64, Peer>,
@@ -122,7 +151,10 @@ pub struct Hub {
     known: HashMap<Uuid, SessionSummary>,
     locked: HashSet<Uuid>,
     providers: HashMap<String, Provider>,
-    pending: HashMap<(u64, Uuid), (u64, bool)>,
+    pending: HashMap<(u64, Uuid), PendingHistory>,
+    lookups: HashMap<Uuid, (u64, u64)>,
+    syncing: HashMap<SessionId, (u64, u64)>,
+    sync_reply: Option<(u64, u64, Answer)>,
     runs: HashSet<RunId>,
     resets: HashSet<(u64, Uuid)>,
     pub restart: Option<(bool, Option<String>)>,
@@ -146,6 +178,9 @@ impl Hub {
             locked: Default::default(),
             providers: Default::default(),
             pending: Default::default(),
+            lookups: Default::default(),
+            syncing: Default::default(),
+            sync_reply: None,
             runs: Default::default(),
             resets: Default::default(),
             restart: None,
@@ -199,9 +234,59 @@ impl Hub {
             let _ = runtime.disconnect_peer(id);
         }
     }
-    pub fn before(&mut self, app: &App, msg: &Msg) {
+    /// Show viewers a message that this process is about to apply. Both use the
+    /// duration that this sets on a finished turn without one.
+    pub fn before(&mut self, app: &App, msg: &mut Msg) {
         let (name, caps, options) = match msg {
-            Msg::StorageFailed => return self.broadcast(&E::StorageFailed),
+            Msg::Searched(token, result) => {
+                if let Some((peer, id)) = self.lookups.remove(token)
+                    && let Some(p) = self.peers.get_mut(&peer)
+                {
+                    p.reply(
+                        id,
+                        std::mem::replace(result, Ok(Default::default()))
+                            .map(|page| (R::SearchResults(page), vec![])),
+                    );
+                }
+                return;
+            }
+            Msg::Related(token, result) => {
+                if let Some((peer, id)) = self.lookups.remove(token)
+                    && let Some(p) = self.peers.get_mut(&peer)
+                {
+                    p.reply(
+                        id,
+                        std::mem::replace(result, Ok(vec![]))
+                            .map(|found| (R::TurnRelations(found), vec![])),
+                    );
+                }
+                return;
+            }
+            Msg::HistorySynced(sid, result) => {
+                if matches!(result, Ok(1..)) {
+                    let uuid = app.sessions()[sid.index()].uuid;
+                    for &peer in self.peers.keys() {
+                        if let Some(request) = self.pending.get_mut(&(peer, uuid)) {
+                            request.older_only = false;
+                        } else {
+                            self.resets.insert((peer, uuid));
+                        }
+                    }
+                }
+                if let Some((peer, id)) = self.syncing.remove(sid) {
+                    self.sync_reply = Some((
+                        peer,
+                        id,
+                        result.clone().map(|n| (R::HistorySynced(n), vec![])),
+                    ));
+                }
+                return;
+            }
+            Msg::StorageFailed => {
+                self.lookups.clear();
+                self.syncing.clear();
+                return self.broadcast(&E::StorageFailed);
+            }
             Msg::BackendCapabilities(n, c) => (n, Some(*c), None),
             Msg::BackendOptions(n, o) => (n, None, Some(o.clone())),
             Msg::Agent(event) => {
@@ -210,6 +295,19 @@ impl Hub {
                 };
                 if matches!(event, AgentEvent::History { .. }) {
                     return;
+                }
+                if let AgentEvent::Turn {
+                    run,
+                    change: naive_client::Change::Finished(_),
+                    duration_ms: duration_ms @ None,
+                    ..
+                } = event
+                {
+                    let run = s.local_run(*run);
+                    *duration_ms = s
+                        .active_turn()
+                        .filter(|t| t.id == run)
+                        .and_then(|t| t.elapsed_ms());
                 }
                 let event = E::AgentEvent(s.uuid, event.clone());
                 let keys = services::images(&event);
@@ -220,7 +318,7 @@ impl Hub {
                     if self
                         .pending
                         .get(&(peer, s.uuid))
-                        .is_some_and(|&(_, older)| !older)
+                        .is_some_and(|request| !request.older_only)
                     {
                         continue;
                     }
@@ -297,7 +395,10 @@ impl Hub {
                     E::TurnStarted(uuid, Box::new(s.shared_turn(&app.default_backend).unwrap()));
                 for (&peer, p) in &mut self.peers {
                     if p.sessions.contains_key(&uuid)
-                        && !self.pending.contains_key(&(peer, uuid))
+                        && self
+                            .pending
+                            .get(&(peer, uuid))
+                            .is_none_or(|request| request.older_only)
                         && p.session(uuid, &event)
                     {
                         self.resets.insert((peer, uuid));
@@ -330,28 +431,49 @@ impl Hub {
             p.images(services::images(&event));
             p.session(uuid, &event);
         }
-        self.pending.retain(|&(peer, uuid), &mut (id, older)| {
+        if let Some((peer, id, answer)) = self.sync_reply.take()
+            && let Some(p) = self.peers.get_mut(&peer)
+        {
+            p.reply(id, answer);
+        }
+        self.pending.retain(|&(peer, uuid), request| {
             let Some(p) = self.peers.get_mut(&peer) else {
                 return false;
             };
-            let Some(s) = app
-                .session_by_uuid(uuid)
-                .and_then(|id| app.workspace().get(id))
-            else {
+            let id = request.id;
+            let older = request.older_only;
+            let Some(sid) = app.session_by_uuid(uuid) else {
                 p.reply(id, Err("Unknown session".into()));
                 return false;
             };
-            if s.history == History::Loading || s.loading_older {
+            let Some(count) = p.sessions.get_mut(&uuid) else {
+                p.reply(id, Err("Subscription ended".into()));
+                return false;
+            };
+            request.start(app, runtime, sid);
+            let s = &app.sessions()[sid.index()];
+            if s.syncing || s.history == History::Loading || s.loading_older {
                 return true;
+            }
+            let notice = if request.follow {
+                app.history_available(app.backend(sid)).err()
+            } else if !older && s.older_failed && s.turns.is_empty() {
+                s.conversation
+                    .as_ref()
+                    .and_then(|c| app.history_available(&c.provider).err())
+            } else {
+                None
+            };
+            if s.history != History::Ready
+                && let Some(reason) = notice
+            {
+                p.reply(id, Err(reason));
+                return false;
             }
             if let History::Failed(reason) = &s.history {
                 p.reply(id, Err(reason.clone()));
                 return false;
             }
-            let Some(count) = p.sessions.get_mut(&uuid) else {
-                p.reply(id, Err("Subscription ended".into()));
-                return false;
-            };
             if older && s.older_failed && s.completed().count() <= *count {
                 p.reply(id, Err("Failed to load earlier history".into()));
                 return false;
@@ -376,6 +498,9 @@ impl Hub {
             };
             p.images(services::images(&event));
             p.send(&event, &[]);
+            if let Some(reason) = notice {
+                p.send(&E::Notice(reason), &[]);
+            }
             false
         });
         self.drop_failed(runtime)
@@ -447,6 +572,10 @@ impl Hub {
                                 control
                                     .map(|p| format!("control:{}", p.display()))
                                     .into_iter()
+                                    .chain(
+                                        ["sync_history", "search_turns", "turn_relations"]
+                                            .map(String::from),
+                                    )
                                     .collect()
                             },
                             providers: app
@@ -504,7 +633,14 @@ impl Hub {
                 let remote = self.peers[&peer].remote;
                 let control = if remote { None } else { control };
                 match request {
-                    C::Stop { .. } | C::Restart { .. } | C::WindowResult { .. } if remote => {
+                    C::Stop { .. }
+                    | C::Restart { .. }
+                    | C::WindowResult { .. }
+                    | C::SearchTurns(_)
+                    | C::TurnRelations(_)
+                    | C::SyncHistory(_)
+                        if remote =>
+                    {
                         self.peers.get_mut(&peer).unwrap().reply(
                             id,
                             Err("Local workspace control is unavailable remotely".into()),
@@ -519,36 +655,48 @@ impl Hub {
                             .send(&E::Bye(message), &[]);
                         self.disconnect(peer, runtime);
                     }
-                    C::ListImportable { cwd, provider } => {
-                        let tx = self.tx.clone();
-                        let result = runtime.list_importable(app, cwd.0, provider, move |items| {
-                            let tx = tx.clone();
-                            tokio::spawn(async move {
-                                let _ = tx
-                                    .send(Input::Done(
-                                        peer,
-                                        id,
-                                        items.map(|items| (R::Importable(items), vec![])),
-                                    ))
-                                    .await;
-                            });
-                        });
-                        if let Err(error) = result
-                            && let Some(p) = self.peers.get_mut(&peer)
-                        {
-                            p.reply(id, Err(err(error)));
-                        }
-                    }
-                    C::ListProjects
-                    | C::ResolvePath(_)
-                    | C::ListFiles { .. }
-                    | C::ReadFile { .. }
-                    | C::GitStatus(_) => {
+                    C::ListProjects | C::ResolvePath(_) => {
                         let tx = self.tx.clone();
                         tokio::spawn(async move {
                             let result = services::handle(request).await;
                             let _ = tx.send(Input::Done(peer, id, result)).await;
                         });
+                    }
+                    C::SearchTurns(_) | C::TurnRelations(_) if app.storage_failed() => {
+                        self.peers
+                            .get_mut(&peer)
+                            .unwrap()
+                            .reply(id, Err("Local history storage is unavailable".into()));
+                    }
+                    C::SearchTurns(query) => {
+                        let token = Uuid::now_v7();
+                        self.lookups.insert(token, (peer, id));
+                        runtime.enqueue(Effect::Search(token, query));
+                    }
+                    C::TurnRelations(request) => {
+                        let token = Uuid::now_v7();
+                        self.lookups.insert(token, (peer, id));
+                        runtime.enqueue(Effect::Relations(token, request));
+                    }
+                    C::SyncHistory(uuid) => {
+                        let result =
+                            app.session_by_uuid(uuid)
+                                .ok_or("Unknown session")
+                                .and_then(|sid| {
+                                    if self.syncing.contains_key(&sid)
+                                        || app.sessions()[sid.index()].syncing
+                                    {
+                                        return Err("Session is busy");
+                                    }
+                                    self.syncing.insert(sid, (peer, id));
+                                    runtime.enqueue(Effect::Sync(sid));
+                                    Ok(())
+                                });
+                        if let Err(reason) = result
+                            && let Some(p) = self.peers.get_mut(&peer)
+                        {
+                            p.reply(id, Err(reason.into()))
+                        }
                     }
                     C::SubscribeSession { session: uuid, .. } | C::LoadOlder(uuid)
                         if app.session_by_uuid(uuid).is_some() =>
@@ -556,24 +704,27 @@ impl Hub {
                         let older = matches!(request, C::LoadOlder(_));
                         let sid = app.session_by_uuid(uuid).unwrap();
                         let p = self.peers.get_mut(&peer).unwrap();
-                        if let Some((prev, _)) = self.pending.insert((peer, uuid), (id, older)) {
-                            p.reply(prev, Err("Subscription replaced".into()));
-                        }
                         let count = p.sessions.entry(uuid).or_default();
-                        let effect = if matches!(request, C::SubscribeSession { follow: true, .. })
-                        {
-                            app.follow_history(sid)
-                        } else if !older {
-                            app.load_history(sid)
-                        } else if app.sessions()[sid.index()].turns.len()
-                            <= *count
-                                + usize::from(app.sessions()[sid.index()].active_turn().is_some())
-                        {
-                            app.load_older(sid, 10)
+                        let s = &app.sessions()[sid.index()];
+                        let load = if matches!(request, C::SubscribeSession { follow: true, .. }) {
+                            Some(HistoryLoad::Follow)
+                        } else if !older || s.history == History::Unloaded {
+                            Some(HistoryLoad::Recent)
+                        } else if s.turns.len() <= *count + usize::from(s.active_turn().is_some()) {
+                            Some(HistoryLoad::Older)
                         } else {
-                            Effect::None
+                            None
                         };
-                        runtime.enqueue(effect);
+                        let mut pending = PendingHistory {
+                            id,
+                            older_only: older,
+                            follow: matches!(load, Some(HistoryLoad::Follow)),
+                            load,
+                        };
+                        pending.start(app, runtime, sid);
+                        if let Some(prev) = self.pending.insert((peer, uuid), pending) {
+                            p.reply(prev.id, Err("Subscription replaced".into()));
+                        }
                     }
                     C::CloseTerminal(shell) => self.close_shell(peer, id, shell),
                     C::TerminalColors(_)
@@ -695,21 +846,6 @@ impl Hub {
                 runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);
                 return Ok((R::SessionCreated(app.sessions()[id.index()].uuid), vec![]));
             }
-            C::ImportSession { cwd, conversation } => {
-                let backend = Some(conversation.provider.clone());
-                let (id, _) = app.create_shared(
-                    cwd.0,
-                    NewSession {
-                        conversation: Some(conversation),
-                        backend,
-                        background: true,
-                        ..Default::default()
-                    },
-                    None,
-                )?;
-                runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);
-                return Ok((R::SessionCreated(app.sessions()[id.index()].uuid), vec![]));
-            }
             C::WindowResult { token, accepted } => {
                 if let Some(request) = self.windows.remove(&(peer, token)) {
                     request.finish(accepted)
@@ -786,15 +922,6 @@ impl Hub {
                         .ok_or("Request or action is no longer available")?,
                 )
             }
-            C::SetOption {
-                session: uuid,
-                option,
-                value,
-            } => app.dispatch(Command::SetOption {
-                session: session(uuid)?,
-                option,
-                value,
-            }),
             C::SetBackend {
                 session: uuid,
                 backend,
@@ -923,7 +1050,309 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn turn_relations_answer_local_clients_and_stop_after_a_storage_failure() {
+        use naive_core::{RelationQuery, RelationRequest};
+        let dir = tempfile::tempdir().unwrap();
+        let config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let mut runtime = config.runtime;
+        runtime.attach_bridge().unwrap();
+        let (mut agents, _, _) = Agents::local(config.backends, dir.path()).unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        let mut wakes = Vec::new();
+        for (peer, remote) in [(1, false), (2, true)] {
+            let (out, wake) = Outbox::new();
+            wakes.push(wake);
+            let join = Input::Join(peer, 1, out, remote);
+            hub.input(join, &mut app, &mut runtime, &mut agents, None, None)
+                .await;
+        }
+        let reply = |hub: &Hub, peer: u64, id: u64| {
+            hub.peers[&peer]
+                .out
+                .events()
+                .into_iter()
+                .find_map(|event| match event {
+                    E::Reply { id: found, result } if found == id => Some(result),
+                    _ => None,
+                })
+        };
+        let ask = |id| {
+            let request = C::TurnRelations(RelationRequest::Find(RelationQuery::default()));
+            ClientFrame::Request { id, request }
+        };
+        for (peer, id) in [(1, 7), (2, 7), (1, 8)] {
+            let input = Input::Frame(peer, ask(id), vec![]);
+            hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
+                .await;
+        }
+        assert!(matches!(reply(&hub, 2, 7), Some(Err(_))));
+        assert!(reply(&hub, 1, 7).is_none());
+        let Effect::Relations(token, _) = runtime.update(&mut app, Msg::Wake).effect else {
+            panic!("expected a query")
+        };
+        hub.before(&app, &mut Msg::Related(token, Ok(vec![])));
+        assert!(matches!(
+            reply(&hub, 1, 7),
+            Some(Ok(R::TurnRelations(found))) if found.is_empty()
+        ));
+
+        let mut failed = Msg::StorageFailed;
+        hub.before(&app, &mut failed);
+        runtime.update(&mut app, failed);
+        assert!(hub.lookups.is_empty());
+        let input = Input::Frame(1, ask(9), vec![]);
+        hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
+            .await;
+        assert!(matches!(reply(&hub, 1, 9), Some(Err(reason)) if reason.contains("unavailable")));
+    }
+
+    #[tokio::test]
+    async fn shared_history_waits_for_sync_before_replying() {
+        use naive_client::{ConversationRef, HistoricalTurn, Outcome, Turn};
+        let dir = tempfile::tempdir().unwrap();
+        let config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let mut runtime = config.runtime;
+        runtime.attach_bridge().unwrap();
+        let (mut agents, _, _) = Agents::local(config.backends, dir.path()).unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        app.clear_focus();
+        let (out, _wake) = Outbox::new();
+        hub.input(
+            Input::Join(1, 1, out, false),
+            &mut app,
+            &mut runtime,
+            &mut agents,
+            None,
+            None,
+        )
+        .await;
+        let turn = |prompt: &str| HistoricalTurn {
+            prompt: prompt.into(),
+            items: vec![],
+            outcome: Outcome::Completed,
+            provider_change: None,
+            native_turn_id: None,
+            duration_ms: None,
+        };
+        for older in [false, true] {
+            for result in [Ok(0), Ok(1), Err("offline".to_string())] {
+                let conversation = ConversationRef {
+                    provider: "demo".into(),
+                    native_id: Uuid::now_v7().to_string(),
+                };
+                let id = app.workspace_mut().restore(
+                    dir.path().into(),
+                    naive_core::Record {
+                        conversation: Some(conversation.clone()),
+                        activity: 1,
+                        ..Default::default()
+                    },
+                );
+                let session = app.sessions()[id.index()].uuid;
+                assert!(app.current().is_none());
+                let request = if older {
+                    app.workspace_mut()
+                        .replace_history(id, vec![turn("saved")], true);
+                    hub.peers.get_mut(&1).unwrap().sessions.insert(session, 1);
+                    C::LoadOlder(session)
+                } else {
+                    C::SubscribeSession {
+                        session,
+                        follow: false,
+                    }
+                };
+                app.begin_sync(id).unwrap();
+                hub.input(
+                    Input::Frame(1, ClientFrame::Request { id: 7, request }, vec![]),
+                    &mut app,
+                    &mut runtime,
+                    &mut agents,
+                    None,
+                    None,
+                )
+                .await;
+                hub.publish(&mut app, &mut runtime);
+                let waiting = |hub: &Hub| {
+                    assert!(
+                        !hub.peers[&1]
+                            .out
+                            .events()
+                            .iter()
+                            .any(|e| matches!(e, E::Reply { id: 7, .. } | E::SessionReset(_)))
+                    );
+                };
+                waiting(&hub);
+                let added = result == Ok(1);
+                if added {
+                    app.workspace_mut().append_history(
+                        id,
+                        vec![Turn::historical(RunId::session(id), turn("new"))],
+                        2,
+                        1,
+                    );
+                }
+                let mut msg = Msg::HistorySynced(id, result);
+                hub.before(&app, &mut msg);
+                let update = runtime.update(&mut app, msg);
+                hub.publish(&mut app, &mut runtime);
+                waiting(&hub);
+                let effect = if update.effect == Effect::None {
+                    runtime.update(&mut app, Msg::Wake).effect
+                } else {
+                    update.effect
+                };
+                assert!(
+                    matches!(effect, Effect::Agent(Action::LoadHistory { session: target, cursor, .. })
+                        if target == id && cursor.is_some() == older)
+                );
+                let turns = if older {
+                    vec![turn("earlier")]
+                } else if added {
+                    vec![turn("saved"), turn("new")]
+                } else {
+                    vec![turn("saved")]
+                };
+                app.workspace_mut().apply(AgentEvent::History {
+                    session: id,
+                    conversation,
+                    older: None,
+                    result: Ok(turns),
+                });
+                hub.publish(&mut app, &mut runtime);
+                let replies = hub.peers[&1].out.events();
+                let result = replies
+                    .into_iter()
+                    .find_map(|e| match e {
+                        E::Reply { id: 7, result } => Some(result.unwrap()),
+                        _ => None,
+                    })
+                    .unwrap();
+                let turns = match result {
+                    R::SessionSnapshot(s) => s.turns,
+                    R::Older { turns, .. } if older && !added => turns,
+                    _ => panic!("wrong history reply"),
+                };
+                for turn in &turns {
+                    assert!(
+                        app.sessions()[id.index()]
+                            .turns
+                            .iter()
+                            .any(|t| Some(t.uuid) == turn.uuid && t.prompt == turn.history.prompt)
+                    );
+                }
+                let expected = match (older, added) {
+                    (false, false) => vec!["saved"],
+                    (false, true) => vec!["saved", "new"],
+                    (true, false) => vec!["earlier"],
+                    (true, true) => vec!["earlier", "saved", "new"],
+                };
+                assert_eq!(
+                    turns
+                        .iter()
+                        .map(|t| t.history.prompt.as_str())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unsupported_follow_loads_an_unloaded_session_before_notifying() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let mut runtime = config.runtime;
+        runtime.attach_bridge().unwrap();
+        let (mut agents, _, _) = Agents::local(config.backends, dir.path()).unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        app.workspace_mut().set_local_history(true);
+        let id = app.workspace_mut().restore(
+            dir.path().into(),
+            naive_core::Record {
+                conversation: Some(naive_client::ConversationRef {
+                    provider: "echo".into(),
+                    native_id: "thread".into(),
+                }),
+                activity: 1,
+                ..Default::default()
+            },
+        );
+        app.update(Msg::BackendCapabilities(
+            "echo".into(),
+            naive_core::Capabilities {
+                history: false,
+                interrupt: false,
+                steer: false,
+                respond: false,
+            },
+        ));
+        let session = app.sessions()[id.index()].uuid;
+        assert_eq!(app.sessions()[id.index()].history, History::Unloaded);
+        let (out, _wake) = Outbox::new();
+        let request = C::SubscribeSession {
+            session,
+            follow: true,
+        };
+        for input in [
+            Input::Join(1, 1, out, false),
+            Input::Frame(1, ClientFrame::Request { id: 7, request }, vec![]),
+        ] {
+            hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
+                .await;
+        }
+        hub.publish(&mut app, &mut runtime);
+        assert_eq!(app.sessions()[id.index()].history, History::Loading);
+        assert!(matches!(
+            runtime.update(&mut app, Msg::Wake).effect,
+            Effect::Agent(Action::LoadHistory { session: target, follow: false, .. }) if target == id
+        ));
+        let turn = naive_client::HistoricalTurn {
+            prompt: "saved".into(),
+            items: vec![],
+            outcome: naive_client::Outcome::Completed,
+            provider_change: None,
+            native_turn_id: None,
+            duration_ms: None,
+        };
+        app.update(Msg::Stored(naive_core::StoredPage {
+            session: id,
+            turns: vec![naive_client::Turn::historical(RunId::session(id), turn)],
+            before: None,
+            failed: None,
+            join_index: None,
+            recovered: None,
+        }));
+        hub.publish(&mut app, &mut runtime);
+        let events = hub.peers[&1].out.events();
+        assert!(events.iter().any(|event| matches!(event,
+            E::Reply { id: 7, result: Ok(R::SessionSnapshot(snapshot)) }
+            if snapshot.session == session && snapshot.turns[0].history.prompt == "saved"
+        )));
+        assert!(events.iter().any(|event| matches!(event,
+            E::Notice(reason) if reason == "echo does not support history"
+        )));
+    }
+
+    #[tokio::test]
     async fn older_history_failure_returns_an_error_instead_of_empty_page() {
+        check_older_failure(false).await;
+    }
+
+    #[tokio::test]
+    async fn turn_started_reaches_a_peer_while_older_history_fails() {
+        check_older_failure(true).await;
+    }
+
+    async fn check_older_failure(submit: bool) {
         let dir = tempfile::tempdir().unwrap();
         let mut config = naive_runtime::config::Source::Bundled
             .load_as(naive_runtime::Role::Daemon)
@@ -949,6 +1378,8 @@ mod tests {
                 conversation: conversation.clone(),
                 older: Some("cursor-1".into()),
                 result: Ok(vec![naive_client::HistoricalTurn {
+                    provider_change: None,
+                    native_turn_id: None,
                     prompt: "first".into(),
                     items: Vec::new(),
                     outcome: naive_client::Outcome::Completed,
@@ -956,17 +1387,6 @@ mod tests {
                 }]),
             });
         assert!(app.workspace_mut().load_older(id).is_some());
-        app.workspace_mut()
-            .apply(naive_client::AgentEvent::History {
-                session: id,
-                conversation,
-                older: None,
-                result: Err("offline".into()),
-            });
-        let s = app.workspace().get(id).unwrap();
-        assert_eq!(s.history, History::Ready);
-        assert!(s.older_failed);
-
         let (out, _wake) = Outbox::new();
         let peer = Peer {
             remote: false,
@@ -978,7 +1398,38 @@ mod tests {
             checks: VecDeque::new(),
         };
         hub.peers.insert(1, peer);
-        hub.pending.insert((1, uuid), (7, true));
+        hub.pending.insert(
+            (1, uuid),
+            PendingHistory {
+                id: 7,
+                older_only: true,
+                follow: false,
+                load: None,
+            },
+        );
+
+        if submit {
+            assert!(matches!(
+                app.submit_shared(id, "next".into(), None),
+                Effect::Agent(Action::Submit(_))
+            ));
+            hub.publish(&mut app, &mut config.runtime);
+            assert!(
+                hub.peers[&1].out.events().iter().any(|event| {
+                    matches!(event, E::TurnStarted(session, _) if *session == uuid)
+                })
+            );
+        }
+        app.workspace_mut()
+            .apply(naive_client::AgentEvent::History {
+                session: id,
+                conversation,
+                older: None,
+                result: Err("offline".into()),
+            });
+        let s = app.workspace().get(id).unwrap();
+        assert_eq!(s.history, History::Ready);
+        assert!(s.older_failed);
 
         hub.publish(&mut app, &mut config.runtime);
 

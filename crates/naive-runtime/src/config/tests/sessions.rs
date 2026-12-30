@@ -10,7 +10,7 @@ const ONE_PROJECT: &str = "require('naive.sessions').group = function() return '
 /// Saved sessions called "task 1" and so on. The last one has focus.
 fn restored(count: usize) -> (Runtime, App, Command) {
     let config = parse(ONE_PROJECT).unwrap();
-    let key = leader_callback(&config.keymap, 's');
+    let key = window_key(&config.keymap, "<prefix>s");
     let sessions = (1..=count).map(|n| SavedSession {
         directory: format!("/work/project-{n}").into(),
         project: None,
@@ -89,6 +89,8 @@ fn history(runtime: &mut Runtime, app: &mut App, n: usize, prompt: &str, reply: 
         session: app.sessions()[n - 1].id,
         conversation: conversation(n),
         result: Ok(vec![HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
             duration_ms: Some(154_000),
             prompt: prompt.into(),
             items: vec![tool, message("reply", reply)],
@@ -406,7 +408,7 @@ fn active(app: &App) -> usize {
 fn organized() -> (Runtime, App, [Command; 3]) {
     let map = parse("").unwrap().keymap;
     let next = window_key(&map, "]s");
-    let actions = [leader_callback(&map, 'd'), leader_callback(&map, 'D'), next];
+    let actions = [window_key(&map, "gs"), window_key(&map, "gD"), next];
     let (mut runtime, mut app, _) = restored(4);
     let id = app.sessions()[1].id;
     run(&mut runtime, &mut app, Command::Focus(id));
@@ -618,6 +620,8 @@ fn prepending_keeps_the_reading_position_and_the_live_run() {
             conversation: conversation(1),
             older: Some(prompt.into()),
             result: Ok(vec![HistoricalTurn {
+                provider_change: None,
+                native_turn_id: None,
                 duration_ms: None,
                 prompt: prompt.into(),
                 items: vec![],
@@ -1489,6 +1493,8 @@ fn update_follows_up_only_on_interrupted_threads_without_touching_drafts_or_focu
         session: first,
         conversation: conversation(1),
         result: Ok(vec![HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
             duration_ms: None,
             prompt: "original task".into(),
             items: vec![],
@@ -1527,6 +1533,8 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
                 conversation: conversation(1),
                 older: Some("page".into()),
                 result: Ok(vec![HistoricalTurn {
+                    provider_change: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt: "recent".into(),
                     items: vec![],
@@ -1565,6 +1573,10 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
             assert!(submit.text.contains("initial answer"));
             assert!(submit.text.contains("recent"));
             assert!(submit.text.ends_with("continue"));
+            let turn = app.current().unwrap().active_turn().unwrap();
+            assert_eq!(turn.prompt, "continue");
+            let context = turn.handoff_context.as_deref().unwrap();
+            assert!(context.contains("initial answer") && !context.contains("naive-context"));
         }
     }
 }
@@ -1715,6 +1727,8 @@ fn a_tool_can_read_cold_and_older_history_without_focusing_the_target() {
             conversation: conversation(1),
             older: Some("page".into()),
             result: Ok(vec![HistoricalTurn {
+                provider_change: None,
+                native_turn_id: None,
                 duration_ms: None,
                 prompt: "recent".into(),
                 items: vec![],
@@ -1752,7 +1766,17 @@ fn pending_history_tools_expire_with_their_callers_turn() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
-    assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
+    let Effect::Search(token, query) = rt.update(&mut app, Msg::Wake).effect else {
+        panic!("expected index search")
+    };
+    assert_eq!(query.sessions, Some(vec![app.sessions()[0].uuid]));
+    assert_eq!(
+        loading(
+            rt.update(&mut app, Msg::Searched(token, Err("unavailable".into())))
+                .effect
+        ),
+        1
+    );
     rt.update(
         &mut app,
         Msg::Agent(AgentEvent::turn(
@@ -1762,6 +1786,44 @@ fn pending_history_tools_expire_with_their_callers_turn() {
     );
     assert!(rx.try_recv().unwrap().is_err());
     history(&mut rt, &mut app, 1, "old prompt", "late response");
+}
+
+/// Settle with a store that saves every relation, returning those apart, or
+/// refuses all of them for a reason.
+pub(super) fn settle_relations(
+    rt: &mut Runtime,
+    app: &mut App,
+    refusal: Option<&str>,
+) -> (Vec<Effect>, Vec<naive_client::NewRelation>) {
+    use naive_client::{RelationRequest, TurnRelation};
+    let (mut effects, mut saved) = (vec![], vec![]);
+    let mut queue = std::collections::VecDeque::from(settle(rt, app));
+    while let Some(effect) = queue.pop_front() {
+        let Effect::Relations(token, RelationRequest::Save(relation)) = effect else {
+            effects.push(effect);
+            continue;
+        };
+        let reply = TurnRelation {
+            from_turn: relation.from,
+            from_session: naive_client::Uuid::now_v7(),
+            to_turn: relation.to,
+            to_session: naive_client::Uuid::now_v7(),
+            kind: relation.kind.clone(),
+            data: None,
+            created_at: 1,
+        };
+        let result = match refusal {
+            Some(reason) => Err(reason.to_owned()),
+            None => {
+                saved.push(relation);
+                Ok(vec![reply])
+            }
+        };
+        queue.push_back(rt.update(app, Msg::Related(token, result)).effect);
+        queue.extend(settle(rt, app));
+        queue.retain(|effect| *effect != Effect::None);
+    }
+    (effects, saved)
 }
 
 /// Run the timers that are due, collecting what they ask the host to do.
@@ -1879,12 +1941,16 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         &mut app,
         turn(task.run, Change::Finished(Outcome::Completed)),
     );
-    assert_eq!(settle(&mut rt, &mut app), [], "the parent is still working");
+    assert_eq!(
+        settle_relations(&mut rt, &mut app, None).0,
+        [],
+        "the parent is still working"
+    );
     rt.update(
         &mut app,
         turn(work.run, Change::Finished(Outcome::Completed)),
     );
-    let effects = settle(&mut rt, &mut app);
+    let effects = settle_relations(&mut rt, &mut app, None).0;
     let [Effect::Agent(Action::Submit(wake))] = effects.as_slice() else {
         panic!("{effects:?}")
     };
@@ -1903,7 +1969,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         &mut app,
         turn(wake.run, Change::Finished(Outcome::Completed)),
     );
-    assert_eq!(settle(&mut rt, &mut app), []);
+    assert_eq!(settle_relations(&mut rt, &mut app, None).0, []);
     let effect = app.follow_up(parent, "and then?".into(), None);
     let Effect::Agent(Action::Submit(wake)) = effect else {
         panic!()
@@ -1915,12 +1981,13 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
 
     let id = serde_json::json!({"session_id":reply["session_id"],"message":"Fix them"});
     rt.call_tool(&mut app, parent, "send_message", id).unwrap();
-    let effects = settle(&mut rt, &mut app);
+    let effects = settle_relations(&mut rt, &mut app, None).0;
     let [Effect::Agent(Action::Submit(again))] = effects.as_slice() else {
         panic!("{effects:?}")
     };
     assert_eq!(again.run.session, task.run.session);
-    assert!(again.text.ends_with("</naive-origin>\n\nFix them"));
+    assert!(again.text.ends_with("Fix them") && !again.text.contains("<naive-origin"));
+    assert_eq!(again.origin.as_ref().unwrap().0["kind"], "naive.messages");
     rt.update(
         &mut app,
         turn(again.run, Change::Started(thread("claude", "c"))),
@@ -1928,7 +1995,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
     let id = serde_json::json!({"session_id":reply["session_id"]});
     rt.call_tool(&mut app, parent, "stop_task", id).unwrap();
     assert_eq!(
-        settle(&mut rt, &mut app),
+        settle_relations(&mut rt, &mut app, None).0,
         [Effect::Agent(Action::Interrupt(again.run))]
     );
     rt.update(
@@ -1939,7 +2006,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         &mut app,
         turn(wake.run, Change::Finished(Outcome::Completed)),
     );
-    assert_eq!(settle(&mut rt, &mut app), []);
+    assert_eq!(settle_relations(&mut rt, &mut app, None).0, []);
     assert_eq!(app.current().unwrap().id, elsewhere);
     assert_eq!(app.current().unwrap().draft, "unfinished");
 }
@@ -2010,4 +2077,356 @@ fn a_full_cache_of_running_sessions_still_serves_a_history_reader() {
             Effect::Agent(Action::Submit(_))
         ));
     }
+}
+
+#[test]
+fn failed_conversation_retries_on_enter() {
+    let (mut runtime, mut app, _) = restored(2);
+    let session = app.sessions()[0].id;
+    assert_eq!(
+        loading(run(&mut runtime, &mut app, Command::Focus(session))),
+        1
+    );
+    runtime.update(
+        &mut app,
+        Msg::Agent(AgentEvent::History {
+            session,
+            conversation: conversation(1),
+            older: None,
+            result: Err("missing\nthread".into()),
+        }),
+    );
+    let panes = runtime.compose(&mut app, 120, 28);
+    let (panel, view) = panes
+        .iter()
+        .find_map(|pane| {
+            let view = pane.document.as_ref()?;
+            row_of(view, "status").map(|_| (pane.id, view))
+        })
+        .unwrap();
+    let rows: Vec<String> = view
+        .rows
+        .iter()
+        .map(|row| row.line.spans.iter().map(|s| s.text.as_str()).collect())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "Could not load history. Press Enter to retry.",
+            "missing thread"
+        ]
+    );
+    let generation = view.generation;
+    run(&mut runtime, &mut app, Command::FocusPanel(panel));
+    let key = Command::ListKey(panel, "<CR>".into(), Some(generation));
+    assert_eq!(loading(run(&mut runtime, &mut app, key)), 1);
+}
+
+#[test]
+fn sync_command_reports_appends_noop_and_error() {
+    let (mut rt, mut app, _) = restored(1);
+    let id = app.current().unwrap().id;
+    for (result, notice) in [
+        (Ok(2), "Synced 2 turns"),
+        (Ok(0), "Already up to date"),
+        (Err("No history".into()), "No history"),
+    ] {
+        assert_eq!(command_line(&mut rt, &mut app, "sync"), Effect::Sync(id));
+        rt.update(&mut app, Msg::HistorySynced(id, result));
+        assert_eq!(notification(&rt).as_deref(), Some(notice));
+    }
+}
+
+#[test]
+fn focus_during_sync_resumes_the_deferred_history_load() {
+    for result in [Ok(0), Ok(1), Err("offline".into())] {
+        let (_, mut app, _) = restored(2);
+        let id = app.sessions()[0].id;
+        app.begin_sync(id).unwrap();
+        assert!(!matches!(
+            app.dispatch(Command::Focus(id)),
+            Effect::Agent(Action::LoadHistory { .. })
+        ));
+        assert_eq!(
+            loading(app.update(Msg::HistorySynced(id, result)).effect),
+            1
+        );
+    }
+}
+
+#[test]
+fn storage_failure_completes_pending_sync_and_unlocks_the_session() {
+    let (mut rt, mut app, _) = restored(1);
+    let id = app.current().unwrap().id;
+    assert_eq!(command_line(&mut rt, &mut app, "sync"), Effect::Sync(id));
+    app.begin_sync(id).unwrap();
+    rt.update(&mut app, Msg::StorageFailed);
+    assert!(!app.current().unwrap().busy());
+    assert!(notification(&rt).unwrap().contains("storage"));
+}
+
+#[test]
+fn daemon_backfill_dispatches_only_one_page_at_a_time() {
+    let (mut rt, mut app, _) = restored(2);
+    fn next(rt: &mut Runtime, app: &mut App) -> Effect {
+        for _ in 0..10 {
+            rt.expire_next_timer();
+            let effect = rt.update(app, Msg::Timer).effect;
+            if effect != Effect::None {
+                return effect;
+            }
+        }
+        panic!("missing backfill request")
+    }
+    rt.storage_ready().unwrap();
+    assert!(settle(&mut rt, &mut app).is_empty());
+    assert_eq!(next(&mut rt, &mut app), Effect::Backfill(None));
+    let sessions = app.sessions();
+    let (first, second) = (sessions[0].id, sessions[1].id);
+    let rows = vec![
+        (sessions[0].uuid, "codex".into()),
+        (sessions[1].uuid, "claude".into()),
+    ];
+    assert_eq!(
+        rt.update(&mut app, Msg::Incomplete(Ok(rows))).effect,
+        Effect::Backfill(Some(second))
+    );
+    assert_eq!(
+        rt.update(&mut app, Msg::Backfilled(Err("missing".into())))
+            .effect,
+        Effect::None
+    );
+    assert_eq!(next(&mut rt, &mut app), Effect::Backfill(Some(first)));
+}
+
+#[test]
+fn complete_literal_search_replies_without_loading_the_transcript() {
+    let (mut rt, mut app, _) = restored(2);
+    let caller = app.current().unwrap().id;
+    let target = app.sessions()[0].uuid;
+    app.dispatch(Command::SetDraft {
+        session: caller,
+        text: "search".into(),
+    });
+    assert!(matches!(app.dispatch(Command::Submit), Effect::Agent(_)));
+    let args = serde_json::json!({"query":"old prompt","all_projects":true,"cursor": format!("{target}:47")});
+    let crate::ToolReply::Later(read) = rt
+        .call_tool(&mut app, caller, "search_sessions", args)
+        .unwrap()
+    else {
+        panic!("expected search");
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    let Effect::Search(token, query) = rt.update(&mut app, Msg::Wake).effect else {
+        panic!("expected search")
+    };
+    assert_eq!(query.sessions, Some(vec![target]));
+    let page = naive_client::SearchPage {
+        matches: vec![naive_client::SearchHit {
+            uuid: target,
+            turn_uuid: naive_client::Uuid::now_v7(),
+            seq: -43,
+            offset: 47,
+            match_in: "prompt".into(),
+            snippet: "Old prompt".into(),
+            history_complete: true,
+        }],
+        has_more: false,
+    };
+    assert_eq!(
+        rt.update(&mut app, Msg::Searched(token, Ok(page))).effect,
+        Effect::None
+    );
+    let result = rx.try_recv().unwrap().unwrap();
+    assert_eq!(result["sessions"][0]["offset"], 47);
+    assert_eq!(result["sessions"][0]["snippet"], "Old prompt");
+    assert!(app.sessions()[0].turns.is_empty());
+}
+
+#[test]
+fn a_followed_turn_with_another_provider_index_reports_its_end() {
+    use naive_client::{Outcome, RunId, StoredPage, Turn};
+    let (mut rt, mut app, _) = restored(2);
+    rt.lua
+        .load(
+            r#"
+            ended = {}
+            for _, name in ipairs({ "session.finish", "session.idle" }) do
+              naive.on(name, function(event) table.insert(ended, name .. " " .. event.turn_uuid) end)
+            end
+            "#,
+        )
+        .exec()
+        .unwrap();
+    let session = app.sessions()[0].id;
+    assert_eq!(loading(run(&mut rt, &mut app, Command::Focus(session))), 1);
+    let past = |index| {
+        let turn = HistoricalTurn {
+            prompt: "old".into(),
+            outcome: Outcome::Completed,
+            items: vec![],
+            provider_change: None,
+            native_turn_id: None,
+            duration_ms: None,
+        };
+        Turn::historical(RunId { session, index }, turn)
+    };
+    let page = StoredPage {
+        join_index: Some(5),
+        recovered: None,
+        session,
+        turns: vec![past(0), past(1)],
+        before: None,
+        failed: None,
+    };
+    rt.update(&mut app, Msg::Stored(page));
+    let followed = RunId { session, index: 5 };
+    for change in [
+        Change::Joined(conversation(1), "outside".into()),
+        Change::Finished(Outcome::Completed),
+    ] {
+        rt.update(&mut app, Msg::Agent(AgentEvent::turn(followed, change)));
+    }
+    settle(&mut rt, &mut app);
+    let turns = &app.sessions()[0].turns;
+    let turn = turns.last().unwrap();
+    assert_eq!((turns.len(), turn.id.index, turn.active()), (3, 2, false));
+    assert_eq!(
+        rt.lua.globals().get::<Vec<String>>("ended").unwrap(),
+        ["session.finish", "session.idle"].map(|name| format!("{name} {}", turn.uuid))
+    );
+}
+
+#[test]
+fn turn_relations_reach_lua_and_fail_for_mounts_and_lost_storage() {
+    use naive_client::{RelationDirection, RelationQuery, RelationRequest, TurnRelation, Uuid};
+    let (mut rt, mut app, _) = restored(2);
+    let globals = rt.lua.globals();
+    let run = |rt: &mut Runtime, app: &mut App, code: &str| {
+        let action = rt.lua.load(code).into_function().unwrap();
+        rt.lua.globals().set("act", action).unwrap();
+        rt.lua.load("naive.defer(0, act, true)").exec().unwrap();
+        settle(rt, app)
+    };
+    let (from, to) = (Uuid::now_v7(), Uuid::now_v7());
+    let save = format!(
+        "naive.sessions.relate_turns({{ from = '{from}', to = '{to}', kind = 'x.y', data = {{ n = 1 }} }},
+           function(saved, reason) result = saved and saved.data.n or reason end)"
+    );
+    let find = "local found, reason = naive.sessions.turn_relations({
+          sessions = { 2 }, direction = 'incoming', kind = 'x.y', limit = 7, offset = 14 })
+        result = found and #found .. ' ' .. found[1].to_session .. ' ' .. tostring(found[1].from_session) or reason";
+    let effects = run(&mut rt, &mut app, &format!("{save}\n{find}"));
+    let [
+        Effect::Relations(saving, RelationRequest::Save(relation)),
+        Effect::Relations(finding, RelationRequest::Find(query)),
+    ] = &effects[..]
+    else {
+        panic!("{effects:?}")
+    };
+    assert_eq!((relation.from, relation.to), (from, to));
+    assert_eq!(relation.data, Some(serde_json::json!({"n": 1})));
+    let session = app.sessions()[1].uuid;
+    let expected = RelationQuery {
+        turns: vec![],
+        sessions: vec![session],
+        direction: RelationDirection::Incoming,
+        kind: Some("x.y".into()),
+        limit: 7,
+        offset: 14,
+    };
+    assert_eq!(*query, expected);
+    let row = TurnRelation {
+        from_turn: from,
+        from_session: Uuid::now_v7(),
+        to_turn: to,
+        to_session: session,
+        kind: "x.y".into(),
+        data: relation.data.clone(),
+        created_at: 5,
+    };
+    rt.update(&mut app, Msg::Related(*saving, Ok(vec![row.clone()])));
+    assert_eq!(globals.get::<i64>("result").unwrap(), 1);
+    rt.update(&mut app, Msg::Related(*finding, Ok(vec![row])));
+    assert_eq!(globals.get::<String>("result").unwrap(), "1 2 nil");
+
+    for (data, expected) in [
+        ("('x'):rep(65536)", "65536 bytes"),
+        (
+            "naive.json.decode(('['):rep(65) .. (']'):rep(65))",
+            "64 levels",
+        ),
+    ] {
+        let save = save.replace("{ n = 1 }", data);
+        assert_eq!(run(&mut rt, &mut app, &save), []);
+        let reason = globals.get::<String>("result").unwrap();
+        assert!(reason.contains(expected), "{reason}");
+    }
+
+    app.workspace_mut()
+        .restore_on_host(Some("studio".into()), "/work".into(), Default::default());
+    assert_eq!(run(&mut rt, &mut app, &find.replace("{ 2 }", "{ 3 }")), []);
+    let reason = globals.get::<String>("result").unwrap();
+    assert!(reason.contains("local sessions"), "{reason}");
+
+    assert_eq!(run(&mut rt, &mut app, find).len(), 1);
+    for _ in 0..2 {
+        rt.update(&mut app, Msg::StorageFailed);
+        settle(&mut rt, &mut app);
+        let reason = globals.get::<String>("result").unwrap();
+        assert!(reason.contains("storage is unavailable"), "{reason}");
+        globals.set("result", "").unwrap();
+        assert_eq!(run(&mut rt, &mut app, find), []);
+    }
+}
+
+#[test]
+fn tools_can_read_turn_relations_but_not_write_them() {
+    let mut rt = parse(
+        r#"
+        naive.tools.register("sources", {
+          description = "Count the turns that led to this session",
+          run = function(ctx)
+            return naive.sessions.turn_relations({ sessions = { ctx.session } }, function(found)
+              return { count = #found }
+            end)
+          end,
+        })
+        naive.tools.register("forge", {
+          description = "Attempt a write",
+          run = function(ctx)
+            local turn = naive.sessions.turns(ctx.session, { last = 1 })[1].uuid
+            return naive.sessions.relate_turns({ from = turn, to = turn, kind = "x" }, function() end)
+          end,
+        })
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    let id = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session: id,
+        text: "go".into(),
+    });
+    app.dispatch(Command::Submit);
+    let none = || serde_json::json!({});
+    let error = rt.call_tool(&mut app, id, "forge", none()).unwrap_err();
+    assert!(error.to_string().contains("only read"), "{error}");
+    let crate::ToolReply::Later(read) = rt.call_tool(&mut app, id, "sources", none()).unwrap()
+    else {
+        panic!("expected a query")
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    let Effect::Relations(token, _) = rt.update(&mut app, Msg::Wake).effect else {
+        panic!("expected a query")
+    };
+    rt.update(&mut app, Msg::Related(token, Ok(vec![])));
+    assert_eq!(
+        rx.try_recv().unwrap().unwrap(),
+        serde_json::json!({"count": 0})
+    );
 }

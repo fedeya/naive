@@ -22,6 +22,7 @@ pub(crate) struct Strip {
 
 #[derive(Debug)]
 enum Layout {
+    Fallback,
     Inline {
         first: u16,
         total: u16,
@@ -78,11 +79,14 @@ pub(crate) fn line(
     pixel_line(row, palette.base_rgb())
 }
 
+/// Two pixels per cell. The background is the lower one.
+pub(crate) const PIXELS: &str = "▀";
+
 fn pixel_line(row: &PixelRow, base: [u8; 3]) -> ratatui::text::Line<'static> {
     use crate::palette::Palette;
     use ratatui::style::Stylize;
     ratatui::text::Line::from_iter(row.cells.iter().map(|&[top, bottom]| {
-        "▀"
+        PIXELS
             .fg(Palette::pixel_on(base, top))
             .bg(Palette::pixel_on(base, bottom))
     }))
@@ -95,13 +99,36 @@ pub(crate) fn draw_line(
     content: &naive_ui::Line,
     palette: &crate::palette::Palette,
 ) {
+    draw_line_with_overlays(frame, strips, area, content, palette, |_| false)
+}
+
+pub(crate) fn draw_line_with_overlays(
+    frame: &mut ratatui::Frame,
+    strips: &mut Vec<Strip>,
+    area: Rect,
+    content: &naive_ui::Line,
+    palette: &crate::palette::Palette,
+    covered: impl Fn(std::ops::Range<u16>) -> bool,
+) {
     for (column, pixels) in &content.graphics {
         if *column >= area.width {
             continue;
         }
         let width = (area.width - column).min(pixels.cells.len() as u16);
         let rect = Rect::new(area.x + column, area.y, width, 1);
-        record(strips, rect, pixels);
+        if covered(*column..*column + width) {
+            if let Some(image) = &pixels.graphic
+                && image.pixels == Pixels::Pending
+            {
+                strips.push(Strip {
+                    image: Arc::clone(image),
+                    area: rect,
+                    layout: Layout::Fallback,
+                });
+            }
+        } else {
+            record(strips, rect, pixels);
+        }
         frame.render_widget(line(pixels, palette), rect);
     }
 }
@@ -470,6 +497,7 @@ impl Strip {
             Layout::Embedded { pane, placed } => {
                 return self.clipped(*pane, placed, screen, (cw, ch));
             }
+            Layout::Fallback => return None,
             Layout::Inline { first, total, cell } => (*first, *total, *cell),
         };
         let same_aspect = u32::from(w) * u32::from(ch) == u32::from(h) * u32::from(cw);
@@ -1075,7 +1103,7 @@ mod tests {
             data: "".into(),
         });
         let bounds = Rect::new(3, 4, 101, 40);
-        let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap();
+        let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1).unwrap();
         thumbnail.size = (400, 400);
         let strip = Strip::viewport(
             image,
@@ -1112,7 +1140,7 @@ mod tests {
                 height,
                 ..Default::default()
             });
-            let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap();
+            let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1).unwrap();
             thumbnail.size = (1600, 1601);
             Strip::viewport(
                 graphic,
@@ -1164,7 +1192,7 @@ mod tests {
             let bounds = Rect::new(0, 0, 80, 24);
             let mut buffer = Buffer::empty(bounds);
             let rgba = STANDARD.encode(vec![255; (side * side * 4) as usize]);
-            let samples = Arc::new(Thumbnail::new(rgba.as_bytes(), side, side, 1, 1).unwrap());
+            let samples = Arc::new(Thumbnail::new(rgba.as_bytes(), side, side).unwrap());
             let image = Arc::new(Graphic {
                 key: "icon".into(),
                 width: side,
@@ -1224,7 +1252,7 @@ mod tests {
             data: "A".repeat(8192).into(),
             ..Default::default()
         });
-        let samples = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap());
+        let samples = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1).unwrap());
         for zoom in [0.5, 0.75, 1.0, 2.0, 0.25] {
             let view = Viewport {
                 size: (1600, 960),
@@ -1270,7 +1298,7 @@ mod tests {
         };
         let bounds = Rect::new(1, 1, 100, 40);
         let place = |image, zoom, screen, cell| {
-            let thumbnail = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap());
+            let thumbnail = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1).unwrap());
             let strip = Strip::viewport(
                 image,
                 bounds,

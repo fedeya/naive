@@ -19,12 +19,24 @@ fn image_rows_project_each_readers_cell_into_the_drawn_strips() {
         r#"
         local ui = naive.ui
         local image = { width = 400, height = 400, columns = 1, rows = 2, rgba = "/wAA/wAA//8=" }
+        local portrait = { width = 1, height = 8, columns = 1, rows = 1, rgba = "/wAA/w==" }
+        local fit = ui.image_rows(portrait, 40, 9)
+        assert(#fit == 9 and fit[1].width == 2)
+        assert(#ui.image_rows(portrait,2,9) == 8)
+        local slot = {id="photo", width=2, height=9, row=9, column=3}
+        local exact = ui.image_rows(portrait, slot, { width=10, height=20 })
+        assert(#exact == 9 and exact[9].width == 2 and exact[9].pixels)
+        assert(#ui.image_rows(portrait,slot) == 9)
+        for _, width in ipairs{0, 1.2, 1001} do
+          assert(not pcall(ui.image_rows,portrait,{width=width,height=9}))
+        end
         local function reader(key, strips)
-          return ui.list {
-            key = key, items = { { id = "image" } }, row_height = #strips,
-            render = function() return strips end,
-            on_activate = function() end,
-          }
+          local b=naive.buffers.get_or_create(naive.resources.create{render=function()end},key)
+          return ui.document{key=key,buffer=b,prepare=function()
+            local items={}
+            for i=1,#strips do items[i]={id=tostring(i),lines={{id="row",text=""}}} end
+            b:replace(items)
+          end,decorate=function(pos) return strips[tonumber(pos.item)] end}
         end
         ui.root(function()
           return ui.row {
@@ -41,10 +53,10 @@ fn image_rows_project_each_readers_cell_into_the_drawn_strips() {
     let panes = runtime.compose(&mut app, 78, 10);
     assert_eq!(panes.len(), 2);
     for (pane, (cell, width)) in panes.iter().zip([((10, 24), 24), ((1, 2), 20)]) {
-        let lines = &pane.list.as_ref().unwrap().rows[0].lines;
+        let lines = &pane.document.as_ref().unwrap().rows;
         assert_eq!(lines.len(), 10);
         for (index, line) in lines.iter().enumerate() {
-            let (column, strip) = &line.graphics[0];
+            let (column, strip) = &line.line.graphics[0];
             assert_eq!(*column, 0);
             assert_eq!(strip.cell, cell);
             assert_eq!(strip.cells.len(), width);
@@ -118,12 +130,15 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     assert!(defaults.titles);
     assert!(!parse("naive.g.titles = false").unwrap().titles);
     let defaults = defaults.keymap;
+    assert_eq!(defaults.control('^'), Some(Binding::Alternate));
     assert_eq!(pending.push(&defaults, ' '), None);
+    assert_eq!(pending.push(&defaults, 'n'), Some(Binding::NewSession));
+    pending.start_global(&defaults);
     assert_eq!(pending.push(&defaults, 'p'), Some(Binding::Pick));
     fs::write(
         &file,
         r#"
-        naive.keymap.del("n", "<leader>p", { default = true })
+        naive.keymap.del("n", "<prefix>p", { default = true })
         naive.keymap.set("n", "<leader>f", "<Cmd>projects.pick<CR>")
         naive.keymap.del("n", "<leader>n", { default = true })
         naive.keymap.set("n", "<leader>c", "<Cmd>sessions.new<CR>")
@@ -142,8 +157,7 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     assert_eq!(pending.push(&map, 'c'), Some(Binding::NewSession));
     assert_eq!(pending.push(&map, ','), None);
     assert_eq!(pending.push(&map, 'f'), Some(Binding::Pick));
-    assert_eq!(pending.push(&map, ','), None);
-    assert_eq!(pending.push(&map, ','), Some(Binding::Alternate));
+    assert_eq!(map.control('^'), Some(Binding::Alternate));
 }
 
 #[test]
@@ -182,7 +196,7 @@ fn text_expressions_leave_workspace_bindings_to_their_own_modes() {
 }
 
 #[test]
-fn replacing_text_targets_retires_indexed_callbacks_in_both_modes() {
+fn replacing_draft_targets_retires_callbacks_in_both_modes() {
     use naive_client::modal::{Mode, Shape, Surface, Target};
 
     let config = parse(
@@ -190,7 +204,7 @@ fn replacing_text_targets_retires_indexed_callbacks_in_both_modes() {
         local map = naive.keymap.set
         local modes = {"x","o"}
         for _, key in ipairs({"J","K","L","M"}) do
-            map(modes, key, function() return 1,1 end)
+            map(modes, key, function() return 1,1 end,{scope="draft"})
         end
         map(modes, "J", "w")
         map(modes, "K", function() return "w" end, {expr=true})
@@ -199,7 +213,8 @@ fn replacing_text_targets_retires_indexed_callbacks_in_both_modes() {
     )
     .unwrap();
     let modal = config.keymap.modal.unwrap();
-    for surface in [Surface::Workspace, Surface::List] {
+    {
+        let surface = Surface::Draft { empty: false };
         for (mode, prefix) in [(Mode::Normal, "y"), (Mode::Visual(Shape::Line), "")] {
             let mapped = |key| {
                 modal
@@ -240,13 +255,12 @@ fn prefix_edits_are_independent_and_use_the_final_settings() {
     assert_eq!(keys.push(&map, 'p'), None);
     assert!(keys.prefix().is_empty());
     assert_eq!(keys.push(&map, '界'), None);
-    assert_eq!(keys.push(&map, 'p'), Some(Binding::Pick));
+    assert_eq!(keys.push(&map, 'p'), None);
     keys.start_global(&map);
     assert_eq!(keys.push(&map, '界'), Some(Binding::Alternate));
 
     let disabled = parse(
         r#"
-        naive.keymap.del("n", "<leader>p", { default = true })
         naive.g.prefix = nil
     "#,
     )
@@ -254,6 +268,45 @@ fn prefix_edits_are_independent_and_use_the_final_settings() {
     .keymap;
     assert_eq!(disabled.hint(Binding::Pick), None);
     assert_eq!(disabled.continuations(" ", true).count(), 0);
+}
+
+#[test]
+fn control_chord_sequences_and_leader_toggle_preserve_user_overrides() {
+    let raw = Keymap::default();
+    let mut raw_keys = PendingKeys::default();
+    assert_eq!(raw_keys.push(&raw, 'x'), None);
+    assert_eq!(raw_keys.push(&raw, ' '), None);
+    assert_eq!(raw_keys.push(&raw, ' '), None);
+
+    let config = parse(
+        r#"
+        naive.keymap.set("n", "<leader>k", function() end, { desc = "Custom" })
+        require("naive.defaults").setup { leader = false }
+    "#,
+    )
+    .unwrap();
+    let map = config.keymap;
+    let mut pending = PendingKeys::default();
+    assert_eq!(pending.push(&map, ' '), None);
+    assert_eq!(pending.push(&map, 'n'), None);
+    assert_eq!(pending.push(&map, ' '), None);
+    assert_eq!(pending.push(&map, ' '), None);
+    assert_eq!(pending.push(&map, ' '), None);
+    assert!(matches!(
+        pending.push(&map, 'k'),
+        Some(Binding::Callback(_))
+    ));
+    assert_eq!(map.control('^'), Some(Binding::Alternate));
+    assert_eq!(pending.push_control(&map, 'w'), None);
+    assert_eq!(pending.prefix(), "<C-w>");
+    assert!(matches!(
+        pending.push(&map, 'v'),
+        Some(Binding::Callback(_))
+    ));
+    assert!(
+        map.continuations("<C-w>", false)
+            .any(|(keys, desc)| keys == "v" && desc == Some("Split right"))
+    );
 }
 
 #[test]
@@ -345,7 +398,7 @@ fn failed_actions_and_invalid_batches_preserve_live_bindings() {
         naive.keymap.set("n", "P", function()
           naive.keymap.del("n", "q")
           naive.keymap.set("n", "P", function() end)
-          naive.keymap.set("n", "<C-i>", "<Cmd>quit<CR>")
+          naive.keymap.set("n", "<C-m>", "<Cmd>quit<CR>")
         end)
         naive.keymap.set("n", "Y", function()
           naive.keymap.del("n", "q")
@@ -771,7 +824,7 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
         app.dispatch(Command::ToggleTerminal);
     }
     assert_eq!(app.terminals().len(), 2);
-    let action = leader_callback(&config.keymap, 'o');
+    let action = window_key(&config.keymap, "<prefix>o");
     assert_eq!(run(&mut config.runtime, &mut app, action), Effect::None);
     assert_eq!(shown(&mut config.runtime, &mut app).rows.len(), 2);
     let shell = app.terminals()[1].spec.clone();
@@ -793,7 +846,7 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
 fn terminal_picker_never_offers_directories_or_starts_programs() {
     let mut config = parse("").unwrap();
     let mut app = App::default();
-    let action = leader_callback(&config.keymap, 'o');
+    let action = window_key(&config.keymap, "<prefix>o");
     assert_eq!(run(&mut config.runtime, &mut app, action), Effect::None);
     assert_eq!(
         notification(&config.runtime).as_deref(),
@@ -845,7 +898,7 @@ async fn custom_provider_runs_outside_ui_and_owns_its_history_after_default_chan
                 assert(id == "saved")
                 done({{
                   prompt = "original", status = "completed",
-                  messages = { { id = "id", text = "restored" } },
+                  items = { { id = "id", kind = "message", status = "completed", text = "restored" } },
                 }})
               end,
             }
@@ -930,7 +983,23 @@ async fn custom_provider_runs_outside_ui_and_owns_its_history_after_default_chan
 
 fn window_key(map: &Keymap, keys: &str) -> Command {
     let mut pending = PendingKeys::default();
-    let binding = keys.chars().find_map(|ch| pending.push(map, ch));
+    let rest = if let Some(rest) = keys.strip_prefix("<prefix>") {
+        pending.start_global(map);
+        rest
+    } else {
+        keys
+    };
+    let expanded = rest.replace("<leader>", &map.leader().to_string());
+    let binding = naive_client::parse_keys(&expanded)
+        .unwrap()
+        .into_iter()
+        .find_map(|token| {
+            if let Some(ch) = Keymap::control_chord(&token) {
+                pending.push_control(map, ch)
+            } else {
+                pending.push(map, token.chars().next().unwrap())
+            }
+        });
     let Some(Binding::Callback(id)) = binding else {
         panic!("unbound {keys}")
     };
@@ -957,7 +1026,7 @@ fn row_of<'a>(view: &'a naive_ui::DocumentView, item: &str) -> Option<&'a naive_
 
 /// The item under the cursor.
 fn cursor_item(view: &naive_ui::DocumentView) -> Option<&str> {
-    let selected = &view.navigation.as_ref()?.selected;
+    let selected = view.selected.as_ref()?;
     let row = view.rows.iter().find(|row| row.key == *selected)?;
     Some(&row.geometry.item)
 }

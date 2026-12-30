@@ -191,13 +191,16 @@ impl Vim {
         let insert = app.mode() == Mode::Insert;
         if let Event::Key(k) = event
             && k.kind != KeyEventKind::Release
-            && let Char(c) = k.code
-            && k.modifiers == KeyModifiers::CONTROL
-            && (hits.controls.contains(&(app.panel(), c))
-                || app
-                    .keymap
-                    .control(c)
-                    .is_some_and(|action| !insert || matches!(action, Binding::Panel(_))))
+            && ((!insert && k.code == Tab && k.modifiers.is_empty() && app.keymap.has_control('i'))
+                || crate::input::control_char(*k).is_some_and(|c| {
+                    (insert && hits.controls.contains(&(app.panel(), c)))
+                        || (!insert && app.keymap.has_control(c))
+                        || (insert
+                            && app
+                                .keymap
+                                .control(c)
+                                .is_some_and(|action| matches!(action, Binding::Panel(_))))
+                }))
         {
             self.cancel();
             return None;
@@ -1406,5 +1409,57 @@ mod tests {
         assert_eq!(editor.text(), "new draft");
         editor.keys("Ax");
         assert_eq!(editor.text(), "new draftx");
+    }
+
+    #[test]
+    fn control_chord_sequences_work_from_normal_draft_and_leave_insert_ctrl_w_intact() {
+        let mut editor = Editor::new();
+        editor
+            .app
+            .keymap
+            .set("<C-w>v", Some("projects.pick"))
+            .unwrap();
+        let dispatch = |editor: &mut Editor, event: Event| {
+            editor.vim.sync(&editor.app.current().unwrap().draft);
+            if editor.pending.prefix().is_empty()
+                && let Some(edit) = editor.vim.handle(&editor.app, &editor.hits, &event)
+            {
+                if let Edit::Changed(cmd) = edit {
+                    editor.app.dispatch(cmd);
+                }
+                return None;
+            }
+            input::command(&editor.app, &editor.hits, &mut editor.pending, &event)
+        };
+        editor.keys("one two");
+        let cw = Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(dispatch(&mut editor, cw.clone()), None);
+        assert!(editor.pending.prefix().is_empty());
+        assert_eq!(editor.text(), "one ");
+
+        editor.keys("\x1b");
+        assert_eq!(dispatch(&mut editor, cw.clone()), None);
+        assert_eq!(editor.pending.prefix(), "<C-w>");
+        assert_eq!(
+            dispatch(&mut editor, Event::Key(KeyEvent::from(KeyCode::Esc))),
+            None
+        );
+        assert!(editor.pending.prefix().is_empty());
+        assert_eq!(editor.text(), "one ");
+
+        assert_eq!(dispatch(&mut editor, cw.clone()), None);
+        assert_eq!(
+            dispatch(&mut editor, Event::Key(KeyEvent::from(KeyCode::Char('v')))),
+            Some(Command::Pick)
+        );
+        assert_eq!(editor.text(), "one ");
+
+        editor.keys("dd");
+        assert_eq!(editor.text(), "");
+        assert_eq!(dispatch(&mut editor, cw), None);
+        assert_eq!(
+            dispatch(&mut editor, Event::Key(KeyEvent::from(KeyCode::Char('v')))),
+            Some(Command::Pick)
+        );
     }
 }

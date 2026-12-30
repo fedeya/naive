@@ -10,6 +10,7 @@ thread_local! {pub(crate) static WRAPS: std::cell::RefCell<Vec<(Arc<str>,usize,u
 
 #[derive(Clone, Default)]
 pub(super) struct Row {
+    pub media: Vec<naive_ui::MediaSlot>,
     pub actions: Vec<TextAction>,
     pub fallback_column: usize,
     pub row_index: Option<usize>,
@@ -17,6 +18,7 @@ pub(super) struct Row {
     pub byte: usize,
     pub text: String,
     pub indent: usize,
+    pub background_start: usize,
     pub spans: Vec<Span>,
     pub preview: bool,
 }
@@ -34,6 +36,32 @@ fn blank(n: usize) -> Span {
         ..Default::default()
     }
 }
+fn decorate(spans: &mut Vec<Span>, decoration: &[Span], mut room: usize) {
+    for span in decoration {
+        let width = span.text.width();
+        if width > room {
+            let mut clipped = span.clone();
+            for (i, glyph) in span.text.grapheme_indices(true) {
+                if glyph.width() > room {
+                    clipped.text.truncate(i);
+                    break;
+                }
+                room -= glyph.width();
+            }
+            spans.push(clipped);
+            break;
+        }
+        spans.push(span.clone());
+        room -= width;
+        if room == 0 {
+            break;
+        }
+    }
+    if room > 0 {
+        spans.push(blank(room))
+    }
+}
+
 type PreparedWidth = (usize, Arc<Document>, Arc<[Row]>);
 pub(super) struct Ready {
     width: usize,
@@ -115,6 +143,9 @@ impl Part {
         reuse: Option<&Self>,
     ) -> Result<Self> {
         if let Some(ready) = &item.ready
+            && (!item.has_media
+                || (cell.is_none()
+                    && (ready.width == width || ready.other.iter().any(|v| v.0 == width))))
             && (ready.defer_layout
                 || ready.other.iter().any(|v| v.0 == width)
                 || ready.width == width
@@ -138,7 +169,7 @@ impl Part {
             });
         }
         if let Some(block) = &item.table {
-            let (mut source, mut rows) = block.layout(&item.lines, width)?;
+            let (mut source, mut rows) = block.layout(&item.lines, width, cell)?;
             gap(item, &mut source, &mut rows);
             #[cfg(test)]
             WRAPS.with_borrow_mut(|w| w.push((Arc::clone(&item.id), item.lines.len(), 0)));
@@ -173,8 +204,9 @@ impl Part {
                 item.expanded.as_deref().unwrap_or(l)
             };
             if let Some(media) = &l.media {
+                let column = media.column.min(width - 1);
                 let room = width
-                    .saturating_sub(media.column)
+                    .saturating_sub(column)
                     .clamp(1, media.max_columns.into());
                 let (columns, height) = naive_ui::Thumbnail::fit_cells(
                     media.size,
@@ -184,13 +216,20 @@ impl Part {
                 source.append_media(std::sync::Arc::clone(&media.alt), height.into());
                 for index in 1..=height {
                     rows.push(Row {
-                        fallback_column: 0,
+                        media: vec![naive_ui::MediaSlot {
+                            index: line,
+                            column,
+                            width: columns.into(),
+                            height: height.into(),
+                            row: index.into(),
+                        }],
+                        fallback_column: column,
                         actions: media
                             .action
                             .iter()
                             .map(|value| TextAction {
-                                range: media.column..media.column.saturating_add(columns.into()),
-                                value: value.as_str().into(),
+                                range: column..column + usize::from(columns),
+                                value: Arc::clone(value),
                                 underline: false,
                             })
                             .collect(),
@@ -198,7 +237,12 @@ impl Part {
                         byte: 0,
                         text: String::new(),
                         indent: 0,
-                        spans: vec![],
+                        background_start: 0,
+                        spans: if index > 1 && !l.continuation.is_empty() {
+                            l.continuation.clone()
+                        } else {
+                            l.prefix.clone()
+                        },
                         preview: false,
                         row_index: Some(index.into()),
                     });
@@ -215,35 +259,54 @@ impl Part {
                 can_fold = old.foldable;
                 continue;
             }
-            let inset = Some(store::width(&l.prefix))
-                .filter(|&n| n < width - gutter)
-                .unwrap_or(0);
-            let padding = usize::from(item.code && width - gutter - inset > 2);
-            let indent = gutter + inset + padding;
-            let room = width - indent - padding;
+            let gutter = if line > 0 && item.expanded.is_some() {
+                0
+            } else {
+                gutter
+            };
+            let available = width - gutter;
+            let first_inset = store::width(&l.prefix).min(available - 1);
+            let words = l.words.unwrap_or(item.words);
+            let padding = usize::from(l.padding && available - first_inset > 2);
+            let available = available - 2 * padding;
+            let rest_inset = if l.continuation.is_empty() {
+                first_inset
+            } else {
+                store::width(&l.continuation).min(available - 1)
+            };
+            let room = available - first_inset;
+            let rest_room = available - rest_inset;
+            let wrap = |doc: &mut Document, text: &str, width, words| {
+                let count = l
+                    .replacements
+                    .partition_point(|(bytes, _)| bytes.end <= text.len());
+                doc.append_display(
+                    text.into(),
+                    width,
+                    rest_room,
+                    words,
+                    &l.replacements[..count],
+                )
+            };
             let mut text = l.text.as_str();
             if line > 0
                 && item.expanded.is_some()
-                && let Some((cut, _)) = Document::default()
-                    .append_wrapped(text.into(), room, false)
-                    .get(1)
+                && let Some((cut, _)) = wrap(&mut Document::default(), text, room, false).get(1)
             {
                 text = &text[..*cut];
             }
             let mut suffix = None;
             if folded && let Some(end) = &item.preview {
-                can_fold |= text.width() > room
-                    || (text.chars().any(char::is_control)
-                        && Document::default()
-                            .append_wrapped(text.into(), room, item.words)
-                            .len()
-                            > 1);
+                can_fold |= if l.replacements.is_empty() && !text.chars().any(char::is_control) {
+                    text.width() > room
+                } else {
+                    wrap(&mut Document::default(), text, room, words).len() > 1
+                };
                 if can_fold {
                     suffix = Some(end);
                     let limit = room.saturating_sub(end.text.width()).max(1);
-                    if let Some((cut, _)) = Document::default()
-                        .append_wrapped(text.into(), limit, item.words)
-                        .get(1)
+                    if let Some((cut, _)) =
+                        wrap(&mut Document::default(), text, limit, words).get(1)
                     {
                         text = &text[..*cut]
                     }
@@ -253,7 +316,7 @@ impl Part {
             if !text.is_empty() {
                 text_wraps += 1;
             }
-            let wraps = source.append_wrapped(text.into(), room, item.words);
+            let wraps = wrap(&mut source, text, room, words);
             can_fold |= item.preview.is_some() && wraps.len() > 1;
             let (mut part, mut base) = (0, 0);
             let mut iter = wraps.into_iter().peekable();
@@ -276,12 +339,14 @@ impl Part {
                             .unwrap_or_else(|| blank(gutter)),
                     );
                 }
+                let (inset, decoration) = if byte == 0 {
+                    (first_inset, &l.prefix)
+                } else {
+                    (rest_inset, &l.continuation)
+                };
+                let indent = gutter + inset + padding;
                 if inset > 0 {
-                    if byte == 0 {
-                        spans.extend_from_slice(&l.prefix)
-                    } else {
-                        spans.push(l.continuation.clone().unwrap_or_else(|| blank(inset)))
-                    }
+                    decorate(&mut spans, decoration, inset);
                 }
                 if padding > 0 {
                     spans.push(blank(padding));
@@ -293,21 +358,22 @@ impl Part {
                     })
                 } else {
                     let mut drawn = 0;
+                    let mut column = 0;
                     while part < l.spans.len() && base < stop {
                         let run = &l.spans[part];
                         let last = base + run.text.len();
                         let finish = last.min(stop);
                         let edge = if finish == stop {
                             Some(display.len())
-                        } else if display == text[byte..stop] {
+                        } else if l.replacements.is_empty() && display == text[byte..stop] {
                             Some(finish - byte)
                         } else {
-                            source.row_column(rows.len(), finish).map(|mut x| {
-                                for (i, g) in display.grapheme_indices(true) {
-                                    if x == 0 {
-                                        return i;
+                            source.row_column(rows.len(), finish).map(|x| {
+                                for (i, g) in display[drawn..].grapheme_indices(true) {
+                                    if column >= x {
+                                        return drawn + i;
                                     }
-                                    x = x.saturating_sub(g.width())
+                                    column += g.width()
                                 }
                                 display.len()
                             })
@@ -334,12 +400,14 @@ impl Part {
                     spans.push(s.clone())
                 }
                 rows.push(Row {
+                    media: vec![],
                     fallback_column: 0,
                     actions: vec![],
                     line,
                     byte,
                     text: display,
                     indent,
+                    background_start: if l.padding { gutter + inset } else { 0 },
                     spans,
                     preview: suffix.is_some(),
                     row_index: None,
@@ -413,7 +481,7 @@ impl Layout {
                 );
                 continue;
             }
-            let item = item.resolve()?;
+            let item = item.resolve(width)?;
             let folded = item.foldable && folds.get(&*item.id).copied().unwrap_or(item.folded);
             let children = store.parents.contains(&item.id);
             let cached = prior.and_then(|p| {

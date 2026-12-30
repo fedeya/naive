@@ -5,6 +5,20 @@ local function check(name, test)
     failures[#failures + 1] = name .. " " .. tostring(why):sub(1, 240)
   end
 end
+for _, gesture in ipairs { "<CR>", "i", "click" } do
+  check("welcome opens the project picker with " .. gesture, function()
+    local app = naive.headless.new { width = 90, height = 22 }
+    app:feed("<Esc>")
+    assert(app:screen():find("yet here you are.", 1, true))
+    if gesture == "click" then
+      app:click(72, 18)
+    else
+      app:feed(gesture)
+    end
+    assert(app:screen():find("New session · Choose project", 1, true))
+  end)
+end
+
 local function start(setup)
   local app = naive.headless.new { width = 90, height = 30, backend = "history" }
   app:open("/work/review")
@@ -157,7 +171,7 @@ check("header width", function()
     { id = "build", title = "Run  cargo build", status = "failed", data = { exit_code = 101 }, text = "line 1\nline 2" }
   )
   assert(app:screen():find("exit 101", 1, true))
-  app:feed("<Esc><C-k><leader>wv")
+  app:feed("<Esc><C-k><C-w>v")
   local _, count = app:screen():gsub("exit 101", "")
   assert(count == 2, app:screen())
 end)
@@ -226,7 +240,7 @@ check("window identity", function()
    return {ui.text("view "..v.window,{key="window"})}
  end
  ]])
-  app:feed("<Esc><C-k><leader>wv")
+  app:feed("<Esc><C-k><C-w>v")
   local a, b = app:screen():match("view (%d+).*view (%d+)")
   assert(a and b and a ~= b)
 end)
@@ -419,5 +433,62 @@ check("a completed review and subsequent calls stay inside the agent series", fu
   assert(select(2, app:screen():gsub("Worked", "")) == 1, app:screen())
   app:feed("<Esc><C-k>gg]iza")
   check_history(app, { "Still checking.", "Request review", "Update epic", "Ready to review.", "Documentation ready." })
+end)
+check("custom summary follows the live tool", function()
+  local app = start([[
+    T.register("build", function(item, view)
+      assert(not view.expanded or not view.live_preview)
+      return {summary = (view.live_preview and "Live " or "Past ") .. item.title}
+    end)
+  ]])
+  app:notify("tool", {kind="build", id="a", title="one", text="log"})
+  check_history(app, {"Live one"})
+  app:notify("tool", {kind="build", id="b", title="two", text="log"})
+  check_history(app, {"Past one", "Live two"})
+  app:notify("finish", {})
+  check_history(app, {"Past one", "Past two"})
+end)
+check("thinking previews the latest rows and expands as Markdown", function()
+  local app = start()
+  local function thought(status, title, text)
+    app:notify("tool", { kind = "thinking", id = "reason", title = title, status = status, text = text })
+  end
+  thought("running", "Thinking…", "")
+  check_history(app, { "Thinking…" })
+  thought("running", "Thinking…", "first\nsecond\nlast")
+  check_history(app, { "Thinking…", "second", "last" })
+  assert(not app:screen():find("first"))
+  thought("completed", "Thought for 12s", "**Done**")
+  check_history(app, { "Thought for 12s" })
+  assert(not app:screen():find("Done") and not app:screen():find("second"))
+  app:feed("<Esc><C-k>gg]iza")
+  check_history(app, { "Done" })
+  assert(not app:screen():find("**Done**", 1, true))
+end)
+check("projected bodies use the selected formatter", function()
+  local app = start([[
+    local highlight=naive.syntax.highlight
+    naive.syntax.highlight=function(text, language)
+      highlighted=language
+      return highlight(text, language)
+    end
+    T.bodies.build=function(item, view)
+      assert(item.text==nil and view.expanded)
+      return {format="code",language="json"}
+    end
+  ]])
+  app:notify("tool",{kind="build",id="build",title="Read manifest",text='{"ok":true}'})
+  app:feed("<Esc><C-k>gg]iza")
+  check_history(app,{'{"ok":true}'})
+  app:lua([[assert(highlighted=="json")]])
+  for _,case in ipairs({
+    {text="\27[31mfailed\27[0m",data={command="build"},expected="failed"},
+    {text="src/main.rs:42:needle",data={actions={{type="search"}}},expected="42  needle"},
+  }) do
+    app:notify("tool",{kind="command",id=case.expected,title="Run",text=case.text,data=case.data})
+    app:feed("Gza")
+    check_history(app,{case.expected})
+    assert(not app:screen():find("[31m",1,true))
+  end
 end)
 assert(#failures == 0, table.concat(failures, "\n"))

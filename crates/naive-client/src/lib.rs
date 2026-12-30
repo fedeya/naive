@@ -14,7 +14,7 @@ pub use commands::WorkspaceCommand;
 pub use float::{
     Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
 };
-pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Keymap, PendingKeys};
+pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Key, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
 pub use net::{HttpHead, HttpResult, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec, UdpSpec};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
@@ -29,10 +29,11 @@ pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, Window
 
 pub use naive_core::{
     Action, AdvertisedTurn, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef,
-    HistoricalTurn, History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn,
-    OptionChoice, OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId,
-    Segment, Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status, Submission,
-    Summary, Turn, Uuid, valid_title,
+    HistoricalTurn, History, HistoryCursor, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult,
+    LiveTurn, NewRelation, OptionChoice, OptionSpec, Origin, Outcome, RelationDirection,
+    RelationQuery, RelationRequest, Request, RequestAction, ResourceId, Response, RunId, SearchHit,
+    SearchPage, Segment, Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status,
+    StoredPage, Submission, Summary, Turn, TurnRelation, TurnSearch, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -112,13 +113,6 @@ pub struct Anchor {
 
 impl Anchor {
     const DISPLAY: usize = 1 << (usize::BITS - 2);
-
-    pub fn display_item(key: &str) -> usize {
-        let hash = key.bytes().fold(0xcbf29ce484222325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-        });
-        Self::DISPLAY | (hash as usize & (Self::DISPLAY - 1))
-    }
 
     pub fn is_display(self) -> bool {
         self.item & Self::DISPLAY != 0
@@ -227,7 +221,6 @@ pub enum Command {
     NewSession,
     Float(FloatId, FloatAction),
     Callback(usize),
-    TranscriptAction(SessionId, std::sync::Arc<str>),
     /// Text selected on screen. Empty when the selection was abandoned.
     SelectText(String),
     Modal(ModalAction, Option<TextSelection>),
@@ -251,7 +244,6 @@ pub enum Command {
         text: String,
     },
     SetField(PanelId, String),
-    SelectItem(PanelId, ItemId),
     ClickItem(PanelId, ItemId, u16),
     ScrollList(PanelId, isize),
     Activate(PanelId, Option<ItemId>),
@@ -280,14 +272,6 @@ pub enum Command {
     Interrupt(RunId),
     Respond(Response),
     Window(WindowAction),
-    Block {
-        window: WindowId,
-        session: SessionId,
-        target: Anchor,
-        /// The first visible row, or None to follow new output.
-        top: Option<Anchor>,
-        toggle: bool,
-    },
     Read {
         window: WindowId,
         session: SessionId,
@@ -299,7 +283,6 @@ pub enum Command {
 pub enum UiEvent {
     SelectDocument(PanelId, Box<DocumentSelection>),
     Selected(String),
-    TranscriptAction(std::sync::Arc<str>),
     Activate(PanelId, Option<ItemId>, Option<u16>),
     ListKey(PanelId, String),
     ReaderAction(u64),
@@ -349,6 +332,10 @@ pub enum Effect {
     },
     /// Start this backend early, so its options are known before the first prompt.
     Connect(String, Option<String>),
+    Sync(SessionId),
+    Search(Uuid, TurnSearch),
+    Relations(Uuid, RelationRequest),
+    Backfill(Option<SessionId>),
     Discover(u64),
     Open(u64, PathBuf),
     Terminal(TerminalSpec, TerminalPlacement),
@@ -359,6 +346,12 @@ pub enum Msg {
     /// Drain work queued by a host callback.
     Wake,
     Command(Command),
+    Searched(Uuid, Result<SearchPage, String>),
+    /// The saved relation, or those that a query found.
+    Related(Uuid, Result<Vec<TurnRelation>, String>),
+    HistorySynced(SessionId, Result<usize, String>),
+    Incomplete(Result<Vec<(Uuid, String)>, String>),
+    Backfilled(Result<bool, String>),
     Discovered(u64, Vec<PathBuf>),
     /// From a process that Lua started.
     Process(u64, ProcessEvent),
@@ -369,6 +362,7 @@ pub enum Msg {
     Terminal(Vec<TerminalEvent>),
     Resolved(u64, Result<PathBuf, String>),
     Agent(AgentEvent),
+    Stored(StoredPage),
     BackendCapabilities(String, Capabilities),
     BackendOptions(String, Vec<OptionSpec>),
     Disconnected(String, String),
@@ -489,13 +483,8 @@ impl App {
     }
 
     pub fn visual_selection(&self) -> bool {
-        match self.focused_list() {
-            Some(list) => list.anchor.is_some(),
-            None => self
-                .panels
-                .window(self.panel())
-                .is_some_and(|view| view.selection.is_some()),
-        }
+        self.focused_list()
+            .is_some_and(|list| list.anchor.is_some())
     }
 
     pub fn focused_list(&self) -> Option<&ListState> {
@@ -664,7 +653,7 @@ impl App {
             };
         }
         let mut redraw = true;
-        let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. } | Command::Block { window, session, .. })
+        let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. })
             if self.view.active == Some(*session) && *window == self.panels.transcript())
             || matches!(
                 &msg,
@@ -682,6 +671,8 @@ impl App {
                         ..
                     })
                     | Msg::Agent(AgentEvent::History { result: Ok(_), .. })
+                    | Msg::HistorySynced(_, Ok(1..))
+                    | Msg::Stored(_)
                     | Msg::Disconnected(..)
             );
         let effect = match msg {
@@ -693,7 +684,16 @@ impl App {
                 self.view.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
             }
-            Msg::Wake | Msg::Terminal(_) => Effect::None,
+            Msg::HistorySynced(id, _) => {
+                self.workspace_mut().set_syncing(id, false);
+                self.refresh_history()
+            }
+            Msg::Searched(..)
+            | Msg::Related(..)
+            | Msg::Incomplete(_)
+            | Msg::Backfilled(_)
+            | Msg::Wake
+            | Msg::Terminal(_) => Effect::None,
             Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
             Msg::Net(id, event) => Effect::Ui(UiEvent::Net(id, event)),
@@ -811,40 +811,6 @@ impl App {
                     ),
                     AgentEvent::History { session, .. } => (*session, false),
                 };
-                let visible = self.view.float.is_some()
-                    || self.view.active == Some(session)
-                    || self
-                        .view
-                        .windows
-                        .visible
-                        .iter()
-                        .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
-                let older = self
-                    .projection
-                    .workspace
-                    .get(session)
-                    .is_some_and(|s| s.loading_older);
-                let before = self
-                    .projection
-                    .workspace
-                    .get(session)
-                    .map_or(0, |s| s.turns.len());
-                let empty = self
-                    .projection
-                    .workspace
-                    .get(session)
-                    .is_none_or(|s| s.turns.len() == usize::from(s.active_turn().is_some()));
-                if let AgentEvent::History { result, .. } = &event {
-                    if self.view.prefetching == Some(session) {
-                        self.view.prefetching = None;
-                    }
-                    if older
-                        && self.view.active == Some(session)
-                        && let Err(reason) = result
-                    {
-                        self.notify(format!("Could not load older turns · {reason}"))
-                    }
-                }
                 let finished = matches!(
                     &event,
                     AgentEvent::Turn {
@@ -852,57 +818,27 @@ impl App {
                         ..
                     }
                 );
-                let history_event = matches!(&event, AgentEvent::History { .. });
-
-                let applied = self.projection.workspace.apply(event);
-                if applied
-                    && history_event
-                    && let Some(action) = self
-                        .projection
-                        .workspace
-                        .get(session)
-                        .and_then(Session::remaining_history)
-                {
-                    return Update {
-                        effect: Effect::Agent(action),
-                        redraw: false,
-                        persist: false,
-                    };
-                }
-                let loaded = history_event
-                    && self.projection.workspace.get(session).is_some_and(|s| {
-                        s.history == History::Ready && (!older || !s.older_failed)
-                    });
-                if applied
-                    && loaded
-                    && self.view.active == Some(session)
-                    && self.current().is_some_and(|s| s.older_failed)
-                {
-                    self.notify("Some earlier turns are unavailable".into());
-                }
-                if applied && self.view.active == Some(session) && (finished || loaded) {
-                    self.mark_current_read();
-                }
-                if applied && loaded {
-                    if older {
-                        self.prepend_positions(
-                            session,
-                            self.sessions()[session.index()].turns.len() - before,
-                        );
-                    } else if empty {
-                        self.resolve_anchor(session);
-                    }
-                    self.prune_views(session);
-                }
-                if applied && (finished || loaded) {
-                    self.touch_history(session);
-                }
-                redraw = applied && (visible || !content);
-                if applied && loaded {
-                    self.refresh_history()
-                } else {
-                    Effect::None
-                }
+                let failure = match &event {
+                    AgentEvent::History { result, .. } => Some(result.as_ref().err().cloned()),
+                    _ => None,
+                };
+                return self.apply_content(session, content, finished, failure, persist, |ws| {
+                    ws.apply(event)
+                });
+            }
+            Msg::Stored(page) => {
+                let failure = page.failed.as_ref().map(|error| match error {
+                    naive_core::PageFailure::Read(reason)
+                    | naive_core::PageFailure::Unsupported(reason) => reason.clone(),
+                });
+                return self.apply_content(
+                    page.session,
+                    false,
+                    false,
+                    Some(failure),
+                    persist,
+                    |ws| ws.apply_stored(page),
+                );
             }
             Msg::Synced(rows) => {
                 let had_focus = self.view.active.is_some();
@@ -917,7 +853,15 @@ impl App {
             }
             Msg::StorageFailed => {
                 self.storage_failed = true;
-                Effect::None
+                self.workspace_mut().set_local_history(false);
+                for i in 0..self.sessions().len() {
+                    let s = &self.sessions()[i];
+                    if s.syncing {
+                        let id = s.id;
+                        self.workspace_mut().set_syncing(id, false)
+                    }
+                }
+                self.refresh_history()
             }
             Msg::BackendCapabilities(provider, capabilities) => {
                 self.projection
@@ -972,6 +916,107 @@ impl App {
         }
     }
 
+    fn apply_content(
+        &mut self,
+        session: SessionId,
+        content: bool,
+        finished: bool,
+        history: Option<Option<String>>,
+        persist: bool,
+        apply: impl FnOnce(&mut Workspace) -> bool,
+    ) -> Update {
+        let history_event = history.is_some();
+        let failure = history.flatten();
+        let visible = self.view.float.is_some()
+            || self.view.active == Some(session)
+            || self
+                .view
+                .windows
+                .visible
+                .iter()
+                .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
+        let older = self
+            .projection
+            .workspace
+            .get(session)
+            .is_some_and(|s| s.loading_older);
+        let before = self
+            .projection
+            .workspace
+            .get(session)
+            .map_or(0, |s| s.turns.len());
+        let empty = self
+            .projection
+            .workspace
+            .get(session)
+            .is_none_or(|s| s.turns.len() == usize::from(s.active_turn().is_some()));
+        if history_event {
+            if self.view.prefetching == Some(session) {
+                self.view.prefetching = None;
+            }
+            if older
+                && self.view.active == Some(session)
+                && let Some(reason) = &failure
+            {
+                self.notify(format!("Could not load older turns · {reason}"))
+            }
+        }
+        let applied = apply(&mut self.projection.workspace);
+        if applied
+            && history_event
+            && let Some(action) = self
+                .projection
+                .workspace
+                .get(session)
+                .and_then(Session::remaining_history)
+        {
+            return Update {
+                effect: Effect::Agent(action),
+                redraw: false,
+                persist: false,
+            };
+        }
+        let loaded = history_event
+            && self
+                .projection
+                .workspace
+                .get(session)
+                .is_some_and(|s| s.history == History::Ready && (!older || !s.older_failed));
+        if applied
+            && loaded
+            && self.view.active == Some(session)
+            && self.current().is_some_and(|s| s.older_failed)
+        {
+            self.notify(failure.unwrap_or_else(|| "Some earlier turns are unavailable".into()));
+        }
+        if applied && self.view.active == Some(session) && (finished || loaded) {
+            self.mark_current_read();
+        }
+        if applied && loaded {
+            if older {
+                self.prepend_positions(
+                    session,
+                    self.sessions()[session.index()].turns.len() - before,
+                );
+            } else if empty {
+                self.resolve_anchor(session);
+            }
+        }
+        if applied && (finished || loaded) {
+            self.touch_history(session);
+        }
+        let redraw = applied && (visible || !content);
+        let effect = if applied && loaded {
+            self.refresh_history()
+        } else {
+            Effect::None
+        };
+        Update {
+            effect,
+            persist,
+            redraw,
+        }
+    }
     fn needs_title(&self, id: SessionId) -> bool {
         self.titles
             && self
@@ -1275,6 +1320,57 @@ impl App {
         self.resume_thread(id, self.view.active != Some(id))
     }
 
+    pub fn history_unsupported(&self, provider: &str) -> bool {
+        self.projection
+            .local
+            .capabilities
+            .get(provider)
+            .is_some_and(|c| !c.history)
+    }
+
+    pub fn history_available(&self, provider: &str) -> Result<(), String> {
+        let catalog = &self.projection.local;
+        if let Some(reason) = catalog.offline.get(provider) {
+            return Err(reason.clone());
+        }
+        if self.history_unsupported(provider) {
+            return Err(format!("{provider} does not support history"));
+        }
+        Ok(())
+    }
+
+    pub fn sync_target(&self, id: SessionId) -> Result<&ConversationRef, String> {
+        let s = self.workspace().get(id).ok_or("Unknown session")?;
+        if s.host.is_some() {
+            return Err("Sync is only available for local sessions".into());
+        }
+        if s.busy() || s.queued() || s.loading_older || s.history == History::Loading {
+            return Err("Session is busy".into());
+        }
+        let conversation = s
+            .conversation
+            .as_ref()
+            .filter(|c| !c.native_id.is_empty())
+            .ok_or("Session has no saved conversation")?;
+        if self.storage_failed() {
+            return Err("Local history storage is unavailable".into());
+        }
+        if self.read_only(id) {
+            return Err("Session is read-only in this window".into());
+        }
+        self.history_available(&conversation.provider)?;
+        Ok(conversation)
+    }
+
+    pub fn begin_sync(&mut self, id: SessionId) -> Result<ConversationRef, String> {
+        let conversation = self.sync_target(id)?.clone();
+        if !self.claim(id) {
+            return Err("Session is read-only in this window".into());
+        }
+        self.workspace_mut().set_syncing(id, true);
+        Ok(conversation)
+    }
+
     pub fn follow_history(&mut self, id: SessionId) -> Effect {
         self.resume_thread(id, false)
     }
@@ -1290,8 +1386,16 @@ impl App {
                 .as_ref()
                 .is_none_or(|r| r.provider != self.backend(id))
             || self.catalog_for(id).offline.contains_key(self.backend(id))
-            || !self.claim(id)
         {
+            return if focus { self.focus(id) } else { Effect::None };
+        }
+        if self.capabilities(id).is_some_and(|c| !c.history) {
+            let reason = format!("{} does not support history", self.backend(id));
+            let effect = if focus { self.focus(id) } else { Effect::None };
+            self.notify(reason);
+            return effect;
+        }
+        if !self.claim(id) {
             return if focus { self.focus(id) } else { Effect::None };
         }
         self.projection.workspace.unload_history(id, false);
@@ -1684,11 +1788,6 @@ impl App {
         self.projection.workspace.get(self.view.active?)
     }
 
-    /// The session that Alternate would return to.
-    pub fn previous_session(&self) -> Option<SessionId> {
-        self.view.previous
-    }
-
     /// A second conversation can be mounted alongside the focused one.
     pub fn window_session(&self, id: PanelId) -> Option<&Session> {
         match self.panels.window(id).map(|view| view.resource) {
@@ -2069,12 +2168,17 @@ impl App {
         }
     }
 
+    fn can_read_history(&self, id: SessionId) -> bool {
+        (self.locks.is_some() && self.workspace().get(id).is_some_and(|s| s.host.is_none()))
+            || !self.catalog_for(id).offline.contains_key(self.backend(id))
+    }
+
     pub fn prefetch_target(&self) -> Option<SessionId> {
         let id = self.prefetch_candidate()?;
         let s = self.projection.workspace.get(id)?;
         (self.view.active != Some(id)
             && s.outdated()
-            && !self.catalog_for(id).offline.contains_key(self.backend(id))
+            && self.can_read_history(id)
             && !self
                 .view
                 .prefetching
@@ -2118,10 +2222,10 @@ impl App {
                 })
                 .map(|i| i.id.clone());
             let positioned = anchor.is_some()
-                || self.panels.views_mut().any(|v| {
-                    v.resource == ResourceId::Conversation(key)
-                        && (v.anchor.is_some() || !v.expanded.is_empty())
-                });
+                || self
+                    .panels
+                    .views_mut()
+                    .any(|v| v.resource == ResourceId::Conversation(key) && v.anchor.is_some());
             if self.projection.workspace.unload_history(key, positioned)
                 && let Some(item) = item
             {
@@ -2133,7 +2237,7 @@ impl App {
     fn earlier(&mut self, id: SessionId, anchor: Option<Anchor>) -> Effect {
         if self.view.active == Some(id)
             && anchor.is_some_and(|a| a.turn < 3)
-            && !self.catalog_for(id).offline.contains_key(self.backend(id))
+            && self.can_read_history(id)
             && let Some(action) = self.projection.workspace.load_older(id)
         {
             return Effect::Agent(action);
@@ -2143,7 +2247,7 @@ impl App {
 
     /// Read a conversation without focusing its session.
     pub fn load_history(&mut self, id: SessionId) -> Effect {
-        if self.catalog_for(id).offline.contains_key(self.backend(id)) {
+        if !self.can_read_history(id) {
             return Effect::None;
         }
         self.projection
@@ -2284,12 +2388,14 @@ impl App {
     }
 
     pub fn connect_agent(&mut self, id: SessionId) -> Effect {
+        if self.can_read_history(id)
+            && let Some(action) = self.projection.workspace.load_history(id)
+        {
+            return Effect::Agent(action);
+        }
         if let Some(error) = self.catalog_for(id).offline.get(self.backend(id)) {
             self.view.notice = Some(error.clone());
             return Effect::None;
-        }
-        if let Some(action) = self.projection.workspace.load_history(id) {
-            return Effect::Agent(action);
         }
         if self.capabilities(id).is_none() {
             return Effect::Connect(
@@ -2358,13 +2464,17 @@ impl App {
                 self.panels.set_anchor(self.panel(), None);
             }
             Command::Normal => {
-                if let Some(view) = self.panels.window_mut(self.panel()) {
-                    view.cursor = None;
-                    view.selection = None;
-                    view.block = None;
-                }
                 self.view.mode = Mode::Normal;
-                self.focus_panel(self.panels.transcript());
+                let owner = self.panels.owner(self.panel());
+                let independent = self.panels.window(owner).is_some_and(|view| {
+                    matches!(
+                        view.resource,
+                        ResourceId::Plugin(..) | ResourceId::Terminal(_)
+                    )
+                });
+                if !independent {
+                    self.focus_panel(self.panels.transcript());
+                }
             }
             Command::FocusPanel(panel) => self.focus_panel(panel),
             Command::ScrollPanel {
@@ -2382,16 +2492,6 @@ impl App {
             Command::ScrollList(panel, step) => {
                 if let Some(list) = self.panels.list_mut(panel) {
                     list.wheel = Some(list.wheel.unwrap_or_default().saturating_add(step));
-                }
-            }
-            Command::SelectItem(panel, key) => {
-                if let Some(list) = self.panels.list_mut(panel) {
-                    list.cursor = Some(key);
-                }
-            }
-            Command::TranscriptAction(session, value) => {
-                if self.current().is_some_and(|s| s.id == session) {
-                    return Effect::Ui(UiEvent::TranscriptAction(value));
                 }
             }
             Command::SelectText(text) if text.trim().is_empty() => {}
@@ -2483,10 +2583,7 @@ impl App {
             } => {
                 if self.current().is_some_and(|s| {
                     s.id == session && s.history_revision == revision && !s.older_failed
-                }) && !self
-                    .catalog_for(session)
-                    .offline
-                    .contains_key(self.backend(session))
+                }) && self.can_read_history(session)
                     && let Some(action) = self.projection.workspace.load_older_page(session, limit)
                 {
                     return Effect::Agent(action);
@@ -2652,52 +2749,6 @@ impl App {
             Command::Window(action) => {
                 if let Err(reason) = self.window_action(action) {
                     self.view.notice = Some(reason.into());
-                } else if action == WindowAction::PreviousTurn
-                    && let Some(id) = self.view.active
-                {
-                    return self.earlier(id, self.view_anchor(self.panel(), id));
-                }
-            }
-            Command::Block {
-                window,
-                session,
-                target,
-                top,
-                toggle,
-            } => {
-                if self.view.active == Some(session)
-                    && target.offset == 0
-                    && self.view.windows.visible.contains(&window)
-                    && self
-                        .current()
-                        .and_then(|s| s.turns.get(target.turn))
-                        .is_some_and(|turn| {
-                            if target.is_display() {
-                                true
-                            } else if toggle {
-                                target
-                                    .item
-                                    .checked_sub(1)
-                                    .and_then(|i| turn.items.get(i))
-                                    .is_some_and(|item| item.is_foldable())
-                            } else {
-                                target.item <= turn.items.len()
-                            }
-                        })
-                    && let Some(view) = self.panels.window_mut(window)
-                    && view.resource == ResourceId::Conversation(session)
-                {
-                    view.block = Some(target);
-                    view.move_to(top);
-                    view.cursor = None;
-                    view.selection = None;
-                    if toggle && !view.expanded.remove(&target) {
-                        view.expanded.insert(target);
-                    }
-                    self.focus_panel(window);
-                    if !toggle {
-                        return self.earlier(session, top);
-                    }
                 }
             }
             Command::Read {
@@ -3222,6 +3273,7 @@ mod async_tests {
         let steer = Effect::Agent(Action::Steer {
             run,
             text: "more".into(),
+            origin: None,
         });
         assert_eq!(app.dispatch(Command::Submit), steer);
         assert!(app.current().unwrap().draft.is_empty());
@@ -3407,6 +3459,8 @@ mod async_tests {
                 session: app.current().unwrap().id,
                 conversation: conversation.clone(),
                 result: Ok(vec![naive_core::HistoricalTurn {
+                    provider_change: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt,
                     items: vec![],

@@ -42,6 +42,38 @@ local function act(app)
   return (app:lua("print(naive.registers.get().text .. '|' .. table.concat(log, '|'))"):gsub("\n", ""))
 end
 
+case("display spans keep their source through clipping and refresh", function(app)
+  app:lua([[
+    jobs = { { id = "task", text = { {text="- [x]", display="☑"}, ui.span(" Done") } } }
+    ui.root(function()
+      return ui.row { ui.row {width=7, view:document(jobs, {key="jobs"})}, ui.scroll {key="notes", text=""} }
+    end)
+  ]])
+  assert(app:screen():find("☑ Done", 1, true), app:screen())
+  app:feed("gg0vy")
+  app:lua("assert(naive.registers.get().text == '- [x]')")
+  app:lua("jobs[1].text[1].display='✓'; ui.redraw()")
+  assert(app:screen():find("✓ Done", 1, true), app:screen())
+  app:lua("jobs[1].text[1].display='completed'; ui.redraw()")
+  assert(app:screen():find("compl…", 1, true), app:screen())
+  app:feed("gg0vy")
+  app:lua("assert(naive.registers.get().text == '- [x]')")
+end)
+
+case("a wide display has one cell left after the label", function(app)
+  app:lua([[
+    jobs = { { id = "task", text = { ui.span("Task "), { text = "status", display = "界" } } } }
+    ui.root(function()
+      return ui.row { ui.row {width=7, view:document(jobs, {key="jobs"})}, ui.scroll {key="notes", text=""} }
+    end)
+  ]])
+  assert(app:screen():find("Task …", 1, true), app:screen())
+  app:feed("gg$vy")
+  app:lua("assert(naive.registers.get().text == 'status')")
+  app:lua([[jobs[1].text = { { text = "status", display = "A\tB" } }; ui.redraw()]])
+  assert(app:screen():find("A B", 1, true), app:screen())
+end)
+
 local MUTATE = [[
   local row = jobs[1]
   row.text[1].text, row.copy, row.note = "After", "After", "After"
@@ -108,6 +140,36 @@ case("a list can take the focus or ignore clicks", function(app)
   app:click(3, 0)
   logged(app, "Other|Last")
   assert(at(app) == "a")
+end)
+
+case("a narrow list keeps one line and the marks of every row", function(app)
+  app:lua([[
+    local function row(id, depth, text, trail)
+      return { id = id, text = { ui.span(text) }, trail = trail and { ui.span(trail) }, prefix = {
+        ui.span("› "), ui.span("  " .. ("  "):rep(depth) .. "↳ "), ui.span("●"), ui.span(" "),
+      } }
+    end
+    jobs = { row("a", 0, "Parser"), row("b", 3, "界界界界"), row("c", 3, "One"), row("d", 6, "Tokens", "  12") }
+    columns = 12
+    ui.root(function()
+      return ui.row { ui.row { width = columns, view:document(jobs, { key = "jobs" }) }, ui.scroll { key = "notes", text = "" } }
+    end)
+  ]])
+  local function lines()
+    local out = {}
+    for line in app:screen():gmatch("[^\n]+") do
+      if line:find("↳", 1, true) then
+        out[#out + 1] = line:gsub("%s*│.*", ""):gsub("%s+$", "")
+      end
+    end
+    return table.concat(out, "|")
+  end
+  assert(app:lua("=ui.document_state('jobs').rows") == "4", app:screen())
+  assert(lines() == "›  ↳ ● Par…|›  ↳ ● 界…|›   ↳ ● One|›  ↳ ● Tok…", lines())
+  app:lua("columns = 6 ui.redraw()")
+  assert(app:lua("=ui.document_state('jobs').rows") == "4", app:screen())
+  app:lua("columns = 24 ui.redraw()")
+  assert(lines():find("›         ↳ ● 界界界界|", 1, true), lines())
 end)
 
 case("a list maps only what it is asked to", function(app)

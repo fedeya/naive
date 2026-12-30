@@ -35,6 +35,9 @@ local function seek(state, ctx, index)
   if t and t.rows[1] then
     local first = visible(ctx, t)
     if first then
+      if ctx.mode == "n" and (not ctx.cursor or first.item ~= ctx.cursor.item or first.line ~= ctx.cursor.line) then
+        naive.locations.mark(naive.locations.current({ ctx = ctx }))
+      end
       state.targets[ctx.key] = index
       ctx.reader:move(first)
       return ctx:handled()
@@ -44,8 +47,8 @@ local function seek(state, ctx, index)
 end
 
 local function maps(state)
-  local function map(mode, key, fn, target)
-    naive.keymap.set(mode, key, fn, { buffer = state.buffer, target = target })
+  local function map(mode, key, fn, target, desc)
+    naive.keymap.set(mode, key, fn, { buffer = state.buffer, target = target, desc = desc })
   end
   for _, key in ipairs { "i", "a", "I", "A" } do
     map("n", key, naive.sessions.edit)
@@ -54,10 +57,24 @@ local function maps(state)
     if not ctx.cursor then
       return
     end
-    if require("naive.subagents").enter() then
-      return
+    if ctx.cursor.item == "status" and state.retry then
+      naive.sessions.focus(state.session)
+      return ctx:handled()
     end
     local id = ctx.cursor.item
+    local current = state.rows[state.index[id]]
+    if not ctx.column and current and current.media_actions and current.media_actions[ctx.document:link()] then
+      if ctx.reader:open_link() then return ctx:handled() end
+    end
+    local turn = state.owner[id]
+    local source = turn and turn.sources and turn.sources[id]
+    local target = { window = ctx.window and ctx.window.id, session = state.session }
+    if source then
+      target.turn, target.item, target.key = turn.index, source.item, source.key
+    end
+    if require("naive.subagents").enter(nil, target) then
+      return
+    end
     if state.parents[id] then
       ctx.reader:fold(id, not ctx.reader:folded(id))
     end
@@ -70,6 +87,9 @@ local function maps(state)
   end)
   map("n", "G", function(ctx)
     if not ctx.count_given then
+      if not ctx.reader:follow() then
+        naive.locations.mark(naive.locations.current({ ctx = ctx }))
+      end
       ctx.reader:follow(true)
       return ctx:handled()
     end
@@ -83,6 +103,9 @@ local function maps(state)
       end
       local count = ctx.count
       local turn = state.owner[ctx.cursor.item]
+      if not turn or not turn.index then
+        return ctx:no_target()
+      end
       local snapshot = setmetatable({ jobs = {}, searching = true }, { __index = state })
       for n = turn.index, step > 0 and state.total or 1, step do
         local t = state.at[n] or materialize(snapshot, n, false, false)
@@ -97,6 +120,9 @@ local function maps(state)
             if p or not state.at[n] and not row.parent then
               count = count - 1
               if count == 0 then
+                if ctx.mode == "n" then
+                  naive.locations.mark(naive.locations.current({ ctx = ctx }))
+                end
                 state.targets[ctx.key] = n
                 if p then
                   return ctx:motion(p, "line", "inclusive")
@@ -119,7 +145,7 @@ local function maps(state)
       end
       local left = ctx.count
       local turn = state.owner[ctx.cursor.item]
-      if turn and not turn.parent and #key > 1 and ctx.mode == "n" then
+      if turn and turn.index and not turn.parent and #key > 1 and ctx.mode == "n" then
         return seek(state, ctx, turn.index + step * left)
       end
       while state.rows[i + step] do
@@ -140,6 +166,10 @@ local function maps(state)
             end
           end
         end
+      end
+      if key == "}" and ctx.mode == "n" and left == ctx.count then
+        ctx.reader:follow(true)
+        return ctx:handled()
       end
       return ctx:no_target()
     end)
@@ -228,9 +258,9 @@ local function maps(state)
     local function select(ctx)
       return object(ctx, spec)
     end
-    map({ "x", "o" }, key, select)
+    map({ "x", "o" }, key, select, nil, spec.desc)
     if key:sub(1, 1) == "i" then
-      map({ "x", "o" }, "a" .. key:sub(2), select)
+      map({ "x", "o" }, "a" .. key:sub(2), select, nil, spec.desc)
     end
   end)
 end
@@ -254,13 +284,88 @@ local function suspend(state)
   state.suspended = true
 end
 
-local function apply(rows, patch)
+local function diagnostic(err)
+  local ok, reason = pcall(tostring, err)
+  local message = ok and reason:match("^[^\r\n]*"):gsub("^.-:%d+: ", "")
+  if not message or message == "" or not utf8.len(message) then
+    message = "Invalid transcript item"
+  end
+  return { id = "error", text = "Lua · " .. message, style = "warning" }
+end
+
+local function dimension(value)
+  return math.type(value) == "integer" and value > 0 and value <= 0xffffffff
+end
+
+local function render_override(state, block, ctx, render)
+  local function source()
+    return ctx.text():sub(block.start_byte + 1, block.end_byte)
+  end
+  local item = state.draw(render, {
+    id = block.id, kind = block.kind, block = block.block, source = source,
+    start_byte = block.start_byte, end_byte = block.end_byte,
+  }, ctx)
+  if item == nil then return block end
+  assert(type(item) == "table", "Expected a Markdown document item")
+  local images = item.images or {}
+  for _, image in pairs(images) do
+    assert(type(image) == "table" and type(image.rgba) == "string", "Expected a thumbnail")
+    assert(dimension(image.columns) and dimension(image.rows), "Invalid thumbnail sample dimensions")
+    if image.width ~= nil or image.height ~= nil then
+      assert(dimension(image.width) and dimension(image.height), "Invalid thumbnail dimensions")
+    end
+    ui.image_rows(image, 1, 1)
+  end
+  if item.background then
+    assert(type(item.background) == "string" and utf8.len(item.background), "Expected a highlight name")
+  end
+  if item.extend then
+    assert(math.type(item.extend) == "integer" and item.extend >= 0, "Expected a nonnegative margin")
+  end
+  local actions = {}
+  local function prepare(variant)
+    assert(not variant.deferred, "Expected a loaded Markdown item")
+    variant.id, variant.parent = block.id, block.parent
+    variant.gap = variant.gap or block.gap
+    local ready = naive.buffers.prepare_item(variant)
+    for _, line in ipairs(variant.lines or {}) do
+      if line.media and line.media.action then actions[line.media.action] = true end
+    end
+    for _, spec in ipairs(variant.media or {}) do
+      if spec.action then actions[spec.action] = true end
+    end
+    return ready
+  end
+  local ready = prepare(item)
+  if item.by_width then
+    ready.by_width = {}
+    for width, variant in pairs(item.by_width) do
+      assert(math.type(width) == "integer" and width > 0, "Expected a positive width")
+      ready.by_width[width] = prepare(variant)
+    end
+  end
+  ready.start_byte, ready.end_byte = block.start_byte, block.end_byte
+  ready.background, ready.extend = item.background, item.extend
+  ready.custom, ready.thumbnails, ready.media_actions = true, images, actions
+  return ready
+end
+
+local function override(state, block, ctx)
+  local render = naive.transcript.markdown[block.kind]
+  if not render then return block end
+  local ok, result = pcall(render_override, state, block, ctx, render)
+  if ok then return result end
+  block.warning = diagnostic(result)
+  return block
+end
+
+local function apply(rows, patch, state, ctx)
   local removed, updated = {}, {}
   for _, id in ipairs(patch.removed or {}) do
     removed[id] = true
   end
   for _, row in ipairs(patch.updated or {}) do
-    updated[row.id] = row
+    updated[row.id] = ctx and override(state, row, ctx) or row
   end
   for i = #rows, 1, -1 do
     local id = rows[i].id
@@ -271,13 +376,51 @@ local function apply(rows, patch)
     end
   end
   for _, op in ipairs(patch.inserted or {}) do
-    table.insert(rows, op.index, op.item)
+    table.insert(rows, op.index, ctx and override(state, op.item, ctx) or op.item)
   end
+  return patch.unmatched_media
 end
 
-local function markdown(state, t, item, key, parent, add, gap, images)
+local function previews(body)
+  if not body.images or #body.images == 0 then return end
+  local media = { specs = {}, images = {}, actions = {}, entries = body.images }
+  for i, entry in ipairs(body.images) do
+    local offset = math.type(entry.offset) == "integer" and entry.offset > 0 and entry.offset or nil
+    local url = type(entry.url) == "string" and entry.url ~= "" and entry.url or nil
+    if offset or url then
+      local image = entry.thumbnail
+      media.images[i] = image
+      if entry.value then media.actions[entry.value] = true end
+      media.specs[#media.specs + 1] = {
+        id = i, offset = offset, url = url, action = entry.value,
+        width_px = image.width or image.columns, height_px = image.height or image.rows,
+        max_columns = body.columns or 48, max_rows = math.min(body.rows or 12, 12),
+      }
+    end
+  end
+  return media
+end
+
+local function same_media(a, b)
+  if not a or not b then return a == b end
+  if #a ~= #b then return false end
+  for i, spec in ipairs(a) do
+    local other = b[i]
+    if spec.id ~= other.id or spec.offset ~= other.offset or spec.url ~= other.url or spec.action ~= other.action
+      or spec.width_px ~= other.width_px or spec.height_px ~= other.height_px
+      or spec.max_columns ~= other.max_columns or spec.max_rows ~= other.max_rows
+    then
+      return false
+    end
+  end
+  return true
+end
+
+local function markdown(state, t, item, key, parent, gap, media, ctx)
+  local specs = media and media.specs
   local api = naive.transcript
   local opts = {
+    media = specs,
     disable_links = not api.actions,
     defer_layout = true,
     gap = gap,
@@ -286,18 +429,26 @@ local function markdown(state, t, item, key, parent, add, gap, images)
     parent = parent,
   }
   local job = state.jobs[key]
+  local changed = job and not same_media(job.media, specs)
   if
     not job
+    or changed
     or job.chunks ~= item.chunks
     or job.parent ~= parent
+    or job.gap ~= gap
     or job.version ~= state.version
     or job.actions ~= api.actions
+    or job.override_width ~= (ctx and ctx.columns)
   then
     if job then
       close(state, job)
     end
     job = {
+      media = specs,
+      override_width = ctx and ctx.columns,
       rows = job and job.parent == parent and job.rows or {},
+      previews = job and job.parent == parent and job.previews or nil,
+      gap = gap,
       sent = 0,
       chunks = item.chunks,
       parent = parent,
@@ -317,20 +468,16 @@ local function markdown(state, t, item, key, parent, add, gap, images)
     or not job.stream and not job.complete and (item.bytes <= 1024 or (snapshot and item.bytes <= limit))
   then
     if job.bytes ~= item.bytes or job.gap ~= gap then
-      local text = table.concat(item.chunks)
+      local text = ctx and ctx.text() or table.concat(item.chunks)
       opts.actions = api.actions and state.draw(api.actions, item.kind, text)
       job.rows = {}
-      apply(job.rows, naive.buffers.markdown_blocks(text, opts))
+      job.unmatched = apply(job.rows, naive.buffers.markdown_blocks(text, opts), state, ctx)
       job.bytes, job.gap = item.bytes, gap
     end
   elseif not job.complete or job.complete ~= state.sizes or job.bytes ~= item.bytes then
     if not job.stream and state.active >= 4 then
       t.pending = true
-      for _, row in ipairs(job.rows) do
-        add(row)
-        images(row.end_byte)
-      end
-      return
+      return job.rows, job.previews
     end
     if not job.stream then
       job.stream = naive.buffers.markdown(opts)
@@ -360,7 +507,7 @@ local function markdown(state, t, item, key, parent, add, gap, images)
       if job.reset then
         job.rows, job.reset = {}, false
       end
-      apply(job.rows, patch)
+      job.unmatched = apply(job.rows, patch, state, ctx)
     end
     if not done then
       t.pending = true
@@ -369,11 +516,11 @@ local function markdown(state, t, item, key, parent, add, gap, images)
       job.complete, job.bytes = state.sizes, item.bytes
     end
   end
-  local rows = job.rows
-  for _, row in ipairs(rows) do
-    add(row)
-    images(row.end_byte)
+  if not job.reset then
+    if media then media.unmatched = job.unmatched end
+    job.previews = media
   end
+  return job.rows, job.previews
 end
 
 local function lines(text, style)
@@ -401,14 +548,16 @@ local function prompt_links(row, actions)
         return
       end
       local span = ui.span(source:sub(at - start + 1, stop - start), "text")
-      span.action = action
+      if action then
+        span.action, span.underline = action.value, action.underline
+      end
       spans[#spans + 1] = span
       at = stop
     end
     while actions[i] and actions[i].first < finish do
       local a = actions[i]
       part(a.first)
-      part(math.min(finish, a.last + 1), a.value)
+      part(math.min(finish, a.last + 1), a)
       if a.last >= finish then
         break
       end
@@ -420,23 +569,6 @@ local function prompt_links(row, actions)
     end
     start = finish + 1
   end
-end
-
-local function search(text)
-  local rows, path = {}, nil
-  for line in text:gmatch("[^\r\n]+") do
-    local file, n, body = line:match("^(.-):(%d+):(.*)$")
-    if file then
-      if file ~= path then
-        rows[#rows + 1] = { ui.span(file, "info") }
-        path = file
-      end
-      rows[#rows + 1] = { ui.span(("%4d  "):format(n), "muted"), ui.span(body) }
-    else
-      rows[#rows + 1] = { ui.span(line) }
-    end
-  end
-  return rows
 end
 
 local function single_line(line, clip, marker)
@@ -462,52 +594,80 @@ local function single_line(line, clip, marker)
   return spans
 end
 
-local function diagnostic(err)
-  local ok, reason = pcall(tostring, err)
-  local message = ok and reason:match("^[^\r\n]*"):gsub("^.-:%d+: ", "")
-  if not message or message == "" or not utf8.len(message) then
-    message = "Invalid transcript item"
+local function prepend(line, first, rest)
+  local prefix = line.prefix or {}
+  if prefix.text then
+    prefix = { prefix }
   end
-  return { id = "error", text = "Lua · " .. message, style = "warning" }
+  local continuation = line.continuation or {}
+  if continuation.text then
+    continuation = { continuation }
+  end
+  if #continuation == 0 and #prefix > 0 then
+    local width = 0
+    for _, span in ipairs(prefix) do
+      width = width + naive.str.width(span.display or span.text)
+    end
+    continuation = { ui.span((" "):rep(width)) }
+  end
+  table.insert(prefix, 1, first)
+  line.prefix = prefix
+  table.insert(continuation, 1, rest)
+  line.continuation = continuation
 end
 
-local function formatted(key, parent, body, style, guide, format, language, clip)
-  local row = { id = key, parent = parent, foldable = false, lines = {}, wrap_words = true }
+local function guided(line, style, last)
+  prepend(line, ui.span(last and " ╰ " or " │ ", style), ui.span(" │ ", style))
+end
+
+local function formatted(key, parent, body, style, guide, format, language, clip, actions)
+  local code = format == "diff" or format == "search" or format == "code" or format == "shell"
+  local row = { id = key, parent = parent, foldable = false, lines = {}, wrap_words = not code }
   if format == "diff" then
     body = ui.diff(body, nil, { logical = true })
   elseif format == "search" then
-    body = search(body)
+    body = naive.syntax.search(body)
   elseif format == "code" then
     assert(language == nil or type(language) == "string", "Expected a language name")
     body = naive.syntax.highlight(body, language or "")
   elseif format == "shell" then
     body = naive.syntax.shell(body)
   elseif format == "markdown" then
-    body = ui.markdown(body, nil, { logical = true })
+    body = ui.markdown(body, nil, { logical = true, actions = actions })
   end
-  for n, line in ipairs(lines(body, style)) do
+  local content = lines(body, style)
+  for n, line in ipairs(content) do
     if type(line) == "string" then
       line = { ui.span(line, style) }
     end
-    local prefix = guide
+    local source = {
+      id = tostring(n),
+      spans = line.body and line.body:find("\t", 1, true) and { ui.span(line.body) } or line,
+      prefix = line.prefix_spans,
+      continuation = line.continuation_span or (line.continuation and ui.span(line.continuation, "muted")),
+      fill = line.rule and ui.span("─", "muted"),
+      background = line.background or (code and "code" or nil),
+      padding = format == "markdown" and line.background ~= nil,
+      wrap_words = not code and not line.background,
+    }
     if line.gutter and #line.gutter > 0 then
       local number, sign = line.gutter:match("^(%s*%d+ )(.*)$")
       if number then
-        prefix = ui.span(number, "muted")
+        prepend(source, ui.span(number, "muted"), ui.span(string.rep(" ", #number)))
       else
         sign = line.gutter
       end
       if sign ~= "" then
-        table.insert(line, 1, ui.span(sign, line.background))
+        table.insert(source.spans, 1, ui.span(sign, line.background))
       end
     end
-    if clip then
-      line = single_line(line, clip)
+    if guide then
+      guided(source, guide, n == #content)
     end
-    row.lines[n] = { id = tostring(n), spans = line, prefix = prefix }
-  end
-  if guide and #row.lines > 0 and row.lines[#row.lines].prefix == guide then
-    row.lines[#row.lines].prefix = ui.span("╰ ", guide.style)
+    if clip then
+      source.spans = single_line(source.spans, math.max(1, clip - (guide and 3 or 0)))
+    end
+    row.lines[n] = source
   end
   if #row.lines == 0 then
     row.lines[1] = { id = "1", text = "" }
@@ -515,7 +675,7 @@ local function formatted(key, parent, body, style, guide, format, language, clip
   return row
 end
 
-local function preview(header, item, width)
+local function preview_tail(item)
   local chunks = item.chunks
   local tail = ""
   for i = #chunks, 1, -1 do
@@ -524,14 +684,121 @@ local function preview(header, item, width)
       break
     end
   end
-  tail = tail:gsub("^[\128-\191]+", ""):gsub("[\r\n]+$", "")
+  return tail:gsub("^[\128-\191]+", ""):gsub("%s+$", "")
+end
+
+local preview_lines = 16
+local patches = setmetatable({}, { __mode = "k" })
+
+local function patch_head(chunks, width)
+  local limit = math.max(1024, width * preview_lines * 4)
+  local parts, lines = {}, 0
+  for i, chunk in ipairs(chunks) do
+    local at = 1
+    while true do
+      local stop = chunk:find("\n", at, true)
+      if not stop or stop > limit then
+        break
+      end
+      lines, at = lines + 1, stop + 1
+      if lines == preview_lines then
+        parts[i] = chunk:sub(1, stop)
+        return table.concat(parts)
+      end
+    end
+    if #chunk > limit then
+      parts[i] = chunk:sub(1, utf8.offset(chunk, 0, limit + 1) - 1)
+      break
+    end
+    parts[i] = chunk
+    limit = limit - #chunk
+  end
+  return table.concat(parts)
+end
+
+local function patch_preview(item, width, sizes)
+  local chunks = item.chunks
+  local cache = patches[chunks]
+  if not cache then
+    cache = { count = 0, breaks = 0 }
+    patches[chunks] = cache
+  end
+  if
+    cache.revision ~= item.revision
+    or cache.sizes ~= sizes
+    or cache.status ~= item.status
+    or cache.count ~= #chunks
+  then
+    for i = cache.count + 1, #chunks do
+      for _ in chunks[i]:gmatch("\n") do
+        cache.breaks = cache.breaks + 1
+      end
+    end
+    cache.count, cache.revision, cache.status, cache.sizes = #chunks, item.revision, item.status, sizes
+    cache.rows = {}
+  end
+  if cache.rows[width] then
+    return cache.rows[width]
+  end
+  local running = item.status == "running"
+  local diff = ui.diff(running and patch_head(chunks, width) or preview_tail(item), width)
+  local rows = {}
+  local first = running and 1 or math.max(1, #diff - 1)
+  local last = running and math.min(preview_lines, #diff) or #diff
+  for i = first, last do
+    local line = diff[i]
+    rows[#rows + 1] = {
+      id = "preview" .. i,
+      spans = line,
+      background = line.background or "code",
+      wrap_words = false,
+    }
+  end
+  if running and diff[last] then
+    local total = cache.breaks + (chunks[#chunks]:sub(-1) == "\n" and 0 or 1)
+    local more = total - diff[last].source + (diff[last].last and 0 or 1)
+    if more > 0 then
+      rows[#rows + 1] =
+        { id = "more", text = ("… %d more line%s"):format(more, more == 1 and "" or "s"), style = "muted" }
+    end
+  end
+  cache.rows[width] = rows
+  return rows
+end
+
+local function preview(header, item, width, format, language, sizes)
+  if item.bytes == 0 then
+    return
+  end
+  if format == "diff" then
+    local rows = patch_preview(item, width, sizes)
+    table.move(rows, 1, #rows, #header.lines + 1, header.lines)
+    return
+  end
+  local tail = preview_tail(item)
   if tail == "" then
     return
   end
-  local rows = naive.syntax.shell(tail, math.max(1, width - 4))
+  local room = math.max(1, width - 3)
+  local thinking = item.kind == "thinking"
+  local rows
+  if thinking or format == "code" then
+    rows = naive.syntax.highlight(tail, language or "", room)
+  else
+    rows = naive.syntax.shell(tail, room)
+  end
   for i = math.max(1, #rows - 1), #rows do
-    header.lines[#header.lines + 1] =
-      { id = "preview" .. i, spans = rows[i], prefix = ui.span(i == #rows and "╰ " or "│ ", "muted") }
+    if thinking then
+      for _, span in ipairs(rows[i]) do
+        span.style = "muted"
+      end
+    end
+    local line = { id = "preview" .. i, spans = rows[i], wrap_words = false }
+    if not thinking then
+      line.background = "code"
+    end
+    guided(line, "muted", i == #rows)
+    header.lines[#header.lines + 1] = line
   end
 end
 
@@ -564,10 +831,10 @@ end
 
 local function project(state, t, original, group, order)
   local api = naive.transcript
-  local width = state.width
+  local width = state.columns
   local view = { width = width + 2 * state.margin, window = state.window, session = state.session }
   local prefix = t.run .. "/"
-  local gap, after = 0, 0
+  local gap, after = 0, t.index > 1 and 1 or 0
   local current, anchor, base
   t.sources = {}
   local ids = {}
@@ -594,30 +861,74 @@ local function project(state, t, original, group, order)
     end
     return row
   end
-  local function fold(key, parent, summary, closed, marker)
-    local row = text(key, parent, { single_line(summary, nil, marker) })
-    row.foldable, row.folded = true, closed
-    row.gutter = { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted"), leaf = ui.span("▸ ", "muted") }
+  local function variants(row, render)
+    if t.sensitive and state.width > width then
+      row.by_width = {}
+      for _, columns in ipairs(state.wider) do
+        row.by_width[columns] = naive.buffers.prepare_item(render(columns))
+      end
+    end
+    add(row)
   end
-  local function media(key, parent, entry, body)
+  local headings = {}
+  local function collect(nodes, path, result)
+    for _, node in ipairs(nodes) do
+      if node.kind == "fold" then
+        local key = path .. "fold/" .. node.key
+        result[key] = node.summary
+        collect(node.children, key .. "/", result)
+      end
+    end
+  end
+  local function fold(key, parent, node, turns)
+    local function heading(columns)
+      local context = { width = columns + 2 * state.margin, window = view.window, session = view.session }
+      local summary = node.summary
+      if turns and #turns > 1 then
+        summary = state.draw(node.series, turns, context)
+      elseif columns ~= width then
+        if not headings[columns] then
+          headings[columns] = {}
+          collect(blocks(state, t, state.render, context), prefix, headings[columns])
+        end
+        local path = turns and prefix .. "fold/" .. node.key or key
+        summary = headings[columns][path] or summary
+      end
+      local row = formatted(key, parent, { single_line(summary, math.max(1, columns - 2)) })
+      row.foldable, row.folded, row.gap = true, true, gap
+      row.gutter =
+        { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted"), leaf = ui.span("▸ ", "muted") }
+      return row
+    end
+    variants(heading(width), heading)
+  end
+  local function media(key, parent, entry, body, guide)
     local image = entry.thumbnail
     local spec = {
-      width_px = image.width,
-      height_px = image.height,
+      id = 1,
+      width_px = image.width or image.columns,
+      height_px = image.height or image.rows,
+      column = guide and 3 or 0,
       max_columns = body.columns or 48,
       max_rows = body.rows or 10,
       alt = entry.alt or "[image]",
       action = entry.value,
     }
-    add { id = key, parent = parent, foldable = false, lines = { { id = "image", media = spec } }, image = image }
+    local line = { id = "image", media = spec }
+    if guide then
+      guided(line, "muted", false)
+    end
+    add { id = key, parent = parent, foldable = false, lines = { line }, thumbnails = { image } }
   end
   local visit
   local function source(item, parent, composed)
     local kind = item.kind
     current, base = item.index, 0
     local key = prefix .. "item/" .. #item.id .. ":" .. item.id
+    local content
     local function read()
-      return table.concat(item.chunks)
+      content = content or table.concat(item.chunks)
+      return content
     end
     local v = {
       width = view.width,
@@ -626,11 +937,15 @@ local function project(state, t, original, group, order)
       session = view.session,
       text = read,
       expanded = false,
+      live_preview = t.active and t.items[#t.items] == item or false,
     }
     if not original and not composed and api.items[kind] then
       local blocks = state.draw(api.items[kind], item, v)
       if blocks then
         t.sensitive = true
+        if not parent then
+          gap = after
+        end
         return visit(blocks, parent, key .. "/", true)
       end
     end
@@ -646,24 +961,27 @@ local function project(state, t, original, group, order)
       local pad = string.rep(" ", math.max(0, (style.margin or 0) + (style.padding or 0) - state.margin))
       local marker = style.prefix or ui.span("")
       local raw = read()
-      local row = text(key, parent, raw, "text")
-      if api.actions and api.actions ~= require("naive.links")._shared then
-        prompt_links(row, state.draw(api.actions, kind, raw))
+      local actions = api.actions
+        and api.actions ~= require("naive.links")._shared
+        and state.draw(api.actions, kind, raw)
+      local format = api.formats.prompt
+      local row = formatted(key, parent, raw, "text", nil, format, nil, nil, actions or nil)
+      if actions and (not format or format == "text") then
+        prompt_links(row, actions)
       end
+      local indent = ui.span(pad .. string.rep(" ", naive.str.width(marker.text)))
       for n, line in ipairs(row.lines) do
-        line.prefix = ui.span(
-          pad .. (n == 1 and marker.text or string.rep(" ", naive.str.width(marker.text))),
-          marker.style,
-          marker.bold
-        )
-        line.continuation = ui.span(string.rep(" ", naive.str.width(line.prefix.text)))
+        prepend(line, n == 1 and ui.span(pad .. marker.text, marker.style, marker.bold) or indent, indent)
       end
+      add(row)
       row.background = style.background
       row.padding_top, row.padding_bottom = style.top, style.bottom
       row.extend = math.max(0, state.margin - (style.margin or 0))
-      if item.status == "failed" or item.status == "declined" then
+      if item.status == "failed" or item.status == "declined" or item.status == "interrupted" then
         row.padding_bottom = math.max(0, (style.bottom or 0) - 1)
-        local status = text(key .. "/status", parent, "Send failed", "warning")
+        local label = item.status == "interrupted" and "Not confirmed" or "Send failed"
+        local status = text(key .. "/status", parent, label, "muted")
+        prepend(status.lines[1], indent, indent)
         status.background, status.extend = row.background, row.extend
       end
       return
@@ -683,7 +1001,6 @@ local function project(state, t, original, group, order)
       if state.columns < t.minwidth then
         t.sensitive = true
       end
-      local rendered = state.draw(renderer, item, v)
       local closed = not (
         t.status == "working"
         and t.items[#t.items] == item
@@ -695,20 +1012,43 @@ local function project(state, t, original, group, order)
           closed = false
         end
       end
-      fold(key, parent, rendered.summary, closed, "▸ ")
-      parent = key
-      v.expanded = true
-      local expanded = state.draw(renderer, item, v)
-      local header = t.rows[#t.rows]
-      header.expanded = single_line(expanded.summary, nil, "▾ ")
-      if
-        (kind == "command" or kind == "tool" or kind == "edit")
-        and (item.status == "running" or item.status == "failed" or item.status == "interrupted")
-      then
-        preview(header, item, state.columns)
+      local function render_header(columns)
+        local context = setmetatable({
+          columns = columns,
+          width = columns + 2 * state.margin,
+          expanded = false,
+          live_preview = v.live_preview,
+        }, { __index = v })
+        local rendered = state.draw(renderer, item, context)
+        local marker = item.foldable and "▸ " or "· "
+        local first = type(rendered.summary) == "table" and rendered.summary[1]
+        local tone = first and first.text:sub(1, #marker) == marker and first.style or "muted"
+        local summary = single_line(rendered.summary, math.max(1, columns - 2), marker)
+        local header = formatted(key, parent, { summary })
+        header.gutter = { open = ui.span("▾ ", tone), closed = ui.span("▸ ", tone), leaf = ui.span("· ", tone) }
+        header.foldable, header.folded, header.gap = item.foldable, closed, gap
+        if not item.foldable then
+          return header
+        end
+        if not original and (item.status == "running" or item.status == "failed" or item.status == "interrupted") then
+          local live = rendered.body or (api.bodies[kind] and state.draw(api.bodies[kind], item, context))
+          local spec = type(live) == "table" and live or { format = live }
+          preview(header, item, columns, spec.format or api.formats[kind], spec.language, state.sizes)
+        end
+        context.expanded, context.live_preview = true, false
+        local expanded = state.draw(renderer, item, context)
+        header.expanded = single_line(expanded.summary, math.max(1, columns - 2), "▾ ")
+        return header, expanded.body or rendered.body
       end
+      local header
+      header, body = render_header(width)
+      variants(header, render_header)
+      if not item.foldable then
+        return
+      end
+      parent = key
+      v.expanded, v.live_preview = true, false
       key = key .. "/body"
-      body = expanded.body or rendered.body
     end
     body = body or (api.bodies[kind] and state.draw(api.bodies[kind], item, v)) or {}
     if type(body) == "string" then
@@ -716,26 +1056,36 @@ local function project(state, t, original, group, order)
     end
     local format = body.format or api.formats[kind]
     if format == "image" then
-      return media(key, parent, body, body)
-    end
-    local next_image = 1
-    local function images(limit)
-      while body.images and body.images[next_image] do
-        local entry = body.images[next_image]
-        if limit and (not entry.offset or entry.offset > limit) then
-          break
-        end
-        media(key .. "/image/" .. next_image, parent, entry, body)
-        next_image = next_image + 1
+      media(key .. "/image", parent, body, body, true)
+      if item.bytes == 0 then
+        return
       end
     end
-    if item.bytes > 0 then
+    local empty = item.bytes == 0 or (item.foldable and item.bytes <= 2 and read():match("^\r?\n$"))
+    local entries, unmatched = body.images
+    if not empty then
       if format == "markdown" then
-        markdown(state, t, item, key, parent, add, gap, images)
+        local ctx = not original and next(api.markdown) and v or nil
+        if ctx then t.sensitive = true end
+        local rows, pictures = markdown(state, t, item, key, parent, gap, previews(body), ctx)
+        entries, unmatched = pictures and pictures.entries, pictures and pictures.unmatched
+        for _, row in ipairs(rows) do
+          if row.warning then
+            add { id = row.id .. "/warning", parent = parent, lines = { row.warning } }
+          end
+          if pictures and not row.custom then
+            row.thumbnails, row.media_actions = pictures.images, pictures.actions
+          end
+          add(row)
+        end
       else
-        local guide = format == "search" and ui.span("│ ", "muted") or nil
+        local guide = parent and format ~= "diff" and "muted" or nil
         local function resolve()
-          return formatted(key, parent, read(), nil, guide, format, body.language)
+          local output = read()
+          if item.foldable then
+            output = output:gsub("\r?\n$", "")
+          end
+          return formatted(key, parent, output, nil, guide, format, body.language)
         end
         if parent then
           local prior = state.rows[state.index[key]]
@@ -773,8 +1123,16 @@ local function project(state, t, original, group, order)
           add(resolve())
         end
       end
+    elseif item.foldable and not (body.images and body.images[1]) then
+      text(key, parent, "No output", "muted", "muted")
     end
-    images()
+    if entries then
+      for i, entry in ipairs(entries) do
+        if format ~= "markdown" or empty or (entry.url == nil and entry.offset == nil) or (unmatched and unmatched[i]) then
+          media(key .. "/image/" .. i, parent, entry, body)
+        end
+      end
+    end
   end
   function visit(nodes, parent, path, composed, start)
     for i = start or 1, #nodes do
@@ -793,14 +1151,14 @@ local function project(state, t, original, group, order)
         if not parent then
           gap, after = after, 0
         end
-        fold(key, parent, node.summary, true)
+        fold(key, parent, node)
         visit(node.children, key, key .. "/", composed)
       elseif node.kind == "text" then
         local clip = type(node.text) == "table" and width
         if clip then
           assert(#node.text > 0, "Expected one or more transcript text lines")
         end
-        local guide = node.guide and ui.span("│ ", node.guide)
+        local guide = node.guide
         add(formatted(path .. "text/" .. node.key, parent, node.text, nil, guide, node.format, node.language, clip))
       else
         error("Invalid transcript block")
@@ -817,8 +1175,7 @@ local function project(state, t, original, group, order)
       for i = group.first, group.last do
         turns[#turns + 1] = turn_spec(state, order[i])
       end
-      local summary = #turns == 1 and t.leading.summary or state.draw(t.leading.series, turns, view)
-      fold(group.id, nil, summary, true)
+      fold(group.id, nil, t.leading, turns)
     else
       ids[group.id] = true
     end
@@ -828,9 +1185,11 @@ local function project(state, t, original, group, order)
     visit(t.nodes, nil, prefix)
   end
   if t.notice then
+    gap, after = after, 0
     text(prefix .. "notice", nil, t.notice, "warning")
   end
   if t.error then
+    gap = after
     text(prefix .. "error", nil, t.error, "removed")
   end
   for i, row in ipairs(t.rows) do
@@ -840,9 +1199,7 @@ local function project(state, t, original, group, order)
         assert(type(row.background) == "string" and utf8.len(row.background), "Expected a highlight name")
       end
       ready.foldable, ready.background, ready.extend = row.foldable, row.background, row.extend
-      if row.image then
-        ready.image, ready.media = row.image, row.lines[1].media
-      end
+      ready.thumbnails = row.thumbnails
       t.rows[i] = ready
     end
   end
@@ -995,7 +1352,7 @@ local function read_turn(state, index, changed, resized)
     t.index = index
     t.identity = not dirty and old.identity or {}
     if state.render ~= api.views.full then
-      local view = { width = state.width + 2 * state.margin, window = state.window, session = state.session }
+      local view = { width = state.columns + 2 * state.margin, window = state.window, session = state.session }
       local ok, nodes, first = pcall(blocks, state, t, state.render, view)
       if ok then
         t.nodes, t.leading, t.failure = nodes, first, nil
@@ -1168,7 +1525,7 @@ local function pages(state, key, from, backward, selection)
     return
   end
   local turn = state.owner[from.item]
-  if not turn then
+  if not turn or not turn.index then
     return
   end
   local start, step = turn.index, backward and -1 or 1
@@ -1208,6 +1565,20 @@ local function pages(state, key, from, backward, selection)
   end
 end
 
+--- Return how many turns loaded above the ones on screen since the last sync.
+local function shift(state, total)
+  local last = state.order and state.order[#state.order]
+  if last and last.run then
+    for index = total, last.index + 1, -1 do
+      local turn = naive.sessions.turns(state.session, { last = 1, items = 0, through = index })[1]
+      if turn.run == last.run then
+        return index - last.index
+      end
+    end
+  end
+  return 0
+end
+
 local function sync(state, widths, views, sizes, version)
   if not state.initialized then
     maps(state)
@@ -1223,7 +1594,7 @@ local function sync(state, widths, views, sizes, version)
     end)
     state.initialized = true
   end
-  state.columns = widths[1]
+  state.columns, state.wider = widths[1], { table.unpack(widths, 2) }
   local width = table.remove(widths)
   local api = naive.transcript
   local changed = state.version ~= version or state.actions ~= api.actions or state.suspended
@@ -1234,20 +1605,50 @@ local function sync(state, widths, views, sizes, version)
   state.snapshot = naive.sessions.list({ id = state.session })[1]
   local total = state.snapshot.loaded_turns
   state.total = total
+  state.retry = false
   if total == 0 then
     local turns, reason = naive.sessions.turns(state.session, { last = 0 })
-    if not turns then
-      return publish(
-        state,
-        { { rows = { { id = "status", lines = { { id = "status", text = reason or "Loading…" } } } } } }
-      )
+    local row
+    if turns then
+      local function welcome(columns)
+        local function centered(id, label, tone)
+          local left = math.max(0, (columns - naive.str.width(label)) // 2)
+          return { id = id, text = label, style = tone, prefix = ui.span(string.rep(" ", left)) }
+        end
+        return {
+          id = "status",
+          foldable = false,
+          padding_top = math.min(255, math.max(0, (views[1].height - 2) // 2)),
+          lines = {
+            centered("title", "the terminal is dead.", "muted"),
+            centered("subtitle", "yet here you are.", "accent"),
+          },
+        }
+      end
+      row = welcome(state.columns)
+      if #state.wider > 0 then
+        row.by_width = {}
+        for _, columns in ipairs(state.wider) do
+          row.by_width[columns] = welcome(columns)
+        end
+      end
+    elseif reason and reason ~= "loading" then
+      state.retry = true
+      row =
+        formatted("status", nil, "Could not load history. Press Enter to retry.\n" .. reason:gsub("%c", " "), "warning")
+    else
+      row = formatted("status", nil, "Loading history…", "muted")
     end
+    row.foldable = false
+    state.at, state.turns, state.offsets, state.pending = {}, {}, {}, false
+    return publish(state, { { rows = { row } } })
   end
   local at, order, by_run, offsets, changes = {}, {}, {}, {}, {}
   local pending = false
   for _, job in pairs(state.jobs) do
     job.live = false
   end
+  local moved = shift(state, total)
   local cache = {}
   local function accept(t)
     at[t.index] = t
@@ -1284,12 +1685,18 @@ local function sync(state, widths, views, sizes, version)
       read = nil
     end
     local function owner(point)
+      local row = point and state.rows[state.index[point.item]]
+      if row and row.deferred then
+        local near = (state.tops[view.key] or total) < row.first and row.first or row.last
+        return math.min(near + moved, total)
+      end
       local t = point and state.owner[point.item]
-      return t and t.index
+      return t and t.index and t.index + moved
     end
     local height = view.height + 6
     local top = read and owner(read.top) or state.saved[view.key]
     view.top = top or total
+    state.tops[view.key] = view.top
     local cursor = read and owner(read.cursor)
     local anchor = read and owner(read.anchor)
     fill(total, -1, height)
@@ -1387,6 +1794,7 @@ local function prepare(state, widths, views)
           not top
           or top.index ~= before.top
           or not read.follow and read.top_index <= view.height + 6 and top.index > 1 and not state.at[top.index - 1]
+          or not read.follow and top.index < state.total and not state.at[top.index + 1]
         then
           dirty = true
           break
@@ -1402,13 +1810,21 @@ local function prepare(state, widths, views)
   state.views = views
 end
 
+---Whether this client just sent its draft as a new turn or into the running one.
+---Schedules, delegated tasks and other clients leave the draft alone.
+local function sent(session, before)
+  return before.has_draft
+    and not session.has_draft
+    and (session.loaded_turns > before.loaded_turns or before.steerable and session.busy and not session.steerable)
+end
+
 return function(area, opts)
   local api = naive.transcript
   local render = opts.render or area.window.projection or api.render
   projections[render] = projections[render] or api._version(render)
   local projection = "custom/" .. projections[render] .. "/" .. area.window.id
   for _, key in ipairs { "full", "compact", "summary", "minimal" } do
-    if render == api.views[key] then
+    if render == api.views[key] and (not api.actions or api.actions == require("naive.links")._shared) then
       projection = key
       break
     end
@@ -1424,6 +1840,7 @@ return function(area, opts)
       session = area.session.id,
       turns = {},
       targets = {},
+      tops = {},
       saved = {},
       index = {},
       rows = {},
@@ -1437,23 +1854,32 @@ return function(area, opts)
     end
     models[buffer] = state
   end
-  local picture, strips, previous
-  local function decorate(pos, width, cell)
+  local cache = {}
+  local function decorate(pos, _, cell)
     local row = state.rows[state.index[pos.item]]
     if not row then
       return
     end
-    if row.image then
-      local spec = row.media
-      if picture ~= row or previous + 1 ~= pos.row_index then
-        picture = row
-        strips = ui.image_rows(row.image, math.min(width, spec.max_columns), spec.max_rows, cell)
+    if pos.media and row.thumbnails then
+      local graphics = {}
+      for _, slot in ipairs(pos.media) do
+        local image = row.thumbnails[slot.id]
+        if image then
+          local key = table.concat({ slot.width, slot.height, cell and cell.width or 1, cell and cell.height or 2 }, ":")
+          local sizes = cache[image] or {}
+          cache[image] = sizes
+          local lines = sizes[key]
+          if not lines then
+            lines = ui.image_rows(image, slot, cell)
+            sizes[key] = lines
+          end
+          local strip = lines[slot.row]
+          if strip then
+            graphics[#graphics + 1] = { column = slot.column, pixels = strip.pixels }
+          end
+        end
       end
-      previous = pos.row_index
-      return strips[pos.row_index]
-    end
-    if row.code then
-      return { background = "code" }
+      return { graphics = graphics }
     end
     if row.background then
       return { background = row.background, extend = row.extend }
@@ -1496,7 +1922,7 @@ return function(area, opts)
     local turn = cursor and state.owner[cursor.item]
     local mark = anchor and state.owner[anchor.item]
     snapshot.following = following
-    snapshot.cursor = not following and (explicit or mark) and turn and turn.index or nil
+    snapshot.cursor = (mark or not following and explicit) and turn and turn.index or nil
     snapshot.selection_start = mark and mark.index
     return turn
   end
@@ -1522,27 +1948,24 @@ return function(area, opts)
     return folds, parents
   end
   local jump
-  if not (win.state.history_views and win.state.history_views[buffer]) then
-    jump = win.state.history_buffer and { from = win.state.history_buffer }
+  local shown = win.state.history_buffer
+  if shown and shown.resource == buffer.resource and not win.state.history_views[buffer] then
+    jump = { from = shown }
   end
-  local read = ui.document_state(win:key("naive.history"))
-  if
-    area.owns_draft
-    and area.session.busy
-    and not win.state.busy
-    and read
-    and read.buffer == buffer
-    and not read.anchor
-    and read.rows <= read.height
-  then
-    jump = { follow = true }
+  local read = ui.document_state(key)
+  if area.owns_draft and area.session.busy and read and read.buffer == buffer and not read.anchor then
+    local before = win.state.session
+    local known = before and before.id == area.session.id
+    if known and (not before.busy and read.rows <= read.height or sent(area.session, before)) then
+      jump = { follow = true }
+    end
   end
   local function presented()
     local data = win.state
     data.reading, data.set_turn = reading, set_turn
     data.history_views = data.history_views or {}
     data.history_views[buffer] = true
-    data.history_buffer, data.busy = buffer, area.session.busy
+    data.history_buffer, data.session = buffer, area.session
     data.screen_height = area.window.context.height
   end
   local function position(id, byte)
@@ -1603,26 +2026,30 @@ return function(area, opts)
     buffer = buffer,
     prepare = state.prepare,
     follow = true,
-    cursorline = true,
+    cursorline = area.session.loaded_turns > 0,
     activate_on_click = true,
     on_link = api.on_click,
     decorate = decorate,
   })
-  if not opts.footer or not area.session.active or area.session.loaded_turns == 0 then
+  if not opts.footer or area.session.loaded_turns == 0 then
     return doc
   end
   local function footer(turn)
     turn.sessions = area.sessions
+    local published = false
     turn.follow = nil
     local reading = ui.document_state(win:key("naive.history"))
     if reading and not reading.follow and reading.rows > reading.height then
       turn.follow = function()
+        if not published then return end
         ui.document_action(win:key("naive.history"), function(ctx)
           ctx.reader:follow(true)
         end)
       end
     end
-    return opts.footer(turn)
+    local lines, delay = opts.footer(turn)
+    published = lines and #lines > 0
+    return lines, delay
   end
-  return ui.column { doc, ui.text(footer, { context = "turn_footer", height = 1 }) }
+  return ui.column { doc, ui.text(footer, { context = "turn_footer", height = 1, dim_with = key }) }
 end

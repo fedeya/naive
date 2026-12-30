@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Action, AgentEvent, Change, ConversationRef, HistoricalTurn, Outcome, RunId, Session,
-    SessionId, Status, Submission, Turn, Uuid, Workspace, turn::original_prompt,
+    SessionId, Status, Submission, Turn, Uuid, Workspace,
 };
 
 /// Local slots for the sessions of another process. An ID never changes hands.
@@ -36,7 +36,8 @@ pub struct LiveTurn {
 }
 
 /// A subscriber never owns the sender's draft recovery markers. Strip them
-/// both on construction and on decode, including for pending steering.
+/// both on construction and on decode, including for pending steering. Its
+/// clock can also differ, so the owner reports the elapsed time instead.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(from = "LiveTurn")]
 pub struct SharedLiveTurn(LiveTurn);
@@ -44,6 +45,8 @@ pub struct SharedLiveTurn(LiveTurn);
 impl From<LiveTurn> for SharedLiveTurn {
     fn from(mut live: LiveTurn) -> Self {
         live.turn.draft_revision = None;
+        live.turn.handoff_context = None;
+        live.turn.started_at = None;
         if let Some((revision, _)) = &mut live.turn.steering {
             *revision = None;
         }
@@ -59,12 +62,40 @@ impl SharedLiveTurn {
     /// Observe a turn without consuming a matching local draft.
     pub fn adopt(mut self, workspace: &mut Workspace, id: SessionId) -> Option<RunId> {
         let session = workspace.sessions.get_mut(id.0)?;
+        if let Some(local) = session.turns.last_mut()
+            && local.status == Status::Sending
+            && !local.observed
+            && local.prompt == self.0.turn.prompt
+            && self.0.outcome.is_none()
+        {
+            local.uuid = self.0.turn.uuid;
+            session.revision += 1;
+            return Some(local.id);
+        }
         let outcome = self.0.outcome.take();
         let run = session.adopt(self.0, false)?;
         if let Some(outcome) = outcome {
             session.apply(run, Change::Finished(outcome), None);
         }
         Some(run)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SharedHistoryTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<Uuid>,
+    #[serde(flatten)]
+    pub history: HistoricalTurn,
+}
+
+impl SharedHistoryTurn {
+    pub fn into_turn(self, id: SessionId) -> Turn {
+        let mut turn = Turn::historical(RunId::session(id), self.history);
+        if let Some(uuid) = self.uuid {
+            turn.uuid = uuid;
+        }
+        turn
     }
 }
 
@@ -84,37 +115,43 @@ impl Session {
             .into(),
         )
     }
-    pub fn completed(&self) -> impl DoubleEndedIterator<Item = HistoricalTurn> + '_ {
+    pub fn completed(&self) -> impl DoubleEndedIterator<Item = SharedHistoryTurn> + '_ {
         self.turns.iter().filter_map(|turn| {
             let Status::Finished(outcome) = &turn.status else {
                 return None;
             };
-            Some(HistoricalTurn {
-                duration_ms: turn.duration_ms,
-                prompt: turn
-                    .origin
-                    .as_ref()
-                    .map_or_else(|| turn.prompt.clone(), |o| o.attach(&turn.prompt)),
-                outcome: outcome.clone(),
-                items: turn
-                    .items
-                    .iter()
-                    .map(|i| crate::ItemSnapshot {
-                        id: i.id.clone(),
-                        info: i.info.clone(),
-                        text: Some(i.text.clone()),
-                    })
-                    .collect(),
+            Some(SharedHistoryTurn {
+                uuid: Some(turn.uuid),
+                history: HistoricalTurn {
+                    provider_change: turn.provider_change.clone(),
+                    native_turn_id: turn.native_turn_id.clone(),
+                    duration_ms: turn.duration_ms,
+                    prompt: turn
+                        .origin
+                        .as_ref()
+                        .map_or_else(|| turn.prompt.clone(), |o| o.attach(&turn.prompt)),
+                    outcome: outcome.clone(),
+                    items: turn
+                        .items
+                        .iter()
+                        .map(|i| crate::ItemSnapshot {
+                            id: i.id.clone(),
+                            info: i.info.clone(),
+                            text: Some(i.text.clone()),
+                        })
+                        .collect(),
+                },
             })
         })
     }
 }
 impl LiveTurn {
     pub fn submitted(provider: String, submission: &Submission) -> Self {
-        let (_, text) = crate::Origin::detach(submission.text.clone());
-        let prompt = original_prompt(&text).unwrap_or(&text);
-        let mut turn = Turn::new(submission.run, prompt.into(), None);
-        turn.origin = submission.origin.clone();
+        let mut turn = Turn::framed(submission.run, submission.text.clone());
+        turn.uuid = submission.turn_uuid;
+        if submission.origin.is_some() {
+            turn.origin.clone_from(&submission.origin);
+        }
         turn.draft_revision = submission.from_draft.then_some(0);
         turn.status = Status::Sending;
         turn.progress = Some("sending".into());
@@ -129,9 +166,7 @@ impl LiveTurn {
 
     /// A turn that was already running when a client asked to follow it.
     pub fn joined(run: RunId, conversation: ConversationRef, prompt: String) -> Self {
-        let (origin, prompt) = crate::Origin::detach(prompt);
-        let mut turn = Turn::new(run, prompt, None);
-        turn.origin = origin;
+        let mut turn = Turn::framed(run, prompt);
         turn.accept();
         Self {
             activity: None,
@@ -151,17 +186,28 @@ impl LiveTurn {
             .chain(self.turn.requests.iter().map(|request| &request.data))
     }
 
+    pub fn uuid(&self) -> Uuid {
+        self.turn.uuid
+    }
+
+    pub fn identify(&mut self, joined_uuid: Option<Uuid>, native_turn_id: Option<String>) {
+        self.turn.identify(joined_uuid, native_turn_id);
+    }
+
     pub fn run(&self) -> RunId {
         self.turn.id
+    }
+
+    pub fn elapsed_ms(&self) -> Option<u64> {
+        self.turn.elapsed_ms()
     }
 
     /// Record what a client asked of this turn.
     pub fn request(&mut self, action: &Action) {
         match action {
-            Action::Steer { text, .. } => {
-                let (origin, text) = crate::Origin::detach(text.clone());
-                self.turn
-                    .steer(text, origin.as_ref(), origin.is_none().then_some(0));
+            Action::Steer { text, origin, .. } => {
+                let revision = origin.is_none().then_some(0);
+                self.turn.steer(text.clone(), origin.as_ref(), revision);
             }
             Action::Respond(response) => {
                 for request in &mut self.turn.requests {
@@ -223,7 +269,9 @@ impl AgentEvent {
     pub fn turn(run: RunId, change: Change) -> Self {
         Self::Turn {
             run,
+            joined_uuid: matches!(&change, Change::Joined(..)).then(Uuid::now_v7),
             change,
+            native_turn_id: None,
             duration_ms: None,
         }
     }
@@ -260,21 +308,20 @@ impl RunId {
 
 impl Session {
     /// The provider's history can already contain part of the running turn.
-    pub(crate) fn drop_live(&self, page: &mut Vec<HistoricalTurn>) {
+    pub fn drop_live(&self, cursor: &crate::HistoryCursor, page: &mut Vec<HistoricalTurn>) {
         if let Some(live) = self.active_turn()
-            && self.segment == self.previous_conversations.len()
-            && self.segment_read == 0
+            && cursor.segment == self.previous_conversations.len()
+            && cursor.segment_read == 0
             && page.last().is_some_and(|last| {
-                let (origin, prompt) = crate::Origin::detach(last.prompt.clone());
                 live.status == Status::Running
-                    && last.outcome == Outcome::Interrupted
-                    && (self.summary.result != Some(crate::LastResult::Interrupted)
-                        || last
-                            .items
-                            .iter()
-                            .any(|item| live.item_index.contains_key(&item.id)))
-                    && origin == live.origin
-                    && original_prompt(&prompt).unwrap_or(&prompt) == live.prompt
+                    && live.matches_history(last)
+                    && ((last.outcome == Outcome::Interrupted
+                        && self.summary.result != Some(crate::LastResult::Interrupted))
+                        || (matches!(last.outcome, Outcome::Completed | Outcome::Interrupted)
+                            && last
+                                .items
+                                .iter()
+                                .any(|item| live.item_index.contains_key(&item.id))))
             })
         {
             page.pop();
@@ -282,7 +329,8 @@ impl Session {
     }
 
     fn adopt(&mut self, live: LiveTurn, recover_draft: bool) -> Option<RunId> {
-        if (recover_draft && !self.turns.is_empty())
+        if self.local.committed == Some(live.turn.uuid)
+            || (recover_draft && !self.turns.is_empty())
             || self.active_turn().is_some()
             || self.queued()
             || self.deleted
@@ -299,6 +347,7 @@ impl Session {
             mut turn,
             ..
         } = live;
+        self.local.joined = None;
         turn.id = run;
         turn.observed = !recover_draft;
         if let Some(before) = live.activity {
@@ -322,14 +371,20 @@ impl Session {
         }
         let progress = turn.progress.take();
         turn.status = Status::Sending;
+        self.stamp_turn(&mut turn);
         self.turns.push(turn);
         self.revision += 1;
         if let Some(reference) = conversation {
             let known = self.conversation.as_ref() == Some(&reference);
             let updated_at = self.updated_at;
-            let started = self.turns[run.index].started;
+            let Turn {
+                started,
+                started_at,
+                ..
+            } = self.turns[run.index];
             self.apply(run, Change::Started(reference), None);
             self.turns[run.index].started = started;
+            self.turns[run.index].started_at = started_at;
             if known {
                 self.updated_at = updated_at;
             }
@@ -404,6 +459,19 @@ impl Workspace {
         }
     }
 
+    /// Keep the context that the agent receives with a prompt apart from it.
+    pub fn record_handoff(&mut self, submission: &Submission) {
+        if let Some(turn) = self
+            .sessions
+            .get_mut(submission.run.session.0)
+            .and_then(|s| s.turns.last_mut())
+            .filter(|t| t.id == submission.run)
+        {
+            turn.handoff_context =
+                crate::turn::Prompt::decode(submission.text.clone()).handoff_context;
+        }
+    }
+
     /// Continue a turn that another process kept running.
     pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
         self.sessions.get_mut(id.0)?.adopt(live, true)
@@ -416,6 +484,23 @@ mod tests {
     use crate::{
         History, ItemInfo, ItemSnapshot, ItemStatus, Record, Request, RequestAction, Response,
     };
+
+    #[test]
+    fn acknowledged_submission_takes_the_daemons_uuid_and_keeps_draft_recovery() {
+        let mut ws = Workspace::default();
+        let id = ws.create("/work".into());
+        ws.set_draft(id, "prompt".into());
+        let mut submit = ws.submit(id).unwrap();
+        submit.turn_uuid = Uuid::now_v7();
+        let shared = SharedLiveTurn::from(LiveTurn::submitted("p".into(), &submit));
+        assert_eq!(shared.adopt(&mut ws, id), Some(submit.run));
+        assert_eq!(ws.get(id).unwrap().turns[0].uuid, submit.turn_uuid);
+        ws.apply(AgentEvent::turn(
+            submit.run,
+            Change::Finished(Outcome::Failed("offline".into())),
+        ));
+        assert_eq!(ws.get(id).unwrap().draft, "prompt");
+    }
 
     #[test]
     fn rejected_plugin_prompt_precedes_the_private_draft() {
@@ -436,6 +521,8 @@ mod tests {
 
     fn past(prompt: &str, outcome: Outcome) -> HistoricalTurn {
         HistoricalTurn {
+            provider_change: None,
+            native_turn_id: None,
             duration_ms: None,
             prompt: prompt.into(),
             items: vec![],
@@ -524,6 +611,8 @@ mod tests {
         assert!(ws.apply(AgentEvent::Turn {
             run,
             change: Change::Finished(Outcome::Completed),
+            joined_uuid: None,
+            native_turn_id: None,
             duration_ms: Some(154_000),
         }));
         assert_eq!(
@@ -531,7 +620,116 @@ mod tests {
             Some(154_000)
         );
         let history = ws.get(id).unwrap().completed().next_back().unwrap();
-        assert_eq!(history.duration_ms, Some(154_000));
+        assert_eq!(history.history.duration_ms, Some(154_000));
+        assert_eq!(
+            history.uuid,
+            Some(ws.get(id).unwrap().latest().unwrap().uuid)
+        );
+    }
+
+    #[test]
+    fn shared_turns_keep_the_history_wire_format_with_an_optional_uuid() {
+        let original = past("saved", Outcome::Completed);
+        let legacy = serde_json::to_value(&original).unwrap();
+        let mut shared: SharedHistoryTurn = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&shared).unwrap(), legacy);
+        let uuid = Uuid::now_v7();
+        shared.uuid = Some(uuid);
+        let wire = serde_json::to_value(&shared).unwrap();
+        assert_eq!(
+            serde_json::from_value::<HistoricalTurn>(wire.clone())
+                .unwrap()
+                .prompt,
+            original.prompt
+        );
+        let decoded: SharedHistoryTurn = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded.into_turn(SessionId(0)).uuid, uuid);
+    }
+
+    #[test]
+    fn a_reconnected_turn_is_timed_from_its_acceptance() {
+        for known in [true, false] {
+            let (_, mut live) = running();
+            let started_at = live.turn.started_at.unwrap() - 154_000;
+            live.turn.started_at = known.then_some(started_at);
+            assert!(live.turn.started.is_none());
+            let (mut ws, id) = restored("", Some(reference()));
+            let run = ws.adopt(id, live).unwrap();
+            ws.apply(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
+            let elapsed = ws.get(id).unwrap().turns[0].duration_ms;
+            assert_eq!(elapsed.is_some(), known);
+            assert!(elapsed.is_none_or(|ms| (154_000..200_000).contains(&ms)));
+        }
+    }
+
+    #[test]
+    fn a_clock_that_moved_back_gives_no_duration() {
+        let (_, mut live) = running();
+        live.turn.started_at = live.turn.started_at.map(|at| at + 3_600_000);
+        live.apply(Change::Finished(Outcome::Completed));
+        assert_eq!(live.elapsed_ms(), None);
+    }
+
+    #[test]
+    fn every_way_to_receive_a_prompt_removes_the_same_frames() {
+        let origin = crate::Origin(serde_json::json!({ "kind": "report" }));
+        let mut ws = Workspace::default();
+        let id = ws.create("/work".into());
+        let mut submission = ws.follow_up(id, "Fix it".into(), None).unwrap();
+        submission.attach_context("notes");
+        submission.text = origin.attach(&submission.text);
+        let framed = submission.text.clone();
+
+        let (mut joined, id) = restored("", Some(reference()));
+        history(&mut joined, id, vec![]);
+        let run = RunId::session(id);
+        let change = Change::Joined(reference(), framed.clone());
+        assert!(joined.apply(AgentEvent::turn(run, change)));
+
+        for turn in [
+            Turn::historical(run, past(&framed, Outcome::Completed)),
+            LiveTurn::joined(run, reference(), framed).turn,
+            LiveTurn::submitted("local".into(), &submission).turn,
+            joined.get(id).unwrap().turns[0].clone(),
+        ] {
+            assert_eq!(turn.prompt, "Fix it");
+            assert_eq!(turn.origin.as_ref(), Some(&origin));
+            assert_eq!(turn.handoff_context.as_deref(), Some("notes"));
+        }
+    }
+
+    #[test]
+    fn a_viewer_receives_neither_the_handoff_nor_the_clock_of_the_owner() {
+        let (_, mut live) = running();
+        live.turn.handoff_context = Some("notes".into());
+        let shared = SharedLiveTurn::from(live);
+        assert_eq!(shared.live().turn.handoff_context, None);
+        assert_eq!(shared.live().turn.started_at, None);
+    }
+
+    #[test]
+    fn a_partial_copy_without_an_origin_is_still_the_running_turn() {
+        let origin = |kind: &str| crate::Origin(serde_json::json!({ "kind": kind }));
+        let framed = |kind| origin(kind).attach("Fix it");
+        for (copy, turns) in [
+            ("Fix it".to_owned(), 1),
+            (framed("report"), 1),
+            (framed("other"), 2),
+            ("Another".into(), 2),
+        ] {
+            let (_, mut live) = running();
+            live.turn.origin = Some(origin("report"));
+            let (mut ws, id) = restored("", Some(reference()));
+            let run = ws.adopt(id, live).unwrap();
+            history(&mut ws, id, vec![past(&copy, Outcome::Interrupted)]);
+            let session = ws.get(id).unwrap();
+            assert_eq!(session.turns.len(), turns, "{copy}");
+            assert_eq!(session.active_turn().unwrap().id, run);
+            assert_eq!(
+                session.active_turn().unwrap().origin,
+                Some(origin("report"))
+            );
+        }
     }
 
     #[test]
@@ -574,7 +772,7 @@ mod tests {
         }
         let session = ws.get(id).unwrap();
         assert_eq!(session.turns[1].items[0].text, "Looking again");
-        assert_eq!(session.turns[1].duration_ms, None);
+        assert!(session.turns[1].duration_ms.is_some());
         assert!(session.summary.unread() && !session.outdated());
     }
 
@@ -593,6 +791,28 @@ mod tests {
         );
         assert!(ws.adopt(id, live).is_none());
         assert_eq!(ws.get(id).unwrap().activity, 1);
+    }
+
+    #[test]
+    fn completed_history_with_a_shared_live_item_is_only_a_partial_snapshot() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("", Some(reference()));
+        let run = ws.adopt(id, live).unwrap();
+        let mut partial = past("Fix it", Outcome::Completed);
+        partial.items.push(ItemSnapshot {
+            id: "a".into(),
+            info: ItemInfo::message(ItemStatus::Completed),
+            text: Some("Look".into()),
+        });
+        history(
+            &mut ws,
+            id,
+            vec![past("Earlier", Outcome::Completed), partial],
+        );
+        let turns = &ws.get(id).unwrap().turns;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[1].id, run);
+        assert_eq!(turns[1].items[0].text, "Looking");
     }
 
     #[test]
@@ -621,6 +841,40 @@ mod tests {
         let session = ws.get(id).unwrap();
         assert_eq!(session.history, History::Ready);
         assert!(session.active_turn().is_some() && session.older_failed);
+    }
+
+    #[test]
+    fn retrying_the_first_page_keeps_only_one_copy_of_the_live_turn() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("", Some(reference()));
+        let run = ws.adopt(id, live).unwrap();
+        ws.load_history(id).unwrap();
+        assert!(ws.apply(AgentEvent::History {
+            session: id,
+            conversation: reference(),
+            older: None,
+            result: Err("Not saved yet".into()),
+        }));
+        ws.load_older(id).unwrap();
+        assert!(ws.apply(AgentEvent::History {
+            session: id,
+            conversation: reference(),
+            older: None,
+            result: Ok(vec![
+                past("Before", Outcome::Completed),
+                past("Fix it", Outcome::Interrupted)
+            ]),
+        }));
+        let s = ws.get(id).unwrap();
+        assert_eq!(
+            s.turns
+                .iter()
+                .map(|t| t.prompt.as_str())
+                .collect::<Vec<_>>(),
+            ["Before", "Fix it"]
+        );
+        assert_eq!(s.active_turn().unwrap().id, run);
+        assert!(!s.older_failed);
     }
 
     #[test]
@@ -661,6 +915,7 @@ mod tests {
         live.request(&Action::Steer {
             run: live.run(),
             text: "Faster".into(),
+            origin: None,
         });
         let (mut ws, id) = restored("Faster", Some(reference()));
         let run = ws.adopt(id, live).unwrap();

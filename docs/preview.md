@@ -18,7 +18,7 @@ scripts/preview save > /tmp/approval.json
 
 Each action prints the resulting screen. The filter should select beta. After resizing, the name stays visible and the path disappears. Pressing Enter creates a synthetic session. The next Enter submits to a simulated provider. Use `reply 'All tests passed'` or `error 'Build failed'` on an active turn. The [example fixture](../examples/preview.json) seeds three sessions, including an outstanding approval. Use `replay examples/preview.json` or pass the JSON directly to `fixture`.
 
-- `keys '<Esc><leader>s'` uses the configured leader. `keys '<prefix>s'` uses the global prefix from any mode. Use `type -- '--literal'` for literal text starting with a dash.
+- `keys '<Esc><leader><leader>'` uses the configured leader. `keys '<prefix>s'` uses the global prefix from any mode. Use `type -- '--literal'` for literal text starting with a dash.
 - `click 6 4`, `drag 6 4 20 4` and `scroll 6 4 down` use zero-based columns and rows. `inspect` reports the cursor, mode, session, last copied text and input targets with bounds in x, y, width, height order. A modal dialog takes over input.
 - `wait 400` lets timers run for 400 ms. Delays are recorded and repeated during replay. Keep scenarios short.
 - `screen` prints text. `screen --svg` exports the cell grid with RGB colors, bold, italic and cursor. Add native PNG placements and clipping with `screen --native`. Font metrics and glyphs can vary by viewer.
@@ -89,7 +89,7 @@ app:open("/work/alpha")
 app:submit("Check the build")
 app:notify("reply", { session = app:inspect().session, text = "Build passed" })
 assert(app:screen():find("Build passed", 1, true))
-app:feed("<leader>s")
+app:feed("<leader><leader>")
 print(app:screen())
 ```
 
@@ -99,7 +99,7 @@ The controller has access to `naive.headless` and `naive.json`. Each client has 
 - Use `app:feed(keys)`, `app:type(text)`, `app:click(x, y)`, `app:drag(x, y, to_x, to_y)`, `app:scroll(x, y, direction)`, `app:resize(width, height)` and `app:wait(ms)` as in the CLI. Scroll directions are `"up"` and `"down"`. Waits are limited to 5000 ms. The viewer passes serialized terminal events to `app:input(event)`.
 - `app:submit(text)` submits a draft. `app:notify(method, params)` dispatches an RPC notification to the backend. The [default backend](../runtime/lua/naive/preview/backend.lua) accepts `reply`, `error` and `approval` with a one-based session number and text. Use `request` with `session` and a [request spec](backends.md#interactive-requests) in `request` to exercise custom choices. Use the `image` notification with `session`, `name` and `base64` to simulate an image result.
 - `app:lua(code)` runs trusted code inside this client's UI state and returns its prints and formatted results as a string. Use `app:lua("=naive.windows.current()")` for inspection. Changes remain available to later calls on this client, including `app:feed` and `app:screen`. Each client has its own globals. A standalone `run` script can also drive `:lua` with real input.
-- `app:screen()` returns plain text. `app:inspect()` returns the same fields as the CLI. Use `for x, y, symbol, fg, bg, bold, italic in app:cells() do ... end` to check styles or export a frame. Colors are RGB hex strings or nil. Wide glyphs use an empty symbol for continuation cells. The iterator keeps its captured frame across redraws.
+- `app:screen()` returns plain text. `app:inspect()` returns the same fields as the CLI. Use `for x, y, symbol, fg, bg, bold, italic, underline in app:cells() do ... end` to check styles or export a frame. Colors are RGB hex strings or nil. Wide glyphs use an empty symbol for continuation cells. The iterator keeps its captured frame across redraws.
 - `app:native()` returns a cell iterator with image fallback glyphs cleared and a list of PNG layers. Each layer has `png` (base64), `size` (pixel width and height), and `source` and `destination` (pixel x, y, width and height). Use the configured cell size, defaulting to 9×18.
 - `app:begin_frame(true)` resets a native painter and starts a timer. Pass `false` for text or omit the argument to retain the previous paint. After input, `local ms, bytes, input_ms, backend_ms, images = app:end_frame()` paints the finished frame and returns its measurements.
 

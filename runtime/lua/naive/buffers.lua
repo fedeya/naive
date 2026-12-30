@@ -29,6 +29,7 @@ return function(lent, entry_for)
   require("naive.text_keys")(keys)
   keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
   keys.motions.za = "fold"
+  keys.motions["<Down>"], keys.motions["<Up>"] = "row_down", "row_up"
   keys.motions["<C-f>"], keys.motions["<C-b>"] = "page_down", "page_up"
   keys.motions["<C-d>"], keys.motions["<C-u>"] = "half_page_down", "half_page_up"
   keys.operators.d, keys.operators.c = "delete", "change"
@@ -146,23 +147,6 @@ return function(lent, entry_for)
     if row then return { item = row.item, line = row.line, byte = row.byte, source_byte = row.source_byte } end
   end
 
-  local function copy(view, rows)
-    local text, previous = {}, nil
-    for _, row in ipairs(rows) do
-      if previous and (previous.item ~= row.item or previous.line ~= row.line) then text[#text + 1] = "\n" end
-      local source = view:line(row.number).text
-      if row.row_index or row.mapped then
-        if not previous or previous.number ~= row.number then text[#text + 1] = source end
-        previous = row
-      else
-        local following = view:row(row.index + 1)
-        local last = following and following.number == row.number and following.byte or #source
-        text[#text + 1], previous = source:sub(row.byte + 1, last), row
-      end
-    end
-    return table.concat(text)
-  end
-
   local updates = setmetatable({}, { __mode = "k" })
   local policies = setmetatable({}, { __mode = "k" })
 
@@ -218,14 +202,49 @@ return function(lent, entry_for)
     end
   end
 
+  local function frame_state(frame, focused)
+    local reader = frame.reader
+    return { key = frame.key, window = frame.host, buffer = frame.buffer,
+      focused = focused ~= nil and focused or frame.focused,
+      explicit = reader.explicit, top_index = reader.top and reader.top.index,
+      follow = reader.follow, top = position(reader.top),
+      cursor = position(reader.cursor), anchor = position(reader.anchor), rows = reader.rows,
+      width = frame.width, height = frame.height }
+  end
+
   function ui.document_state(key)
-    local frame = lent.staged_readers and lent.staged_readers[key] or find(key)
-    if frame then
-      local reader = frame.reader
-      return { buffer = frame.buffer, focused = frame.focused, explicit = reader.explicit, top_index = reader.top and reader.top.index,
-        follow = reader.follow, top = position(reader.top),
-        cursor = position(reader.cursor), anchor = position(reader.anchor), rows = reader.rows, width = frame.width, height = frame.height }
+    local frame
+    local source = lent.staged_readers or presented
+    if key == nil then
+      for _, entry in pairs(source) do
+        if entry.focused then frame = entry break end
+      end
+    elseif type(key) == "number" then
+      for _, entry in pairs(source) do
+        if entry.host == key then
+          frame = entry
+          if entry.focused then break end
+        end
+      end
+      if not frame then
+        local saved
+        for _, slot in pairs(slots) do
+          if slot.host == key and slot.last then
+            saved = slot.last
+            if slot.focused then break end
+          end
+        end
+        if saved then
+          local copy = {}
+          for k, v in pairs(saved) do copy[k] = v end
+          copy.focused = false
+          return copy
+        end
+      end
+    else
+      frame = lent.staged_readers and lent.staged_readers[key] or find(key)
     end
+    if frame then return frame_state(frame) end
   end
 
   function ui.document_row(reader, target)
@@ -306,9 +325,10 @@ return function(lent, entry_for)
     slot.ids[buffer] = slot.ids[buffer] or {}
     slot.readers[buffer], frame.id = frame.native, slot.ids[buffer]
     slot.homes[buffer], slot.focused = frame.home, frame.focused
+    slot.last = frame_state(frame)
   end
 
-  local function search_pages(next_page, view, opts, query, from, frame, cell, doc)
+  local function search_pages(next_page, hidden, opts, query, from, frame, cell, doc)
     local left = opts.count or 1
     local search = { backward = opts.backward, case = opts.case, wrap = false }
     local seen = {}
@@ -337,7 +357,7 @@ return function(lent, entry_for)
             return result.match
           end
           match.wrapped = wrapped
-          if parents[match.item] and not view:first(match.item) then
+          if parents[match.item] and hidden(match.item) then
             match.open = {}
             local id = parents[match.item]
             while id do match.open[id], id = false, parents[id] end
@@ -413,9 +433,6 @@ return function(lent, entry_for)
     end
     frame.native = view
     function frame.row(i) return view:row(i) end
-    local spec = setmetatable({ document = frame }, {
-      __index = function(_, k) if k == "items" then return view:rows() end end,
-    })
     local function current()
       return presented[key] == frame and frame.revision == data.revision
         and frame.map_revision == data.map_revision and not data.entry.disposed
@@ -448,16 +465,6 @@ return function(lent, entry_for)
       if not spans(policy, reader.anchor, reader.cursor, reader.shape) then return end
       if not view:covers(policy.view, policy.first, policy.last) then return end
       return structured(policy.range, math.min(at, start), math.max(at, start), reader.shape, text)
-    end
-    function spec.copy(selected)
-      if not valid() then return end
-      if reader.anchor and selected[1] and selected[1].index == math.min(at, start)
-        and selected[#selected].index == math.max(at, start) then
-        if policies[view] then return export_selection(policies[view], view:copy()) end
-        if node.export_lines and reader.shape == "line" then return export(view:row(at).number, view:row(start).number) end
-        return view:copy()
-      end
-      return copy(view, selected)
     end
     frame.valid, frame.maps = valid, data.maps
     local function load(item, backward, count, offset)
@@ -501,17 +508,33 @@ return function(lent, entry_for)
         assert(valid(), "stale document")
         return view:slice(a, z)
       end
+      function doc:link(p)
+        assert(valid(), "stale document")
+        local at = p or reader.cursor
+        if not at then return nil end
+        return view:link_at(at)
+      end
+      function doc:line(p)
+        assert(valid(), "stale document")
+        local at = p or reader.cursor
+        if not at then return nil end
+        return view:line_text(at)
+      end
       function doc:advance_bytes(p, bytes)
         assert(valid(), "stale document")
         assert(math.type(bytes) == "integer", "invalid offset")
         return view:advance(p, bytes)
+      end
+      ---Restoring a view can close folds that are open on screen.
+      local function hidden(item)
+        return updates[ctx] and updates[ctx].saved or not view:first(item)
       end
       function doc:find(query, opts)
         assert(valid(), "stale document")
         if node.search_pages then
           local from = opts and opts.from or reader.cursor
           local pages = node.search_pages(from, opts and opts.backward, ctx.anchor ~= nil or ctx.mode == "o")
-          if pages then return search_pages(pages, view, opts or {}, query, from, frame, opts_cell, doc) end
+          if pages then return search_pages(pages, hidden, opts or {}, query, from, frame, opts_cell, doc) end
         end
         if node.search_folds and ctx.mode ~= "o" then
           local folds, parents = node.search_folds()
@@ -519,7 +542,7 @@ return function(lent, entry_for)
             local all = lent.mount_reader(data.store, view, { width = frame.width, height = frame.height,
               cell = opts_cell, filter = node.filter, navigate = { folds = folds } })
             local match = all:search(query, opts or {}, opts and opts.from or reader.cursor)
-            if match and not view:first(match.item) then
+            if match and parents[match.item] and hidden(match.item) then
               match.open = {}
               local id = parents[match.item]
               while id do match.open[id], id = false, parents[id] end
@@ -542,13 +565,19 @@ return function(lent, entry_for)
         if not updates[ctx] then updates[ctx] = { reader = view, live = live } end
         return updates[ctx]
       end
+      function access:copy()
+        if not valid() or not reader.anchor then return end
+        if policies[view] then return export_selection(policies[view], view:copy()) end
+        if node.export_lines and reader.shape == "line" then return export(view:row(at).number, view:row(start).number) end
+        return view:copy()
+      end
       function access:jump(item)
         writable().destination = { item = id(item) }
       end
       function access:move(pos, opts)
         local change = writable()
         if pos.open then
-          change.folds, change.destination = pos.open, position(pos)
+          change.folds, change.destination, change.extend = pos.open, position(pos), opts and opts.extend
           return
         end
         offset(pos)
@@ -617,10 +646,18 @@ return function(lent, entry_for)
         if updates[ctx] and updates[ctx].follow ~= nil then return updates[ctx].follow end
         return reader.follow
       end
+      function access:open_link(p)
+        assert(valid(), "stale document")
+        local at = p or reader.cursor
+        local link = at and view:link_at(at)
+        if not link or not node.on_link then return false end
+        node.on_link(link)
+        return true
+      end
       ctx.reader = access
       return ctx, offset
     end
-    function spec.on_activate(row, column)
+    function frame.activate(row, column)
       if not valid() then return end
       if not row then return end
       if column then
@@ -629,13 +666,16 @@ return function(lent, entry_for)
           node.on_link(link, row, column)
           return
         end
-        if node.focus_on_click ~= false then ui.set_cursor(key, row.id) end
+        local pinned = reader.follow and node.focus_on_click ~= false
+        if node.focus_on_click ~= false then ui.set_cursor(key, pinned and reader.selected or row.id) end
         local mapping = data.maps.n["<CR>"]
-        if node.activate_on_click and not reader.marked and mapping and mapping.target then
-          frame.enter(mapping, row, column)
-          return
+        local enters = node.activate_on_click and not row.filler and not reader.marked and mapping and mapping.target
+        if enters then frame.enter(mapping, row, column) end
+        if pinned then view:commit { rest = row } end
+        if enters then return end
+        if node.focus_on_click ~= false or opts.focused and reader.marked then
+          return pinned and reader.selected or row.id
         end
-        if node.focus_on_click ~= false or opts.focused and reader.marked then return row.id end
         return
       end
       local focused = ui.cursor()
@@ -646,7 +686,7 @@ return function(lent, entry_for)
       end
     end
 
-    frame.activate = spec.on_activate
+    frame.focus_on_click = node.focus_on_click ~= false
 
     local apply
     function frame.drag(motion)
@@ -655,11 +695,28 @@ return function(lent, entry_for)
       motion.kind, motion.find = motion.shape, reader.find
       motion.anchor, motion.shape = nil, nil
       apply(motion)
+      if reader.follow then view:commit { rest = motion.cursor } end
     end
 
-    function spec.input(sequence, row, operator, resume, range)
+    function frame.input(sequence, row, operator, resume, range)
       if not valid() or row and row.id ~= reader.selected then return end
+      if sequence == "<Esc>" then
+        view:commit { highlight = false }
+        ui.redraw()
+        return
+      end
+      local mapping = data.maps[reader.anchor and "x" or "n"][sequence]
+      if mapping and type(mapping[2]) == "function" and not mapping.motion and not mapping.expr then
+        frame.enter(mapping)
+        return
+      end
       local result = lent.source_input(view, sequence)
+      if result and result.follow and not result.cursor then
+        view:commit { follow = true }
+        ui.redraw()
+        if resume then resume() end
+        return
+      end
       while result and result.load do
         load(result.load, result.backward, result.pages)
         result = lent.source_input(view, sequence)
@@ -733,7 +790,7 @@ return function(lent, entry_for)
           policies[view] = nil
         end
       end
-      view:commit { motion = motion }
+      view:commit { motion = motion, follow = result.follow }
       if result.text then
         local session = naive.windows.session()
         naive.registers.set({ text = result.text, kind = result.kind, session = session }, result.register)
@@ -743,10 +800,9 @@ return function(lent, entry_for)
         })
         result.text = nil
       end
-      if resume then resume() end
+      if resume and not result.blocked then resume() end
     end
 
-    frame.input = spec.input
     function frame.enter(mapping, row, column)
       local cb = mapping[2]
       if type(cb) ~= "function" then return end
@@ -757,10 +813,14 @@ return function(lent, entry_for)
         ctx.target.revision = frame.revision
       end
       ctx.mode, ctx.count, ctx.count_given = reader.marked and "x" or "n", 1, false
-      cb(lent.key_context(ctx))
-      if valid() then lent.commit_reader(ctx) end
+      local result = cb(lent.key_context(ctx))
+      if not valid() then return end
+      if not row and type(result) == "table" and result.kind == "motion" then
+        ctx.reader:move(result.last, { extend = reader.anchor ~= nil })
+      end
+      lent.commit_reader(ctx)
     end
-    return spec
+    return frame
   end
 
   local active_buffers = {}

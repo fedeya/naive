@@ -94,14 +94,17 @@ function M.get(pr)
       parent = row.parent,
       folded = closed,
       gutter = marker,
-      wrap_words = true,
+      wrap_words = not source and not row.line.background,
       lines = {
         {
           id = "text",
           spans = parts,
           version = source,
-          prefix = row.line.prefix and ui.span(display(row.line.prefix), "muted"),
-          continuation = row.line.continuation and ui.span(display(row.line.continuation), "muted"),
+          background = row.line.background,
+          padding = row.line.prefix ~= nil and row.line.background == "review.code",
+          prefix = row.line.prefix_spans or (row.line.prefix and ui.span(display(row.line.prefix), "muted")),
+          continuation = row.line.continuation_span
+            or (row.line.continuation and ui.span(display(row.line.continuation), "muted")),
           fill = row.line.rule and ui.span("─", "muted"),
         },
       },
@@ -209,7 +212,7 @@ function M.mount(pr)
   pr.document = doc
   if not doc then
     pr.prepare(pr.id, pr)
-    return ui.text { { ui.span("Loading pull request…", "muted") } }
+    return ui.text({ { ui.span("Loading pull request…", "muted") } }, { dim_with = pr.reader })
   end
   return ui.document {
     key = "review",

@@ -9,30 +9,104 @@ pub(super) enum Version {
 
 #[derive(PartialEq)]
 pub(super) struct Media {
-    pub action: Option<String>,
+    pub id: Option<naive_ui::MediaId>,
+    pub action: Option<Arc<str>>,
     pub size: (u32, u32),
     pub column: usize,
     pub max_rows: u16,
     pub max_columns: u16,
     pub alt: std::sync::Arc<str>,
 }
+fn media_dimensions(t: &Table, markdown: bool) -> Result<((u32, u32), (u16, u16))> {
+    let dimension = |key| match t.get::<Value>(key)? {
+        Value::Integer(n @ 1..) if u32::try_from(n).is_ok() => Ok(n as u32),
+        _ => Err(Error::runtime("expected a positive media dimension")),
+    };
+    let size = (dimension("width_px")?, dimension("height_px")?);
+    let limit = |key| match dimension(key)? {
+        n @ 1..=1000 => Ok(n as u16),
+        _ => Err(Error::runtime(format!("media {key} exceeds 1000"))),
+    };
+    let max_rows = if markdown && !t.contains_key("max_rows")? {
+        10
+    } else {
+        limit("max_rows")?
+    };
+    let max_columns = if t.contains_key("max_columns")? {
+        limit("max_columns")?
+    } else {
+        1000
+    };
+    Ok((size, (max_columns, max_rows)))
+}
+
+pub(super) fn markdown_media(opts: &Table) -> Result<Vec<naive_ui::MarkdownMedia>> {
+    let mut media = Vec::new();
+    if let Some(entries) = opts.get::<Option<Table>>("media")? {
+        for entry in entries.sequence_values::<Table>() {
+            let t = entry?;
+            let id = parse_media_id(&t)?;
+            let url = match t.get("url")? {
+                Value::Nil => None,
+                Value::String(s) if !s.as_bytes().is_empty() => {
+                    Some(Arc::from(s.to_str()?.as_ref()))
+                }
+                _ => return Err(Error::runtime("expected a nonempty media URL")),
+            };
+            let offset = match t.get("offset")? {
+                Value::Nil if url.is_some() => None,
+                Value::Nil => return Err(Error::runtime("expected a media URL or offset")),
+                Value::Integer(n @ 1..) => Some(n as usize),
+                _ => return Err(Error::runtime("expected a positive media offset")),
+            };
+            let (size, bounds) = media_dimensions(&t, true)?;
+            media.push(naive_ui::MarkdownMedia {
+                id,
+                url,
+                offset,
+                size,
+                bounds,
+                action: t.get::<Option<String>>("action")?.map(Into::into),
+            });
+        }
+        let mut ids = HashSet::with_capacity(media.len());
+        if media
+            .iter()
+            .filter_map(|m| m.id.as_ref())
+            .any(|id| !ids.insert(id))
+        {
+            return Err(Error::runtime("duplicate Markdown media id"));
+        }
+        media.sort_by_key(|m| m.offset);
+    }
+    Ok(media)
+}
+
+fn parse_media_id(t: &Table) -> Result<Option<naive_ui::MediaId>> {
+    Ok(Some(match t.get("id")? {
+        Value::Nil => return Ok(None),
+        Value::Integer(n) => naive_ui::MediaId::Integer(n),
+        Value::String(s) if !s.as_bytes().is_empty() => {
+            naive_ui::MediaId::Text(s.to_str()?.as_ref().into())
+        }
+        _ => {
+            return Err(Error::runtime(
+                "expected a nonempty string or integer media id",
+            ));
+        }
+    }))
+}
+
+pub(super) fn media_id(lua: &Lua, id: &naive_ui::MediaId) -> Result<Value> {
+    Ok(match id {
+        naive_ui::MediaId::Integer(n) => Value::Integer(*n),
+        naive_ui::MediaId::Text(s) => Value::String(lua.create_string(s.as_bytes())?),
+    })
+}
+
 impl Media {
     fn parse(t: Table) -> Result<Self> {
-        let dimension = |key| match t.get::<Value>(key)? {
-            Value::Integer(n @ 1..) if u32::try_from(n).is_ok() => Ok(n as u32),
-            _ => Err(Error::runtime("expected a positive media dimension")),
-        };
-        let size = (dimension("width_px")?, dimension("height_px")?);
-        let limit = |key| match dimension(key)? {
-            n @ 1..=1000 => Ok(n as u16),
-            _ => Err(Error::runtime(format!("media {key} exceeds 1000"))),
-        };
-        let max_rows = limit("max_rows")?;
-        let max_columns = if t.contains_key("max_columns")? {
-            limit("max_columns")?
-        } else {
-            1000
-        };
+        let (size, (max_columns, max_rows)) = media_dimensions(&t, false)?;
         let column = match t.get("column")? {
             Value::Nil => 0,
             Value::Integer(n @ 0..) => n as usize,
@@ -50,7 +124,8 @@ impl Media {
             }
         };
         Ok(Self {
-            action: t.get("action")?,
+            id: parse_media_id(&t)?,
+            action: t.get::<Option<String>>("action")?.map(Into::into),
             size,
             column,
             max_rows,
@@ -62,15 +137,32 @@ impl Media {
 
 #[derive(Default, PartialEq)]
 pub(super) struct SourceLine {
+    pub background: Option<String>,
+    pub words: Option<bool>,
+    pub padding: bool,
     pub actions: Vec<TextAction>,
     pub media: Option<Box<Media>>,
     pub id: String,
     pub text: String,
     pub spans: Vec<Span>,
+    pub replacements: Vec<(std::ops::Range<usize>, String)>,
     pub version: Option<Version>,
     pub prefix: Vec<Span>,
-    pub continuation: Option<Span>,
+    pub continuation: Vec<Span>,
     pub fill: Option<Span>,
+}
+
+impl SourceLine {
+    fn push(&mut self, part: &Table) -> Result<()> {
+        let span = source_span(part)?;
+        let start = self.text.len();
+        self.text.push_str(&span.text);
+        if let Some(display) = crate::workspace::display(part, &span.text)? {
+            self.replacements.push((start..self.text.len(), display));
+        }
+        self.spans.push(span);
+        Ok(())
+    }
 }
 
 #[derive(Default, PartialEq)]
@@ -88,6 +180,8 @@ pub(super) struct Item {
     pub padding_top: u8,
     pub padding_bottom: u8,
     pub code: bool,
+    pub kind: Option<naive_ui::BlockKind>,
+    pub start_byte: usize,
     pub end_byte: usize,
     pub expanded: Option<Box<SourceLine>>,
     pub words: bool,
@@ -103,6 +197,8 @@ impl Item {
         let Self {
             id,
             parent,
+            kind: _,
+            start_byte: _,
             end_byte: _,
             lines: _,
             ready: _,
@@ -144,7 +240,15 @@ fn id(t: &Table) -> Result<String> {
         _ => Err(Error::runtime("expected a nonempty string ID")),
     }
 }
-pub(super) fn span(t: Table) -> Result<Span> {
+fn span(t: Table) -> Result<Span> {
+    let mut run = source_span(&t)?;
+    if let Some(text) = crate::workspace::display(&t, &run.text)? {
+        run.text = text;
+    }
+    Ok(run)
+}
+
+fn source_span(t: &Table) -> Result<Span> {
     let Value::String(text) = t.get("text")? else {
         return Err(Error::runtime("expected a UTF-8 source line"));
     };
@@ -190,6 +294,24 @@ pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
     t.set("code", item.code)?;
     t.set("end_byte", item.end_byte)?;
     t.set("line_count", item.lines.len())?;
+    if let Some(kind) = item.kind {
+        use naive_ui::BlockKind::*;
+        t.set(
+            "kind",
+            match kind {
+                Paragraph => "paragraph",
+                Heading => "heading",
+                Code => "code",
+                Quote => "quote",
+                List => "list",
+                Table => "table",
+                Rule => "rule",
+                Html => "html",
+            },
+        )?;
+        t.set("start_byte", item.start_byte)?;
+        t.set("gap", item.gap)?;
+    }
     t.set("block", Block(item))?;
     Ok(t)
 }
@@ -198,10 +320,18 @@ pub(super) fn prepare_item(lua: &Lua, t: Table) -> Result<Table> {
     if t.contains_key("resolve")? {
         return Err(Error::runtime("expected a resolved document item"));
     }
-    prepared(lua, parse(t, None)?)
+    let variants = t.get::<Option<Table>>("by_width")?;
+    let item = prepared(lua, parse(t, None)?)?;
+    if let Some(variants) = variants {
+        item.set("by_width", variants)?;
+    }
+    Ok(item)
 }
 
 fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
+    if t.contains_key("media")? && !t.contains_key("markdown_table")? {
+        return Err(Error::runtime("item media requires markdown_table"));
+    }
     if let Some(data) = t.raw_get::<Option<AnyUserData>>("block")? {
         let block = data.borrow::<Block>()?;
         if *block.0.id != id(&t)? || block.0.parent != t.get("parent")? {
@@ -237,6 +367,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         let id = id(&t)?;
         let parent = t.get("parent")?;
         let text = markdown.to_str()?;
+        let media = markdown_media(&t)?;
         if let Some(store) = store
             && let Some(&i) = store.ids.get(id.as_str())
         {
@@ -244,15 +375,16 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             if old.parent == parent
                 && (old.gap, old.padding_top, old.padding_bottom)
                     == (gap, padding_top, padding_bottom)
-                && old
-                    .table
-                    .as_ref()
-                    .is_some_and(|b| !text.is_empty() && b.markdown == *text)
+                && old.table.as_ref().is_some_and(|b| {
+                    !text.is_empty()
+                        && b.markdown == *text
+                        && b.media.iter().map(|m| &m.spec).eq(&media)
+                })
             {
                 return Ok(Rc::clone(old));
             }
         }
-        let (block, lines) = super::table::TableBlock::parse(&text)?;
+        let (block, lines) = super::table::TableBlock::parse(&text, &media)?;
         return Ok(Rc::new(Item {
             ready: None,
             deferred: 0,
@@ -260,13 +392,15 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             padding_top,
             padding_bottom,
             code: false,
+            kind: None,
+            start_byte: 0,
             end_byte: 0,
             expanded: None,
             id: id.into(),
             parent,
             lines,
+            has_media: !block.media.is_empty(),
             table: Some(Box::new(block)),
-            has_media: false,
             foldable: false,
             folded: false,
             words: false,
@@ -289,41 +423,33 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             .map(Media::parse)
             .transpose()?
             .map(Box::new);
-        let mut actions = Vec::new();
-        let mut at = 0;
-        let spans = if media.is_some() {
-            for field in ["text", "spans", "fill", "prefix", "continuation"] {
+        let mut content = SourceLine::default();
+        if media.is_some() {
+            for field in ["text", "spans", "fill"] {
                 if row.contains_key(field)? {
                     return Err(Error::runtime("supply media or text content"));
                 }
             }
-            vec![]
         } else if let Some(parts) = row.get::<Option<Table>>("spans")? {
             if row.contains_key("text")? {
                 return Err(Error::runtime("supply text or spans"));
             }
-            parts
-                .sequence_values::<Table>()
-                .map(|s| {
-                    let s = s?;
-                    let action = s.get::<Option<String>>("action")?;
-                    let run = span(s)?;
-                    let end = at + run.text.len();
-                    if let Some(value) = action {
-                        actions.push(TextAction {
-                            range: at..end,
-                            value: value.into(),
-                            underline: false,
-                        });
-                    }
-                    at = end;
-                    Ok(run)
-                })
-                .collect::<Result<Vec<_>>>()?
+            for part in parts.sequence_values::<Table>() {
+                let part = part?;
+                let start = content.text.len();
+                content.push(&part)?;
+                let underline = part.get("underline")?;
+                if let Some(value) = part.get::<Option<String>>("action")? {
+                    content.actions.push(TextAction {
+                        range: start..content.text.len(),
+                        value: value.into(),
+                        underline,
+                    });
+                }
+            }
         } else {
-            vec![span(row.clone())?]
-        };
-        let text: String = spans.iter().map(|p| p.text.as_str()).collect();
+            content.push(&row)?;
+        }
         let version = match row.get("version")? {
             Value::Nil => None,
             Value::Integer(n) => Some(Version::Integer(n)),
@@ -331,30 +457,36 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             _ => return Err(Error::runtime("expected a string or integer version")),
         };
         let prefix = decoration(row.get("prefix")?)?;
-        let continuation = part(&row, "continuation")?;
-        let fill = part(&row, "fill")?;
-        if continuation
-            .as_ref()
-            .is_some_and(|c| prefix.is_empty() || c.text.width() != width(&prefix))
+        if let Some(spec) = &media
+            && width(&prefix) > spec.column
         {
-            return Err(Error::runtime("expected equal prefix widths"));
+            return Err(Error::runtime("media prefix exceeds its column"));
+        }
+        let continuation = decoration(row.get("continuation")?)?;
+        let fill = part(&row, "fill")?;
+        if media
+            .as_ref()
+            .is_some_and(|spec| width(&continuation) > spec.column)
+        {
+            return Err(Error::runtime("media continuation exceeds its column"));
         }
         if fill
             .as_ref()
-            .is_some_and(|f| f.text.width() != 1 || !text.is_empty())
+            .is_some_and(|f| f.text.width() != 1 || !content.text.is_empty())
         {
             return Err(Error::runtime("expected a one-cell fill on an empty line"));
         }
         lines.push(SourceLine {
-            actions,
+            background: row.get("background")?,
+            words: row.get("wrap_words")?,
+            padding: row.get("padding")?,
             id: name,
             media,
-            text,
-            spans,
             version,
             prefix,
             continuation,
             fill,
+            ..content
         });
     }
     if lines.is_empty() {
@@ -367,13 +499,11 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         {
             return Err(Error::runtime("expected a single text header"));
         }
-        let spans = values.into_iter().map(span).collect::<Result<Vec<_>>>()?;
-        let text = spans.iter().map(|s| s.text.as_str()).collect();
-        Some(Box::new(SourceLine {
-            text,
-            spans,
-            ..Default::default()
-        }))
+        let mut header = SourceLine::default();
+        for part in values {
+            header.push(&part)?;
+        }
+        Some(Box::new(header))
     } else {
         None
     };
@@ -398,6 +528,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         ready: None,
         code: false,
         deferred: 0,
+        kind: None,
+        start_byte: 0,
         end_byte: 0,
         expanded,
         gap,
@@ -427,6 +559,7 @@ struct Deferred {
 pub(super) struct Entry {
     base: Rc<Item>,
     lazy: Option<Rc<Deferred>>,
+    variants: Option<Rc<HashMap<usize, Rc<Item>>>>,
 }
 
 impl std::ops::Deref for Entry {
@@ -444,7 +577,13 @@ impl Entry {
                 content: Default::default(),
             })
         });
+        let variants = t.get::<Option<Table>>("by_width")?;
         let base = if lazy.is_some() {
+            if t.contains_key("media")? {
+                return Err(Error::runtime(
+                    "supply media on the resolved Markdown table",
+                ));
+            }
             Rc::new(Item {
                 id: id(&t)?.into(),
                 parent: t.get("parent")?,
@@ -453,9 +592,38 @@ impl Entry {
         } else {
             parse(t, Some(store))?
         };
-        Ok(Self { base, lazy })
+        let variants = variants
+            .map(|table| {
+                let mut items = HashMap::new();
+                for pair in table.pairs::<usize, Table>() {
+                    let (width, variant) = pair?;
+                    let item = parse(variant, None)?;
+                    if width == 0
+                        || lazy.is_some()
+                        || item.id != base.id
+                        || item.parent != base.parent
+                        || item.deferred != 0
+                        || base.deferred != 0
+                    {
+                        return Err(Error::runtime(
+                            "expected a width variant with the same identity and parent",
+                        ));
+                    }
+                    items.insert(width, item);
+                }
+                Ok(Rc::new(items))
+            })
+            .transpose()?;
+        Ok(Self {
+            base,
+            lazy,
+            variants,
+        })
     }
-    pub fn resolve(&self) -> Result<&Rc<Item>> {
+    pub fn resolve(&self, width: usize) -> Result<&Rc<Item>> {
+        if let Some(item) = self.variants.as_ref().and_then(|v| v.get(&width)) {
+            return Ok(item);
+        }
         let Some(lazy) = &self.lazy else {
             return Ok(&self.base);
         };
@@ -496,6 +664,7 @@ impl Store {
                 && !Rc::ptr_eq(&self.items[j], item)
                 && self.items[j].lazy.is_none()
                 && item.lazy.is_none()
+                && self.items[j].variants == item.variants
                 && self.items[j].base == item.base
             {
                 *item = self.items[j].clone()
@@ -546,6 +715,7 @@ impl Store {
             structural |= self.items[i].parent != item.parent;
             if self.items[i].lazy.is_some()
                 || item.lazy.is_some()
+                || self.items[i].variants != item.variants
                 || self.items[i].base != item.base
             {
                 updates.push((i, item))
@@ -641,6 +811,91 @@ mod tests {
         input.set("lines", lua.create_table()?)?;
         assert!(parse(input, None).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn display_validates_source_and_replacement_before_indexing() -> Result<()> {
+        let lua = Lua::new();
+        let input: Table = lua.load(r#"return {id="a",lines={{id="b",spans={{text="abc",display="☑"},{text=" defghij"}},continuation={text="  "}}}}"#).eval()?;
+        let item = parse(input.clone(), None)?;
+        let part = layout::Part::build(&item, 5, false, false, None, None)?;
+        assert_eq!(part.source.text(0), "abc defghij");
+        assert_eq!(part.rows[0].text, "☑ def");
+        assert_eq!(part.rows[1].text, "ghi");
+        assert_eq!(part.rows[1].byte, 7);
+        assert_eq!(part.rows[1].indent, 2);
+        let row: Table = input.get::<Table>("lines")?.get(1)?;
+        let span: Table = row.get::<Table>("spans")?.get(1)?;
+        for bad in ["", "\r", "x\ny", "\t", "\u{301}"] {
+            span.set("display", bad)?;
+            assert!(parse(input.clone(), None).is_err());
+        }
+        span.set("display", lua.create_string([0xff])?)?;
+        assert!(parse(input.clone(), None).is_err());
+        span.set("display", 42)?;
+        assert!(parse(input.clone(), None).is_err());
+        span.set("display", "abc")?;
+        span.set("text", "")?;
+        assert!(parse(input, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn continuation_spans_keep_their_own_width_and_style() -> Result<()> {
+        let lua = Lua::new();
+        let input: Table = lua.load(r#"return {id="a",lines={{id="b",text="wrap",
+            prefix={text="界"},continuation={{text="│",style="muted"},{text="▎",style="warning"}}}}}"#).eval()?;
+        let item = parse(input.clone(), None)?;
+        let rest = &item.lines[0].continuation;
+        assert_eq!(rest[0].style, "muted");
+        assert_eq!(rest[1].style, "warning");
+        let row: Table = input.get::<Table>("lines")?.get(1)?;
+        for (prefix, first, rest) in [("x", 1, 2), ("abc", 3, 2), ("", 0, 2)] {
+            row.get::<Table>("prefix")?.set("text", prefix)?;
+            row.set("text", "abcdefghij")?;
+            let item = parse(input.clone(), None)?;
+            let part = layout::Part::build(&item, 6, false, false, None, None)?;
+            assert_eq!(part.rows[0].indent, first);
+            assert_eq!(part.rows[1].byte, 6 - first);
+            assert_eq!(part.rows[1].indent, rest);
+            assert_eq!(part.rows[1].text.len(), 6 - rest);
+        }
+        row.set(
+            "continuation",
+            lua.load(r#"return {text="│   "}"#).eval::<Table>()?,
+        )?;
+        let item = parse(input, None)?;
+        let part = layout::Part::build(&item, 3, false, false, None, None)?;
+        assert_eq!(part.rows[1].indent, 2);
+        assert_eq!(part.rows[1].text, "d");
+        assert_eq!(part.rows[1].spans[0].text, "│ ");
+        Ok(())
+    }
+
+    #[test]
+    fn table_media_validates_specs_before_preparation() -> Result<()> {
+        let lua = Lua::new();
+        let prepare = lua.create_function(prepare_item)?;
+        lua.load(r#"
+            local prepare = ...
+            local md = "| A |\n|---|\n| ![alt](x) |"
+            local function item(k,v)
+                local spec = {id=1,offset=#md-2,width_px=1,height_px=1}
+                spec[k]=v
+                return prepare {id="t",markdown_table=md,media={spec}}
+            end
+            assert(item("id","x").block)
+            assert(not pcall(item,"offset",nil))
+            assert(not pcall(item,"url",""))
+            assert(not pcall(prepare,{id="line",lines={{id="x",media={id="",width_px=1,height_px=1,max_rows=1}}}}))
+            local media = {{id=1,offset=#md-2,width_px=1,height_px=1}}
+            assert(not pcall(prepare,{id="plain",lines={{id="l",text="a"}},media=media}))
+            media[2] = media[1]
+            assert(not pcall(prepare,{id="duplicate",markdown_table=md,media=media}))
+            for k,v in pairs {id="",offset=0,width_px=-1,height_px=1.5,max_rows=1001,max_columns=0} do
+                assert(not pcall(item,k,v),k)
+            end
+        "#).call(prepare)
     }
 
     #[test]

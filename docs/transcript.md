@@ -2,11 +2,13 @@
 
 **Available today.** The [transcript](render.md) interleaves messages and commands. The [Lua backend API](backends.md#transcript-items) accepts snapshots and deltas. Conversation history shows a single folded header for successful commands. Opening a fold or searching its contents resolves the full output on demand. Running, failed and interrupted commands can also show up to two wrapped rows from the last 1,024 bytes of output. This bounds preview work. The full body supplied by the backend remains in memory.
 
+The [history plugin](../runtime/lua/naive/history.lua) mounts a shared document for each projection. Plugin windows can show the conversation with `ui.windows { key = "chat", resource = ctx.session.conversation }`.
+
 Press `Ctrl-k` from the draft to read history. Conversation history uses the [document keymap](ui.md#shared-read-only-documents), including the global mappings for `j`, `k`, `gj` and `gk`. Use `{` and `}` for blocks, `[i` and `]i` for tools and `[t` and `]t` for turns. Search with `/` or `?` and repeat with `n` or `N`. A match inside a closed fold opens its ancestors in this window. Use `za`, Enter or a click to toggle a header.
 
 Use `v`, `V` or Ctrl-v for text. A mouse drag copies on release. Use `yit` or `yat` to copy a whole turn with its original prompt and assistant Markdown. Both objects cover the same source because the spacing between turns lives outside the text. After `vit` or `vat`, pressing `y` uses the same export unless a covered turn changed, in which case the copy is canceled. Extending the selection switches to ordinary text. Press `i` or `a` to edit the draft.
 
-Press `gg` for the beginning or `G` to follow live output. Click **↓ New messages** to resume following in a paused window. Each window keeps its own position, selection and folds.
+Press `gg` for the beginning or `G` to follow live output. Click **↓ New messages** to resume following in a paused window. Sending a message returns its window to live output too, unless you are selecting text. Scheduled prompts and messages from other sessions leave your position alone. Each window keeps its own position, selection and folds.
 
 ```text
 I'll check how position is restored.
@@ -24,14 +26,14 @@ A successful read starts folded. An image preview can open while the tool is the
 
 ## Open a link
 
-Click an underlined link in an agent reply. Code and other text open in your editor, in a split on the right. Images, PDFs, folders and web links open with the default app on the workspace host. A Markdown label and its displayed URL lead to the same destination. Relative paths start in the session directory.
+Click an underlined link in an agent reply, or move the cursor onto any link, file path or image and press `gx` (also in visual mode). Code and other text open in your editor, in a split on the right. Images, PDFs, folders and web links open with the default app on the workspace host. A Markdown label and its displayed URL lead to the same destination. Relative paths start in the session directory.
 
 - **Line.** `src/main.rs:42`, `src/main.rs:42:7` and `src/main.rs#L42` open the file at that position. HTML, RTF and SVG files open in the default app unless the reply cites a line.
-- **Neovim.** Files opened from the same directory share one Neovim, including the one from `<leader>we` or `<leader>e`. Its splits and unsaved changes stay as you left them. If you closed the split, a link brings it back. A Neovim that you started by hand in a shell stays separate.
+- **Neovim.** Files opened from the same directory share one Neovim, including the one from `Ctrl-w e` or `<leader>e`. Its splits and unsaved changes stay as you left them. If you closed the split, a link brings it back. A Neovim that you started by hand in a shell stays separate.
 - **Other editors.** Naive uses `$VISUAL`, then `$EDITOR`, and starts a program per link. Without either, it uses `nvim` if it is installed, or else the default app.
 - **Missing files.** Naive shows `File not found` with the path.
 
-Press `<leader>u` or run `:links` to search the loaded replies in this session, newest first. Each destination and line appears once. Press `Enter` or click a result. The [link plugin](../runtime/lua/naive/links.lua) uses `open` on macOS and `xdg-open` on Linux for the default app.
+Press `gx` on a link or file path under the cursor (including Markdown labels, tables, images, tool output and drafts), or press `gl` / run `:links` to search all links in the loaded replies of this session, newest first. Each destination and line appears once. Press `Enter` or click a result. The [link plugin](../runtime/lua/naive/links.lua) uses `open` on macOS and `xdg-open` on Linux for the default app.
 
 ### Choose the editor
 
@@ -129,7 +131,7 @@ For one [conversation window](ui.md#build-a-conversation-from-scratch), use `ctx
 
 The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, optional `turn.error`, `turn.requests` while the turn is active (the [pending requests](backends.md#interactive-requests)), the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
 
-The optional `turn.duration_ms` gives elapsed milliseconds for the whole turn in transcript projections and `naive.sessions.turns`. The provider’s duration takes priority, even when it arrives after reconnection. Otherwise Naive measures live turns from acceptance to completion with a monotonic clock. It omits the field if it missed the start and has no provider duration. Saved history uses only recorded turn durations for this field.
+The optional `turn.duration_ms` gives elapsed milliseconds for the whole turn in transcript projections and `naive.sessions.turns`. The provider’s duration takes priority, even when it arrives after reconnection. Otherwise Naive measures live turns from acceptance to completion with a monotonic clock. The process that runs the agents keeps that clock while the workspace restarts. If only the acceptance time survives, Naive uses the wall clock instead. It omits the field if it missed the start, or if the clock moved back past it, and has no provider duration. Saved history uses only recorded turn durations.
 
 Antigravity history records when the prompt and reply were created. Its message items expose the interval between those timestamps as `item.data.turn_elapsed_ms`. When the total duration is missing, summary mode uses the interval up to the final reply as an estimate, such as `Worked for ~1m 23s`. This excludes time spent generating that reply. A group containing an estimate also shows `~`. Missing timing data or an estimate of zero leaves the duration blank.
 
@@ -287,7 +289,7 @@ naive.transcript.origins["my-plugin.build"] = function(item, view)
 end
 ```
 
-Prefix the kind with the name of your plugin. The data can be any JSON value. The agent keeps the history, so the origin is sent as a short frame before the prompt and comes back when the conversation loads. The agent can read it. Naive leaves it out of the transcript, `naive.sessions.turns` and copied text. A prompt whose origin has no function is shown in full, and so is one that could not be delivered.
+Prefix the kind with the name of your plugin. The data can be any JSON value. Naive saves the origin with the turn and never sends it to the agent, so put anything the agent needs in the text. Conversations from earlier versions carry the origin in a frame before the prompt, which Naive still reads and leaves out of the transcript, `naive.sessions.turns` and copied text. A prompt whose origin has no function is shown in full, and so is one that could not be delivered.
 
 The bundled [reports](../runtime/lua/naive/reports/client.lua) and [schedules](../runtime/lua/naive/schedules.lua) use this. To see the results of [delegated tasks](agent-tools.md#delegate-tasks) as they were sent, set `naive.transcript.origins["naive.results"] = nil`.
 
@@ -319,9 +321,44 @@ end
 
 Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code, supply a language or extension with `{ format = "code", language = "rs" }`. To turn off automatic formatting for all commands, set `naive.transcript.formats.command = "text"`. Dialogs can use `naive.ui.code(text, language, width)` directly.
 
+## Override a Markdown block
+
+Set a function on `naive.transcript.markdown` for any top-level `paragraph`, `heading`, `code`, `quote`, `list`, `table`, `rule` or `html` block. Use `naive.transcript.blocks` only for `prompt` and `message` styles.
+
+```lua
+naive.transcript.markdown.heading = function(block, ctx)
+  local title = block.source():match("^# +([^\n]+)")
+  if not title then return nil end
+  return {
+    id = block.id,
+    lines = { { id = "title", spans = { naive.ui.span(title, "accent", true) } } },
+  }
+end
+```
+
+The callback receives the stable `id`, `kind`, opaque prepared `block`, zero-based `start_byte`, exclusive `end_byte` and a lazy `source()` for the original Markdown slice. The item context includes `session`, `width`, `columns` and `text()`. Return an eager [document item](ui.md#media-lines) or `nil` to keep the native result. Conversation keeps the block ID, parent and default gap. Only inserted or updated blocks of a configured kind call Lua. If a callback throws or returns an invalid item, Conversation shows a warning beside the original block and continues processing the reply. Other blocks retain the worker's prepared layout. Call `naive.transcript.invalidate()` after changing a callback or its external state.
+
+Supply an `images` map on the returned item to draw custom media. Each key is the string or integer `media.id` of a line or table preview. The map belongs to this block alone. An ID of `1` can safely coexist with the first attachment in the reply. Prepare the thumbnail outside the renderer. Conversation validates the samples before publishing a replacement. Invalid dimensions or pixel data keep the original block visible with a warning.
+
+```lua
+naive.transcript.markdown.code = function(block)
+  if not chart or not block.source():match("^```chart") then return nil end
+  return {
+    id = block.id,
+    images = { chart = chart },
+    lines = {
+      { id = "plot", media = {
+        id = "chart", alt = "Weekly totals",
+        width_px = chart.width, height_px = chart.height, max_rows = 10,
+      } },
+    },
+  }
+end
+```
+
 ## Image previews
 
-Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to open the last available image in the loaded conversation, even if it appeared earlier. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position.
+Click a preview to open it full screen. A separate text link above a preview opens the original with the default app. Run `:images` to open the last available image in the loaded conversation, even if it appeared earlier. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position.
 
 The [viewer](../runtime/lua/naive/images.lua) lists each distinct image in order of first appearance. If the conversation shows A, B, then A again, `:images` opens A and `→` moves to B. Clicking B opens B directly. When a restored file finishes loading and matches an earlier image, reopening the viewer can show a smaller count while still opening the same image.
 
@@ -340,7 +377,7 @@ After loading, the graphics viewer shows `Reduced to 1440×1080` in the footer w
 
 Set `require("naive.images").presets` to a list of ascending scales or `wheel` to the factor of one scroll step to change them.
 
-When an assistant finishes a reply, Naive displays local images below their Markdown references. Both `![Screenshot](images/ui.png)` and `[Screenshot](images/ui.png)` work. Relative paths start in the session directory. Previews can read images anywhere the backend has access, including absolute paths such as `/tmp/screenshot.png` and `file://` links. References in code and remote URLs stay text. The bundled [Lua handler](../runtime/lua/naive/backends/images.lua) checks up to eight distinct paths and shows up to four previews per reply, including videos.
+When an assistant finishes a reply, Naive places local images and video posters at their Markdown references. A preview stays under its own bullet, inside a quote or between the surrounding lines of a paragraph. A caption or ordinary link stays above its preview. Tables show images side by side or under the corresponding labels in narrow panes. An image alone keeps its alt text for search and copy. Both `![Screenshot](images/ui.png)` and `[Screenshot](images/ui.png)` work. Relative paths start in the session directory. Previews can read images anywhere the backend has access, including absolute paths such as `/tmp/screenshot.png` and `file://` links. References in code and remote URLs stay text. The bundled [Lua handler](../runtime/lua/naive/backends/images.lua) checks up to eight distinct paths and shows up to four previews per reply, including videos.
 
 For local MP4, M4V, MOV, MKV and WebM links such as `[Demo](demo.mp4)`, Naive shows the first video frame with a play button. Click the frame or link to open the file in the default app on the workspace host. Video previews stay out of `:images`. They require `ffmpeg` with support for the `fd` input protocol on the backend host. If conversion fails or FFmpeg is unavailable, the link still works.
 
@@ -394,7 +431,9 @@ The source refers to the measured file version in this workspace. A missing, rep
 
 The [bundled worker](../runtime/lua/naive/backends/images.lua) uses [`naive.system`](backends.md#processes) to capture the first frame from FFmpeg, then passes the PNG bytes to `naive.thumbnail`. Lua keeps up to eight frames of at most 1 MiB each per worker. A change to the file size or modification time invalidates the cached frame.
 
-A worker can override `naive.message_data(text, cwd, restored)` to change how final replies and restored messages without metadata acquire images. The third argument is true for history. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry pairs an `offset` with a `thumbnail`. A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target. For a video placeholder (`thumbnail.source.video`), the renderer uses `naive.system` with `stdin_path` to supply a seekable file to FFmpeg and passes the resulting PNG bytes to `naive.image.decode`.
+A worker can override `naive.message_data(text, cwd, restored)` to change how final replies and restored messages without metadata acquire images. The third argument is true for history. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` (and `naive.markdown.links(text)` in the main runtime) returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry supplies a `thumbnail` and can select a reference by `offset` or destination `url`. Conversation appends entries without a selector and entries with no matching reference after the message in their original order. A standalone image with no explicit `value` keeps its Markdown destination while the preview loads, provided links are enabled.
+
+The history renderer limits embedded Markdown previews to 12 rows. It passes the specs into the Markdown worker and paints the resulting `pos.media` slots with `ui.image_rows(image, slot, cell)`, just as it does for a tool's `line.media`. See the [document API](ui.md#media-lines). A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target. For a video placeholder (`thumbnail.source.video`), the renderer uses `naive.system` with `stdin_path` to supply a seekable file to FFmpeg and passes the resulting PNG bytes to `naive.image.decode`.
 
 A custom body renderer can also show an image for another kind of item, such as a chart from a test report.
 

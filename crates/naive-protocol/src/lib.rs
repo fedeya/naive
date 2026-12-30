@@ -12,8 +12,8 @@
 pub mod frame;
 
 use naive_core::{
-    AgentEvent, Capabilities, ContextWindow, ConversationRef, HistoricalTurn, LastResult,
-    OptionSpec, Origin, Session, Settings, Setup, Status, Workspace,
+    AgentEvent, Capabilities, ContextWindow, ConversationRef, LastResult, OptionSpec, Origin,
+    Session, Settings, Setup, SharedHistoryTurn, Status, Workspace,
 };
 pub use naive_core::{SharedLiveTurn, Uuid};
 use serde::{Deserialize, Serialize};
@@ -139,7 +139,7 @@ impl SessionSummary {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub session: Uuid,
-    pub turns: Vec<HistoricalTurn>,
+    pub turns: Vec<SharedHistoryTurn>,
     /// Submitted prompt awaiting checkout, visible only to subscribers.
     pub queued_prompt: Option<String>,
     pub live: Option<Box<SharedLiveTurn>>,
@@ -223,14 +223,6 @@ impl TerminalSnapshot {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Importable {
-    pub conversation: ConversationRef,
-    pub cwd: HostPath,
-    pub title: Option<String>,
-    pub updated_at: i64,
-}
-
 fn present_payload<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(de).map(Some)
 }
@@ -309,6 +301,9 @@ pub enum ClientRequest {
     CachedImages(Vec<String>),
     /// The daemon tracks a separate cursor for each subscription.
     LoadOlder(Uuid),
+    SyncHistory(Uuid),
+    SearchTurns(naive_core::TurnSearch),
+    TurnRelations(naive_core::RelationRequest),
     /// Acknowledge only the completed_at value the reader has seen.
     MarkRead {
         session: Uuid,
@@ -353,11 +348,6 @@ pub enum ClientRequest {
         action: String,
         text: Option<String>,
     },
-    SetOption {
-        session: Uuid,
-        option: String,
-        value: String,
-    },
     SetBackend {
         session: Uuid,
         remember: bool,
@@ -389,25 +379,6 @@ pub enum ClientRequest {
 
     ListProjects,
     ResolvePath(HostPath),
-    ListFiles {
-        cwd: HostPath,
-        query: String,
-        limit: u32,
-    },
-    ReadFile {
-        path: HostPath,
-        offset: u64,
-        limit: u32,
-    },
-    GitStatus(HostPath),
-    ListImportable {
-        cwd: HostPath,
-        provider: String,
-    },
-    ImportSession {
-        cwd: HostPath,
-        conversation: ConversationRef,
-    },
 
     TerminalColors([Option<[u8; 3]>; 2]),
     OpenTerminal {
@@ -448,23 +419,18 @@ pub enum DaemonReply {
         terminals: Vec<Terminal>,
     },
     Ok,
+    HistorySynced(usize),
+    SearchResults(naive_core::SearchPage),
+    TurnRelations(Vec<naive_core::TurnRelation>),
     SessionCreated(Uuid),
     SessionSnapshot(SessionSnapshot),
     Older {
         session: Uuid,
-        turns: Vec<HistoricalTurn>,
+        turns: Vec<SharedHistoryTurn>,
         has_older: bool,
     },
     Projects(Vec<HostPath>),
     ResolvedPath(HostPath),
-    Files(Vec<HostPath>),
-    File {
-        len: u32,
-        eof: bool,
-    },
-    /// Git porcelain v1, NUL-delimited, preserving arbitrary path bytes.
-    GitStatus(Vec<u8>),
-    Importable(Vec<Importable>),
     /// OpenTerminal and AttachTerminal both establish an output subscription.
     TerminalOpened(TerminalSnapshot),
 }

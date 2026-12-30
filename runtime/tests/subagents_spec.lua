@@ -3,11 +3,11 @@ local agents = require("naive.subagents")
 
 t.it("goes up one level from a nested conversation", function(app)
   app:restore { { title = "Root" }, { parent = 1 }, { parent = 2 } }
-  app:feed(" ab")
+  app:feed("gu")
   t.eq(2, app:current().id)
-  app:feed(" ab")
+  app:feed("gu")
   t.eq(1, app:current().id)
-  app:feed(" as")
+  app:feed("gas")
   t.eq("No subagents in this conversation", app:notice())
 end)
 
@@ -43,7 +43,7 @@ t.it("keeps the subagent picker compact and scrolls to later tasks", function(ap
     end
     return items
   end
-  app:feed(" as")
+  app:feed("gas")
   agents.list = list
   local wide = app:dialog(200, 60)
   t.eq({ 70, 19, 12 }, { wide.width, wide.height, #wide.rows })

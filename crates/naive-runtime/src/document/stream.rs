@@ -4,7 +4,7 @@ use super::{
     table::TableBlock,
     *,
 };
-use naive_ui::{BlockKind, MarkdownBlocks, TextRow};
+use naive_ui::{BlockKind, MarkdownBlocks, MediaId, TextRow};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
@@ -12,42 +12,80 @@ struct Patch {
     inserted: Vec<(usize, Item)>,
     updated: Vec<Item>,
     removed: Vec<String>,
+    unmatched: Vec<MediaId>,
 }
 
-fn line(index: usize, row: TextRow) -> SourceLine {
-    let (prefix, continuation) = row
+fn line(id: String, row: TextRow) -> SourceLine {
+    let (inset, rest) = row
         .logical_prefix()
-        .map(|(prefix, rest)| {
-            let style = row.spans().next().map_or("muted", |(_, s)| s.tone);
-            let span = |text| Span {
-                text,
-                style: style.into(),
-                ..Default::default()
-            };
-            (Some(span(prefix.into())), Some(span(rest)))
-        })
+        .map(|(s, rest)| (s.len(), Some(rest)))
         .unwrap_or_default();
-    let inset = prefix.as_ref().map_or(0, |s| s.text.len());
+    let mut prefix = Vec::new();
+    let mut spans = Vec::new();
+    let mut replacements = Vec::new();
+    let mut marker = String::new();
+    let mut tone = String::new();
     let mut skip = inset;
-    let spans = row
-        .spans()
-        .filter_map(|(text, s)| {
-            let cut = skip.min(text.len());
-            skip -= cut;
-            (cut < text.len()).then_some((&text[cut..], s))
-        })
-        .map(|(text, s)| Span {
-            text: text.into(),
-            style: s.tone.into(),
-            bold: s.bold,
-            italic: s.italic,
-        })
-        .collect();
-    let mut byte = 0;
+    for (text, style) in row.spans() {
+        let cut = skip.min(text.len());
+        skip -= cut;
+        let span = |s: &str| Span {
+            text: s.into(),
+            style: style.tone.into(),
+            bold: style.bold,
+            italic: style.italic,
+        };
+        if cut > 0 {
+            let part = &text[..cut];
+            if part.contains('▎') {
+                tone = style.tone.into()
+            }
+            if row.decorative_prefix() || row.media.is_some() {
+                prefix.push(span(part));
+            } else {
+                for (source, display) in row.markers(part) {
+                    let start = marker.len();
+                    marker.push_str(source);
+                    if let Some(shown) = display {
+                        replacements.push((start..marker.len(), shown.into()));
+                    }
+                    spans.push(span(source));
+                }
+            }
+        }
+        if cut < text.len() {
+            spans.push(span(&text[cut..]));
+        }
+    }
+    let continuation = rest.map(|text| Span {
+        text,
+        style: tone,
+        ..Default::default()
+    });
+    if let Some(spec) = row.media {
+        return SourceLine {
+            id,
+            prefix,
+            continuation: continuation.into_iter().collect(),
+            media: Some(Box::new(store::Media {
+                id: spec.id,
+                action: spec.action,
+                size: spec.size,
+                column: row.inset,
+                max_columns: spec.bounds.0,
+                max_rows: spec.bounds.1,
+                alt: row.text[inset..].replace(['\r', '\n'], " ").into(),
+            })),
+            ..Default::default()
+        };
+    }
+    let mut byte = marker.len();
     let mut column = row.inset;
     let mut text = row.text;
-    text.drain(..inset);
-    let mut glyphs = text.graphemes(true);
+    if inset > 0 {
+        text.replace_range(..inset, &marker);
+    }
+    let mut glyphs = text[byte..].graphemes(true);
     let mut offset = |target| {
         while column < target {
             let Some(g) = glyphs.next() else { break };
@@ -65,18 +103,29 @@ fn line(index: usize, row: TextRow) -> SourceLine {
         })
         .collect();
     SourceLine {
-        id: (index + 1).to_string(),
+        id,
         text,
-        prefix: prefix.into_iter().collect(),
-        continuation,
+        prefix,
+        replacements,
+        background: row.background.map(String::from),
+        words: row.background.map(|_| false),
+        padding: row.background.is_some(),
+        continuation: continuation.into_iter().collect(),
         actions,
         spans,
+        fill: row.rule.then(|| Span {
+            text: "─".into(),
+            style: "muted".into(),
+            ..Default::default()
+        }),
         ..Default::default()
     }
 }
 
 #[derive(Default)]
 struct Options {
+    media: Vec<naive_ui::MarkdownMedia>,
+    placements: HashMap<Arc<str>, Vec<MediaId>>,
     disable_links: bool,
     defer_layout: bool,
     gap: u8,
@@ -90,7 +139,7 @@ fn project(
     width: usize,
     text: &str,
     resize: bool,
-    opts: &Options,
+    opts: &mut Options,
     target: &std::sync::Weak<AtomicUsize>,
 ) -> Result<Patch> {
     let mut delta = blocks.append(text);
@@ -116,19 +165,28 @@ fn project(
         } else {
             u8::from(resolved.leading_gap(Some(width)))
         };
-        let (table, lines) = if block.kind == BlockKind::Table {
-            let (table, lines) = TableBlock::from_source("", Some(resolved))?;
+        let (table, lines) = if block.kind == BlockKind::Table || resolved.is_nested_table() {
+            let (table, lines) = TableBlock::from_source("", Some(resolved), &opts.media)?;
             (Some(Box::new(table)), lines)
         } else {
+            let mut number = 0;
             let mut lines: Vec<_> = resolved
-                .lines()
+                .media_lines(&opts.media)
                 .into_iter()
                 .skip(usize::from(resolved.leading_gap(None)))
-                .enumerate()
-                .map(|(i, r)| line(i, r))
+                .map(|row| {
+                    let id = match row.filler {
+                        Some(n) if row.media.is_some() => format!("media:{}/{n}", row.offset),
+                        _ => {
+                            number += 1;
+                            number.to_string()
+                        }
+                    };
+                    line(id, row)
+                })
                 .collect();
             if lines.is_empty() {
-                lines.push(line(0, TextRow::default()));
+                lines.push(line("1".into(), TextRow::default()));
             }
             (None, lines)
         };
@@ -137,9 +195,13 @@ fn project(
                 id: id(block.id).into(),
                 parent: opts.parent.clone(),
                 gap,
+                start_byte: block.range.start,
+                kind: Some(block.kind),
                 end_byte: block.range.end,
                 code: block.kind == BlockKind::Code,
-                words: true,
+                words: block.kind != BlockKind::Code,
+                has_media: table.as_ref().is_some_and(|b| !b.media.is_empty())
+                    || lines.iter().any(|l| l.media.is_some()),
                 table,
                 lines,
                 ..Default::default()
@@ -151,7 +213,7 @@ fn project(
             target.clone(),
         )
     };
-    Ok(Patch {
+    let mut patch = Patch {
         inserted: delta
             .inserted
             .into_iter()
@@ -163,13 +225,65 @@ fn project(
             .map(prepare)
             .collect::<Result<_>>()?,
         removed: delta.removed.into_iter().map(id).collect(),
-    })
+        unmatched: vec![],
+    };
+    opts.track_media(&mut patch);
+    Ok(patch)
+}
+
+impl Options {
+    fn track_media(&mut self, patch: &mut Patch) {
+        if self.media.is_empty() {
+            return;
+        }
+        for id in &patch.removed {
+            self.placements.remove(id.as_str());
+        }
+        for item in patch
+            .updated
+            .iter()
+            .chain(patch.inserted.iter().map(|(_, item)| item))
+        {
+            if !item.has_media {
+                self.placements.remove(&item.id);
+                continue;
+            }
+            let ids = match &item.table {
+                Some(table) => table
+                    .media
+                    .iter()
+                    .filter_map(|m| m.spec.id.clone())
+                    .collect(),
+                None => item
+                    .lines
+                    .iter()
+                    .filter_map(|l| l.media.as_ref()?.id.clone())
+                    .collect(),
+            };
+            self.placements.insert(Arc::clone(&item.id), ids);
+        }
+        let placed: HashSet<_> = self.placements.values().flatten().collect();
+        patch.unmatched = self
+            .media
+            .iter()
+            .filter_map(|m| m.id.as_ref())
+            .filter(|id| !placed.contains(id))
+            .cloned()
+            .collect();
+    }
 }
 
 impl Patch {
     fn lua(self, lua: &Lua, index: usize) -> Result<Table> {
         let ops = lua.create_table()?;
         let wrap = |item: Item| store::prepared(lua, Rc::new(item));
+        if !self.unmatched.is_empty() {
+            let missing = lua.create_table()?;
+            for id in self.unmatched {
+                missing.set(store::media_id(lua, &id)?, true)?;
+            }
+            ops.set("unmatched_media", missing)?;
+        }
         if !self.removed.is_empty() {
             ops.set("removed", self.removed)?;
         }
@@ -196,7 +310,10 @@ impl Patch {
     }
 }
 
-fn read_actions(ranges: Option<Vec<Table>>, offset: usize) -> Result<Option<Vec<TextAction>>> {
+pub(crate) fn read_actions(
+    ranges: Option<Vec<Table>>,
+    offset: usize,
+) -> Result<Option<Vec<TextAction>>> {
     let Some(ranges) = ranges else {
         return Ok(None);
     };
@@ -291,7 +408,7 @@ impl Stream {
 
     #[cfg(test)]
     fn new(prefix: String, width: usize) -> Result<Self> {
-        Self::open(prefix, width, None, 0, false, false)
+        Self::open(prefix, width, None, 0, false, false, vec![])
     }
     fn open(
         prefix: String,
@@ -300,6 +417,7 @@ impl Stream {
         gap: u8,
         defer_layout: bool,
         disable_links: bool,
+        media: Vec<naive_ui::MarkdownMedia>,
     ) -> Result<Self> {
         let target = Arc::new(AtomicUsize::new(width));
         let pending = Arc::downgrade(&target);
@@ -311,6 +429,7 @@ impl Stream {
                 let mut blocks = MarkdownBlocks::default();
                 let mut previous = width;
                 let mut opts = Options {
+                    media,
                     defer_layout,
                     disable_links,
                     parent,
@@ -336,10 +455,17 @@ impl Stream {
                     let resized = previous != width || opts.extra != extra;
                     opts.extra = extra;
                     previous = width;
-                    let reply =
-                        project(&mut blocks, &prefix, width, &text, resized, &opts, &pending)
-                            .map(|p| (serial, p))
-                            .map_err(|e| e.to_string());
+                    let reply = project(
+                        &mut blocks,
+                        &prefix,
+                        width,
+                        &text,
+                        resized,
+                        &mut opts,
+                        &pending,
+                    )
+                    .map(|p| (serial, p))
+                    .map_err(|e| e.to_string());
                     let failed = reply.is_err();
                     if tx.send(reply).is_err() || failed {
                         break;
@@ -418,6 +544,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
         "markdown_blocks",
         lua.create_function(|lua, (text, opts): (String, Table)| {
             let mut options = Options {
+                media: store::markdown_media(&opts)?,
                 disable_links: opts.get("disable_links")?,
                 gap: opts.get::<Option<u8>>("gap")?.unwrap_or_default(),
                 parent: opts.get("parent")?,
@@ -432,7 +559,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
                 width.max(1).into(),
                 &text,
                 false,
-                &options,
+                &mut options,
                 &Arc::downgrade(&target),
             )?
             .lua(lua, 1)
@@ -455,6 +582,7 @@ pub(super) fn install(lua: &Lua, lent: &Table) -> Result<()> {
                 opts.get::<Option<u8>>("gap")?.unwrap_or_default(),
                 opts.get("defer_layout")?,
                 opts.get("disable_links")?,
+                store::markdown_media(&opts)?,
             )?)))
         })?,
     )
@@ -467,8 +595,134 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn code_wraps_at_cells_and_nested_markers_keep_their_tones() -> Result<()> {
+        let build = |md: &str, width| {
+            let patch = project(
+                &mut MarkdownBlocks::default(),
+                "m",
+                width,
+                md,
+                false,
+                &mut Options::default(),
+                &Default::default(),
+            )?;
+            let item = Rc::new(patch.inserted.into_iter().next().unwrap().1);
+            Part::build(&item, width, false, false, None, None)
+        };
+        let code = build("```rs\naa bbbbbb\n```", 8)?;
+        assert_eq!(code.rows[0].text, "aa bbb");
+        let list = build("- first\n  - second", 40)?;
+        assert_eq!(list.rows[0].indent, 0);
+        assert_eq!(list.source.cells(0)[0], (0..1, 0..1));
+        assert_eq!(list.source.text(0), "- first");
+        assert_eq!(list.source.text(1), "  - second");
+        assert_eq!(
+            list.source.copy(&list.source.visual(0, 10, Shape::Line)),
+            "- first\n  - second"
+        );
+        assert!(
+            list.rows
+                .iter()
+                .flat_map(|r| &r.spans)
+                .any(|s| s.text.contains('◦') && !s.style.is_empty())
+        );
+        let ordered = build("10. [x] first\n11. [ ] second", 40)?;
+        assert_eq!(ordered.rows[0].text, "☑ first");
+        assert_eq!(ordered.source.text(0), "10. [x] first");
+        assert_eq!(ordered.source.text(1), "11. [ ] second");
+        assert_eq!(ordered.source.cells(0)[0], (0..1, 0..7));
+        let nested = build("> - [x] [first](a) [second](b)", 10)?;
+        assert_eq!(nested.source.text(0), "> - [x] first second");
+        assert_eq!(nested.rows[0].text, "▎ ☑ first ");
+        assert_eq!(nested.rows[1].indent, 4);
+        assert_eq!(nested.rows[1].spans[0].text, "▎   ");
+        let actions = &nested.item.lines[0].actions;
+        assert_eq!(actions[0].range, 8..13);
+        assert_eq!(actions[1].range, 14..20);
+        let code = build("> ```\n> alpha beta\n> ```", 10)?;
+        assert_eq!(code.source.text(0), "alpha beta");
+        assert_eq!(code.rows[0].indent, 3);
+        assert_eq!(code.rows[1].indent, 3);
+        for prefix in ["> ", "- "] {
+            let md = format!(
+                "{prefix}| a | b |\n{}|---|---|\n{}| c | d |",
+                prefix.replace('-', " "),
+                prefix.replace('-', " ")
+            );
+            let table = build(&md, 40)?;
+            assert!(
+                table
+                    .rows
+                    .iter()
+                    .flat_map(|r| &r.spans)
+                    .any(|s| s.text.contains('┬'))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn snapshots_and_worker_updates_publish_kinds_and_byte_ranges() -> Result<()> {
+        let lua = Lua::new();
+        let api = lua.create_table()?;
+        install(&lua, &api)?;
+        lua.load(r##"
+            local api = ...
+            local text = "π\n\n# Heading\n\n```rs\nx\n```\n\n> quote\n\n- item\n\n| name |\n|---|\n| cell |\n\n---\n\n<div>text</div>"
+            local kinds={"paragraph","heading","code","quote","list","table","rule","html"}
+            local ops=api.markdown_blocks(text,{prefix="b",width=42})
+            assert(#ops.inserted==#kinds)
+            local last=0
+            for i,op in ipairs(ops.inserted) do
+              local b=op.item
+              assert(b.kind==kinds[i] and b.start_byte >= last and b.end_byte > b.start_byte)
+              assert(b.id and b.block and b.line_count and b.code==(i==3))
+              last=b.end_byte
+            end
+            assert(ops.inserted[2].item.start_byte==4)
+        "##).call::<()>(api)?;
+        let mut stream = Stream::open(
+            "s".into(),
+            40,
+            None,
+            0,
+            true,
+            false,
+            vec![naive_ui::MarkdownMedia {
+                id: Some(naive_ui::MediaId::Integer(7)),
+                url: Some("chart.png".into()),
+                offset: None,
+                size: (2, 1),
+                bounds: (12, 3),
+                action: None,
+            }],
+        )?;
+        stream.append("π\n![chart](".into())?;
+        let (_, first) = stream.replies.recv().unwrap().unwrap();
+        assert_eq!(first.unmatched, [MediaId::Integer(7)]);
+        let id = first.inserted[0].1.id.clone();
+        stream.append("chart.png)".into())?;
+        let (_, next) = stream.replies.recv().unwrap().unwrap();
+        assert!(next.unmatched.is_empty());
+        let row = &next.updated[0];
+        assert_eq!(
+            row.lines[1].media.as_ref().unwrap().action.as_deref(),
+            Some("chart.png")
+        );
+        assert_eq!(row.id, id);
+        assert!(row.has_media);
+        assert_eq!(&*row.lines[1].media.as_ref().unwrap().alt, "chart");
+        let ops = next.lua(&lua, 1)?;
+        stream.append("\n\nLater".into())?;
+        let (_, added) = stream.replies.recv().unwrap().unwrap();
+        assert!(added.unmatched.is_empty());
+        lua.load(r#"local b=(...).updated[1]
+            assert(b.kind=="paragraph" and b.start_byte==0 and b.end_byte==#"π\n![chart](chart.png)")"#).call(ops)
+    }
+
+    #[test]
     fn split_stream_keeps_two_prepared_widths_and_incremental_actions() -> Result<()> {
-        let mut stream = Stream::open("a:".into(), 80, None, 0, true, false)?;
+        let mut stream = Stream::open("a:".into(), 80, None, 0, true, false, vec![])?;
         stream.widths(80, vec![44])?;
         let source = "word ".repeat(13);
         stream.submit(
@@ -521,7 +775,7 @@ mod tests {
             format!("{table}\n\n{definition}"),
             format!("{definition}\n\n{table}"),
         ] {
-            let (full, expected) = TableBlock::from_source(&md, None)?;
+            let (full, expected) = TableBlock::from_source(&md, None, &[])?;
             let mut blocks = MarkdownBlocks::default();
             let patch = project(
                 &mut blocks,
@@ -529,7 +783,7 @@ mod tests {
                 80,
                 &md,
                 false,
-                &Options::default(),
+                &mut Options::default(),
                 &Default::default(),
             )?;
             let item = &patch.inserted[0].1;
@@ -546,8 +800,8 @@ mod tests {
                 }
             }
             for width in [6, 32, 80] {
-                let (doc, rows) = resolved.layout(&item.lines, width)?;
-                let (_, whole) = full.layout(&expected, width)?;
+                let (doc, rows) = resolved.layout(&item.lines, width, None)?;
+                let (_, whole) = full.layout(&expected, width, None)?;
                 assert!(
                     rows.iter()
                         .map(|r| &r.text)
@@ -591,8 +845,8 @@ mod tests {
         assert_eq!(wide.layout.source.lines(), 7);
         assert_eq!(wide.layout.source.first_row(1), 1);
         assert_eq!(wide.layout.source.first_row(2), 3);
-        assert_eq!(wide.layout.source.text(3), "one two three four five");
-        assert_eq!(wide.layout.source.text(4), "six seven eight nine");
+        assert_eq!(wide.layout.source.text(3), "- one two three four five");
+        assert_eq!(wide.layout.source.text(4), "> six seven eight nine");
         assert_eq!(wide.layout.source.text(5), "one");
         stream.resize(16)?;
         let pending = mount(16, Some(&wide))?;

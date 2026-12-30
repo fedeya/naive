@@ -1,6 +1,6 @@
 //! A Lua window key names a split tree in the client. Each leaf has its own
 //! reading state. Hiding a leaf preserves its identity, closing retires it.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use crate::{Anchor, App, Direction, Mode, Panels, ResourceId, SessionId, TerminalSplit, WindowId};
 
@@ -22,13 +22,6 @@ pub enum WindowAction {
     ResizeCells(Direction, u16),
     DragDivider(Divider, u16, u16),
     Zoom,
-    PreviousTurn,
-    NextTurn,
-    SelectTurn,
-    SetTurn {
-        cursor: usize,
-        selection: Option<usize>,
-    },
 }
 
 /// Drag targets keep their identity across redraws, independently of focus.
@@ -58,14 +51,6 @@ pub struct ViewState {
     pub(crate) child: Option<WindowId>,
     pub(crate) collapse_below: u16,
     pub anchor: Option<Anchor>,
-    /// Opened at the first turn. Stay there until the user moves.
-    pub(crate) pinned: bool,
-    /// The last frame showed the newest row.
-    pub(crate) at_end: bool,
-    pub cursor: Option<usize>,
-    pub selection: Option<usize>,
-    pub block: Option<Anchor>,
-    pub expanded: BTreeSet<Anchor>,
 }
 
 impl ViewState {
@@ -77,59 +62,12 @@ impl ViewState {
             child: None,
             collapse_below: 0,
             anchor,
-            pinned: false,
-            at_end: false,
-            cursor: None,
-            selection: None,
-            block: None,
-            expanded: BTreeSet::new(),
         }
-    }
-
-    pub fn selected(&self, turn: usize) -> bool {
-        self.cursor.is_some_and(|cursor| {
-            let start = self.selection.unwrap_or(cursor);
-            (start.min(cursor)..=start.max(cursor)).contains(&turn)
-        })
-    }
-
-    fn navigate(&mut self, action: WindowAction, last: usize) {
-        let current = self
-            .cursor
-            .or(self.block.or(self.anchor).map(|a| a.turn))
-            .unwrap_or(last)
-            .min(last);
-        self.block = None;
-        let turn = match action {
-            WindowAction::SetTurn { cursor, selection } => {
-                self.selection = selection;
-                cursor
-            }
-            WindowAction::PreviousTurn => current.saturating_sub(1),
-            WindowAction::NextTurn => (current + 1).min(last),
-            WindowAction::SelectTurn => {
-                self.selection = if self.selection.is_some() {
-                    None
-                } else {
-                    Some(current)
-                };
-                current
-            }
-            _ => unreachable!(),
-        };
-        self.cursor = Some(turn);
-        self.move_to(Some(Anchor {
-            turn,
-            item: 0,
-            offset: 0,
-        }));
     }
 
     /// The user chose this position. None follows new output.
     pub(crate) fn move_to(&mut self, anchor: Option<Anchor>) {
         self.anchor = anchor;
-        self.pinned = false;
-        self.at_end = false;
     }
 }
 
@@ -788,38 +726,15 @@ impl App {
             && view.resource == ResourceId::Conversation(session)
         {
             view.move_to(anchor);
-            view.block = None;
-            view.cursor = None;
-            view.selection = None;
             if anchor.is_none() {
                 self.view.anchors.remove(&session);
             }
         }
     }
 
-    /// The renderer reports whether a window with a reading position shows the
-    /// newest row. Only layout knows, since folding, resizing or a shorter
-    /// footer can reach the end without a scroll. Resume following there, but
-    /// keep the selected block. Return whether the frame is now out of date.
-    pub fn settle_window(&mut self, window: WindowId, session: SessionId, at_end: bool) -> bool {
-        let Some(view) = self.panels.window_mut(window) else {
-            return at_end && self.view.anchors.remove(&session).is_some();
-        };
-        if view.resource != ResourceId::Conversation(session) {
-            return false;
-        }
-        let changed = std::mem::replace(&mut view.at_end, at_end) != at_end;
-        if !at_end || view.pinned {
-            return changed;
-        }
-        self.view.anchors.remove(&session);
-        view.anchor.take().is_some()
-    }
-
     /// Whether newer output can be out of sight in this window.
     pub fn reading(&self, window: WindowId, session: SessionId) -> bool {
         self.view_anchor(window, session).is_some()
-            && self.panels.window(window).is_none_or(|view| !view.at_end)
     }
 
     pub fn divider_at(&self, x: u16, y: u16) -> Option<Divider> {
@@ -928,24 +843,6 @@ impl App {
         let resource = self.panels.window(id).unwrap().resource;
         let mut target = id;
         match action {
-            PreviousTurn | NextTurn | SelectTurn | SetTurn { .. } => {
-                let session = self.view.active.ok_or("Open a session first")?;
-                if self.panels.window(id).unwrap().resource != ResourceId::Conversation(session) {
-                    return Err("Focus a conversation window first");
-                }
-                let last = self
-                    .projection
-                    .workspace
-                    .get(session)
-                    .and_then(|s| s.turns.len().checked_sub(1))
-                    .ok_or("No turns yet")?;
-                if let SetTurn { cursor, selection } = action
-                    && (cursor > last || selection.is_some_and(|i| i > last))
-                {
-                    return Err("Turn outside loaded history");
-                }
-                self.panels.window_mut(id).unwrap().navigate(action, last);
-            }
             SplitRight | SplitDown => {
                 if terminal && matches!(resource, ResourceId::Terminal(_)) {
                     return Err("Use a shell split in a terminal group");

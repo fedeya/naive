@@ -4,7 +4,8 @@ local target = require("naive.link_target")
 
 local function resolve(link)
   if link:sub(1, 2) ~= "./" then return link end
-  return naive.projects.current():gsub("/$", "") .. link:sub(2)
+  local current = naive.projects.current()
+  return current and current:gsub("/$", "") .. link:sub(2) or link
 end
 
 local function encode(link, line, column)
@@ -138,6 +139,106 @@ function M.external(link, opts)
 end
 
 local function label(value) return (value:gsub("\n", ":")) end
+
+---@param text string
+---@param byte integer Zero-based byte offset within text.
+---@return string?
+local function find_at(text, byte)
+  local found
+  collect(text, function(first, last, link, line, column)
+    if not found and link and byte >= first - 1 and byte < last then
+      found = encode(link, line, column)
+    end
+  end)
+  return found
+end
+
+---@param text? string
+---@return string?
+local function from_selection(text)
+  local trimmed = text and text:match("^%s*(.-)%s*$")
+  if not trimmed or trimmed == "" then return nil end
+  if not trimmed:find("[%s%c]") then
+    local direct, line, column = target(trimmed, false, true)
+    if direct then return encode(direct, line, column) end
+  end
+  local found
+  collect(trimmed, function(_, _, link, line, column)
+    if not found and link then found = encode(link, line, column) end
+  end)
+  return found
+end
+
+---@param text string
+---@param cursor integer One-based byte index.
+---@param anchor? integer One-based byte index.
+---@param shape? string
+---@return string
+local function draft_slice(text, cursor, anchor, shape)
+  local lo, hi = math.min(cursor, anchor or cursor), math.max(cursor, anchor or cursor)
+  if shape == "line" then
+    local start = text:sub(1, lo - 1):match(".*\n()") or 1
+    local stop = text:find("\n", hi, true)
+    return text:sub(start, stop and stop - 1 or #text)
+  end
+  local stop = (utf8.offset(text, 2, hi) or (#text + 1)) - 1
+  return text:sub(lo, stop)
+end
+
+---@param ctx? table
+function M.open_at(ctx)
+  local opts
+  local resource = ctx and (ctx.window and ctx.window.resource or ctx.buffer and ctx.buffer.resource)
+  local session_id = resource and resource.session
+  if session_id then
+    local session = naive.sessions.list({ id = session_id })[1]
+    if session then opts = { host = session.host or false } end
+  end
+  if ctx and ctx.mode == "x" then
+    local selected
+    if ctx.reader then
+      selected = ctx.reader:copy()
+      if ctx.cursor then ctx.reader:move(ctx.cursor) end
+    elseif ctx.scope == "draft" and type(ctx.text) == "string" and ctx.cursor then
+      selected = draft_slice(ctx.text, ctx.cursor, ctx.anchor, ctx.shape)
+    end
+    local found = from_selection(selected)
+    if found then
+      M.open(found, opts)
+      return
+    end
+    if ctx.reader and ctx.reader:open_link() then return end
+    naive.notify("No link under cursor")
+    return
+  end
+  if ctx and ctx.document and ctx.cursor then
+    if ctx.reader and ctx.reader:open_link() then return end
+    local action = ctx.document:link()
+    if action then
+      M.open(action, opts)
+      return
+    end
+    local line = ctx.document:line()
+    local found = line and find_at(line, ctx.cursor.byte)
+    if found then
+      M.open(found, opts)
+      return
+    end
+    naive.notify("No link under cursor")
+    return
+  end
+  if ctx and ctx.scope == "draft" and type(ctx.text) == "string" and ctx.cursor then
+    local start = ctx.text:sub(1, ctx.cursor - 1):match(".*\n()") or 1
+    local stop = ctx.text:find("\n", ctx.cursor, true)
+    local line = ctx.text:sub(start, stop and stop - 1 or #ctx.text)
+    local found = find_at(line, ctx.cursor - start)
+    if found then
+      M.open(found, opts)
+      return
+    end
+  end
+  naive.notify("No link under cursor")
+end
 
 function M.pick()
   local id = naive.windows.session()

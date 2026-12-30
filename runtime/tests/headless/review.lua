@@ -143,13 +143,14 @@ app:feed("gdgK")
 app:lua("assert(naive.ui.cursor().anchor)")
 app:feed("<Esc>z4gg3jV")
 app:lua([[
-  local selection = naive.ui.selection()
-  assert(selection.text(selection.items) == "-old\rfoo", tostring(selection.text(selection.items)))
+  local selection
+  assert(naive.ui.document_action(naive.ui.cursor().list,function(c) selection=c.reader end))
+  assert(selection:copy() == "-old\rfoo", tostring(selection:copy()))
   hits = highlights
   head = "bbb"
   replacement = "@@ -1,2 +1,2 @@\n-old\1foo\n+new\n ctx"
   view.model.refresh()
-  assert(not selection.text(selection.items))
+  assert(not selection:copy())
 ]])
 app:lua("threads(2)")
 app:lua("assert(highlights == hits + 4 and not naive.ui.cursor().anchor)")

@@ -11,7 +11,8 @@
 ---@alias Naive.KeyPreview fun(ctx: Naive.KeyContext): Naive.FloatView?
 
 ---@class Naive.Span
----@field text string
+---@field text string Logical text for search and copy.
+---@field display? string Visible UTF-8 replacement without controls. Requires nonempty text and occupies one document stop.
 ---@field style? Naive.Style
 ---@field bold? boolean
 ---@field italic? boolean
@@ -23,7 +24,9 @@
 ---@field extend? integer Extend the document row background into each side margin.
 ---@field suffix? Naive.Span|Naive.Span[] Visible after the final wrap when returned by document decoration.
 ---@field prefix? string Structural prefix on a logical Markdown line.
----@field continuation? string Equal-width prefix after a soft break.
+---@field prefix_spans? Naive.Span[] Styled parts of the structural prefix.
+---@field continuation_span? Naive.Span Pass as the document continuation on wrapped rows.
+---@field continuation? string Decoration after a soft break, independent of the first row prefix.
 ---@field rule? boolean A horizontal line sized by the reader.
 ---@field images? string[] Image source URLs reported by ui.html.
 ---@field image_alts? string[] Corresponding labels in logical HTML lines.
@@ -76,7 +79,7 @@
 ---@field resource? Naive.WindowResource
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
----@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"split"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
+---@field kind "row"|"column"|"text"|"surface"|"document"|"input"|"split"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
 ---@field key? string
 ---@field title? string
 
@@ -94,13 +97,13 @@
 ---@field active? integer
 
 ---@class Naive.TextOptions: Naive.Size
----@field dim_with? string Key of a view in the workspace. This text dims with it while another view has the focus. Styled lines only.
+---@field dim_with? string Key of a view in the workspace, or `win:key()` in a window. This text dims with it while another view has the focus. Styled lines and turn text only.
 ---@field context? "turn"|"turn_footer" Use turn_footer to size text below a conversation document to the returned lines.
 ---@field key? string
 ---@field title? string
----@field format? Naive.TextFormat|"shell"|"search"|"code" Transcripts only. Plain text by default.
+---@field format? Naive.TextFormat|"shell"|"search"|"code" In a conversation projection. Plain text by default.
 ---@field language? string With `code`, a language or file extension.
----@field guide? Naive.Style Transcripts only. Draw a line of this color beside the text.
+---@field guide? Naive.Style In a conversation projection. Draw a line of this color beside the text.
 ---@field scroll? boolean
 ---@field wrap? boolean Floats only.
 ---@field offset? integer Rows hidden above the view. Floats only.
@@ -145,7 +148,7 @@
 ---@field height integer
 
 ---@class Naive.WindowLeaf: Naive.ResourceView
----@field view fun(self: Naive.WindowLeaf, document?: Naive.Node): Naive.Node Mount the provider once.
+---@field view fun(self: Naive.WindowLeaf, document?: Naive.Node): Naive.Node Render the provider once. Its renderer can bind one document of this resource.
 
 ---@alias Naive.WindowRenderer fun(win: Naive.WindowLeaf, visible: Naive.WindowLeaf[]): Naive.Node
 
@@ -185,58 +188,6 @@
 ---@field conceal? fun(text: string): {start: integer, finish: integer, text?: string}[]? Display replacements with zero-based, end-exclusive byte offsets.
 ---@field on_submit fun(text: string): "consume"? Return "consume" to clear a handled draft.
 
----@class Naive.RowState
----@field selected boolean
----@field marked boolean Inside the visual selection.
----@field active boolean
----@field focused boolean
----@field width integer
-
----@class Naive.ListRows
----@field [integer] Naive.Line
----@field background? Naive.Background
-
----@class Naive.List<T>: Naive.Size
----@field key string
----@field title? string
----@field heading? string
----@field button? string
----@field on_button? fun()
----@field row_height? integer
----@field active? Naive.Id
----@field follow_active? boolean
----@field items T[] Each item needs a unique string or integer id.
----@field render fun(item: T, state: Naive.RowState): Naive.Lines|Naive.ListRows
----@field on_activate fun(item: T, column?: integer): Naive.Id? Return an item ID to focus the list and select that row.
----@field keys? table<string, fun(item: T?): Naive.Id?> Focused list actions may return a cursor target.
----@field copy? fun(items: T[]): string? Text for a yank. Defaults to the rendered rows.
-
----@class Naive.ListSelection
----@field list string
----@field cursor integer Position of the cursor in `all`.
----@field anchor? integer Position of the other end while selecting.
----@field items table[] Selected items in display order, or the item under the cursor.
----@field all table[]
----@field text fun(items: table[]): string? What a yank of these items copies.
-
----@class Naive.BufferItem
----@field id Naive.Id
----@field line Naive.StyledLine
----@field fold? Naive.Id
----@field parent? Naive.Id
-
----@class Naive.Buffer
----@field [integer] Naive.BufferItem
----@field line fun(self: Naive.Buffer, line: Naive.Line, item?: table): Naive.BufferItem
----@field append fun(self: Naive.Buffer, lines: Naive.Line[])
----@field fold fun(self: Naive.Buffer, id: Naive.Id, header: Naive.Line, build: fun(buf: Naive.Buffer)): Naive.BufferItem
----@field open fun(self: Naive.Buffer, id: Naive.Id): boolean
----@field toggle fun(self: Naive.Buffer, id: Naive.Id): Naive.Id
----@field mark fun(self: Naive.Buffer, name: string, item: Naive.BufferItem)
----@field resolve fun(self: Naive.Buffer, name: string): Naive.Id?
----@field map fun(self: Naive.Buffer, keys: string, action: fun(item: Naive.BufferItem?): Naive.Id?)
----@field view fun(self: Naive.Buffer, opts: table): Naive.Node
-
 ---@class Naive.Context
 ---@field width integer
 ---@field height integer
@@ -255,7 +206,7 @@
 ---@field selected table<string, Naive.WindowResource> Selected resource in each tree.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
 ---@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
----@field surfaces {header: integer, mode: integer, statusline: integer, transcript: integer, prompt?: integer}
+---@field surfaces {header: integer, mode: integer, statusline: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
 ---@field visual boolean
@@ -277,6 +228,7 @@
 ---@field composer fun(): Naive.Node?
 
 ---@class Naive.Components
+---@field leader? boolean Set false to remove bundled `<leader>` mappings.
 ---@field conversation? fun(ctx: Naive.ConversationContext, parts: Naive.Parts): Naive.Node
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false
@@ -444,6 +396,7 @@
 ---@field underline? boolean
 ---@field strikethrough? boolean
 ---@field reverse? boolean
+---@field dim? boolean False keeps the background in panels without focus.
 
 ---@class Naive.Highlights
 ---@field defaults fun(groups: table<string, Naive.Highlight>)
@@ -481,7 +434,25 @@
 ---@class Naive.StaticFloat: Naive.FloatView
 ---@field focusable? boolean
 
+---@class Naive.MarkdownMedia
+---@field id? string|integer Unique nonempty key echoed in pos.media.
+---@field url? string Resolved image or link destination. Required without offset.
+---@field offset? integer Exact exclusive byte end in the full input. Required without url.
+---@field width_px integer Positive source width.
+---@field height_px integer Positive source height.
+---@field max_columns? integer 1 to 1000, default 1000.
+---@field max_rows? integer 1 to 1000, default 10.
+---@field action? string Destination on the image rectangle.
+
+---@class Naive.MediaSlot
+---@field id? string|integer
+---@field column integer Zero-based inner column.
+---@field width integer Fitted columns.
+---@field height integer Fitted rows.
+---@field row integer One-based strip.
+
 ---@class Naive.DocumentRowPosition: Naive.DocumentPosition
+---@field media? Naive.MediaSlot[] Fitted strips for media lines and Markdown, including adjacent table cells.
 ---@field row_index? integer One-based visual row within a media line.
 
 ---@class Naive.ReadingPosition
@@ -520,7 +491,7 @@
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
----@field document_state fun(key: string|Naive.ReaderId): {buffer: Naive.Document, focused: boolean, follow: boolean, explicit: boolean, top_index?: integer, cursor?: Naive.DocumentPosition, anchor?: Naive.DocumentPosition, top?: Naive.DocumentPosition, width: integer, height: integer, rows: integer}?
+---@field document_state fun(key?: string|integer|Naive.ReaderId): {key: string, window?: integer, buffer: Naive.Document, focused: boolean, follow: boolean, explicit: boolean, top_index?: integer, cursor?: Naive.DocumentPosition, anchor?: Naive.DocumentPosition, top?: Naive.DocumentPosition, width: integer, height: integer, rows: integer}?
 ---@field document_row fun(reader: string|Naive.ReaderId, target: string|Naive.DocumentPosition): {x: integer, y: integer, width: integer}?
 ---@field document_action fun(reader: string|Naive.ReaderId, run: fun(ctx: Naive.DocumentAction)): boolean, "stale"? Act on a reader from outside its mappings. False if it is not on screen or, with "stale", if it changed since the last frame.
 ---@field parts fun(entries: table[]): Naive.Parts
@@ -537,10 +508,9 @@
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
 ---@field text fun(text: Naive.Lines|Naive.TextRenderer|Naive.TranscriptFooter, opts?: Naive.TextOptions): Naive.Node
----@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer, cell?: Naive.CellSize): Naive.StyledLine[] Fit to the reader's cell size. Omit cell for the 1:2 text aspect.
+---@field image_rows (fun(thumbnail: Naive.Thumbnail, slot: Naive.MediaSlot, cell?: Naive.CellSize): Naive.StyledLine[])|(fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer, cell?: Naive.CellSize): Naive.StyledLine[]) Sample a slot exactly or fit within bounds.
 ---@field html fun(html: string, width: integer?, opts?: {logical?: boolean}): Naive.StyledLine[] Render local HTML without fetching resources.
----@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
----@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean}): Naive.StyledLine[]
+---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean, actions?: Naive.TranscriptAction[]}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(patch: string|Naive.DiffLine[], width: integer?, opts?: {path?: string, language?: string, numbers?: boolean, logical?: boolean}): Naive.DiffRow[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
@@ -561,26 +531,16 @@
 ---@field field fun(spec: Naive.Field): Naive.Node
 local ui = {}
 
----@generic T
----@param spec Naive.List<T>
----@return Naive.Node
-function ui.list(spec) end
-
----The cursor of the named list or the focused list.
+---Frame-local row handles for a named or focused document. Use document_state for logical positions.
 ---@param list? string
 ---@return {list: string, id?: Naive.Id, anchor?: Naive.Id}?
 function ui.cursor(list) end
 
----Focus a mounted list and select an item on the next draw.
+---Focus a document and select a displayed row on the next draw.
 ---@param list string
 ---@param id Naive.Id
 ---@param anchor? Naive.Id Select from this item. Omit it to end a selection.
 function ui.set_cursor(list, id, anchor) end
-
----The selection in the named list or the focused list.
----@param list? string
----@return Naive.ListSelection?
-function ui.selection(list) end
 
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))
@@ -609,7 +569,7 @@ function ui.select(items, opts, choose) end
 ---@field format Naive.TextFormat|"shell"|"search"|"code"|"image"
 ---@field thumbnail? Naive.Thumbnail Required for images.
 ---@field value? string Action for a click on the image.
----@field images? {offset: integer, thumbnail: Naive.Thumbnail, value?: string}[] Images after Markdown references.
+---@field images? {offset?: integer, url?: string, thumbnail: Naive.Thumbnail, value?: string}[] Match by offset or URL. Unmatched and unreferenced previews follow the message.
 ---@field columns? integer Maximum image width in cells.
 ---@field rows? integer Maximum image height in cells.
 ---@field language? string For code, a language or file extension.
@@ -662,7 +622,7 @@ function ui.select(items, opts, choose) end
 
 ---@class Naive.TranscriptFooterContext
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
----@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history.
+---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history or ctx.activity.
 ---@field window integer
 ---@field session Naive.SessionId
 ---@field width integer
@@ -687,6 +647,19 @@ function ui.select(items, opts, choose) end
 ---@field value string
 ---@field underline? boolean
 
+---@class Naive.TranscriptMarkdownBlock
+---@field id string Stable document item ID.
+---@field kind Naive.MarkdownKind
+---@field start_byte integer Zero-based start.
+---@field end_byte integer Exclusive end.
+---@field block userdata Opaque prepared block.
+---@field source fun(): string Original Markdown for this block.
+
+---@class Naive.MarkdownOverride: Naive.DocumentItem
+---@field images? table<string|integer, Naive.Thumbnail> Thumbnails keyed by media ID, local to this replacement.
+
+---@alias Naive.MarkdownRenderer fun(block: Naive.TranscriptMarkdownBlock, ctx: Naive.ItemView): Naive.MarkdownOverride?
+
 ---@class Naive.Transcript
 ---@field actions? fun(kind: "message"|"prompt", text: string): Naive.TranscriptAction[]
 ---@field on_click? fun(value: string)
@@ -697,6 +670,7 @@ function ui.select(items, opts, choose) end
 ---@field progress table<string, Naive.Line> Activity labels by progress key. Omit a key to hide its label.
 ---@field spinner? Naive.Spinner Shown during a turn. Set to nil to hide it.
 ---@field blocks {prompt: Naive.MessageStyle, message: Naive.MessageStyle}
+---@field markdown table<Naive.MarkdownKind, Naive.MarkdownRenderer> Return nil to keep the prepared block. A failed override keeps it with a warning.
 ---@field gutter integer Columns on each side of tools and thinking blocks.
 ---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?
 ---@field renderers table<string, Naive.TranscriptRenderer>

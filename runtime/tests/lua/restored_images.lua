@@ -6,12 +6,12 @@ function backend.connect(rpc)
     if not before then
       return done({ {
         prompt = "How did the export go?", status = "completed",
-        messages = { { id = "answer", text = "Both versions are ready." } },
+        items = { { id = "answer", kind = "message", status = "completed", text = "Both versions are ready." } },
       } }, nil, "previous")
     end
     done({ {
       prompt = "Show the screenshot", status = "completed",
-      messages = { { id = "preview", text = "![Design](one%20shot.png)" } },
+      items = { { id = "preview", kind = "message", status = "completed", text = "![Design](one%20shot.png)" } },
     } })
   end
   return api

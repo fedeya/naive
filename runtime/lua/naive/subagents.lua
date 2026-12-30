@@ -90,6 +90,7 @@ end
 local function display(session, direction, origin)
   local windows = naive.windows
   local win = origin and windows.get(origin) or windows.current()
+  naive.locations.mark()
   if direction == "tab" then
     windows.open(session.conversation, { tab = true })
   elseif direction then
@@ -109,12 +110,15 @@ function M.focus(session, origin)
   local win = origin and naive.windows.get(origin) or naive.windows.current()
   local parent = win and naive.windows.find { group = win.group, resource = session.conversation }
   parent = parent or naive.windows.find { resource = session.conversation }
-  if parent then return naive.windows.focus(parent.id) end
+  if parent then
+    naive.locations.mark()
+    return naive.windows.focus(parent.id)
+  end
   display(session, nil, origin)
 end
 
-local function show(child, direction, follow)
-  display(child, direction)
+local function show(child, direction, follow, origin)
+  display(child, direction, origin)
   if follow then
     naive.defer(0, function()
       if naive.windows.session() == child.id then naive.sessions.focus(child.id, { follow = true }) end
@@ -122,23 +126,24 @@ local function show(child, direction, follow)
   end
 end
 
-local function open(parent, entry, direction)
-  if naive.windows.session() ~= parent then return end
+---@param origin? integer Window that shows the parent. Defaults to the focused one.
+local function open(parent, entry, direction, origin)
+  if not origin and naive.windows.session() ~= parent then return end
   if entry.missing then return naive.notify("Conversation no longer exists") end
   if not entry.id and not entry.session then
     return naive.notify("This agent did not provide a resumable conversation")
   end
   for _, child in ipairs(naive.sessions.list()) do
-    if not entry.id and child.id == entry.session then return show(child, direction) end
+    if not entry.id and child.id == entry.session then return show(child, direction, nil, origin) end
     if entry.id and child.conversation_provider == entry.provider and child.native_id == entry.id then
       if child.parent ~= parent or child.provider ~= entry.provider then
         return naive.notify("Conversation already belongs to a different session or agent")
       end
-      return show(child, direction, not child.busy and not child.queued)
+      return show(child, direction, not child.busy and not child.queued, origin)
     end
   end
   if not entry.id then return naive.notify("Conversation no longer exists") end
-  local current = naive.windows.current()
+  local current = origin and naive.windows.get(origin) or naive.windows.current()
   naive.sessions.create({
     parent = parent, backend = entry.provider, native_id = entry.id, background = current ~= nil,
     title = naive.str.truncate(entry.title or entry.id, 64), links = { [link] = entry.key },
@@ -154,15 +159,31 @@ local function open(parent, entry, direction)
   end
 end
 
-function M.enter(direction)
-  local win = naive.windows.current()
-  if not win or not win.anchor_turn or not win.anchor_item then return end
-  local parent = naive.windows.session()
-  if parent == 0 then return end
-  local turns = naive.sessions.turns(parent, { through = win.anchor_turn, last = 1 })
+---The row of a conversation that an action refers to.
+---@class Naive.SubagentTarget
+---@field window? integer Window that shows it.
+---@field session integer
+---@field turn? integer One-based index of its turn.
+---@field item? integer One-based index in the turn, or zero for the prompt.
+---@field key? string Key of a block that a plugin added.
+
+---Open the subagent of a row. Without a target, use the row that has the cursor
+---in the focused window.
+---@param direction? Naive.Split|"tab"
+---@param target? Naive.SubagentTarget
+---@return boolean? opened
+function M.enter(direction, target)
+  if not target then
+    local win = naive.windows.current()
+    if not win then return end
+    target = { session = naive.windows.session(), turn = win.anchor_turn, item = win.anchor_item, key = win.anchor_key }
+  end
+  local parent = target.session
+  if parent == 0 or not target.turn or not target.item then return end
+  local turns = naive.sessions.turns(parent, { through = target.turn, last = 1 })
   local turn = turns and turns[1]
-  local item = turn and (win.anchor_item == 0 and turn.prompt_item or turn.items[win.anchor_item])
-  local agent = item and reports.agent(item, win.anchor_key)
+  local item = turn and (target.item == 0 and turn.prompt_item or turn.items[target.item])
+  local agent = item and reports.agent(item, target.key)
   local entry = agent and describe({ data = { agent = agent } }) or item and describe(item)
   if entry and entry.id and not entry.spawn then
     for _, candidate in ipairs(M.list(parent)) do
@@ -170,7 +191,7 @@ function M.enter(direction)
     end
   end
   if entry and (entry.spawn or entry.session or not entry.id and not direction) then
-    open(parent, entry, direction)
+    open(parent, entry, direction, target.window)
     return true
   end
 end
@@ -260,7 +281,7 @@ function M.header(ctx, win, child)
     line[#line + 1] = ui.span(name, "text", true)
     line[#line + 1] = ui.span(string.rep(" ", left + 2) .. badge, "info", true)
     return { line }
-  end, { key = "ancestry-" .. win.id, height = 1 })
+  end, { key = "ancestry-" .. win.id, height = 1, dim_with = win:key("naive.history") })
 end
 
 return M

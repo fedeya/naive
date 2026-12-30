@@ -1,10 +1,5 @@
 local function surface(opts)
   local client = naive.headless.new(opts)
-  client:lua([[
-    require("naive.components.conversation"):before("queued", "transcript", function(ctx)
-      return ctx.window:view()
-    end)
-  ]])
   return client
 end
 
@@ -62,7 +57,8 @@ See https://example.test/page now.]] })
 
 eq("deliberately long so that it wraps around", select("deliberately", "around"))
 assert(app:screen():find("Copied", 1, true))
-eq("• first item\n• second item", select("• first", "second item"))
+eq("- first item\n- second item", select("• first", "second item"))
+eq("first item", select("first item", "first item"))
 eq("cargo test --workspace\n./deploy --now", select("cargo test", "--now"))
 
 eq("build:\n\tcargo build\t--release", select("build:", "--release"))
@@ -85,7 +81,7 @@ assert(copied():find("\n\tcargo build\t--release", 1, true))
 local answer = copied()
 app:feed('"ayip')
 eq(answer, copied())
-assert(app:screen():find("Yanked 16 bytes into a", 1, true))
+app:lua([[assert(naive.registers.get("a").text == "Review this diff")]])
 app:feed("i")
 app:type("one two")
 app:feed("<Esc>0dw")
@@ -96,7 +92,7 @@ app:feed("dd")
 app:click(find("All tests"))
 
 app:lua([[
-  naive.group("clipboard", { clear = true }):on("selection.finish", function(event)
+  naive.group("clipboard", { clear = true }):on("yank", function(event)
     naive.clipboard.write("<" .. event.text .. ">")
   end)
 ]])
@@ -109,10 +105,10 @@ x, y = find("cargo test")
 mouse("Down", x, y)
 mouse("Drag", x + 4, y)
 app:notify("reply", { session = 1, text = ("filler\n\n"):rep(30) })
-local now_x, now_y = find("cargo test")
-assert(now_x == x and now_y == y)
+assert(not app:screen():find("cargo test",1,true))
+app:lua([[naive.clipboard.write("unchanged")]])
 mouse("Up", x + 4, y)
-eq("<cargo>", copied())
+eq("unchanged", copied())
 assert(not app:screen():find("cargo test", 1, true))
 
 app = naive.headless.new({ width = 60, height = 24 })
@@ -174,16 +170,16 @@ Before.
 After.]] })
 assert(app:screen():find("│ arrive, and tables", 1, true), app:screen())
 eq(
-  "Before.\n\nFile\tWhy it matters\tLines\n"
+  "Before.\nFile\tWhy it matters\tLines\n"
     .. "markdown.rs\tLays out replies while they arrive, and tables with them\t824\n"
-    .. "html.rs\t\t635\n\nAfter.",
+    .. "html.rs\t\t635\nAfter.",
   select("Before", "After.")
 )
 eq("markdown.rs\tLays out replies while they", select("markdown.rs", "while they"))
 eq("out replies", select("out", "replies"))
 eq("Lays out replies while they arrive, and tables with them", select("Lays", "with them"))
-eq("File\nmarkdown.rs\nhtml.rs", select("File", "html.rs"))
-eq("824\n635", select("824", "635"))
+eq("File\tWhy it matters\tLines\nmarkdown.rs\tLays out replies while they arrive, and tables with them\t824\nhtml.rs", select("File", "html.rs"))
+eq("824\nhtml.rs\t\t635", select("824", "635"))
 
 app = surface({ width = 80, height = 34 })
 app:lua('require("naive.defaults").setup { sidebar = false }')
@@ -202,9 +198,9 @@ Before.
 A paragraph that wraps in a narrow window. After.]] })
 local drags = {
   { "alpha", "more", "alpha\tsee the guide and  more" },
-  { "guide", "tifierhere", "guide and  more\nsuperlongidentifierhere" },
+  { "guide", "tifierhere", "guide and  more\t1\n\tsuperlongidentifierhere" },
   { "alpha", "22", "alpha\tsee the guide and  more\t1\n\tsuperlongidentifierhere\t22" },
-  { "alpha", "omega", "alpha\n\nomega" },
+  { "alpha", "omega", "alpha\tsee the guide and  more\t1\n\tsuperlongidentifierhere\t22\nomega" },
   { "more", "omega", "more\t1\n\tsuperlongidentifierhere\t22\nomega" },
 }
 local function back(from, to)
@@ -231,7 +227,7 @@ app:resize(29, 34)
 assert(app:screen():find("Name: alpha", 1, true), app:screen())
 eq("alpha\tsee the guide", select("Name: alpha", "the guide"))
 eq(
-  "alpha\tsee the guide and  more\t1\n\tsuperlongidentifierhere\t22\nomega\tdone\t\n\n"
+  "alpha\tsee the guide and  more\t1\n\tsuperlongidentifierhere\t22\nomega\tdone\t\n"
     .. "A paragraph that wraps in a narrow window. After.",
   select("Name: alpha", "After.")
 )
@@ -326,8 +322,7 @@ for _, cancel in ipairs({ "Escape", "FocusLost" }) do
   mouse("Up", 6, before)
   eq(wide, copied())
   app:lua(([[
-    local s = naive.ui.selection()
-    assert(s.anchor and s.text(s.items) == %q)
+    assert(naive.ui.document_action(naive.ui.cursor().list,function(c) assert(c.anchor and c.reader:copy()==%q) end))
     assert(naive.registers.get().text == %q)
   ]]):format(wide, wide))
 end

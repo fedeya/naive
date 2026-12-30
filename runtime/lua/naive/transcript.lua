@@ -108,9 +108,16 @@ local function code(path)
   return { format = "code", language = type(path) == "string" and path:match("%.([%w]+)$") or "" }
 end
 
-local function image(thumbnail, view)
+local function session_cwd(view)
+  if not (view and view.session and naive.sessions and naive.sessions.list) then return nil end
+  local ok, list = pcall(naive.sessions.list, { id = view.session })
+  local session = ok and type(list) == "table" and list[1] or nil
+  return session and session.cwd or nil
+end
+
+local function image(thumbnail, view, fallback)
   if not (view.expanded or view.live_preview) then return nil end
-  thumbnail = images.resolve(thumbnail)
+  thumbnail = images.resolve(thumbnail, fallback)
   if not thumbnail then return nil end
   return {
     format = "image", thumbnail = thumbnail, value = images.action(thumbnail),
@@ -118,14 +125,28 @@ local function image(thumbnail, view)
   }
 end
 
-function bodies.message(item)
+function bodies.message(item, view)
   if formats.message == "markdown" and type(item.data) == "table" and item.data.images then
-    local previews = {}
+    local previews, cwd, cwd_loaded, md_links = {}, nil, false, nil
+    local function get_cwd()
+      if not cwd_loaded then
+        cwd_loaded = true
+        cwd = session_cwd(view)
+      end
+      return cwd
+    end
+    local function get_links()
+      if md_links == nil then
+        md_links = images.markdown_links(view and view.text and view.text() or nil)
+      end
+      return md_links
+    end
     for _, entry in ipairs(item.data.images) do
-      local thumbnail = images.resolve(entry.thumbnail)
+      local fallback = images.entry_source(entry, get_cwd(), get_links)
+      local thumbnail = images.resolve(entry.thumbnail, fallback)
       if thumbnail then
         previews[#previews + 1] = {
-          offset = entry.offset, thumbnail = thumbnail, value = entry.video or images.action(thumbnail),
+          offset = entry.offset, url = entry.url, thumbnail = thumbnail, value = entry.video or images.action(thumbnail),
         }
       end
     end
@@ -150,7 +171,7 @@ function bodies.tool(item, view)
   if formats.tool then return nil end
   local data = type(item.data) == "table" and item.data or {}
   if type(data.thumbnail) == "table" and item.status == "completed" then
-    return image(data.thumbnail, view)
+    return image(data.thumbnail, view, images.tool_source(item, session_cwd(view)))
   end
   if data.tool == "Read" then return code((data.input or {}).file_path) end
   if data.tool == "Grep" then return { format = "search" } end
@@ -246,19 +267,14 @@ local function version(fn)
   return versions[fn], fn ~= render
 end
 
---- Also returns whether the windows of a message can share what it finds.
-local function finder(fn)
-  return (version(fn)), fn == links._shared
-end
-
 local views = require("naive.defaults.verbosity")
 views.full = render
 
 return {
   _invalidators = invalidators, _tool = tool, views = views, actions = links.actions, on_click = on_click,
-  render = render, invalidate = invalidate, _version = version, _finder = finder,
+  render = render, invalidate = invalidate, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
-  items = items, origins = origins, blocks = blocks, gutter = 2,
+  items = items, origins = origins, blocks = blocks, markdown = {}, gutter = 2,
   _validate = function()
     local spinner = naive.transcript.spinner
     if spinner then

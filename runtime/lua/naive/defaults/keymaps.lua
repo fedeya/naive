@@ -7,113 +7,149 @@ local pickers = require("naive.pickers")
 local sessions = require("naive.sessions")
 local windows = require("naive.windows")
 local search = require("naive.search")
+local subagents = require("naive.subagents")
+local tabs = require("naive.tabs")
+local jumplist = require("naive.jumplist")
 
-naive.keymap.set({ "x", "o" }, "n", search.next, { desc = "Next match", default = true })
+naive.keymap.set({ "n", "x", "o" }, "n", search.next, { desc = "Next match", default = true })
 naive.keymap.set({ "n", "x", "o" }, "N", search.previous, { desc = "Previous match", default = true })
 naive.keymap.set({ "n", "x", "o" }, "/", search.forward, { desc = "Search document", default = true })
 naive.keymap.set({ "n", "x", "o" }, "?", search.backward, { desc = "Search document backward", default = true })
 
 for key, motion in pairs({ j = "row_down", k = "row_up", gj = "down", gk = "up" }) do
-  naive.keymap.set({"n", "x"}, key, naive.motions[motion], {default = true})
+  naive.keymap.set({ "n", "x" }, key, naive.motions[motion], { default = true })
 end
 for key, motion in pairs({ j = "down", k = "up", gj = "row_down", gk = "row_up" }) do
-  naive.keymap.set("o", key, naive.motions[motion], {default = true})
-end
-
-local function shared(keys, action, opts)
-  map("n", "<prefix>" .. keys, action, opts)
-  map("n", "<leader>" .. keys, action, opts)
+  naive.keymap.set("o", key, naive.motions[motion], { default = true })
 end
 
 map("n", ":", naive.commands.open, { desc = "Commands" })
-shared("n", pickers.new_session)
-shared("s", pickers.sessions)
-map("n", "<leader>d", sessions.settle)
-map("n", "<prefix>d", naive.quit, { desc = "Detach" })
-shared("D", sessions.delete)
+map("n", "<CR>", subagents.enter, { desc = "Open subagent" })
+map("n", "<C-c>", naive.sessions.interrupt, { desc = "Interrupt turn" })
+map("n", "<C-^>", "<Cmd>sessions.alternate<CR>", { desc = "Last session" })
+map("n", "<C-o>", jumplist.back, { desc = "Older jump" })
+map("n", "<C-i>", jumplist.forward, { desc = "Newer jump" })
+
 map("n", "[s", sessions.previous, { desc = "Previous session" })
 map("n", "]s", sessions.next, { desc = "Next session" })
 map("n", "[p", sessions.previous_project, { desc = "Show the previous project" })
 map("n", "]p", sessions.next_project, { desc = "Show the next project" })
-shared("p", pickers.projects)
-shared("o", pickers.open)
-shared("t", pickers.shell)
-shared("e", pickers.editor)
-shared("gd", windows.diff_right)
-
-shared("ay", naive.requests.approve, { desc = "Approve request" })
-shared("an", naive.requests.decline, { desc = "Decline request" })
-map("n", "n", function(ctx)
-  if ctx and ctx.document then return search.next(ctx) end
-  naive.requests.decline()
-end, { desc = "Next match or decline request" })
-map("n", "<C-c>", naive.sessions.interrupt, { desc = "Interrupt turn" })
-map("n", "<leader>x", sessions.interrupt)
-map("n", "<prefix>x", sessions.interrupt)
-shared("r", pickers.requests)
-shared("u", require("naive.links").pick)
-
-naive.g.which_key_groups = {
-  ["<leader>y"] = "Registers", ["yi"] = "Yank",
-  ["<leader>w"] = "Windows", ["<leader>a"] = "Agent",
-  ["<leader>g"] = "Git", ["<prefix>g"] = "Git",
-  ["<prefix>w"] = "Windows", ["<prefix>a"] = "Agent",
-}
-
-local subagents = require("naive.subagents")
-shared("as", subagents.pick, { desc = "Subagents" })
-shared("ab", require("naive.side").parent, { desc = "Parent conversation" })
-map("n", "<CR>", subagents.enter, { desc = "Open subagent" })
-shared("ac", naive.tabs.agent, { desc = "Open agent tab" })
-shared("aa", pickers.options)
-shared("ag", pickers.agent)
-shared("au", require("naive.usage"))
-shared("am", function() pickers.options("model") end, { desc = "Model" })
-shared("ar", function() pickers.options("reasoning") end, { desc = "Reasoning" })
-shared("ap", function() pickers.options("permissions") end, { desc = "Permissions" })
-
-shared("ws", windows.split_down)
-shared("wt", windows.shell_below)
-shared("we", windows.editor_right)
-shared("wv", windows.split_right)
-shared("wc", naive.windows.close, { desc = "Close window" })
-shared("wz", naive.windows.zoom)
-shared("wx", naive.windows.swap)
-shared("wr", windows.resize)
-shared("w+", windows.grow)
-shared("w-", windows.shrink)
 map("n", "[t", naive.windows.previous_turn)
 map("n", "]t", naive.windows.next_turn)
-require("naive.defaults.objects")
-require("naive.defaults.lists")
+map("n", "[r", sessions.previous_request, { desc = "Previous pending request" })
+map("n", "]r", sessions.next_request, { desc = "Next pending request" })
 
-local tabs = require("naive.tabs")
-shared("b", function() naive.g.hide_sidebar = not naive.g.hide_sidebar end, { desc = "Toggle sidebar" })
-shared("B", naive.tabs.toggle_bar, { desc = "Toggle tab bar" })
-shared("c", tabs.new, { desc = "New shell tab" })
+local function window(keys, action, opts)
+  map("n", "<C-w>" .. keys, action, opts)
+  map("n", "<prefix>w" .. keys, action, opts)
+end
+
+window("s", windows.split_down)
+window("t", windows.shell_below)
+window("e", windows.editor_right)
+window("v", windows.split_right)
+window("c", naive.windows.close, { desc = "Close window" })
+window("z", naive.windows.zoom)
+window("x", naive.windows.swap)
+window("r", windows.resize)
+window("+", windows.grow)
+window("-", windows.shrink)
+window("h", "<Cmd>panels.left<CR>", { desc = "Focus left" })
+window("j", "<Cmd>panels.down<CR>", { desc = "Focus down" })
+window("k", "<Cmd>panels.up<CR>", { desc = "Focus up" })
+window("l", "<Cmd>panels.right<CR>", { desc = "Focus right" })
+
+map("n", "gt", naive.tabs.next, { desc = "Next tab" })
+map("n", "gT", naive.tabs.previous, { desc = "Previous tab" })
+map("n", "gd", windows.diff_right)
+map("n", "gr", require("naive.review").menu, { desc = "Pull request review" })
+map("n", "gl", require("naive.links").pick, { desc = "Open agent link" })
+naive.keymap.set({ "n", "x" }, "gx", require("naive.links").open_at, { desc = "Open link under cursor", default = true })
+map("n", "gu", require("naive.side").parent, { desc = "Parent conversation" })
+map("n", "gs", sessions.settle, { desc = "Settle session" })
+map("n", "gD", sessions.delete, { desc = "Delete session" })
+require("naive.defaults.objects")
+
+map("n", "gay", naive.requests.approve, { desc = "Approve request" })
+map("n", "gan", naive.requests.decline, { desc = "Decline request" })
+map("n", "gas", subagents.pick, { desc = "Subagents" })
+map("n", "gac", naive.tabs.agent, { desc = "Open agent tab" })
+map("n", "gaa", pickers.options)
+map("n", "gag", pickers.agent)
+map("n", "gau", require("naive.usage"))
+map("n", "gam", function() pickers.options("model") end, { desc = "Model" })
+map("n", "gar", function() pickers.options("reasoning") end, { desc = "Reasoning" })
+map("n", "gap", function() pickers.options("permissions") end, { desc = "Permissions" })
+map("n", "gax", sessions.interrupt)
+
+map("n", "<prefix>d", naive.quit, { desc = "Detach" })
+map("n", "<prefix>n", pickers.new_session)
+map("n", "<prefix>s", pickers.sessions)
+map("n", "<prefix>p", pickers.projects)
+map("n", "<prefix>o", pickers.open)
+map("n", "<prefix>r", pickers.requests)
+map("n", "<prefix>e", pickers.editor)
+map("n", "<prefix>t", pickers.shell)
+map("n", "<prefix>D", sessions.delete)
+map("n", "<prefix>x", sessions.interrupt)
+map("n", "<prefix>ac", naive.tabs.agent, { desc = "Open agent tab" })
+map("n", "<prefix>as", subagents.pick, { desc = "Subagents" })
+map("n", "<prefix>ab", require("naive.side").parent, { desc = "Parent conversation" })
+map("n", "<prefix>b", function() naive.g.hide_sidebar = not naive.g.hide_sidebar end, { desc = "Toggle sidebar" })
+map("n", "<prefix>B", naive.tabs.toggle_bar, { desc = "Toggle tab bar" })
+map("n", "<prefix>c", tabs.new, { desc = "New shell tab" })
 map("n", "<prefix>L", naive.tabs.last, { desc = "Last tab" })
-map("n", "<leader>l", naive.tabs.last, { desc = "Last tab" })
 for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
   map("n", "<prefix>" .. key, function() windows.move_divider(direction) end,
     { desc = "Move divider " .. direction, repeat_ms = 500 })
 end
-shared("]", naive.tabs.next, { desc = "Next tab" })
-shared("[", naive.tabs.previous, { desc = "Previous tab" })
-shared("X", naive.tabs.close, { desc = "Close tab" })
-shared("%", tabs.right, { desc = "New shell right" })
-shared('"', tabs.down, { desc = "New shell below" })
-shared("z", naive.windows.zoom, { desc = "Toggle zoom" })
-shared(",", tabs.rename, { desc = "Rename tab" })
+map("n", "<prefix>]", naive.tabs.next, { desc = "Next tab" })
+map("n", "<prefix>[", naive.tabs.previous, { desc = "Previous tab" })
+map("n", "<prefix>X", naive.tabs.close, { desc = "Close tab" })
+map("n", "<prefix>%", tabs.right, { desc = "New shell right" })
+map("n", '<prefix>"', tabs.down, { desc = "New shell below" })
+map("n", "<prefix>z", naive.windows.zoom, { desc = "Toggle zoom" })
+map("n", "<prefix>,", tabs.rename, { desc = "Rename tab" })
 for i = 1, 9 do
-  shared(tostring(i), function() naive.tabs.select(i) end, { desc = "Tab " .. i })
+  map("n", "<prefix>" .. i, function() naive.tabs.select(i) end, { desc = "Tab " .. i })
 end
-shared("<leader>", "<Cmd>sessions.alternate<CR>", { desc = "Last session" })
+map("n", "<prefix><leader>", "<Cmd>sessions.alternate<CR>", { desc = "Last session" })
+
 map("t", "<C-h>", "panels.left")
 map("t", "<C-j>", "panels.down")
 map("t", "<C-k>", "panels.up")
 map("t", "<C-l>", "panels.right")
 
-shared("wh", "<Cmd>panels.left<CR>", { desc = "Focus left" })
-shared("wj", "<Cmd>panels.down<CR>", { desc = "Focus down" })
-shared("wk", "<Cmd>panels.up<CR>", { desc = "Focus up" })
-shared("wl", "<Cmd>panels.right<CR>", { desc = "Focus right" })
+naive.g.which_key_groups = {
+  ["yi"] = "Yank",
+  ["g"] = "Go",
+  ["ga"] = "Agent",
+  ["<C-w>"] = "Windows",
+  ["<prefix>w"] = "Windows",
+  ["<prefix>a"] = "Agent",
+}
+
+local leader_maps = {
+  { "<leader><leader>", pickers.smart, { desc = "Switch session or project" } },
+  { "<leader>n", pickers.new_session },
+  { "<leader>r", pickers.requests },
+  { "<leader>e", pickers.editor },
+  { "<leader>t", pickers.shell },
+}
+
+local M = {}
+
+---@param enabled boolean
+function M.set_leader(enabled)
+  for _, entry in ipairs(leader_maps) do
+    if enabled then
+      map("n", entry[1], entry[2], entry[3])
+    else
+      naive.keymap.del("n", entry[1], { default = true })
+    end
+  end
+end
+
+M.set_leader(true)
+
+return M

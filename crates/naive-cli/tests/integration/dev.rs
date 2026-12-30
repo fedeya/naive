@@ -54,7 +54,8 @@ fn input_resize_click_and_replay_share_the_rendered_frame() {
             .iter()
             .any(|w| w["id"] == inspect["focused"])
     );
-    assert!(run(&["keys", "<Esc><leader>s"]).contains("Sessions"));
+    assert!(run(&["keys", "<Esc><leader><leader>"]).contains("Switch"));
+    assert!(run(&["keys", "<Esc><prefix>s"]).contains("Sessions"));
     assert_eq!(run(&["fixture", &saved]), narrow);
     assert_eq!(run(&["reload"]), narrow);
 }
@@ -192,6 +193,16 @@ headless!(
 headless!(activity, "runtime/tests/headless/activity.lua");
 headless!(selection, "runtime/tests/headless/selection.lua");
 headless!(
+    markdown_overrides,
+    "runtime/tests/headless/markdown_overrides.lua"
+);
+headless!(markdown_media, "runtime/tests/headless/markdown_media.lua");
+headless!(table_media, "runtime/tests/headless/table_media.lua");
+headless!(
+    table_media_refresh,
+    "runtime/tests/headless/table_media_refresh.lua"
+);
+headless!(
     document_tables,
     "runtime/tests/headless/document_tables.lua"
 );
@@ -204,10 +215,17 @@ headless!(
     "runtime/tests/headless/document_search_edges.lua"
 );
 headless!(conversation_history, "runtime/tests/headless/history.lua");
+headless!(history_patch, "runtime/tests/headless/history_patch.lua");
+headless!(history_render, "runtime/tests/headless/history_render.lua");
 headless!(history_pages, "runtime/tests/headless/history_pages.lua");
 headless!(history_review, "runtime/tests/headless/history_review.lua");
 headless!(links, "runtime/tests/headless/links.lua");
 headless!(mounts, "runtime/tests/headless/mounts.lua");
+headless!(
+    document_follow,
+    "runtime/tests/headless/document_follow.lua"
+);
+headless!(split_footers, "runtime/tests/headless/split_footers.lua");
 headless!(footer, "runtime/tests/headless/footer.lua");
 headless!(preview, "runtime/tests/headless/preview.lua");
 headless!(review, "runtime/tests/headless/review.lua");
@@ -215,28 +233,39 @@ headless!(plugins, "runtime/tests/headless/plugins.lua");
 headless!(sidebar, "runtime/tests/headless/sidebar.lua");
 headless!(session_lists, "runtime/tests/headless/session_lists.lua");
 headless!(request_list, "runtime/tests/headless/request_list.lua");
+headless!(pointer, "runtime/tests/headless/pointer.lua");
+headless!(reader_input, "runtime/tests/headless/reader_input.lua");
+headless!(
+    document_display,
+    "runtime/tests/headless/document_display.lua"
+);
 headless!(document_lists, "runtime/tests/headless/document_lists.lua");
 headless!(rows, "runtime/tests/headless/rows.lua");
 headless!(worktrunk, "runtime/tests/headless/worktrunk.lua");
+headless!(jumplist, "runtime/tests/headless/jumplist.lua");
 headless!(example, "examples/headless.lua");
 
-#[test]
-fn epic_motions_leave_conversation_history_idle() {
+/// Run a script with the Epic plugin installed.
+fn with_epics(script: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = dir.path().join("epic.lua");
     fs::write(&config, "naive.pack.add('naive.epic')").unwrap();
-    let output = dev(
+    let script = root.join("runtime/tests/headless").join(script);
+    dev(
         dir.path(),
         &[
             "--config",
             config.to_str().unwrap(),
             "run",
-            root.join("runtime/tests/headless/epic_latency.lua")
-                .to_str()
-                .unwrap(),
+            script.to_str().unwrap(),
         ],
-    );
+    )
+}
+
+#[test]
+fn epic_motions_leave_conversation_history_idle() {
+    let output = with_epics("epic_latency.lua");
     for pane in ["epic", "conversation"] {
         let mut lines = output
             .lines()
@@ -256,21 +285,12 @@ fn epic_motions_leave_conversation_history_idle() {
 
 #[test]
 fn epics_follow_their_tasks_and_share_notes() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let config = dir.path().join("epic.lua");
-    fs::write(&config, "naive.pack.add('naive.epic')").unwrap();
-    dev(
-        dir.path(),
-        &[
-            "--config",
-            config.to_str().unwrap(),
-            "run",
-            root.join("runtime/tests/headless/epic.lua")
-                .to_str()
-                .unwrap(),
-        ],
-    );
+    with_epics("epic.lua");
+}
+
+#[test]
+fn views_dim_as_a_whole_without_focus() {
+    with_epics("dimming.lua");
 }
 
 #[test]
@@ -386,6 +406,11 @@ fn structured_yanks_cancel_when_the_reader_moves_or_hides_their_text() {
 #[test]
 fn visual_draft_mappings_receive_the_selected_graphemes_and_shape() {
     modal_scenario("visual");
+}
+
+#[test]
+fn plugin_documents_share_the_grammar_and_keep_separate_selections() {
+    modal_scenario("hunks");
 }
 
 #[test]

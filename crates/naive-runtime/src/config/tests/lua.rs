@@ -18,6 +18,11 @@ impl TestApp {
 
     fn apply(&mut self, effect: Effect) -> Result<Option<&'static str>> {
         match effect {
+            Effect::Relations(token, _) => {
+                let reply = Msg::Related(token, Err("No local storage".into()));
+                let effect = self.runtime.update(&mut self.app, reply).effect;
+                self.apply(effect)
+            }
             Effect::None | Effect::Connect(..) => Ok(None),
             Effect::Terminal(
                 spec,
@@ -205,14 +210,43 @@ impl UserData for TestApp {
             }
             let mut pending = PendingKeys::default();
             let mut binding = None;
-            for ch in keys.chars() {
+            let rest = if let Some(rest) = keys.strip_prefix("<prefix>") {
+                pending.start_global(&this.app.keymap);
+                rest
+            } else {
+                keys.as_str()
+            };
+            let expanded = rest.replace("<leader>", &this.app.keymap.leader().to_string());
+            let mut rem = expanded.as_str();
+            while let Some(ch) = rem.chars().next() {
                 if binding.is_some() {
                     return Err(Error::runtime("feed expects one mapping"));
                 }
-                binding = pending.push_for(&this.app, ch, |action| match action {
+                let resolve = |action| match action {
                     Binding::Callback(id) => Some(Command::Callback(id)),
+                    Binding::Alternate => Some(Command::Alternate),
+                    Binding::Pick => Some(Command::Pick),
+                    Binding::NewSession => Some(Command::NewSession),
+                    Binding::Quit => Some(Command::Quit),
                     _ => None,
-                });
+                };
+                if !pending.is_global()
+                    && ch == '<'
+                    && let Some(end) = rem.find('>')
+                    && let Some(ctrl) = Keymap::control_chord(&rem[..=end])
+                {
+                    binding = pending
+                        .push_control(&this.app.keymap, ctrl)
+                        .and_then(resolve);
+                    rem = &rem[end + 1..];
+                } else {
+                    binding = if pending.is_global() {
+                        pending.push(&this.app.keymap, ch).and_then(resolve)
+                    } else {
+                        pending.push_for(&this.app, ch, resolve)
+                    };
+                    rem = &rem[ch.len_utf8()..];
+                }
                 if binding.is_none() && pending.prefix().is_empty() {
                     return Err(Error::runtime(format!("unknown mapping: {keys}")));
                 }
@@ -275,9 +309,16 @@ impl UserData for TestApp {
         methods.add_method_mut(
             "key_preview",
             |lua, this, (prefix, global, width, height): (String, Option<bool>, Option<u16>, Option<u16>)| {
+                let mut pending=PendingKeys::default();
+                let hint=if !global.unwrap_or(false) && this.app.focused_list().is_some_and(|l| l.document.is_some()){
+                    for ch in prefix.chars(){ pending.push_for(&this.app,ch,|_|None); }
+                    pending.hint()
+                }else{None};
+                let text_mode=hint.as_ref().map(|(_,operator)|if *operator {"o"} else if this.app.visual_selection() {"x"} else {"n"});
+                let prefix=hint.map_or(prefix,|h| h.0);
                 let (views, _) = this.runtime.passive_floats(
                     &mut this.app, width.unwrap_or(90), height.unwrap_or(16),
-                    Some(naive_ui::KeyPreview{prefix:&prefix, global:global.unwrap_or(false),text_mode:None}),
+                    Some(naive_ui::KeyPreview{prefix:&prefix, global:global.unwrap_or(false),text_mode}),
                 );
                 this.check_error()?;
                 let Some(view) = views.last() else { return Ok(None) };
@@ -429,19 +470,14 @@ impl UserData for TestApp {
                 .panels
                 .iter()
                 .find(|(_, p)| p.local_key() == Some(&key) && p.list.is_some())
-                .map(|(id, p)| (id, p.list.as_ref().unwrap().document.is_some()));
-            let (panel, document) =
-                panel.ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
+                .map(|(id, _)| id)
+                .ok_or_else(|| Error::runtime(format!("missing document: {key}")))?;
             this.dispatch(Command::FocusPanel(panel))?;
-            if document {
-                let item = match id {
-                    ItemId::Integer(n) => n.to_string(),
-                    ItemId::Text(text) => text,
-                };
-                move_to(&mut this.runtime, &mut this.app, &key, &item);
-                return this.check_error();
-            }
-            this.dispatch(Command::SelectItem(panel, id))?;
+            let item = match id {
+                ItemId::Integer(n) => n.to_string(),
+                ItemId::Text(text) => text,
+            };
+            move_to(&mut this.runtime, &mut this.app, &key, &item);
             this.runtime.compose(&mut this.app, 100, 24);
             this.check_error()
         });
@@ -464,23 +500,7 @@ impl UserData for TestApp {
                 }
                 return Ok(ids);
             }
-            let list = panes
-                .iter()
-                .find_map(|pane| {
-                    let panel = this.app.panels.get(pane.id)?;
-                    pane.list
-                        .as_ref()
-                        .filter(|_| panel.local_key() == Some(&key))
-                })
-                .ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
-            let ids = lua.create_table()?;
-            for row in &list.rows {
-                match &row.key {
-                    ItemId::Integer(n) => ids.push(*n)?,
-                    ItemId::Text(text) => ids.push(text.as_str())?,
-                }
-            }
-            Ok(ids)
+            Err(Error::runtime(format!("missing document: {key}")))
         });
     }
 }

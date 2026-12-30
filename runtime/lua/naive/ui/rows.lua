@@ -23,7 +23,7 @@ View.__index = View
 local function width(spans)
   local total = 0
   for _, span in ipairs(spans) do
-    total = total + cells(span.text)
+    total = total + cells(span.display or span.text)
   end
   return total
 end
@@ -33,7 +33,13 @@ end
 local function clean(spans)
   local result = {}
   for i, span in ipairs(spans or {}) do
-    result[i] = { text = span.text:gsub("%c", " "), style = span.style, bold = span.bold, italic = span.italic }
+    result[i] = {
+      text = span.text:gsub("%c", " "),
+      display = span.display and span.display:gsub("%c", " "),
+      style = span.style,
+      bold = span.bold,
+      italic = span.italic,
+    }
   end
   return result
 end
@@ -50,8 +56,14 @@ local function clip(spans, room)
     if room <= 0 then
       break
     end
-    local size = cells(span.text)
-    span.text = naive.str.truncate(span.text, room)
+    local field = span.display and "display" or "text"
+    local size = cells(span[field])
+    if size > room then
+      span[field] = naive.str.truncate(span[field], room)
+      if span.display and cells(span.display) == 0 then
+        break
+      end
+    end
     result[#result + 1], room = span, room - size
   end
   return result
@@ -87,19 +99,46 @@ local function snapshot(rows)
   return result
 end
 
+---Give up indentation before marks. The last span separates them from the text.
+---@param spans Naive.Span[]
+---@param room integer
+---@return Naive.Span[]
+local function squeeze(spans, room)
+  for i = #spans - 1, 1, -1 do
+    local excess = width(spans) - room
+    if excess <= 0 then
+      break
+    end
+    local span = spans[i]
+    local field = span.display and "display" or "text"
+    local blanks = #span[field]:match("^ *")
+    span[field] = span[field]:sub(math.min(blanks, excess) + 1)
+    if span.display == "" then
+      table.remove(spans, i)
+    end
+  end
+  return clip(spans, room)
+end
+
 ---@param row Naive.RowsRow
 ---@param columns integer
 local function fit(row, columns)
-  local prefix, trail, right = clean(row.prefix), clean(row.trail), clean(row.right)
+  local content, trail, right = clean(row.text), clean(row.trail), clean(row.right)
+  local least = math.min(width(content), 4)
+  local prefix = squeeze(clean(row.prefix), math.max(0, columns - math.max(1, least) - 1))
   local room = columns - width(prefix) - width(trail) - 1
+  if room < least then
+    room, trail = room + width(trail), {}
+  end
   local edge = width(right)
   while #right > 0 and room - edge - 1 < 8 do
-    edge = edge - cells(table.remove(right).text)
+    local removed = table.remove(right)
+    edge = edge - cells(removed.display or removed.text)
   end
   if #right > 0 then
     room = room - edge - 1
   end
-  local text = clip(clean(row.text), math.max(1, room))
+  local text = clip(content, math.max(1, room))
   local used = width(prefix) + width(text) + width(trail) + edge
   return prefix, text, { trail = trail, right = right, used = used, background = row.background }
 end
@@ -108,7 +147,13 @@ end
 ---@param spans Naive.Span[]
 local function describe(out, spans)
   for _, span in ipairs(spans) do
-    out[#out + 1] = ("%s\1%s\1%s\1%s"):format(span.text, span.style or "", span.bold == true, span.italic == true)
+    out[#out + 1] = ("%s\1%s\1%s\1%s\1%s"):format(
+      span.text,
+      span.display or "",
+      span.style or "",
+      span.bold == true,
+      span.italic == true
+    )
   end
   out[#out + 1] = "\2"
 end

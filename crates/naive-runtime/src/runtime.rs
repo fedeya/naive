@@ -2,14 +2,13 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 use crate::agent::ToolStep;
 use crate::float::FloatSpec;
 use crate::role::Role;
-use crate::workspace::{Lists, RequestTarget, Resource, Scene, lend, styled_rows};
+use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
     App, Binding, Command, Direction, Effect, History, HttpHead, HttpSpec, InputBuffer,
@@ -97,8 +96,6 @@ struct Timer {
 }
 
 pub struct Runtime {
-    /// Tells this Lua state from any other of the process.
-    pub(crate) id: u64,
     role: Role,
     bridge: Option<bridge::Bridge>,
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
@@ -123,6 +120,9 @@ pub struct Runtime {
     pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
     discoveries: HashMap<u64, Function>,
+    lookups: HashMap<naive_client::Uuid, (Function, Option<ToolReader>)>,
+    syncing: HashMap<SessionId, Function>,
+    backfill: Option<Function>,
     /// Creation callbacks for conversations waiting for their directory.
     launching: HashMap<u64, Function>,
     moving: HashMap<u64, Function>,
@@ -194,9 +194,14 @@ pub enum SessionEvent<'a> {
     Create,
     Enter,
     Start {
+        turn: naive_client::Uuid,
         untitled: bool,
     },
-    Finish(LastResult),
+    Finish {
+        turn: naive_client::Uuid,
+        result: LastResult,
+    },
+    Synced,
     Request(String),
     Signal(&'a serde_json::Value),
     Background,
@@ -215,23 +220,27 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(SessionId, SessionEvent<'static>)
     };
     let index = run.session.index();
     let active = || {
-        app.sessions()
-            .get(index)?
-            .active_turn()
-            .filter(|turn| turn.id == *run)
+        let session = app.sessions().get(index)?;
+        let run = session.local_run(*run);
+        session.active_turn().filter(|turn| turn.id == run)
     };
     match change {
         Change::Finished(outcome) => {
-            active()?;
-            Some((run.session, SessionEvent::Finish(outcome.into())))
+            let event = SessionEvent::Finish {
+                turn: active()?.uuid,
+                result: outcome.into(),
+            };
+            Some((run.session, event))
         }
         Change::Started(_) => {
-            if active()?.status != naive_client::Status::Sending {
+            let turn = active()?;
+            if turn.status != naive_client::Status::Sending {
                 return None;
             }
+            let turn = turn.uuid;
             let session = &app.sessions()[index];
             let untitled = session.conversation.is_none() && session.title.is_none();
-            Some((run.session, SessionEvent::Start { untitled }))
+            Some((run.session, SessionEvent::Start { turn, untitled }))
         }
         Change::Requested(request) => {
             if active()?.requests.iter().any(|r| r.id == request.id) {
@@ -255,7 +264,6 @@ impl Runtime {
         Self::load_scoped(lua, role, false)
     }
     pub(crate) fn load_scoped(lua: Lua, role: Role, remote: bool) -> mlua::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         api.set("role", role.name())?;
@@ -458,31 +466,43 @@ impl Runtime {
                 )
             })?,
         )?;
+        syntax.set(
+            "search",
+            lua.create_function(|lua, text: mlua::BorrowedStr| {
+                crate::workspace::project_rows(
+                    lua,
+                    naive_ui::ToolBody::Search.rows(&text, usize::MAX),
+                    None,
+                )
+            })?,
+        )?;
         api.set("syntax", syntax)?;
+        type MarkdownArgs = (
+            mlua::BorrowedStr,
+            Option<usize>,
+            Option<usize>,
+            Option<bool>,
+            Option<Vec<Table>>,
+        );
         let markdown = lua.create_table()?;
         markdown.set(
             "layout",
-            lua.create_function(
-                |lua,
-                 (text, width, tail, logical): (
-                    mlua::BorrowedStr,
-                    Option<usize>,
-                    Option<usize>,
-                    Option<bool>,
-                )| {
-                    if logical.unwrap_or(false) {
-                        let lines = TextFormat::markdown_lines(&text);
-                        let start = lines.len().saturating_sub(tail.unwrap_or(usize::MAX));
-                        crate::workspace::project_rows(lua, &lines[start..], None)
-                    } else {
-                        let width = width
-                            .ok_or_else(|| mlua::Error::runtime("expected a Markdown width"))?;
-                        let rows = TextFormat::markdown_tail(&text, width, tail);
-                        styled_rows(lua, &rows, width)
-                    }
-                },
-            )?,
+            lua.create_function(|lua, (text, width, tail, logical, actions): MarkdownArgs| {
+                if logical.unwrap_or(false) {
+                    let actions =
+                        crate::document::stream::read_actions(actions, 0)?.unwrap_or_default();
+                    let lines = TextFormat::markdown_lines_with_actions(&text, &actions);
+                    let start = lines.len().saturating_sub(tail.unwrap_or(usize::MAX));
+                    crate::workspace::project_rows(lua, &lines[start..], None)
+                } else {
+                    let width =
+                        width.ok_or_else(|| mlua::Error::runtime("expected a Markdown width"))?;
+                    let rows = TextFormat::markdown_tail(&text, width, tail);
+                    styled_rows(lua, &rows, width)
+                }
+            })?,
         )?;
+        markdown.set("links", lua.create_function(naive_backend::markdown_links)?)?;
         api.set("markdown", markdown)?;
         ui.set(
             "cursor",
@@ -565,17 +585,6 @@ impl Runtime {
         )?;
         lent.set("optional", optional_index(&lua)?)?;
         lent.set(
-            "list",
-            lua.create_function(|lua, key: String| {
-                let lists = lua.app_data_ref::<Lists>();
-                let Some(lists) = lists else {
-                    return Ok((None, None, None));
-                };
-                let (spec, width) = lists.by_key.get(&key).cloned().unzip();
-                Ok((spec, width, Some(lists.token.clone())))
-            })?,
-        )?;
-        lent.set(
             "image_cached",
             lua.create_function(|_, key: mlua::LuaString| {
                 Ok(naive_backend::image_cached(&key.to_str()?))
@@ -607,6 +616,7 @@ impl Runtime {
                 },
             )?,
         )?;
+        lent.set("draft_keys", modal.draft_keys())?;
         modal.lent.replace(Some(lent.clone()));
         crate::document::install(&lua, &lent, modal.clone())?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
@@ -650,7 +660,6 @@ impl Runtime {
         }
         let expressions = crate::expression::Expressions::new(lua.clone(), lent.clone());
         Ok(Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
             role,
             bridge: None,
             modal,
@@ -672,6 +681,9 @@ impl Runtime {
             had_pending_graphics: false,
             discovery: None,
             discoveries: HashMap::new(),
+            lookups: HashMap::new(),
+            syncing: HashMap::new(),
+            backfill: None,
             launching: HashMap::new(),
             moving: HashMap::new(),
             processes: HashMap::new(),
@@ -696,6 +708,11 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| mlua::Error::runtime("Pickers are only available in a client"))?
             .get(name)
+    }
+
+    pub fn storage_ready(&self) -> mlua::Result<()> {
+        let api: Table = self.lua.globals().get("naive")?;
+        api.get::<Function>("emit")?.call("storage.ready")
     }
 
     pub fn workspace_start(&self, socket: &std::path::Path) -> mlua::Result<()> {
@@ -1007,14 +1024,17 @@ impl Runtime {
         match event {
             SessionEvent::Create => emit.call(("session.create", item)),
             SessionEvent::Enter => emit.call(("session.enter", item)),
-            SessionEvent::Start { untitled } => emit.call(("session.start", item, untitled)),
-            SessionEvent::Finish(result) => {
+            SessionEvent::Start { turn, untitled } => {
+                emit.call(("session.start", item, untitled, turn.to_string()))
+            }
+            SessionEvent::Synced => emit.call(("session.synced", item)),
+            SessionEvent::Finish { turn, result } => {
                 let outcome = match result {
                     LastResult::Completed => "completed",
                     LastResult::Interrupted => "interrupted",
                     LastResult::Failed => "failed",
                 };
-                emit.call(("session.finish", item, outcome))
+                emit.call(("session.finish", item, outcome, turn.to_string()))
             }
             SessionEvent::Request(request) => emit.call(("session.request", item, request)),
             SessionEvent::Signal(data) => {
@@ -1064,9 +1084,175 @@ impl Runtime {
             self.deferred.push_back(effect);
         }
     }
+    fn candidates(&self, app: &App, rows: &[(naive_client::Uuid, String)]) -> mlua::Result<Table> {
+        let list = self.lua.create_table()?;
+        let providers: HashMap<_, _> = rows.iter().map(|(uuid, p)| (*uuid, p)).collect();
+        for s in app.live_sessions() {
+            if s.host.is_none()
+                && let Some(provider) = providers.get(&s.uuid)
+            {
+                let id = s.id;
+                let item = self.lua.create_table()?;
+                item.raw_set("id", id.index() + 1)?;
+                item.raw_set("updated_at", s.updated_at)?;
+                item.raw_set("provider", provider.as_str())?;
+                item.raw_set("offline", app.history_available(provider).is_err())?;
+                list.raw_push(item)?;
+            }
+        }
+        Ok(list)
+    }
+
+    fn queue_search(
+        &mut self,
+        app: &mut App,
+        query: naive_client::TurnSearch,
+        done: Function,
+        tool: Option<ToolReader>,
+    ) {
+        if app.storage_failed() {
+            self.lookup_reply(
+                app,
+                done,
+                tool,
+                Err("Local history storage is unavailable".into()),
+            );
+        } else {
+            let token = naive_client::Uuid::now_v7();
+            self.lookups.insert(token, (done, tool));
+            self.enqueue(Effect::Search(token, query));
+        }
+    }
+
+    fn queue_relations(
+        &mut self,
+        app: &mut App,
+        request: naive_client::RelationRequest,
+        done: Function,
+        tool: Option<ToolReader>,
+    ) {
+        let refusal = if app.storage_failed() {
+            Some("Local history storage is unavailable".into())
+        } else if mounted(app, &request) {
+            Some("Turn relations are only available for local sessions".into())
+        } else if let naive_client::RelationRequest::Save(relation) = &request {
+            relation.data_json().err()
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            self.lookup_reply(app, done, tool, Err(reason));
+        } else {
+            let token = naive_client::Uuid::now_v7();
+            self.lookups.insert(token, (done, tool));
+            self.enqueue(Effect::Relations(token, request));
+        }
+    }
+
+    fn relation_list(
+        &self,
+        app: &App,
+        relations: &[naive_client::TurnRelation],
+    ) -> mlua::Result<Table> {
+        let list = self.lua.create_table()?;
+        for relation in relations {
+            let row = self.lua.create_table()?;
+            for (turn, turn_uuid, session, session_uuid, uuid) in [
+                (
+                    relation.from_turn,
+                    "from_turn_uuid",
+                    "from_session",
+                    "from_session_uuid",
+                    relation.from_session,
+                ),
+                (
+                    relation.to_turn,
+                    "to_turn_uuid",
+                    "to_session",
+                    "to_session_uuid",
+                    relation.to_session,
+                ),
+            ] {
+                row.set(turn_uuid, turn.to_string())?;
+                row.set(session_uuid, uuid.to_string())?;
+                row.set(session, app.session_by_uuid(uuid).map(|id| id.index() + 1))?;
+            }
+            row.set("kind", relation.kind.as_str())?;
+            if let Some(data) = &relation.data {
+                row.set("data", self.lua.to_value(data)?)?;
+            }
+            row.set("created_at", relation.created_at)?;
+            list.raw_push(row)?;
+        }
+        Ok(list)
+    }
+
+    fn lookup_reply(
+        &mut self,
+        app: &mut App,
+        done: Function,
+        tool: Option<ToolReader>,
+        reply: Result<Table, String>,
+    ) {
+        let Some(tool) = tool else {
+            return self.history_reply(app, done, reply);
+        };
+        if tool.expired(app) {
+            return (tool.reply)(Err("The calling turn has ended".into()));
+        }
+        let args = match reply {
+            Ok(page) => (Some(page), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        let pending = self.invoke(app, done, true, args);
+        self.continue_tool(app, pending, tool);
+    }
+
+    fn search_page(&self, app: &App, page: &naive_client::SearchPage) -> mlua::Result<Table> {
+        let reply = self.lua.create_table()?;
+        let matches = self.lua.create_table()?;
+        for hit in &page.matches {
+            let row = self.lua.create_table()?;
+            row.set("uuid", hit.uuid.to_string())?;
+            row.set(
+                "session",
+                app.session_by_uuid(hit.uuid).map(|id| id.index() + 1),
+            )?;
+            row.set("turn_uuid", hit.turn_uuid.to_string())?;
+            row.set("seq", hit.seq)?;
+            row.set("offset", hit.offset)?;
+            row.set("match_in", hit.match_in.as_str())?;
+            row.set("snippet", hit.snippet.as_str())?;
+            row.set("history_complete", hit.history_complete)?;
+            matches.raw_push(row)?;
+        }
+        reply.set("matches", matches)?;
+        reply.set("has_more", page.has_more)?;
+        Ok(reply)
+    }
+
+    fn history_reply(
+        &mut self,
+        app: &mut App,
+        done: Function,
+        result: Result<impl mlua::IntoLua, String>,
+    ) {
+        let args = match result {
+            Ok(value) => (Some(value), None),
+            Err(e) => (None, Some(e)),
+        };
+        match self.call(app, done, args) {
+            Ok(effect) => self.enqueue(effect),
+            Err(e) => app.notify(format!("Lua · {e}")),
+        }
+    }
+
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
-        let background_callback = matches!(msg, Msg::Timer | Msg::Process(..) | Msg::Net(..));
+        let background_callback = matches!(
+            msg,
+            Msg::Timer | Msg::Process(..) | Msg::Net(..) | Msg::Incomplete(_) | Msg::Backfilled(_)
+        );
         let revision = self.scene.revision;
         if !background_callback {
             self.scene.invalidate(app, &msg);
@@ -1128,7 +1314,78 @@ impl Runtime {
             }
             _ => None,
         };
+        if let Msg::Searched(token, result) = &msg
+            && let Some((done, tool)) = self.lookups.remove(token)
+        {
+            let reply = result
+                .as_ref()
+                .map_err(String::clone)
+                .and_then(|page| self.search_page(app, page).map_err(|e| e.to_string()));
+            self.lookup_reply(app, done, tool, reply);
+        }
+        if let Msg::Related(token, result) = &msg
+            && let Some((done, tool)) = self.lookups.remove(token)
+        {
+            let reply = result
+                .as_ref()
+                .map_err(String::clone)
+                .and_then(|found| self.relation_list(app, found).map_err(|e| e.to_string()));
+            self.lookup_reply(app, done, tool, reply);
+        }
+        let mut syncs = Vec::new();
+        match &msg {
+            Msg::HistorySynced(id, result) => syncs.push((*id, result.clone())),
+            Msg::StorageFailed => {
+                self.deferred.retain(|e| {
+                    !matches!(
+                        e,
+                        Effect::Search(..)
+                            | Effect::Relations(..)
+                            | Effect::Sync(_)
+                            | Effect::Backfill(_)
+                    )
+                });
+                for (_, (done, tool)) in std::mem::take(&mut self.lookups) {
+                    self.lookup_reply(
+                        app,
+                        done,
+                        tool,
+                        Err::<Table, _>("Local history storage is unavailable".into()),
+                    );
+                }
+                for s in app
+                    .sessions()
+                    .iter()
+                    .filter(|s| s.syncing || self.syncing.contains_key(&s.id))
+                {
+                    syncs.push((s.id, Err("Local history storage is unavailable".into())));
+                }
+            }
+            _ => {}
+        }
+        let reply = match &msg {
+            Msg::Backfilled(result) => Some(result.clone().map(Value::Boolean)),
+            Msg::Incomplete(Ok(rows)) => Some(
+                self.candidates(app, rows)
+                    .map(Value::Table)
+                    .map_err(|e| e.to_string()),
+            ),
+            Msg::Incomplete(Err(e)) => Some(Err(e.clone())),
+            Msg::StorageFailed => Some(Err("Local history storage is unavailable".into())),
+            _ => None,
+        };
         let mut update = app.update(msg);
+        if let Some(reply) = reply
+            && let Some(done) = self.backfill.take()
+        {
+            self.history_reply(app, done, reply);
+        }
+        for (id, result) in syncs {
+            self.emit_session(app, id, SessionEvent::Synced);
+            if let Some(done) = self.syncing.remove(&id) {
+                self.history_reply(app, done, result);
+            }
+        }
         if background_callback {
             update.redraw = false;
         }
@@ -1307,47 +1564,6 @@ impl Runtime {
         self.call(app, callback, args)
     }
 
-    pub fn list_importable(
-        &mut self,
-        app: &mut App,
-        cwd: PathBuf,
-        provider: String,
-        done: impl Fn(Result<Vec<naive_protocol::Importable>, String>) + 'static,
-    ) -> mlua::Result<()> {
-        let imports: Table = self
-            .lua
-            .globals()
-            .get::<Function>("require")?
-            .call("naive.import")?;
-        let callback = self.lua.create_function(move |_, items: Vec<Table>| {
-            let collect = || -> mlua::Result<_> {
-                let mut matches = vec![];
-                for item in items {
-                    if item.get::<String>("backend")? != provider
-                        || item.get::<PathBuf>("cwd")? != cwd
-                    {
-                        continue;
-                    }
-                    matches.push(naive_protocol::Importable {
-                        conversation: naive_client::ConversationRef {
-                            provider: provider.clone(),
-                            native_id: item.get("id")?,
-                        },
-                        cwd: naive_protocol::HostPath(cwd.clone()),
-                        title: item.get("title")?,
-                        updated_at: item.get::<Option<f64>>("updated")?.unwrap_or_default() as i64,
-                    });
-                }
-                Ok(matches)
-            };
-            done(collect().map_err(|e| e.to_string()));
-            Ok(())
-        })?;
-        let effect = self.call(app, imports.get("list")?, callback)?;
-        self.enqueue(effect);
-        Ok(())
-    }
-
     pub fn prepare(&mut self, app: &mut App, id: SessionId) -> mlua::Result<Effect> {
         let project = app.sessions()[id.index()].project().to_owned();
         let callback = self.checkouts.get("prepare")?;
@@ -1371,6 +1587,11 @@ impl Runtime {
 
     fn tool_step(&mut self, app: &mut App, step: ToolStep, tool: ToolReader) {
         match step {
+            ToolStep::Search(query, done) => self.queue_search(app, query, done, Some(tool)),
+            ToolStep::Relations(query, done) => {
+                let find = naive_client::RelationRequest::Find(query);
+                self.queue_relations(app, find, done, Some(tool));
+            }
             ToolStep::History {
                 session,
                 older,
@@ -1628,14 +1849,6 @@ impl Runtime {
                     .call::<()>(("selection.finish", event))?;
                 Ok(Effect::None)
             }
-            UiEvent::TranscriptAction(value) => {
-                let api: Table = self.lua.globals().get("naive")?;
-                let transcript: Table = api.get("transcript")?;
-                let Some(callback) = transcript.get::<Option<Function>>("on_click")? else {
-                    return Ok(Effect::None);
-                };
-                self.call(app, callback, value.as_ref())
-            }
             UiEvent::SelectDocument(panel, range) => {
                 let Some(doc) = self.scene.document(panel) else {
                     return Ok(Effect::None);
@@ -1651,12 +1864,23 @@ impl Runtime {
                 self.call(app, run, ())
             }
             UiEvent::ListKey(panel, keys) => {
-                let Some((callback, item)) = self.scene.list_key(app, panel, &keys) else {
+                let Some((callback, item)) = self.scene.document_key(app, panel, &keys) else {
                     return Ok(Effect::None);
                 };
                 self.list_action(app, panel, callback, item)
             }
             UiEvent::Activate(panel, key, column) => {
+                let window = app.panels.home_window(panel);
+                if column.is_some()
+                    && app.panels.window(window).is_some()
+                    && window != app.panels.home_window(app.panel())
+                    && self
+                        .scene
+                        .document(panel)
+                        .is_some_and(|doc| doc.takes_clicks())
+                {
+                    app.dispatch(Command::FocusPanel(panel));
+                }
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);
                 };
@@ -1684,11 +1908,7 @@ impl Runtime {
                     }
                     return self.call(app, run, value);
                 }
-                let args = crate::modal::Invocation {
-                    list: app.focused_list().is_some(),
-                    cmd,
-                    selection,
-                };
+                let args = crate::modal::Invocation { cmd, selection };
                 self.call(app, self.modal.dispatch.clone(), args)
             }
             UiEvent::Callback(id) => {
@@ -2194,13 +2414,6 @@ impl Runtime {
                         direction(&spec.get::<String>("direction")?)?,
                         spec.get("amount")?,
                     ),
-                    "previous_turn" => WindowAction::PreviousTurn,
-                    "next_turn" => WindowAction::NextTurn,
-                    "select_turn" => WindowAction::SelectTurn,
-                    "set_turn" => WindowAction::SetTurn {
-                        cursor: spec.get("cursor")?,
-                        selection: spec.get("selection")?,
-                    },
                     _ => return Err(mlua::Error::runtime("Unknown window action")),
                 }))
             }
@@ -2417,6 +2630,54 @@ impl Runtime {
                 self.enqueue(scan);
             }
         }
+        if let Some(spec) = pending.get::<Option<Table>>("search")? {
+            let query = turn_search(app, &spec)?;
+            self.queue_search(app, query, spec.get("done")?, None);
+        }
+        for spec in pending
+            .get::<Option<Vec<Table>>>("relations")?
+            .unwrap_or_default()
+        {
+            let request = relation_request(&self.lua, app, &spec)?;
+            self.queue_relations(app, request, spec.get("done")?, None);
+        }
+        if let Some(spec) = pending.get::<Option<Table>>("backfill")? {
+            let id = spec
+                .get::<Option<usize>>("id")?
+                .map(|id| session_id(app, id))
+                .transpose()?;
+            let done = spec.get("done")?;
+            if self.backfill.is_some() || app.storage_failed() {
+                let reason = if app.storage_failed() {
+                    "Local history storage is unavailable"
+                } else {
+                    "History backfill is busy"
+                };
+                let reply = self.call(app, done, (Value::Nil, reason))?;
+                self.enqueue(reply);
+            } else {
+                self.backfill = Some(done);
+                self.enqueue(Effect::Backfill(id));
+            }
+        }
+        if let Some(spec) = pending.get::<Option<Table>>("sync")? {
+            let id = session_id(app, spec.get("id")?)?;
+            let done = spec.get("done")?;
+            let check = app.sync_target(id).and_then(|_| {
+                if self.syncing.contains_key(&id) {
+                    Err("Session is busy".into())
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(reason) = check {
+                let reply = self.call(app, done, (Value::Nil, reason))?;
+                self.enqueue(reply);
+            } else {
+                self.syncing.insert(id, done);
+                self.enqueue(Effect::Sync(id));
+            }
+        }
         let effect = match load {
             Some(load) => self.queue_history(app, load, None, effect),
             None => effect,
@@ -2540,6 +2801,84 @@ fn project_path(spec: &Table) -> mlua::Result<Option<PathBuf>> {
     Ok(project)
 }
 
+/// Sessions given by ID or UUID.
+fn session_uuids(app: &App, ids: &Table) -> mlua::Result<Vec<naive_client::Uuid>> {
+    ids.sequence_values::<Value>()
+        .map(|value| match value? {
+            Value::Integer(id) => Ok(app.sessions()[session_id(app, id as usize)?.index()].uuid),
+            Value::String(uuid) => uuid.to_str()?.parse().map_err(mlua::Error::external),
+            _ => Err(mlua::Error::runtime("Expected a session ID or UUID")),
+        })
+        .collect()
+}
+
+pub(crate) fn turn_search(app: &App, spec: &Table) -> mlua::Result<naive_client::TurnSearch> {
+    let sessions = spec
+        .get::<Option<Table>>("sessions")?
+        .map(|ids| session_uuids(app, &ids))
+        .transpose()?;
+    Ok(naive_client::TurnSearch {
+        query: spec.get("query")?,
+        sessions,
+        limit: spec.get("limit")?,
+        offset: spec.get("offset")?,
+    })
+}
+
+pub(crate) fn relation_request(
+    lua: &Lua,
+    app: &App,
+    spec: &Table,
+) -> mlua::Result<naive_client::RelationRequest> {
+    use naive_client::{NewRelation, RelationQuery, RelationRequest};
+    let turn = |uuid: String| {
+        uuid.parse::<naive_client::Uuid>()
+            .map_err(|_| mlua::Error::runtime("Expected a turn UUID"))
+    };
+    if let Some(from) = spec.get::<Option<String>>("from")? {
+        return Ok(RelationRequest::Save(NewRelation {
+            from: turn(from)?,
+            to: turn(spec.get("to")?)?,
+            kind: spec.get("kind")?,
+            data: lua.from_value(spec.get("data")?)?,
+        }));
+    }
+    Ok(RelationRequest::Find(RelationQuery {
+        turns: spec
+            .get::<Option<Vec<String>>>("turns")?
+            .unwrap_or_default()
+            .into_iter()
+            .map(turn)
+            .collect::<mlua::Result<_>>()?,
+        sessions: spec
+            .get::<Option<Table>>("sessions")?
+            .map(|ids| session_uuids(app, &ids))
+            .transpose()?
+            .unwrap_or_default(),
+        direction: lua.from_value(spec.get("direction")?)?,
+        kind: spec.get("kind")?,
+        limit: spec
+            .get::<Option<_>>("limit")?
+            .unwrap_or(RelationQuery::default().limit),
+        offset: spec.get::<Option<_>>("offset")?.unwrap_or(0),
+    }))
+}
+
+/// Whether a request names a session of another computer, or one of its loaded turns.
+fn mounted(app: &App, request: &naive_client::RelationRequest) -> bool {
+    use naive_client::{RelationQuery, RelationRequest};
+    let (turns, sessions) = match request {
+        RelationRequest::Save(relation) => (&[relation.from, relation.to][..], &[][..]),
+        RelationRequest::Find(RelationQuery {
+            turns, sessions, ..
+        }) => (&turns[..], &sessions[..]),
+    };
+    app.sessions().iter().any(|s| {
+        s.host.is_some()
+            && (sessions.contains(&s.uuid) || s.turns.iter().any(|t| turns.contains(&t.uuid)))
+    })
+}
+
 /// Lua counts sessions from one.
 pub(crate) fn session_id(app: &App, id: usize) -> mlua::Result<SessionId> {
     id.checked_sub(1)
@@ -2656,9 +2995,29 @@ fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
 
 fn image_rows(
     lua: &Lua,
-    (source, columns, rows, cell): (Table, u32, u32, Option<Table>),
+    (source, bounds, rows, cell): (Table, Value, Value, Option<Table>),
 ) -> mlua::Result<Table> {
-    let mut image = crate::workspace::parse_thumbnail(&source, columns, rows)?;
+    use mlua::FromLua;
+    let exact = matches!(bounds, Value::Table(_));
+    let (columns, rows, cell) = if let Value::Table(slot) = bounds {
+        let dimension = |key| match slot.get(key)? {
+            Value::Integer(n @ 1..=1000) => Ok(n as u32),
+            _ => Err(mlua::Error::runtime(
+                "expected slot dimensions from 1 to 1000",
+            )),
+        };
+        (
+            dimension("width")?,
+            dimension("height")?,
+            Option::<Table>::from_lua(rows, lua)?,
+        )
+    } else {
+        (u32::from_lua(bounds, lua)?, u32::from_lua(rows, lua)?, cell)
+    };
+    if columns == 0 || rows == 0 {
+        return Err(mlua::Error::runtime("Invalid image body"));
+    }
+    let mut image = crate::workspace::parse_thumbnail(&source)?;
     if let Some(cell) = cell {
         let dimension = |name: &str| {
             cell.get::<Value>(name)?
@@ -2674,7 +3033,12 @@ fn image_rows(
         image.cell = (dimension("width")?, dimension("height")?);
     }
     let lines = lua.create_table()?;
-    for pixels in image.fit(columns, rows) {
+    let strips = if exact {
+        image.exact(columns as u16, rows as u16)
+    } else {
+        image.fit(columns, rows)
+    };
+    for pixels in strips {
         let line = lua.create_table()?;
         line.set("width", pixels.cells.len())?;
         line.set(

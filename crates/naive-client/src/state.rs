@@ -183,7 +183,6 @@ impl App {
                         deleted: false,
                     },
                 ) {
-                    self.prune_views(id);
                     changed = true;
                 }
             } else {
@@ -204,7 +203,7 @@ impl App {
                     .workspace
                     .get(id)
                     .is_some_and(|s| s.outdated())
-                    && !self.catalog_for(id).offline.contains_key(self.backend(id))
+                    && self.can_read_history(id)
             })
             .and_then(|id| self.projection.workspace.load_history(id))
             .map_or(Effect::None, Effect::Agent)
@@ -240,36 +239,6 @@ impl App {
         owned
     }
 
-    /// Reloaded turns can hold fewer items than an interrupted live view.
-    pub(super) fn prune_views(&mut self, session: SessionId) {
-        let Some(session) = self.projection.workspace.get(session) else {
-            return;
-        };
-        let exists = |a: &Anchor| {
-            if a.is_display() {
-                return a.turn < session.turns.len();
-            }
-            a.item
-                .checked_sub(1)
-                .and_then(|item| session.turns.get(a.turn)?.items.get(item))
-                .is_some_and(|item| item.is_foldable())
-        };
-        let turn = |n: &usize| *n < session.turns.len();
-        for view in self.panels.views_mut() {
-            if view.resource == ResourceId::Conversation(session.id) {
-                view.expanded.retain(exists);
-                view.block = view.block.filter(|a| {
-                    session
-                        .turns
-                        .get(a.turn)
-                        .is_some_and(|t| a.is_display() || a.item <= t.items.len())
-                });
-                view.cursor = view.cursor.filter(turn);
-                view.selection = view.selection.filter(turn);
-            }
-        }
-    }
-
     pub(super) fn prepend_positions(&mut self, session: SessionId, count: usize) {
         let shift = |a: Anchor| Anchor {
             turn: a.turn + count,
@@ -281,10 +250,6 @@ impl App {
         for view in self.panels.views_mut() {
             if view.resource == ResourceId::Conversation(session) {
                 view.anchor = view.anchor.map(shift);
-                view.block = view.block.map(shift);
-                view.expanded = view.expanded.iter().copied().map(shift).collect();
-                view.cursor = view.cursor.map(|i| i + count);
-                view.selection = view.selection.map(|i| i + count);
             }
         }
     }
@@ -500,6 +465,8 @@ mod tests {
                 session,
                 conversation,
                 result: Ok(vec![HistoricalTurn {
+                    provider_change: None,
+                    native_turn_id: None,
                     duration_ms: None,
                     prompt: "test".into(),
                     items,

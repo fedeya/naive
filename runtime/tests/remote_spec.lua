@@ -175,6 +175,7 @@ t.it("pairs once and then opens the computer by name", function()
   app.remote.connect(" work.example.ts.net ")
   local target = naive.json.decode(app.remote.resolve(naive.json.encode { host = app.remote.computers()[1].address }))
   t.eq({ "/bin/naive remote pair", "/bin/naive connect -- work" }, app.ran)
+  t.eq("work.example.ts.net:4281", target.tcp)
   t.eq({ "tailscale", "nc", "work.example.ts.net", "4281" }, target.command)
   t.eq({ "work", "aa11", true }, { target.name, target.key, app.options.foreground })
   t.eq(nil, target.code)
@@ -539,11 +540,44 @@ local function local_client(files)
   return app
 end
 
+t.it("offers direct TCP and a command for the same Tailscale destination", function()
+  fixture()
+  local transport = require("naive.remote.tailscale")
+  for address, endpoint in pairs {
+    ["100.64.1.2"] = "100.64.1.2:5000",
+    ["work.example.ts.net"] = "work.example.ts.net:5000",
+    ["fd7a:115c:a1e0::1"] = "[fd7a:115c:a1e0::1]:5000",
+  } do
+    t.eq({ tcp = endpoint, command = { "tailscale", "nc", address, "5000" } }, transport.connect(address, 5000))
+  end
+end)
+
+t.it("pairs and mounts through a TCP-only plugin", function()
+  local app = local_client()
+  app.remote.register("direct", {
+    share = function()
+      return "desk"
+    end,
+    connect = function(_, port)
+      return { tcp = "127.0.0.1:" .. port }
+    end,
+  })
+  app.code = "abcd"
+  app.remote.connect("direct:desk")
+  local tcp = "127.0.0.1:4281"
+  t.eq({ tcp = tcp, code = "abcd" }, naive.json.decode(app.options.stdin))
+  t.eq({ name = "work", key = "aa11", tcp = tcp }, app.dials[1])
+  t.eq(app.dials[1], naive.json.decode(app.remote.resolve(naive.json.encode { host = "work" })))
+end)
+
 t.it("pins the approved host and mounts it without a prompt", function()
   local app = local_client()
   app.remote.connect("work")
   t.eq("/bin/naive remote pair --auto", app.ran[2])
-  t.eq("100.64.1.2", naive.json.decode(app.options.stdin).command[3])
+  local invitation = naive.json.decode(app.options.stdin)
+  t.eq(nil, invitation.tcp)
+  t.eq("work:4281", app.dials[1].tcp)
+  t.eq({ "tailscale", "nc", "100.64.1.2", "4281" }, invitation.command)
   t.eq("Pairing with work…", app.notices[1])
   t.eq(app.notices[1], app.closed)
   t.eq({ 0, "aa11", "Paired with work" }, { #app.prompts, app.dials[1].key, app.notices[2] })
@@ -585,6 +619,18 @@ local function restored()
   return app
 end
 
+t.it("stops restoring a saved mount when the plugin supplies no route", function()
+  local app = restored()
+  app.reply(false, "offline")
+  require("naive.remote.tailscale").connect = function()
+    return { tcp = "  ", command = {} }
+  end
+  app.tick(2000)
+  t.eq(1, #app.dials)
+  assert(app.notices[1]:find("must supply a TCP address or command", 1, true))
+  assert(not next(app.timers) and not app.saved().mounted)
+end)
+
 t.it("restores quietly, backs off, retries on Enter and resets after a stable connection", function()
   local app = restored()
   for _, ms in ipairs { 2000, 5000, 15000, 30000, 30000 } do
@@ -616,6 +662,16 @@ t.it("restores quietly, backs off, retries on Enter and resets after a stable co
   app.reply(false, "offline")
   naive.dispatch("bridge.disconnect")
   assert(not next(app.timers) and app.saved().mounted.k)
+end)
+
+t.it("keeps a saved mount after a local TCP denial and stops on a remote refusal", function()
+  local app = restored()
+  app.reply(false, "TCP work:4281 · Local network access denied")
+  assert(app.saved().mounted.k)
+  app.tick(2000)
+  t.eq(2, #app.dials)
+  app.reply(false, "Permission denied")
+  assert(not next(app.timers) and not app.saved().mounted)
 end)
 
 t.it("stops retries on revoked access, a changed key or a protocol mismatch", function()

@@ -1,5 +1,8 @@
-use crate::{input::Hits, palette::Palette};
-use naive_client::{Command, PanelId};
+use crate::{
+    input::{Hits, Scroll, WHEEL, wheel_steps},
+    palette::Palette,
+};
+use naive_client::{Binding, Command, PanelId};
 use naive_ui::DocumentView;
 use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
 
@@ -13,20 +16,64 @@ pub fn draw(
 ) {
     let background = view.background.as_deref().unwrap_or("panel");
     frame.render_widget(Block::new().bg(palette.bg(background)), area);
-    let Some(nav) = &view.navigation else { return };
-    hits.bindings.push((
-        panel,
-        naive_client::Binding::ToggleFold,
-        Command::ListKey(panel, "za".into(), Some(view.generation)),
-    ));
-    crate::list::navigation(hits, panel, nav, area, 1, Some(view.generation));
+    if view.selected.is_none() {
+        return;
+    }
+    navigation(hits, panel, area, view.generation, view.searching);
     let area = area.inner(ratatui::layout::Margin::new(view.margin, 0));
     let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
         let bg = palette.bg(row.line.background.as_deref().unwrap_or(background));
-        let band = Rect::new(rect.x - row.extend, rect.y, rect.width + row.extend * 2, 1);
+        let mut band = Rect::new(rect.x - row.extend, rect.y, rect.width + row.extend * 2, 1);
+        if row.background_start > 0 {
+            band.x = rect.x + row.background_start;
+            band.width = rect.width - row.background_start + row.extend;
+        }
         frame.render_widget(Block::new().bg(bg), band);
-        frame.render_widget(palette.line(&row.line.spans).bg(bg), rect);
+        frame.render_widget(palette.line(&row.line.spans), rect);
+        let indicator = if view.margin > 0
+            && row.geometry.row_index.is_some()
+            && row
+                .line
+                .graphics
+                .iter()
+                .any(|(column, pixels)| *column == 0 && pixels.graphic.is_some())
+        {
+            rect.x - 1
+        } else {
+            rect.x
+        };
+        crate::graphics::draw_line_with_overlays(
+            frame,
+            &mut hits.graphics,
+            rect,
+            &row.line,
+            palette,
+            |cols| {
+                !dragging
+                    && indicator == rect.x
+                    && (row
+                        .cursor
+                        .iter()
+                        .chain(&row.selection)
+                        .chain(row.matches.iter().map(|(r, _)| r))
+                        .any(|range| range.start < cols.end && range.end > cols.start)
+                        || row.selected_bytes.as_ref().is_some_and(|bytes| {
+                            row.geometry.cells.iter().any(|(range, source)| {
+                                range.start < usize::from(cols.end)
+                                    && range.end > usize::from(cols.start)
+                                    && bytes.contains(&source.start)
+                            })
+                        }))
+            },
+        );
+        for range in &row.underlines {
+            for x in range.start..range.end.min(rect.width) {
+                frame.buffer_mut()[(rect.x + x, rect.y)]
+                    .modifier
+                    .insert(ratatui::style::Modifier::UNDERLINED);
+            }
+        }
         let covered = |x: u16| {
             row.selection.as_ref().is_some_and(|r| r.contains(&x))
                 || row.selected_bytes.as_ref().is_some_and(|bytes| {
@@ -42,7 +89,7 @@ pub fn draw(
         }
         if !dragging && let Some(range) = &row.selection {
             for x in range.start..range.end.min(rect.width) {
-                palette.select(&mut frame.buffer_mut()[(rect.x + x, rect.y)]);
+                palette.select(&mut frame.buffer_mut()[(indicator + x, rect.y)]);
             }
         }
         if !dragging && let Some(bytes) = &row.selected_bytes {
@@ -56,14 +103,174 @@ pub fn draw(
         }
         if !dragging && let Some(range) = &row.cursor {
             for x in range.start..range.end.min(rect.width) {
-                frame.buffer_mut()[(rect.x + x, rect.y)]
+                frame.buffer_mut()[(indicator + x, rect.y)]
                     .set_bg(palette.fg("visual"))
                     .set_fg(palette.bg("panel"));
             }
         }
-        crate::graphics::draw_line(frame, &mut hits.graphics, rect, &row.line, palette);
         hits.targets
             .push((rect, Command::Activate(panel, Some(row.key.clone()))));
         hits.documents.push((panel, rect, row.geometry.clone()));
+    }
+}
+
+fn navigation(hits: &mut Hits, panel: PanelId, area: Rect, generation: i64, searching: bool) {
+    let key = |keys: &str| Command::ListKey(panel, keys.into(), Some(generation));
+    hits.enter.push((panel, key("<CR>")));
+    if searching {
+        hits.escape.push((panel, key("<Esc>")));
+    }
+    for (binding, keys) in [
+        (Binding::ToggleFold, "za"),
+        (Binding::Up, "k"),
+        (Binding::Down, "j"),
+        (Binding::FirstBlock, "gg"),
+        (Binding::ScrollUp, "<C-u>"),
+        (Binding::ScrollDown, "<C-d>"),
+        (Binding::PageUp, "<C-b>"),
+        (Binding::PageDown, "<C-f>"),
+    ] {
+        hits.bindings.push((panel, binding, key(keys)));
+    }
+    let wheel = |direction: isize| {
+        wheel_steps(area.height)
+            .map(|n| Command::ScrollList(panel, direction * (n * WHEEL) as isize))
+            .collect()
+    };
+    hits.scrolls.push((
+        panel,
+        Scroll {
+            area,
+            up: key("<Up>"),
+            down: key("<Down>"),
+            wheel_up: wheel(-1),
+            wheel_down: wheel(1),
+            end: key("G"),
+        },
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_images_mask_only_the_selected_or_cursor_strip() {
+        use naive_ui::{DocumentRow, Graphic, Line, PixelRow, SourceRow};
+        use ratatui::{Terminal, backend::TestBackend};
+        use std::sync::Arc;
+        let image = Arc::new(Graphic {
+            width: 32,
+            height: 16,
+            ..Default::default()
+        });
+        let pixels = Arc::new(PixelRow {
+            cells: vec![[[255; 4]; 2]; 4].into(),
+            graphic: Some(image),
+            index: 0,
+            count: 1,
+            cell: (8, 16),
+        });
+        let panel = naive_client::App::default().panels.prompt();
+        let key = naive_client::ItemId::Integer(1);
+        let mut view = DocumentView {
+            margin: 0,
+            top: 0,
+            following: false,
+            drag_id: 1,
+            generation: 1,
+            searching: false,
+            background: None,
+            selected: Some(key.clone()),
+            rows: vec![DocumentRow {
+                key,
+                background_start: 0,
+                underlines: vec![],
+                extend: 0,
+                selection: None,
+                cursor: None,
+                matches: vec![],
+                selected_bytes: None,
+                line: Line {
+                    graphics: vec![(2, Arc::clone(&pixels)), (9, pixels)],
+                    spans: vec![],
+                    background: None,
+                },
+                geometry: SourceRow {
+                    drag_id: 1,
+                    number: 0,
+                    mapped: true,
+                    generation: 1,
+                    revision: 1,
+                    item: "t".into(),
+                    line: "2".into(),
+                    byte: 0,
+                    row_index: None,
+                    cells: vec![(2..6, 0..1), (9..13, 2..3)].into(),
+                },
+            }],
+        };
+        let mut terminal = Terminal::new(TestBackend::new(16, 1)).unwrap();
+        for (cursor, selected, xs) in [
+            (None, None, vec![2, 9]),
+            (Some(2..3), None, vec![9]),
+            (None, Some(2..3), vec![2]),
+        ] {
+            view.rows[0].cursor = cursor;
+            view.rows[0].selected_bytes = selected;
+            let mut hits = Hits::default();
+            terminal
+                .draw(|frame| {
+                    draw(
+                        frame,
+                        panel,
+                        &view,
+                        frame.area(),
+                        &mut hits,
+                        &Palette(Default::default()),
+                    )
+                })
+                .unwrap();
+            for x in [2, 9] {
+                assert_eq!(terminal.backend().buffer()[(x, 0)].symbol(), "▀");
+            }
+            let mut grid = terminal.backend().buffer().clone();
+            let layers = crate::graphics::layers(&hits.graphics, &mut grid, (8, 16));
+            assert_eq!(
+                layers
+                    .iter()
+                    .map(|i| i.destination[0] / 8)
+                    .collect::<Vec<_>>(),
+                xs
+            );
+        }
+    }
+
+    #[test]
+    fn documents_move_through_their_grammar() {
+        let panel = naive_client::App::default().panels.prompt();
+        let mut hits = Hits::default();
+        navigation(&mut hits, panel, Rect::new(0, 0, 40, 6), 7, true);
+        let key = |keys: &str| Command::ListKey(panel, keys.into(), Some(7));
+        let (_, scroll) = hits.scrolls.remove(0);
+        assert_eq!(
+            [scroll.up, scroll.down, scroll.end],
+            ["<Up>", "<Down>", "G"].map(key)
+        );
+        assert!(hits.bindings.contains(&(panel, Binding::Up, key("k"))));
+        assert!(hits.bindings.contains(&(panel, Binding::Down, key("j"))));
+        assert!(
+            hits.bindings
+                .contains(&(panel, Binding::FirstBlock, key("gg")))
+        );
+        assert_eq!(hits.escape, [(panel, key("<Esc>"))]);
+        assert_eq!(
+            scroll.wheel_up,
+            [-3, -6].map(|n| Command::ScrollList(panel, n))
+        );
+        assert_eq!(
+            scroll.wheel_down,
+            [3, 6].map(|n| Command::ScrollList(panel, n))
+        );
     }
 }

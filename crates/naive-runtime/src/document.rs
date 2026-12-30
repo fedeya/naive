@@ -1,20 +1,20 @@
 use crate::modal::Grammar;
 use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData, Value};
-use naive_client::modal::{Mode, Op, Shape};
+use naive_client::modal::{Mode, Op, Shape, Target};
 use naive_client::{App, ItemId, PanelId};
 use naive_ui::vim::{Cursor, Selection, Source, document::Document, search::Pattern};
-use naive_ui::{Bounds, DocumentRow, DocumentView, Line, Navigation, SourceRow};
+use naive_ui::{Bounds, DocumentRow, DocumentView, Line, SourceRow};
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use naive_ui::{Span, TextAction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 pub(crate) mod layout;
 mod reader;
 mod store;
-mod stream;
+pub(crate) mod stream;
 mod table;
 use reader::Reader;
 use store::Store;
@@ -64,6 +64,27 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
     };
     let out = lua.create_table()?;
     out.set("register", cmd.register.map(|ch| ch.to_string()))?;
+    let vertical = cmd.action == Op::Move
+        && match &cmd.target {
+            Target::Span { shape, .. } => *shape == Shape::Line,
+            target => match target.primitive() {
+                "last" => cmd.count == 0,
+                name => name.ends_with("down"),
+            },
+        };
+    let position = |p, hint: Option<usize>| -> Result<Table> {
+        let (row, byte) = doc.position(p);
+        let t = lua.create_table()?;
+        let row = hint
+            .filter(|&i| {
+                doc.line_number(i) == doc.line_number(row)
+                    && reader.layout.row(i).1.row_index.is_some()
+            })
+            .unwrap_or(row);
+        t.set("index", row + 1)?;
+        t.set("byte", byte)?;
+        Ok(t)
+    };
     match cmd.action {
         Op::Put | Op::Before => {
             out.set("put", cmd.count.max(1))?;
@@ -87,100 +108,123 @@ fn input(lua: &Lua, grammar: &Grammar, reader: &Reader, keys: Value) -> Result<O
             out.set("fold", true)?;
             return Ok(Some(out));
         }
+        Op::Move
+            if cmd.target.primitive() == "last"
+                && cmd.count == 0
+                && anchor.is_none()
+                && reader.tails() =>
+        {
+            out.set("follow", true)?;
+            return Ok(Some(out));
+        }
         Op::Move | Op::Select | Op::Yank | Op::Operator => {
             let range = if cmd.action == Op::Yank && shape.is_some() {
                 reader.selection(at)
             } else {
                 doc.resolve(&mut c, cmd)
             };
-            let Some(range) = range else {
+            if let Some(range) = range {
+                let first = doc.segment(doc.position(at.min(range.span.start)).0).0;
+                let last = doc
+                    .segment(doc.position(at.max(range.span.end).max(c.at)).0)
+                    .0;
+                let backwards = c.at < at || range.span.start < at;
+                let parts = &reader.layout.parts[first..=last];
+                let page = if backwards {
+                    parts.iter().rev().find(|p| p.item.deferred > 0)
+                } else {
+                    parts.iter().find(|p| p.item.deferred > 0)
+                };
+                if let Some(page) = page {
+                    if matches!(cmd.target, Target::Span { .. }) {
+                        return Ok(None);
+                    }
+                    out.set("load", &*page.item.id)?;
+                    out.set("backward", backwards)?;
+                    out.set(
+                        "pages",
+                        if matches!(cmd.target.primitive(), "first" | "last") && cmd.count == 0 {
+                            page.item.deferred
+                        } else {
+                            1
+                        },
+                    )?;
+                    return Ok(Some(out));
+                }
+                if cmd.action == Op::Select {
+                    anchor = Some(doc.normal(range.span.start));
+                    shape = Some(range.shape);
+                } else if matches!(cmd.action, Op::Yank | Op::Operator) {
+                    if shape.is_none() && range.is_empty() && range.shape == Shape::Character {
+                        return Ok(None);
+                    }
+                    out.set("text", doc.copy(&range))?;
+                    if range.shape == Shape::Line {
+                        out.set("last_row", doc.position(range.span.end).0 + 1)?;
+                    }
+                    if cmd.action == Op::Operator {
+                        let span = lua.create_table()?;
+                        span.set("start", range.span.start)?;
+                        span.set("end", range.span.end)?;
+                        out.set("range", span)?;
+                        out.set("count", cmd.count.max(1))?;
+                        out.set("count_given", cmd.count != 0)?;
+                    }
+                    out.set("kind", name(range.shape))?;
+                    c.at = doc.normal(range.span.start);
+                    anchor = None;
+                    shape = None;
+                    c.goal = None;
+                }
+                let target = cmd.target.primitive();
+                if cmd.action == Op::Move {
+                    let logical = matches!(target, "first" | "last" | "up" | "down");
+                    if logical {
+                        c.display_row = None;
+                    }
+                    if logical || matches!(target, "row_up" | "row_down") {
+                        out.set("reveal_line", true)?;
+                    }
+                    let row = c.display_row.unwrap_or_else(|| doc.position(c.at).0);
+                    let advanced = c.at > at
+                        || c.display_row.is_some_and(|r| {
+                            reader.state.cursor.as_ref().is_some_and(|p| r > p.row)
+                        });
+                    if vertical && advanced && reader.resumes() && doc.last_stop(row, reader.height)
+                    {
+                        out.set("follow", true)?;
+                    }
+                }
+                out.set("target", target)?;
+            } else {
                 if cmd.argument.is_some()
                     && let Some((dir, arg)) = c.find
                 {
                     out.set("find", format!("{dir}{arg}"))?;
                     return Ok(Some(out));
                 }
-                return Ok(None);
-            };
-            let first = doc.segment(doc.position(at.min(range.span.start)).0).0;
-            let last = doc
-                .segment(doc.position(at.max(range.span.end).max(c.at)).0)
-                .0;
-            let backwards = c.at < at || range.span.start < at;
-            let parts = &reader.layout.parts[first..=last];
-            let page = if backwards {
-                parts.iter().rev().find(|p| p.item.deferred > 0)
-            } else {
-                parts.iter().find(|p| p.item.deferred > 0)
-            };
-            if let Some(page) = page {
-                if matches!(cmd.target, naive_client::modal::Target::Span { .. }) {
-                    return Ok(None);
+                let reveal_top = cmd.action == Op::Move
+                    && matches!(
+                        cmd.target.primitive(),
+                        "up" | "row_up" | "page_up" | "half_page_up" | "first"
+                    )
+                    && reader.top.as_ref().is_some_and(|t| t.row > 0)
+                    && {
+                        let row = c.display_row.unwrap_or_else(|| doc.position(at).0);
+                        row < reader.height && (0..row).all(|r| !reader.layout.holds(r))
+                    };
+                if !reveal_top {
+                    if !vertical || !reader.resumes() {
+                        return Ok(None);
+                    }
+                    out.set("follow", true)?;
+                    out.set("blocked", true)?;
                 }
-                out.set("load", &*page.item.id)?;
-                out.set("backward", backwards)?;
-                out.set(
-                    "pages",
-                    if matches!(cmd.target.primitive(), "first" | "last") && cmd.count == 0 {
-                        page.item.deferred
-                    } else {
-                        1
-                    },
-                )?;
-                return Ok(Some(out));
+                c.goal = reader.state.goal;
             }
-            if cmd.action == Op::Select {
-                anchor = Some(doc.normal(range.span.start));
-                shape = Some(range.shape);
-            } else if matches!(cmd.action, Op::Yank | Op::Operator) {
-                if shape.is_none() && range.is_empty() && range.shape == Shape::Character {
-                    return Ok(None);
-                }
-                out.set("text", doc.copy(&range))?;
-                if range.shape == Shape::Line {
-                    out.set("last_row", doc.position(range.span.end).0 + 1)?;
-                }
-                if cmd.action == Op::Operator {
-                    let span = lua.create_table()?;
-                    span.set("start", range.span.start)?;
-                    span.set("end", range.span.end)?;
-                    out.set("range", span)?;
-                    out.set("count", cmd.count.max(1))?;
-                    out.set("count_given", cmd.count != 0)?;
-                }
-                out.set("kind", name(range.shape))?;
-                c.at = doc.normal(range.span.start);
-                anchor = None;
-                shape = None;
-                c.goal = None;
-            }
-            let target = cmd.target.primitive();
-            if cmd.action == Op::Move {
-                let logical = matches!(target, "first" | "last" | "up" | "down");
-                if logical {
-                    c.display_row = None;
-                }
-                if logical || matches!(target, "row_up" | "row_down") {
-                    out.set("reveal_line", true)?;
-                }
-            }
-            out.set("target", target)?;
         }
         _ => return Ok(None),
     }
-    let position = |p, hint: Option<usize>| -> Result<Table> {
-        let (row, byte) = doc.position(p);
-        let t = lua.create_table()?;
-        let row = hint
-            .filter(|&i| {
-                doc.line_number(i) == doc.line_number(row)
-                    && reader.layout.row(i).1.row_index.is_some()
-            })
-            .unwrap_or(row);
-        t.set("index", row + 1)?;
-        t.set("byte", byte)?;
-        Ok(t)
-    };
     let old_anchor = reader.state.anchor.as_ref().map(|p| p.row);
     let old_cursor = reader.state.cursor.as_ref().map(|p| p.row);
     let (cursor_row, anchor_row) = if cmd.action == Op::Swap {
@@ -245,7 +289,6 @@ pub(crate) struct Mount {
     pub node: Table,
     pub owner: Option<PanelId>,
     pub cell: Option<(u16, u16)>,
-    pub spec: Table,
     pub frame: Table,
     pub reading: Option<(naive_client::SessionId, Option<naive_client::Anchor>)>,
 }
@@ -297,6 +340,11 @@ impl Mount {
         motion.set("shape", name(selection.shape))?;
         motion.set("text", layout.source.copy(&selection))?;
         Ok(Some((self.frame.get("drag")?, motion)))
+    }
+
+    /// Whether a click moves the focus to this document.
+    pub fn takes_clicks(&self) -> bool {
+        self.frame.get("focus_on_click").unwrap_or_default()
     }
 
     pub fn action(&self, key: &ItemId, keys: Option<&str>) -> Option<(Function, Option<Table>)> {
@@ -369,13 +417,12 @@ impl Mount {
             None
         };
         opts.set("cell", cell.as_ref())?;
-        self.spec = self.node.get::<Function>("_mount")?.call((
+        self.frame = self.node.get::<Function>("_mount")?.call((
             &self.node,
             self.owner.map(PanelId::get),
             self.key.as_str(),
             opts,
         ))?;
-        self.frame = self.spec.get("document")?;
         let native = self.frame.get::<AnyUserData>("native")?;
         let reader = native.borrow::<Reader>()?;
         let layout = &reader.layout;
@@ -384,7 +431,6 @@ impl Mount {
         app.panels.document(
             id,
             generation,
-            vec![],
             reader
                 .state
                 .cursor
@@ -415,7 +461,8 @@ impl Mount {
             following: self.frame.get::<Table>("reader")?.get("follow")?,
             drag_id,
             generation,
-            navigation: None,
+            searching: reader.searching(),
+            selected: None,
             rows: vec![],
         };
         let Some(at) = reader.cursor() else {
@@ -449,20 +496,9 @@ impl Mount {
         let current = reader.state.cursor.as_ref().map_or(0, |p| p.row);
         let height = bounds.height as usize;
         let key = |i: usize| ItemId::Integer(layout.key(i.min(doc.rows() - 1)));
-        let half = (height / 2).max(1);
         app.panels
             .place_cursor(id, key(current), current, current.saturating_sub(top));
-        view.navigation = Some(Navigation {
-            selected: key(current),
-            first: key(0),
-            last: key(doc.rows() - 1),
-            up: key(current.saturating_sub(1)),
-            down: key(current + 1),
-            half_page_up: key(current.saturating_sub(half)),
-            half_page_down: key(current + half),
-            page_up: key(current.saturating_sub(height)),
-            page_down: key(current + height),
-        });
+        view.selected = Some(key(current));
         let sel = reader.selection(at);
         let decorate = self.node.get::<Option<Function>>("decorate")?;
         for i in top..(top + height).min(doc.rows()) {
@@ -492,7 +528,17 @@ impl Mount {
                     .min(margin);
                 crate::workspace::placements(&style, &mut line)?;
             }
+            let source_line = &p.item.lines[r.line];
+            let mut background_start = 0;
+            if line.background.is_none()
+                && i - base >= usize::from(p.item.gap) + usize::from(p.item.padding_top)
+                && i - base < p.rows.len() - usize::from(p.item.padding_bottom)
+            {
+                line.background.clone_from(&source_line.background);
+                background_start = r.background_start.min(bounds.width.into()) as u16;
+            }
             if i == current && cursorline.is_some() {
+                background_start = 0;
                 line.background.clone_from(&cursorline)
             }
             let matches = reader
@@ -505,7 +551,9 @@ impl Mount {
                     let byte = at - doc.line_start(at);
                     cells
                         .iter()
-                        .find(|(cols, b)| !cols.is_empty() && b.contains(&byte))
+                        .find(|(cols, b)| {
+                            !cols.is_empty() && (b.start == byte || b.contains(&byte))
+                        })
                         .map_or_else(
                             || r.fallback_column..r.fallback_column + 1,
                             |(cols, _)| cols.clone(),
@@ -564,7 +612,38 @@ impl Mount {
                 row_index: r.row_index,
                 cells,
             };
+            let mut underlines: Vec<_> = r
+                .actions
+                .iter()
+                .filter(|a| a.underline)
+                .map(|a| {
+                    a.range.start.min(bounds.width as usize) as u16
+                        ..a.range.end.min(bounds.width as usize) as u16
+                })
+                .collect();
+            let actions = &source_line.actions;
+            if !actions.is_empty() {
+                for (cols, bytes) in geometry.cells.iter().filter(|(_, bytes)| !bytes.is_empty()) {
+                    let j = actions.partition_point(|a| a.range.end <= bytes.start);
+                    if actions
+                        .get(j)
+                        .is_some_and(|a| a.underline && a.range.contains(&bytes.start))
+                    {
+                        let start = cols.start as u16;
+                        let end = cols.end as u16;
+                        if let Some(last) = underlines.last_mut()
+                            && last.end == start
+                        {
+                            last.end = end;
+                        } else {
+                            underlines.push(start..end);
+                        }
+                    }
+                }
+            }
             view.rows.push(DocumentRow {
+                background_start,
+                underlines,
                 extend,
                 key: key(i),
                 line,
