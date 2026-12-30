@@ -3157,7 +3157,9 @@ fn layout_focus_follows_the_requested_group_between_draft_and_terminal() {
             &format!("right='{key}'; naive.windows.focus_group(right)"),
         )
         .unwrap();
+        assert_eq!(app.focused_group(), Some(key));
         let panes = rt.compose(app, 101, 25);
+        assert_eq!(app.focused_group(), Some(key));
         assert_eq!(panes[0].id, left);
         let id = panes[1].id;
         assert_eq!(app.notice(), None);
@@ -3188,6 +3190,90 @@ fn layout_focus_follows_the_requested_group_between_draft_and_terminal() {
     .unwrap();
     rt.compose(&mut app, 101, 25);
     assert_eq!(app.panel(), left);
+}
+
+#[test]
+fn responsive_layout_sees_the_focused_terminal_and_releases_it_on_error() {
+    use naive_client::{TerminalPlacement, TerminalSpec};
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          local shell = ctx.terminals[1].resource
+          local window = ui.windows { key = "shell", resource = shell }
+          if ctx.width == 80 then return window end
+          assert(naive.terminals.current().resource == shell)
+          return ui.responsive(function(width)
+            local live = naive.terminals.list()
+            assert(#live == 1 and live[1].resource == shell, "missing terminal list")
+            local current = naive.terminals.current()
+            assert(current and current.resource == shell and current.host == "remote")
+            if width == 82 then error("responsive failed") end
+            return window
+          end)
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.show_terminal(
+        TerminalSpec {
+            host: Some("remote".into()),
+            cwd: "/work".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Reuse,
+    )
+    .unwrap();
+    rt.compose(&mut app, 80, 24);
+    assert!(app.focused_terminal().is_some());
+    rt.compose(&mut app, 81, 24);
+    assert_eq!(app.notice(), None);
+    assert!(rt.lua.app_data_ref::<crate::runtime::Terminals>().is_none());
+    rt.compose(&mut app, 82, 24);
+    assert!(app.notice().unwrap().contains("responsive failed"));
+    assert!(rt.lua.app_data_ref::<crate::runtime::Terminals>().is_none());
+}
+
+#[test]
+fn responsive_scope_shares_only_mounted_windows_at_the_allocated_size() {
+    let mut rt = parse(
+        r#"
+        local ui, scope = naive.ui, {}
+        ui.root(function(ctx)
+          local function pane(key, shared)
+            return ui.windows { key=key, scope=shared and scope or nil, resource=ctx.session.conversation,
+              render=function(win, visible)
+                assert(win.group==key and #visible==(shared and 2 or 1))
+                if shared then
+                  assert(visible[1].group=="left" and visible[2].group=="right")
+                  assert(visible[1].state and visible[2].state)
+                end
+                return win:view()
+              end }
+          end
+          return ui.split {key="outer",size=30,pane("other"),
+            ui.responsive(function(w,h)
+              assert(w==ctx.width-31 and h==ctx.height)
+              if w<50 then return pane("single") end
+              return ui.split {key="inner",pane("left",true),pane("right",true)}
+            end)}
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    for (width, count) in [(100, 3), (75, 2), (100, 3)] {
+        rt.compose(&mut app, width, 24);
+        assert_eq!(
+            app.window_leaves().iter().filter(|w| w.visible).count(),
+            count
+        );
+        assert_eq!(app.notice(), None);
+    }
 }
 
 #[test]
