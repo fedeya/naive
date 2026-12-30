@@ -447,11 +447,15 @@ impl Runtime {
             lua.create_function(
                 |lua, (text, language, width): (String, String, Option<usize>)| {
                     let width = width.unwrap_or(usize::MAX);
-                    styled_rows(
-                        lua,
-                        naive_ui::highlight_rows(&text, &language, width),
-                        width,
-                    )
+                    let highlighted = naive_ui::highlight_rows(&text, &language, width);
+                    let rows: Vec<_> = highlighted.iter().map(|(_, row)| row).collect();
+                    let out = styled_rows(lua, &rows, width)?;
+                    for (i, (line, _)) in highlighted.iter().enumerate() {
+                        if let Ok(entry) = out.raw_get::<Table>(i + 1) {
+                            entry.raw_set("line", *line)?;
+                        }
+                    }
+                    Ok(out)
                 },
             )?,
         )?;

@@ -32,6 +32,7 @@
 ---@field images? string[] Image source URLs reported by ui.html.
 ---@field image_alts? string[] Corresponding labels in logical HTML lines.
 ---@field heading? integer Level of the Markdown or HTML heading on this row, from 1 to 6.
+---@field line? integer One-based source line index reported by naive.syntax.highlight.
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
 ---@field width? integer Width in cells of a row from ui.image_rows.
 ---@field graphics? {column: integer, pixels: userdata}[] Image strips at zero-based columns.
