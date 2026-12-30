@@ -1540,7 +1540,7 @@ function materialize(state, index, changed, resized, accept, cache)
     members[#members + 1] = member
     runs[#runs + 1] = member.run
     local old = state.turns[member.run]
-    if not prefix and old and old.group and old.group.prefix then
+    if not prefix and old and old.group and old.group.prefix == member.run .. "/" then
       prefix = old.group.prefix
     end
   end

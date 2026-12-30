@@ -419,6 +419,35 @@ check("a plugin can split groups with join", function()
   check_history(app, { "Batch of 2", "Answer 2", "Single", "Answer 3" })
   assert(not app:screen():find("Answer 1"), app:screen())
 end)
+check("splitting a group on invalidate assigns distinct prefixes to each resulting group", function()
+  local app = start([[
+    grouped = true
+    T.render = {
+      join = function(prev, next) return grouped and prev.status == "done" and next.status == "done" end,
+      render = function(turns, view)
+        if turns[1].status ~= "done" then return T.views.full(turns[1], view) end
+        local children = {}
+        for i, turn in ipairs(turns) do
+          children[#children + 1] = ui.item(turn.prompt)
+          if i < #turns then children[#children + 1] = ui.item(turn.items[1]) end
+        end
+        return {
+          ui.fold { key = "checks", summary = "Group " .. #turns, children = children },
+          ui.item(turns[#turns].items[1]),
+        }
+      end,
+    }
+  ]])
+  for i = 1, 3 do
+    if i > 1 then app:submit("Check " .. i) end
+    app:notify("append", { text = "Answer " .. i })
+    app:notify("finish", {})
+  end
+  check_history(app, { "Group 3", "Answer 3" })
+  app:lua("grouped = false; naive.transcript.invalidate()")
+  check_history(app, { "Group 1", "Answer 1", "Answer 2", "Answer 3" })
+  assert(select(2, app:screen():gsub("Group 1", "")) == 3, app:screen())
+end)
 check("summary folds initial delegation acknowledgement and preserves late replies after another prompt", function()
   local app = start([[
     T.render = T.views.summary
