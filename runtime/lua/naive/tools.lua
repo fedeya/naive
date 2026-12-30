@@ -3,12 +3,46 @@ local M = {}
 local registry = {}
 local names = naive.bridge.shared("naive.tools")
 
+local annotation_fields = {
+  title = { key = "title", kind = "string" },
+  read_only = { key = "readOnlyHint", kind = "boolean" },
+  destructive = { key = "destructiveHint", kind = "boolean" },
+  idempotent = { key = "idempotentHint", kind = "boolean" },
+  open_world = { key = "openWorldHint", kind = "boolean" },
+}
+
+local function wire_annotations(spec)
+  if spec == nil then return nil end
+  assert(type(spec) == "table", "expected a table for tool annotations")
+  local out = {}
+  for key, value in pairs(spec) do
+    local field = assert(annotation_fields[key], "unknown tool annotation: " .. tostring(key))
+    assert(type(value) == field.kind and (field.kind ~= "string" or value:find("%S") ~= nil),
+      "invalid tool annotation: " .. key)
+    out[field.key] = value
+  end
+  if next(out) then return out end
+end
+
+local function wire_meta(meta)
+  if meta == nil then return nil end
+  assert(type(meta) == "table", "expected a table for tool meta")
+  local out = {}
+  for key, value in pairs(meta) do
+    assert(type(key) == "string" and key ~= "", "expected string keys in tool meta")
+    out[key] = value
+  end
+  if next(out) then return out end
+end
+
 ---@param name string
 ---@param spec Naive.Tool
 function M.register(name, spec)
   assert(type(name) == "string" and #name <= 128 and name:match("^[%w_.-]+$"), "invalid tool name")
   assert(type(spec.run) == "function" and type(spec.description) == "string", "expected a tool description and callback")
   assert(not spec.input_schema or spec.input_schema.type == "object", "expected an object schema")
+  wire_annotations(spec.annotations)
+  wire_meta(spec.meta)
   if spec.program then
     assert(type(spec.program) == "string" and spec.program:sub(1, 1) == "/", "expected an absolute program path")
     assert(type(spec.cwd) == "string" and spec.cwd:sub(1, 1) == "/", "program tools require an absolute cwd")
@@ -55,6 +89,8 @@ function M.list(cwd)
       tools[#tools + 1] = {
         name = name, description = spec.description,
         inputSchema = spec.input_schema or { type = "object", properties = {}, additionalProperties = false },
+        annotations = wire_annotations(spec.annotations),
+        _meta = wire_meta(spec.meta),
       }
     end
   end

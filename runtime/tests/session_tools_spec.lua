@@ -4,7 +4,7 @@ local function fixture()
   local function session(id, root)
     return {
       id = id, uuid = ("%08x-0000-0000-0000-000000000000"):format(id),
-      root = root, project = "same-name", cwd = root .. "/worktree-" .. id, updated_at = id,
+      root = root, project = "same-name", cwd = root .. "/worktree-" .. id, updated_at = id, visited = id,
       links = {}, preview = "unsent draft", title = "Task " .. id, provider = "codex",
     }
   end
@@ -228,4 +228,43 @@ t.it("keeps a verified literal hit if the newer history page is unavailable", fu
   local past = call("search_sessions", { query = "answer", cursor = sessions[3].uuid .. ":3" })
   t.eq(1, past.unavailable)
   t.eq(0, #past.sessions)
+end)
+
+t.it("lists open and discovered projects with filtering and paging", function()
+  local call = fixture()
+  local projects = require("naive.projects")
+  local orig_list = projects.list
+  local orig_wait = naive.tools.wait
+  local orig_defer = naive.defer
+  local deferred = {}
+  naive.defer = function(_, fn) deferred[#deferred + 1] = fn end
+  naive.tools.wait = function(_, fn)
+    local queue = deferred
+    deferred = {}
+    for _, run in ipairs(queue) do run() end
+    return fn()
+  end
+  projects.list = function(done)
+    done({
+      { name = "one", path = "/one", open = true },
+      { name = "two", path = "/two", open = true },
+      { name = "alpha", path = "/code/alpha", open = false },
+    })
+  end
+  local ok, err = pcall(function()
+    local all = call("list_projects", { limit = 2 })
+    t.eq({ 3, 2, 2 }, { all.total, #all.projects, all.next_offset })
+    t.eq({ true, true }, { all.projects[1].current, all.projects[1].open })
+    t.eq(false, all.projects[2].current)
+    local page2 = call("list_projects", { limit = 2, offset = all.next_offset })
+    t.eq({ "alpha", false, nil }, { page2.projects[1].name, page2.projects[1].open, page2.next_offset })
+    local filtered = call("list_projects", { query = "ALP" })
+    t.eq({ 1, "/code/alpha" }, { filtered.total, filtered.projects[1].path })
+    local open = call("list_projects", { open_only = true })
+    t.eq(2, open.total)
+    assert(not pcall(call, "list_projects", { limit = 0 }))
+    assert(not pcall(call, "list_projects", { query = "   " }))
+  end)
+  projects.list, naive.tools.wait, naive.defer = orig_list, orig_wait, orig_defer
+  assert(ok, err)
 end)

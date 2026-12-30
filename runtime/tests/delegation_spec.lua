@@ -218,3 +218,65 @@ t.it("respects native approval rules when delegating to an ACP agent", function(
   assert(not pcall(native, { options = { permissions = "full" } }))
   assert(not pcall(fixture("workspace", levels), {}))
 end)
+
+t.it("interrupts another running session within permissions and points delegates to stop_task", function()
+  local _, sessions = fixture("workspace", { "workspace", "full" })
+  sessions[2] = { id = 2, uuid = "peer", provider = "claude", root = "/work", ready = true, busy = true,
+    status = "working", options = { option("permissions", "workspace", { "workspace", "full" }) }, links = {} }
+  sessions[3] = { id = 3, uuid = "child", parent = 1, provider = "claude", root = "/work", ready = true, busy = true,
+    status = "working", options = { option("permissions", "workspace", { "workspace", "full" }) },
+    links = { ["naive:report"] = "pending" } }
+  local interrupted = {}
+  naive.defer = function(_, fn) fn() end
+  naive.sessions.interrupt = function(id) interrupted[#interrupted + 1] = id return true end
+
+  assert(not pcall(delegation.interrupt, { session = 1 }, { session_id = "p" }))
+  assert(not pcall(delegation.interrupt, { session = 1 }, { session_id = "child" }))
+  sessions[2].options[1].value = "full"
+  assert(not pcall(delegation.interrupt, { session = 1 }, { session_id = "peer" }))
+  sessions[2].options[1].value = "workspace"
+  local active = delegation.interrupt({ session = 1 }, { session_id = "peer" })
+  t.eq({ "peer", "interrupting", true, 2 }, { active.session_id, active.status, active.interrupted, interrupted[1] })
+  sessions[2].busy, sessions[2].status = false, "done"
+  local idle = delegation.interrupt({ session = 1 }, { session_id = "peer" })
+  t.eq({ false, "done", 1 }, { idle.interrupted, idle.status, #interrupted })
+end)
+
+t.it("settles the calling session at turn end and settles idle peer sessions within permissions", function()
+  local _, sessions = fixture("workspace", { "workspace", "full" })
+  sessions[2] = { id = 2, uuid = "peer", provider = "claude", root = "/work", ready = true, busy = false,
+    status = "done", options = { option("permissions", "workspace", { "workspace", "full" }) }, links = {} }
+  local stages = {}
+  naive.system = function() end
+  naive.defer = function(_, fn) fn() end
+  naive.sessions.set_stage = function(id, stage)
+    sessions[id].stage = stage
+    stages[#stages + 1] = { id, stage }
+  end
+
+  local self_reply = delegation.settle({ session = 1 }, {})
+  t.eq({ true, true, nil }, { self_reply.settled, self_reply.settles_when_turn_ends, sessions[1].stage })
+  sessions[1].busy = false
+  naive.sessions.events.finished:emit({ session = sessions[1], turn_uuid = "t1", outcome = "interrupted" })
+  t.eq(nil, sessions[1].stage)
+
+  delegation.settle({ session = 1 }, {})
+  naive.sessions.events.synced:emit({ session = sessions[1] })
+  t.eq(nil, sessions[1].stage)
+  naive.sessions.events.finished:emit({ session = sessions[1], turn_uuid = "t2", outcome = "completed" })
+  t.eq("settled", sessions[1].stage)
+
+  local reopen = delegation.settle({ session = 1 }, { settled = false })
+  t.eq({ false, nil }, { reopen.settled, sessions[1].stage })
+
+  sessions[2].busy = true
+  assert(not pcall(delegation.settle, { session = 1 }, { session_id = "peer" }))
+  sessions[2].busy = false
+  sessions[2].options[1].value = "full"
+  assert(not pcall(delegation.settle, { session = 1 }, { session_id = "peer" }))
+  sessions[2].options[1].value = "workspace"
+  local peer = delegation.settle({ session = 1 }, { session_id = "peer" })
+  t.eq({ "peer", true, "settled" }, { peer.session_id, peer.settled, sessions[2].stage })
+  local peer_reopen = delegation.settle({ session = 1 }, { session_id = "peer", settled = false })
+  t.eq({ false, nil }, { peer_reopen.settled, sessions[2].stage })
+end)

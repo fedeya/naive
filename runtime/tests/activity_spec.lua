@@ -294,3 +294,19 @@ t.it("tells the parent of a task when the pull request is ready or stuck", funct
   pass()
   t.eq({ 5, 0 }, { #sent, #schedules.list(session) })
 end)
+
+t.it("unwatches without unlinking and refuses to schedule an already terminal PR", function()
+  local session, _, _, _, watch = world()
+  watch()
+  t.eq({ "linked", 1 }, { session.links[url], #schedules.list(session) })
+  local stopped = tools.call(session, nil, "unwatch_pull_request", { url = url })
+  t.eq({ url, false, true, "linked", 0 },
+    { stopped.url, stopped.watching, stopped.was_watching, session.links[url], #schedules.list(session) })
+  local again = tools.call(session, nil, "unwatch_pull_request", { url = url })
+  t.eq({ false, false }, { again.watching, again.was_watching })
+
+  session.links[url] = "merged"
+  local done = watch()
+  t.eq({ false, "merged", 0 }, { done.watching, done.state, #schedules.list(session) })
+  assert(done.next:find("already merged", 1, true), done.next)
+end)

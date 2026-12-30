@@ -53,6 +53,7 @@ local find = {
 
 naive.tools.register("find_external_sessions", {
   description = "List conversations from other programs, such as T3 Code, Codex, Claude Code and OpenCode, that are not in Naive yet. Newest first, with settled ones after the rest. Pass their id to import_sessions.",
+  annotations = { title = "Find external sessions", read_only = true, destructive = false, idempotent = true, open_world = false },
   input_schema = { type = "object", properties = find, additionalProperties = false },
   run = function(ctx, args)
     check_known(args, find)
@@ -103,6 +104,7 @@ local ids = {
 naive.tools.register("import_sessions", {
   description = "Add conversations from other programs to Naive. They keep their history and stage, and stay in the background. This sends no prompt.",
   instructions = "Use import_sessions only for conversations the user asked to import. If the request is broad, show what find_external_sessions returned and let the user choose. If a result is recently_active, tell the user to stop it in the other program before replying in Naive.",
+  annotations = { title = "Import external sessions", read_only = false, destructive = false, idempotent = true, open_world = false },
   input_schema = { type = "object", properties = ids, required = { "ids" }, additionalProperties = false },
   run = function(_, args)
     check_known(args, ids)

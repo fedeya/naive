@@ -250,9 +250,31 @@ schedules.register(kind, {
 ---@param args {url: string}
 function M.watch(ctx, args)
   assert(naive.g.github ~= false, "The user has disabled GitHub checks")
+  assert(type(args.url) == "string" and args.url:match(pattern) and #args.url <= 512,
+    "Expected https://github.com/owner/repo/pull/number")
+  local session = naive.sessions.list({ id = ctx.session })[1]
+  local known_url, known_state
+  for link_url, state in pairs(ctx.links or {}) do
+    if link_url:lower() == args.url:lower() then
+      known_url, known_state = link_url, state
+      break
+    end
+  end
+  if known_state == "merged" or known_state == "closed" then
+    if session then
+      for _, entry in ipairs(schedules.list(session)) do
+        if entry.action == kind and entry.args.url:lower() == known_url:lower() then
+          schedules.cancel(ctx.session, entry.id)
+        end
+      end
+    end
+    return {
+      url = known_url, watching = false, state = known_state,
+      next = ("This pull request is already %s, so there is nothing to watch. Report that and end your turn."):format(known_state),
+    }
+  end
   local url = github.link(ctx, { url = args.url }).url
   assert(url:match(pattern), "Expected https://github.com/owner/repo/pull/number")
-  local session = naive.sessions.list({ id = ctx.session })[1]
   if session then
     for _, entry in ipairs(schedules.list(session)) do
       if entry.action == kind and entry.args.url:lower() == url:lower() then schedules.cancel(ctx.session, entry.id) end
@@ -261,9 +283,29 @@ function M.watch(ctx, args)
   local entry = wait(ctx.session, url, { since = os.date("!%Y-%m-%dT%H:%M:%SZ") --[[@as string]] })
   poll.soon(30)
   return {
-    schedule_id = entry.id,
+    schedule_id = entry.id, url = url, watching = true,
     next = "End your turn. Naive wakes you when checks fail or pass, somebody comments or a conflict appears. Do not poll.",
   }
+end
+
+---Stop watching a pull request for this session without unlinking it.
+---@param ctx Naive.AgentContext
+---@param args {url: string}
+function M.unwatch(ctx, args)
+  assert(type(args.url) == "string" and args.url:match(pattern) and #args.url <= 512,
+    "Expected https://github.com/owner/repo/pull/number")
+  local session = naive.sessions.list({ id = ctx.session })[1]
+  local matched, count = nil, 0
+  if session then
+    for _, entry in ipairs(schedules.list(session)) do
+      if entry.action == kind and entry.args.url:lower() == args.url:lower() then
+        matched = matched or entry.args.url
+        schedules.cancel(ctx.session, entry.id)
+        count = count + 1
+      end
+    end
+  end
+  return { url = matched or args.url, watching = false, was_watching = count > 0 }
 end
 
 local scope = naive.scope("schedules", { role = "daemon" })
