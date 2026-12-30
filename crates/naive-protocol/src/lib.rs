@@ -223,14 +223,6 @@ impl TerminalSnapshot {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Importable {
-    pub conversation: ConversationRef,
-    pub cwd: HostPath,
-    pub title: Option<String>,
-    pub updated_at: i64,
-}
-
 fn present_payload<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(de).map(Some)
 }
@@ -311,6 +303,7 @@ pub enum ClientRequest {
     LoadOlder(Uuid),
     SyncHistory(Uuid),
     SearchTurns(naive_core::TurnSearch),
+    TurnRelations(naive_core::RelationRequest),
     /// Acknowledge only the completed_at value the reader has seen.
     MarkRead {
         session: Uuid,
@@ -355,11 +348,6 @@ pub enum ClientRequest {
         action: String,
         text: Option<String>,
     },
-    SetOption {
-        session: Uuid,
-        option: String,
-        value: String,
-    },
     SetBackend {
         session: Uuid,
         remember: bool,
@@ -391,25 +379,6 @@ pub enum ClientRequest {
 
     ListProjects,
     ResolvePath(HostPath),
-    ListFiles {
-        cwd: HostPath,
-        query: String,
-        limit: u32,
-    },
-    ReadFile {
-        path: HostPath,
-        offset: u64,
-        limit: u32,
-    },
-    GitStatus(HostPath),
-    ListImportable {
-        cwd: HostPath,
-        provider: String,
-    },
-    ImportSession {
-        cwd: HostPath,
-        conversation: ConversationRef,
-    },
 
     TerminalColors([Option<[u8; 3]>; 2]),
     OpenTerminal {
@@ -452,6 +421,7 @@ pub enum DaemonReply {
     Ok,
     HistorySynced(usize),
     SearchResults(naive_core::SearchPage),
+    TurnRelations(Vec<naive_core::TurnRelation>),
     SessionCreated(Uuid),
     SessionSnapshot(SessionSnapshot),
     Older {
@@ -461,14 +431,6 @@ pub enum DaemonReply {
     },
     Projects(Vec<HostPath>),
     ResolvedPath(HostPath),
-    Files(Vec<HostPath>),
-    File {
-        len: u32,
-        eof: bool,
-    },
-    /// Git porcelain v1, NUL-delimited, preserving arbitrary path bytes.
-    GitStatus(Vec<u8>),
-    Importable(Vec<Importable>),
     /// OpenTerminal and AttachTerminal both establish an output subscription.
     TerminalOpened(TerminalSnapshot),
 }

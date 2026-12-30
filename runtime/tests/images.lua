@@ -42,7 +42,7 @@ reader:lua("assert(next(missing) == nil)")
 reader:feed("<BS>")
 reader:lua('assert(missing["116"] and missing["129"])')
 
-local app = reply("![Before](one%20shot.png)\n\n[After](two.PNG)\n\nDone")
+local app = reply("![Before](one%20shot.png) v1\n\n[After](two.PNG)\n\nDone")
 local screen = app:screen()
 local first = assert(screen:find("Before"))
 local top = assert(screen:find("▀", first))
@@ -474,4 +474,87 @@ for _, height in ipairs({ 0, 18, 24 }) do
   assert(#restored == 1)
   inline:click(left, top)
   assert(inline:screen():find("Esc close"), inline:screen())
+end
+
+do
+  local function write_png(path, bytes)
+    local file = assert(io.open(path, "wb"))
+    file:write(bytes)
+    file:close()
+  end
+  write_png(
+    "screens/cold1.png",
+    "\137\80\78\71\13\10\26\10\0\0\0\13\73\72\68\82\0\0\0\1\0\0\0\1\8\2\0\0\0\144\119\83\222\0\0\0\12\73\68\65\84\120\156\99\248\207\192\0\0\3\1\1\0\201\254\146\239\0\0\0\0\73\69\78\68\174\66\96\130"
+  )
+  write_png(
+    "screens/cold2.png",
+    "\137\80\78\71\13\10\26\10\0\0\0\13\73\72\68\82\0\0\0\1\0\0\0\1\8\2\0\0\0\144\119\83\222\0\0\0\12\73\68\65\84\120\156\99\96\248\207\0\0\2\2\1\0\123\9\129\120\0\0\0\0\73\69\78\68\174\66\96\130"
+  )
+
+  local persisted = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
+  persisted:open("screens")
+  persisted:lua([[
+    local images = require("naive.images")
+    local h1 = "dcf5e1eea025f4e1f2dafcaf87b6a0a2625446a38f6c8da653d6aad69b40b06b"
+    assert(not naive.image.cached(h1))
+    local saved = { graphic = h1, width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" }
+    naive.transcript.bodies.message = function(item, view)
+      local text = view.text()
+      local offset = assert(text:find(")", 1, true))
+      local entry = { offset = offset, thumbnail = saved }
+      return {
+        format = "markdown",
+        images = { {
+          offset = offset,
+          thumbnail = images.resolve(saved, images.entry_source(entry, "./screens", function()
+            return images.markdown_links(text)
+          end)),
+        } },
+        columns = 88, rows = 22,
+      }
+    end
+  ]])
+  persisted:submit("Reopen persisted image")
+  persisted:notify("reply", { session = 1, text = "![Shot](cold1.png)" })
+  local repaired = false
+  for _ = 1, 60 do
+    local _, layers = persisted:native()
+    if #layers == 1 then
+      repaired = true
+      break
+    end
+    persisted:wait(25)
+  end
+  assert(repaired, "Persisted image did not recover to a native graphic layer")
+
+  local viewer = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
+  viewer:open("screens")
+  viewer:lua([[
+    local h2 = "d1826dba838bbec2b20a4aa746f8c7da10e8c25262920b2b2c2771da695a9643"
+    assert(not naive.image.cached(h2))
+    naive.windows.session = function() return 1 end
+    naive.sessions.turns = function()
+      return { { items = { {
+        kind = "message",
+        text = "![Shot](cold2.png)",
+        data = { images = { {
+          offset = 18, path = "cold2.png",
+          thumbnail = { graphic = h2, width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
+        } } },
+      } } } }
+    end
+  ]])
+  viewer:feed(":images<CR>")
+  local shown = false
+  for _ = 1, 60 do
+    local _, layers = viewer:native()
+    if viewer:screen():find("Esc close", 1, true) and #layers == 1 then
+      shown = true
+      break
+    end
+    viewer:wait(25)
+  end
+  assert(shown, "Fullscreen viewer did not recover unrendered persisted image\n" .. viewer:screen())
+  os.remove("screens/cold1.png")
+  os.remove("screens/cold2.png")
 end

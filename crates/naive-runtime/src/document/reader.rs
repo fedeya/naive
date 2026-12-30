@@ -49,6 +49,28 @@ impl Layout {
         if let Some(block) = &part.item.table {
             t.set("source_byte", block.source_byte(r.line, p.byte))?;
         }
+        if !r.media.is_empty() {
+            let slots = lua.create_table()?;
+            for slot in &r.media {
+                let entry = lua.create_table()?;
+                let id = match &part.item.table {
+                    Some(block) => block.media[slot.index].spec.id.as_ref(),
+                    None => part.item.lines[r.line]
+                        .media
+                        .as_ref()
+                        .and_then(|m| m.id.as_ref()),
+                };
+                if let Some(id) = id {
+                    entry.set("id", store::media_id(lua, id)?)?;
+                }
+                entry.set("column", slot.column)?;
+                entry.set("width", slot.width)?;
+                entry.set("height", slot.height)?;
+                entry.set("row", slot.row)?;
+                slots.push(entry)?;
+            }
+            t.set("media", slots)?;
+        }
         t.set("index", p.row + 1)?;
         t.set("row_index", r.row_index)?;
         Ok(t)
@@ -72,7 +94,7 @@ impl Layout {
         let start = p.source.first_row(n);
         if p.rows[start].row_index.is_some() {
             let end = if n + 1 == p.source.lines() {
-                p.rows.len()
+                p.rows.len() - usize::from(p.item.padding_bottom)
             } else {
                 p.source.first_row(n + 1)
             };
@@ -87,7 +109,7 @@ impl Layout {
     }
     /// Whether a cursor placed on this row stays on it. One on padding, a gap
     /// or a border moves to the text it belongs to.
-    fn holds(&self, row: usize) -> bool {
+    pub(super) fn holds(&self, row: usize) -> bool {
         let r = self.row(row).1;
         r.row_index.is_some()
             || self
@@ -842,7 +864,7 @@ impl Reader {
                     start = pos.row.saturating_sub(height / 2).min(last);
                 }
                 start = show(start, pos.row);
-                if (moved || targeted) && pos.row < height && pos.row == layout.source.first_row(0)
+                if (moved || targeted) && pos.row < height && (0..pos.row).all(|r| !layout.holds(r))
                 {
                     start = 0;
                 }
@@ -1200,7 +1222,7 @@ impl UserData for Reader {
                     .source
                     .cells(row)
                     .into_iter()
-                    .find(|(_, bytes)| bytes.contains(&byte))
+                    .find(|(_, bytes)| bytes.start == byte || bytes.contains(&byte))
                     .and_then(|(cols, _)| {
                         line.actions.iter().find(|a| a.range.contains(&cols.start))
                     })
@@ -1336,6 +1358,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn table_slots_remeasure_prepared_rows_for_each_reader() -> Result<()> {
+        let lua = Lua::new();
+        let lent = lua.create_table()?;
+        super::super::stream::install(&lua, &lent)?;
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(r#"
+            local api,store = ...
+            local md = "π\n\n| a | b |\n|---|---|\n| ![Antes](x) | ![Ahora](y) |"
+            local specs = {
+                {id="left",offset=md:find("x)",1,true)+1,width_px=100,height_px=100,max_columns=8,action="first"},
+                {id=2,offset=#md-2,width_px=100,height_px=100,max_columns=8,action="second"}
+            }
+            local ops = api.markdown_blocks(md,{prefix="t",width=60,media=specs})
+            local item = ops.inserted[2].item
+            assert(item.kind=="table" and item.start_byte==4 and item.end_byte==#md)
+            assert(ops.inserted[1].item.kind=="paragraph")
+            store:replace {item}
+        "#).call::<()>((lent,data.clone()))?;
+        let mount = |prior: Option<&Reader>, h: usize| {
+            let opts: Table = lua
+                .load("return {width=60,height=30,cell={width=8,height=...}}")
+                .call(h)?;
+            Reader::mount(&*data.borrow::<Store>()?, prior, opts, 1)
+        };
+        let first = mount(None, 16)?;
+        let second = mount(Some(&first), 8)?;
+        for (r, height) in [(&first, 4), (&second, 8)] {
+            assert_eq!(r.layout.source.text(1), "Antes\tAhora");
+            let row = r.layout.parts[0]
+                .rows
+                .iter()
+                .position(|r| !r.media.is_empty())
+                .unwrap();
+            let point = r.layout.point(&lua, &r.layout.start(row + height - 1))?;
+            let slots: Vec<Table> = point.get("media")?;
+            assert_eq!(slots[0].get::<String>("id")?, "left");
+            assert_eq!(slots[1].get::<i64>("id")?, 2);
+            for slot in slots {
+                assert_eq!(slot.get::<usize>("height")?, height);
+                assert_eq!(slot.get::<usize>("row")?, height);
+            }
+            assert!(r.layout.row(row + height).1.media.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn table_layout_survives_sibling_updates_and_tracks_raw_bytes() -> Result<()> {
         let lua = Lua::new();
         let data = lua.create_userdata(Store::default())?;
@@ -1375,6 +1444,106 @@ mod tests {
                     .iter()
                     .any(|(_, b)| *b == (2..5))
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn markdown_previews_preserve_line_ids_cursor_and_viewport() -> Result<()> {
+        let lua = Lua::new();
+        let api = lua.create_table()?;
+        super::super::stream::install(&lua, &api)?;
+        let data = lua.create_userdata(Store::default())?;
+        let publish = lua
+            .load(
+                r#"
+                local api, store, first, show = ...
+                local media = {{id="pic",url="x",width_px=20,height_px=20,max_rows=3}}
+                local opts = {prefix="m",width=60,media=show and media or nil}
+                local ops = api.markdown_blocks(first.."\n- target\n- after\n- last",opts)
+                store:replace {ops.inserted[1].item}
+                "#,
+            )
+            .into_function()?;
+        for (first, target, added) in [
+            ("- caption ![pic](x)", 2, 1),
+            ("- ![pic](x)", 2, 0),
+            ("- ![](x)", 2, 0),
+            ("- caption\n  ![](x)", 2, 1),
+            ("- caption\n  ![](x)\n  ![](x)", 2, 2),
+            ("- caption\n  ![](y)\n  ![pic](x)", 4, 0),
+            ("- [Watch](x)", 2, 1),
+            ("- caption ![pic](x) ![pic](x)", 2, 2),
+        ] {
+            let mount = |prior: Option<&Reader>, show| {
+                publish.call::<()>((&api, &data, first, show))?;
+                let opts = lua.create_table()?;
+                opts.set("width", 60)?;
+                opts.set("height", 2)?;
+                opts.set("wheel", if prior.is_none() { target - 1 } else { 0 })?;
+                Reader::mount(&*data.borrow::<Store>()?, prior, opts, 1)
+            };
+            let mut before = mount(None, false)?;
+            before.state.cursor = Some(Point {
+                byte: 4,
+                ..before.layout.start(target - 1)
+            });
+            let loaded = mount(Some(&before), true)?;
+            let removed = mount(Some(&loaded), false)?;
+            for (reader, extra) in [(&before, 0), (&loaded, added), (&removed, 0)] {
+                let lines = &reader.layout.parts[0].item.lines;
+                let index = target - 1 + extra;
+                assert_eq!(lines[index].text, "- target", "{first}");
+                assert_eq!(lines[index].id, target.to_string(), "{first}");
+                assert_eq!(lines[index + 1].id, (target + 1).to_string());
+                let ids: HashSet<_> = lines.iter().map(|l| &l.id).collect();
+                assert_eq!(ids.len(), lines.len());
+                for row in [cursor(reader), top(reader)] {
+                    assert_eq!(reader.layout.row(row).1.text, "• target", "{first}");
+                }
+                assert_eq!(reader.state.cursor.as_ref().unwrap().byte, 4);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_lines_publish_exact_slots_and_keep_decorations() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store = ...
+            store:replace {{ id="doc",lines={
+                {id="intro",text="Intro"},
+                {id="image",prefix={text="• "},continuation={text="▎ "},
+                  media={id="pic",column=2,width_px=2,height_px=1,max_rows=3,action="open"}},
+                {id="after",text="After"},
+            }}}
+        "#,
+        )
+        .call::<()>(data.clone())?;
+        let opts: Table = lua.load("return {width=14,height=12}").eval()?;
+        let r = Reader::mount(&*data.borrow::<Store>()?, None, opts, 1)?;
+        for i in 0..5 {
+            let pos = r.layout.point(&lua, &r.layout.start(i))?;
+            if i == 0 || i == 4 {
+                assert!(!pos.contains_key("media")?);
+                continue;
+            }
+            let row = r.layout.row(i).1;
+            assert_eq!(row.spans[0].text, if i == 1 { "• " } else { "▎ " });
+            assert_eq!(row.actions[0].range, 2..14);
+            lua.load(
+                r#"
+                local p,i=...
+                local slot = p.media[1]
+                assert(#p.media==1 and slot.id=="pic" and slot.column==2)
+                assert(slot.row==i and p.row_index==i and slot.width==12 and slot.height==3)
+                assert(not slot.max_columns and not slot.max_rows)
+            "#,
+            )
+            .call::<()>((pos, i))?;
         }
         Ok(())
     }
@@ -1659,6 +1828,130 @@ mod tests {
         "#,
         )
         .call::<()>(reader)?;
+        Ok(())
+    }
+
+    #[test]
+    fn paging_to_a_top_table_reveals_its_border_and_reaches_row_zero() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store = ...
+            local items = {
+                {
+                    id = "tbl",
+                    markdown_table = "| Left | Right |\n| --- | --- |\n| ![one](a.jpg) | ![two](b.jpg) |",
+                    media = {
+                        { id = 1, url = "a.jpg", width_px = 160, height_px = 320, max_rows = 16 },
+                        { id = 2, url = "b.jpg", width_px = 160, height_px = 320, max_rows = 16 },
+                    },
+                },
+            }
+            for i = 1, 12 do
+                items[#items + 1] = { id = "p" .. i, lines = { { id = "1", text = "line " .. i } } }
+            end
+            store:replace(items)
+        "#,
+        )
+        .call::<()>(data.clone())?;
+        let grammar = crate::modal::install(&lua, &lua.create_table()?)?;
+        let step = |r: &Reader, target: &str| -> Result<Option<Table>> {
+            let cmd = lua.create_userdata(super::Resolved(naive_client::ModalAction {
+                target: Target::Primitive(target.into()),
+                ..naive_client::ModalAction::new(Op::Move)
+            }))?;
+            super::input(&lua, &grammar, r, Value::UserData(cmd))
+        };
+        let mount_wide = |old: Option<&Reader>, wheel: isize| {
+            remount(&lua, &data, old, true, |o| {
+                o.set("width", 60)?;
+                if wheel != 0 {
+                    o.set("wheel", wheel)?;
+                }
+                Ok(())
+            })
+        };
+        let mut r = mount_wide(None, 0)?;
+        assert!(r.follow);
+        assert!(r.top.as_ref().unwrap().row > 0);
+        for _ in 0..10 {
+            let Some(res) = step(&r, "half_page_up")? else {
+                break;
+            };
+            r.pending.motion = Some(Motion {
+                cursor: Some(Point::read(res.get("cursor")?)?),
+                ..Default::default()
+            });
+            r = mount_wide(Some(&r), 0)?;
+        }
+        assert_eq!(r.top.as_ref().unwrap().row, 0);
+        assert_eq!(cursor(&r), 1);
+
+        r = mount_wide(Some(&r), 1)?;
+        assert_eq!(r.top.as_ref().unwrap().row, 1);
+        let res = step(&r, "half_page_up")?.expect("top reveal");
+        r.pending.motion = Some(Motion {
+            cursor: Some(Point::read(res.get("cursor")?)?),
+            ..Default::default()
+        });
+        r = mount_wide(Some(&r), 0)?;
+        assert_eq!(r.top.as_ref().unwrap().row, 0);
+
+        for (shape, expected) in [(Shape::Character, "character"), (Shape::Line, "line")] {
+            r.pending.motion = Some(Motion {
+                cursor: Some(r.layout.start(1)),
+                anchor: Some(r.layout.start(1)),
+                shape: Some(shape),
+                ..Default::default()
+            });
+            r = mount_wide(Some(&r), 0)?;
+            r = mount_wide(Some(&r), 1)?;
+            assert_eq!(r.top.as_ref().unwrap().row, 1);
+            let res = step(&r, "half_page_up")?.expect("visual top reveal");
+            assert_eq!(
+                res.get::<Option<String>>("shape")?.as_deref(),
+                Some(expected)
+            );
+            let anchor = Point::read(res.get::<Table>("anchor")?)?;
+            assert_eq!(anchor.row, 1);
+            r.pending.motion = Some(Motion {
+                cursor: Some(Point::read(res.get("cursor")?)?),
+                anchor: Some(anchor),
+                shape: Some(shape),
+                ..Default::default()
+            });
+            r = mount_wide(Some(&r), 0)?;
+            assert_eq!(r.top.as_ref().unwrap().row, 0);
+            assert_eq!(r.state.anchor.as_ref().map(|p| p.row), Some(1));
+            assert_eq!(r.state.shape, Some(shape));
+        }
+
+        r.pending.motion = Some(Motion {
+            cursor: Some(r.layout.start(1)),
+            ..Default::default()
+        });
+        r = mount_wide(Some(&r), 0)?;
+
+        for _ in 0..10 {
+            let Some(res) = step(&r, "half_page_down")? else {
+                break;
+            };
+            if res.get::<Option<bool>>("follow")? == Some(true) {
+                r.pending.follow = Some(true);
+            }
+            if let Some(c) = res.get::<Option<Table>>("cursor")? {
+                r.pending.motion = Some(Motion {
+                    cursor: Some(Point::read(c)?),
+                    ..Default::default()
+                });
+            }
+            r = mount_wide(Some(&r), 0)?;
+            if r.follow {
+                break;
+            }
+        }
+        assert!(r.follow);
         Ok(())
     }
 }

@@ -57,7 +57,7 @@ t.it("allows replacing and disabling the key preview", function(app)
       } }
     end,
   }
-  t.eq({ title = "Custom", text = "[i" }, app:key_preview("[", false, 40, 6))
+  t.eq({ title = "Custom", text = "[s" }, app:key_preview("[", false, 40, 6))
   defaults.setup { which_key = false }
   t.eq(nil, app:key_preview("["))
 end)

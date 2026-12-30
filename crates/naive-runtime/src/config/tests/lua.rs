@@ -18,6 +18,11 @@ impl TestApp {
 
     fn apply(&mut self, effect: Effect) -> Result<Option<&'static str>> {
         match effect {
+            Effect::Relations(token, _) => {
+                let reply = Msg::Related(token, Err("No local storage".into()));
+                let effect = self.runtime.update(&mut self.app, reply).effect;
+                self.apply(effect)
+            }
             Effect::None | Effect::Connect(..) => Ok(None),
             Effect::Terminal(
                 spec,

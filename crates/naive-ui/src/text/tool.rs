@@ -1,64 +1,15 @@
 //! Tool output keeps its original byte positions, including across ANSI escapes.
-use super::{MUTED, Run, TextFormat, TextRow, TextStyle, Writer, glyphs, syntax, wrap};
+use super::{MUTED, Run, TextRow, TextStyle, Writer, glyphs, syntax, wrap};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ToolBody {
-    Text(TextFormat),
     Shell,
     Code(String),
     Search,
-    Image(super::Thumbnail),
-    Illustrated(Vec<(usize, super::Thumbnail)>),
 }
 
 impl ToolBody {
-    pub fn message_rows(
-        &self,
-        text: &str,
-        width: usize,
-        actions: &[super::TextAction],
-    ) -> Vec<TextRow> {
-        if let Self::Text(format) = self {
-            return format.message_rows_with_actions(text, width, actions);
-        }
-        if let Self::Illustrated(images) = self {
-            let mut rows = TextFormat::Markdown.message_rows_with_actions(text, width, actions);
-            let mut end = rows.len();
-            for (offset, image) in images.iter().rev() {
-                let mut at = rows[..end].partition_point(|r| r.offset <= *offset);
-                while at > 0 && rows[at - 1].text.is_empty() {
-                    at -= 1;
-                }
-                end = at;
-                let below = rows[at..].iter().find(|row| row.filler.is_none());
-                let place = below.map_or(offset + 1, |row| row.offset.min(offset + 1));
-                let mut image = image.lines("", width);
-                for row in &mut image {
-                    row.offset = place;
-                }
-                rows.splice(at..at, image);
-            }
-            for i in 1..rows.len() {
-                if rows[i].filler.is_some() {
-                    let row = std::mem::take(&mut rows[i]);
-                    rows[i] = row.fill(Some(&rows[i - 1]));
-                }
-            }
-            return rows;
-        }
-        self.rows(text, width)
-    }
-
     pub fn rows(&self, text: &str, width: usize) -> Vec<TextRow> {
-        if matches!(self, Self::Illustrated(_)) {
-            return self.message_rows(text, width, &[]);
-        }
-        if let Self::Image(image) = self {
-            return image.lines(text, width);
-        }
-        if let Self::Text(format) = self {
-            return format.rows(text, width);
-        }
         if let Self::Code(lang) = self
             && !lang.is_empty()
             && !text.contains('\x1b')
@@ -384,39 +335,6 @@ mod tests {
             let rows = ToolBody::Search.rows(input, width);
             ordered(&rows);
             assert!(rows.iter().all(|r| r.text.len() <= width));
-        }
-    }
-
-    #[test]
-    fn images_between_text_leave_its_offsets_alone() {
-        let texts = [
-            "Start\n\nSee ![](a.png)![b](b.png) for the rest of this line.\n\n![](c.png)\n\nEnd",
-            "![](a.png)",
-            "![](a.png)![](c.png)",
-            "![](a.png)\n\n```\ncode\n\n\n```\n\n![b](b.png)![](c.png)",
-        ];
-        for (text, width) in texts
-            .iter()
-            .flat_map(|text| (4..70).map(move |n| (*text, n)))
-        {
-            let end = |link: &str| text.find(link).unwrap() + link.len();
-            let images = ["![](a.png)", "![b](b.png)", "![](c.png)"].map(|link| {
-                let image = crate::Thumbnail::new(b"/wAA/w==", 1, 1, 60, 30).unwrap();
-                text.contains(link).then(|| (end(link), image))
-            });
-            let images = images.into_iter().flatten().collect();
-            let rows = ToolBody::Illustrated(images).message_rows(text, width, &[]);
-            ordered(&rows);
-            let plain = TextFormat::Markdown.message_rows(text, width);
-            let own = |rows: &[TextRow]| -> Vec<_> {
-                let own = rows.iter().filter(|row| row.filler.is_none());
-                own.map(|row| (row.offset, row.text.clone())).collect()
-            };
-            assert_eq!(own(&rows), own(&plain));
-            assert!(
-                rows.iter()
-                    .all(|row| row.pixels.is_none() || row.filler.is_some())
-            );
         }
     }
 }

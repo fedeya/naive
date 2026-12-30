@@ -146,7 +146,7 @@ impl Source for Document {
                 at += 1
             }
         }
-        if at == line.end() && at > line.base {
+        if at == line.end() && at > line.base && !self.mapped_position(&line, at).unwrap_or(false) {
             self.cursor_step(at, false)
         } else {
             at
@@ -187,16 +187,34 @@ impl Source for Document {
                     height
                 };
                 let row = c.display_row.unwrap_or_else(|| self.row(i));
-                let next = if target.ends_with("down") {
-                    row.saturating_add(step).min(self.rows() - 1)
+                let down = target.ends_with("down");
+                let raw = if down {
+                    row.saturating_add(step).min(self.row_count - 1)
                 } else {
                     row.saturating_sub(step)
                 };
-                if next == row {
-                    return None;
-                }
+                let next = if self.is_stop(raw) {
+                    Some(raw)
+                } else {
+                    let landed = self.row(self.normal(self.range(raw).start));
+                    if self.is_stop(landed) && if down { landed > row } else { landed < row } {
+                        Some(landed)
+                    } else if down {
+                        (raw..self.row_count)
+                            .find(|&r| self.is_stop(r))
+                            .or_else(|| ((row + 1)..raw).rev().find(|&r| self.is_stop(r)))
+                    } else {
+                        (0..=raw)
+                            .rev()
+                            .find(|&r| self.is_stop(r))
+                            .or_else(|| ((raw + 1)..row).find(|&r| self.is_stop(r)))
+                    }
+                };
+                let next = next.filter(|&next| next != row)?;
                 c.display_row = Some(next);
-                if let Some(cell) = self.mapped_cells(next).and_then(|cells| cells.first()) {
+                if let Some(cells) = self.mapped_cells(next)
+                    && let Some(cell) = cells.iter().find(|cell| self.mapped_stop(next, cell))
+                {
                     return self.checked_offset(next, cell.1.start);
                 }
                 self.range(next).start
@@ -229,7 +247,7 @@ impl Source for Document {
                         if display && let Some(cells) = self.mapped_cells(index) {
                             cells
                                 .iter()
-                                .find(|(_, b)| b.contains(&(i - origin)))
+                                .find(|(_, b)| b.start == i - origin || b.contains(&(i - origin)))
                                 .map_or(0, |(cols, _)| cols.start)
                         } else {
                             let l = self.line(i);
@@ -244,7 +262,7 @@ impl Source for Document {
                     if let Some(cells) = self.mapped_cells(next) {
                         let nearest = cells
                             .iter()
-                            .filter(|(cols, _)| !cols.is_empty())
+                            .filter(|cell| self.mapped_stop(next, cell))
                             .min_by_key(|(cols, _)| {
                                 cols.start
                                     .saturating_sub(col)
@@ -338,24 +356,29 @@ impl Document {
         start..start.saturating_add(size).min(end)
     }
 
+    fn mapped_stop(&self, row: usize, (cols, bytes): &CellInterval) -> bool {
+        !cols.is_empty() && self.row(self.range(row).start + bytes.start) == row
+    }
+
+    fn is_stop(&self, row: usize) -> bool {
+        self.mapped_cells(row).is_none_or(|cells| {
+            cells.iter().any(|cell| self.mapped_stop(row, cell))
+                || self.row(self.normal(self.range(row).start)) == row
+        })
+    }
+
     /// Walk `count` stops, skipping borders and fillers. A row without
     /// cells is a stop only if the cursor of its line rests there, as on a
     /// blank or hidden line. Going up from the middle of the first stop
     /// returns to its start.
     fn row_stop(&self, from: usize, count: usize, down: bool, size: usize) -> usize {
-        let stops = |&row: &usize| {
-            self.mapped_cells(row).is_none_or(|cells| {
-                cells.iter().any(|(cols, _)| !cols.is_empty())
-                    || self.row(self.normal(self.range(row).start)) == row
-            })
-        };
         let mut row = from;
         for _ in 0..count {
             let page = self.page(row, size);
             let next = if down {
-                (page.end..self.row_count).find(stops)
+                (page.end..self.row_count).find(|&r| self.is_stop(r))
             } else {
-                (0..page.start).rev().find(stops)
+                (0..page.start).rev().find(|&r| self.is_stop(r))
             };
             let Some(next) = next else {
                 return if down { row } else { page.start };
@@ -375,6 +398,10 @@ impl Document {
         if line.text.as_bytes().get(at - line.base) != Some(&b'\t') {
             return false;
         }
+        self.mapped_position(line, at) == Some(false)
+    }
+
+    fn mapped_position(&self, line: &Located<'_>, at: usize) -> Option<bool> {
         let mapping = if self.segments.is_empty() {
             &self.mapping
         } else {
@@ -384,7 +411,7 @@ impl Document {
         };
         mapping
             .as_ref()
-            .is_some_and(|m| m.positions[at - line.shift].is_none())
+            .map(|m| m.positions[at - line.shift].is_some())
     }
 
     pub fn append(&mut self, text: String, width: usize) -> Vec<(usize, String)> {
@@ -515,7 +542,8 @@ impl Document {
 
     /// Append a logical line of a mapped block. Each visual row can visit
     /// several disjoint line-relative byte ranges, in any display order.
-    /// A position with no visible cells uses the fallback row within this line.
+    /// The first row showing a byte is its motion target. A position with no
+    /// visible cells uses the fallback row within this line.
     pub fn append_mapped(&mut self, text: String, rows: Vec<Vec<CellInterval>>, fallback: usize) {
         assert!(fallback < rows.len() && self.segments.is_empty());
         let base = self.lines.last().map_or(0, |l| l.end() + 1);
@@ -527,7 +555,7 @@ impl Document {
         mapping.positions.resize(base + text.len() + 1, None);
         for cells in rows {
             for (_, bytes) in &cells {
-                mapping.positions[base + bytes.start] = Some(self.rows.len());
+                mapping.positions[base + bytes.start].get_or_insert(self.rows.len());
             }
             self.rows.push(base..base + text.len());
             mapping.rows.push(cells.into());
@@ -768,7 +796,7 @@ impl Document {
         let last =
             self.rows[..self.row_count - self.trailing].partition_point(|r| r.start <= p) - 1;
         if self.rows[last].is_empty() && last > self.padding && self.rows[last - 1].start == p {
-            self.rows.partition_point(|r| r.start < p)
+            self.rows.partition_point(|r| r.start < p).max(self.padding)
         } else {
             last
         }
@@ -964,6 +992,59 @@ mod tests {
             doc.resolve(&mut c, &command(key)).unwrap();
             assert_eq!(doc.position(c.at), (row, byte));
         }
+    }
+
+    #[test]
+    fn pages_skip_unmapped_table_rows_and_borders_in_both_directions() {
+        let mut table = Document::default();
+        table.append_mapped("a".into(), vec![vec![], vec![(0..1, 0..1)]], 1);
+        let mut body = vec![vec![(0..1, 0..1)]];
+        body.extend(std::iter::repeat_n(vec![], 18));
+        table.append_mapped("b".into(), body, 0);
+        let mut tail = Document::default();
+        tail.append("end".into(), 10);
+        let doc = Document::joined([table, tail].into_iter().map(Arc::new));
+        let mut c = Cursor {
+            at: 0,
+            display_row: Some(1),
+            page: Some(10),
+            ..Default::default()
+        };
+        let mut seen = vec![1];
+        for _ in 0..8 {
+            if doc.resolve(&mut c, &command("half_page_down")).is_none() {
+                break;
+            }
+            seen.push(c.display_row.unwrap());
+        }
+        assert_eq!(seen, vec![1, 2, 21]);
+        assert_eq!(doc.position(c.at), (21, 0));
+        seen.clear();
+        for _ in 0..8 {
+            if doc.resolve(&mut c, &command("half_page_up")).is_none() {
+                break;
+            }
+            seen.push(c.display_row.unwrap());
+        }
+        assert_eq!(seen, vec![2, 1]);
+        assert_eq!(doc.position(c.at), (1, 0));
+    }
+
+    #[test]
+    fn first_media_stop_excludes_the_gap_before_a_markdown_block() {
+        let mut photo = Document::default();
+        photo.append_media("shot".into(), 5);
+        photo.prepend_filler();
+        photo.prepend_filler();
+        photo.append_filler();
+        assert_eq!(photo.position(0), (2, 0));
+        assert_eq!(photo.row_stop(2, 1, true, 3), 5);
+        assert_eq!(photo.row_stop(5, 1, false, 3), 2);
+        let mut title = Document::default();
+        title.append("Title".into(), 20);
+        let doc = Document::joined([Arc::new(title), Arc::new(photo)].into_iter());
+        assert_eq!(doc.row_stop(0, 1, true, 10), 3);
+        assert_eq!(doc.row_stop(3, 1, false, 10), 0);
     }
 
     #[test]

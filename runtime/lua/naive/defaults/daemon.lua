@@ -1,6 +1,7 @@
 require("naive.backfill")
 require("naive.handoff")
 require("naive.idle")
+require("naive.lineage")
 require("naive.moves")
 require("naive.opencode_moves")
 require("naive.titles")

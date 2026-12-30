@@ -930,8 +930,10 @@ impl Session {
                     self.local.draft.clone_from(&turn.prompt);
                 }
                 if turn.status == Status::Running {
-                    if self.cursor.segment == self.previous_conversations.len() {
-                        self.cursor.segment_read += 1;
+                    if let crate::Pagination::Provider(Some(cursor)) = &mut self.pages
+                        && cursor.segment == self.previous_conversations.len()
+                    {
+                        cursor.segment_read += 1;
                     }
                     self.local.committed = Some(turn.uuid);
                     self.activity += 1;

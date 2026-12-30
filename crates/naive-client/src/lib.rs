@@ -33,10 +33,10 @@ pub use windows::{
 pub use naive_core::{
     Action, AdvertisedTurn, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef,
     HistoricalTurn, History, HistoryCursor, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult,
-    LiveTurn, OptionChoice, OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId,
-    Response, RunId, SearchHit, SearchPage, Segment, Session, SessionId, Settings, Setup,
-    SharedLiveTurn, SharedValue, Status, StoredPage, Submission, Summary, Turn, TurnSearch, Uuid,
-    valid_title,
+    LiveTurn, NewRelation, OptionChoice, OptionSpec, Origin, Outcome, RelationDirection,
+    RelationQuery, RelationRequest, Request, RequestAction, ResourceId, Response, RunId, SearchHit,
+    SearchPage, Segment, Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status,
+    StoredPage, Submission, Summary, Turn, TurnRelation, TurnSearch, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -337,6 +337,7 @@ pub enum Effect {
     Connect(String, Option<String>),
     Sync(SessionId),
     Search(Uuid, TurnSearch),
+    Relations(Uuid, RelationRequest),
     Backfill(Option<SessionId>),
     Discover(u64),
     Open(u64, PathBuf),
@@ -349,6 +350,8 @@ pub enum Msg {
     Wake,
     Command(Command),
     Searched(Uuid, Result<SearchPage, String>),
+    /// The saved relation, or those that a query found.
+    Related(Uuid, Result<Vec<TurnRelation>, String>),
     HistorySynced(SessionId, Result<usize, String>),
     Incomplete(Result<Vec<(Uuid, String)>, String>),
     Backfilled(Result<bool, String>),
@@ -688,6 +691,7 @@ impl App {
                 self.refresh_history()
             }
             Msg::Searched(..)
+            | Msg::Related(..)
             | Msg::Incomplete(_)
             | Msg::Backfilled(_)
             | Msg::Wake
@@ -825,7 +829,10 @@ impl App {
                 });
             }
             Msg::Stored(page) => {
-                let failure = page.failed.clone();
+                let failure = page.failed.as_ref().map(|error| match error {
+                    naive_core::PageFailure::Read(reason)
+                    | naive_core::PageFailure::Unsupported(reason) => reason.clone(),
+                });
                 return self.apply_content(
                     page.session,
                     false,
@@ -848,6 +855,7 @@ impl App {
             }
             Msg::StorageFailed => {
                 self.storage_failed = true;
+                self.workspace_mut().set_local_history(false);
                 for i in 0..self.sessions().len() {
                     let s = &self.sessions()[i];
                     if s.syncing {
@@ -950,7 +958,7 @@ impl App {
             }
             if older
                 && self.view.active == Some(session)
-                && let Some(reason) = failure
+                && let Some(reason) = &failure
             {
                 self.notify(format!("Could not load older turns · {reason}"))
             }
@@ -981,7 +989,7 @@ impl App {
             && self.view.active == Some(session)
             && self.current().is_some_and(|s| s.older_failed)
         {
-            self.notify("Some earlier turns are unavailable".into());
+            self.notify(failure.unwrap_or_else(|| "Some earlier turns are unavailable".into()));
         }
         if applied && self.view.active == Some(session) && (finished || loaded) {
             self.mark_current_read();
@@ -1314,16 +1322,20 @@ impl App {
         self.resume_thread(id, self.view.active != Some(id))
     }
 
+    pub fn history_unsupported(&self, provider: &str) -> bool {
+        self.projection
+            .local
+            .capabilities
+            .get(provider)
+            .is_some_and(|c| !c.history)
+    }
+
     pub fn history_available(&self, provider: &str) -> Result<(), String> {
         let catalog = &self.projection.local;
         if let Some(reason) = catalog.offline.get(provider) {
             return Err(reason.clone());
         }
-        if catalog
-            .capabilities
-            .get(provider)
-            .is_some_and(|c| !c.history)
-        {
+        if self.history_unsupported(provider) {
             return Err(format!("{provider} does not support history"));
         }
         Ok(())
@@ -1376,8 +1388,16 @@ impl App {
                 .as_ref()
                 .is_none_or(|r| r.provider != self.backend(id))
             || self.catalog_for(id).offline.contains_key(self.backend(id))
-            || !self.claim(id)
         {
+            return if focus { self.focus(id) } else { Effect::None };
+        }
+        if self.capabilities(id).is_some_and(|c| !c.history) {
+            let reason = format!("{} does not support history", self.backend(id));
+            let effect = if focus { self.focus(id) } else { Effect::None };
+            self.notify(reason);
+            return effect;
+        }
+        if !self.claim(id) {
             return if focus { self.focus(id) } else { Effect::None };
         }
         self.projection.workspace.unload_history(id, false);

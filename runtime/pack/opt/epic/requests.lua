@@ -167,7 +167,7 @@ function M.jump(target)
   if visible then
     naive.windows.focus(visible.id)
   else
-    naive.windows.open(session.conversation, { split = "right", collapse_below = 100 })
+    naive.windows.open(session.conversation, { split = "right" })
   end
   if not target.anchor then
     return

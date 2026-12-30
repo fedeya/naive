@@ -550,6 +550,25 @@ async fn event_loop(
                     )
                 });
             }
+            Effect::Relations(token, _) if app.storage_failed() => {
+                msg = Msg::Related(token, Err("Local history storage is unavailable".into()));
+                continue;
+            }
+            Effect::Relations(token, naive_client::RelationRequest::Save(relation)) => {
+                saves.relate(token, relation);
+            }
+            Effect::Relations(token, naive_client::RelationRequest::Find(query)) => {
+                let reader = search.clone();
+                jobs.spawn(async move {
+                    Msg::Related(
+                        token,
+                        reader
+                            .turn_relations(query)
+                            .await
+                            .map_err(|e| e.to_string()),
+                    )
+                });
+            }
             Effect::Backfill(id) => {
                 if let Some(result) = imports.backfill(app, &saves, &loads, id) {
                     msg = result;
@@ -715,6 +734,7 @@ async fn event_loop(
                         },
                     },
                     storage::SyncEvent::Rows(rows) => break Msg::Synced(rows),
+                    storage::SyncEvent::Related(token, result) => break Msg::Related(token, result),
                     storage::SyncEvent::Committed(revision) => agents.committed(app, revision),
                 },
                 Some(result) = jobs.join_next(), if !jobs.is_empty() => break result?,

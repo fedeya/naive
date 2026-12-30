@@ -64,7 +64,7 @@ The first prompt quotes up to 8,000 characters of recent messages from the last 
 
 Use `/side` alone to start with an empty prompt and no copied context. If you already have a draft, run `:side` in normal mode to keep it in the parent. Wait for checkout setup to finish before opening a side chat.
 
-- `:parent` returns to the immediate parent.
+- `:parent` returns to the immediate parent, at the turn where this conversation began. If Naive did not save that turn, the parent keeps its reading position.
 - `:children` opens a picker with previews of direct children, including settled ones.
 - `:promote` makes the current session independent and keeps its own children.
 
@@ -580,6 +580,7 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `<leader>e` | `pickers.editor` | Open Neovim in the current project. [File links](transcript.md#open-a-link) reuse it. |
 | `<leader>t` | `pickers.shell` | Open an interactive shell. |
 | `<C-^>` / `<C-6>` | `sessions.alternate` | Switch between the current and previous sessions. |
+| `<C-o>` / `<C-i>` | `require("naive.jumplist").back` / `.forward` | Step backward or forward through the jump list (`:jumps`, `:clearjumps`). |
 | `gt` / `gT` | `naive.tabs.next` / `naive.tabs.previous` | Cycle through tabs in this session. |
 | `gs` (`d` in Sessions/Settled) | `sessions.settle` | [Settle or reopen](#clean-up-the-sidebar) the session highlighted in Sessions, or else the current one. |
 | `gD` (`D` in Sessions/Settled) | `sessions.delete` | Delete that session after confirming. |
@@ -624,7 +625,7 @@ Use `naive.panels.neighbor("left")` to look without moving. Both use the panels 
 
 ### Lua configuration
 
-The [startup loader](../crates/naive-runtime/src/config.rs) reads the user's `init.lua` once. In normal mode (`"n"`), it supports printable character sequences, standalone Ctrl chords (`<C-h>`, `<C-^>`, `<C-6>`) and sequences starting with a Ctrl chord (`<C-w>v`, `<C-w><C-w>`). Standalone Ctrl chords bound to panel navigation also work in the prompt editor. [Terminal mappings](terminal.md#terminal-keybindings) use a separate mode (`"t"`). `Ctrl-i` (Tab) and `Ctrl-m` (Enter) are reserved. The normal mapping for `Ctrl-c` interrupts the active turn. Editing, selections and partial key sequences handle cancellation before that mapping runs. Set `naive.g.mapleader` to a single printable character. The final value applies to the defaults and all mappings in the file.
+The [startup loader](../crates/naive-runtime/src/config.rs) reads the user's `init.lua` once. In normal mode (`"n"`), it supports printable character sequences, standalone Ctrl chords (`<C-h>`, `<C-o>`, `<C-i>`, `<C-^>`, `<C-6>`) and sequences starting with a Ctrl chord (`<C-w>v`, `<C-w><C-w>`). Unclaimed `Tab` falls back to `<C-i>` in normal mode while buffer-local `<Tab>` mappings take priority. Standalone Ctrl chords bound to panel navigation also work in the prompt editor. [Terminal mappings](terminal.md#terminal-keybindings) use a separate mode (`"t"`). `Ctrl-m` (Enter) is reserved in normal mode, and `Ctrl-c`, `Ctrl-i` and `Ctrl-m` remain reserved for `naive.g.prefix`. The normal mapping for `Ctrl-c` interrupts the active turn. Editing, selections and partial key sequences handle cancellation before that mapping runs. Set `naive.g.mapleader` to a single printable character. The final value applies to the defaults and all mappings in the file.
 
 `naive.g.prefix` defaults to `"<C-a>"`. Set it to another Ctrl letter or to `nil` to disable the global prefix. The prefix cannot be `Ctrl-c`, Tab or Enter. The prefix takes precedence over a standalone shortcut on that chord. Press it twice to pass the chord through once. Use `<prefix>` once at the start of a sequence followed by printable keys. You can include `<leader>` in that suffix. Keep the mode argument `"n"` for both maps. Naive intercepts `<prefix>` before routing input to the prompt, a picker or a running program.
 
