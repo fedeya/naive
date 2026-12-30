@@ -2531,3 +2531,80 @@ fn opencode_syncs_session_options_without_overwriting_global_defaults() {
     assert_eq!(options.get("mode").map(String::as_str), Some("build"));
     assert_eq!(options.get("reasoning").map(String::as_str), Some("high"));
 }
+
+#[test]
+fn antigravity_migrates_legacy_mode_without_overriding_full_access() {
+    for (legacy_mode, expected_perm) in [
+        ("plan", "plan"),
+        ("accept-edits", "workspace"),
+        ("auto", "auto"),
+    ] {
+        let mut p = Agent::antigravity();
+        let mut ws = Workspace::default();
+        let id = ws.open("/project".into());
+        ws.set_draft(id, "continue".into());
+        let mut sub = ws.submit(id).unwrap();
+        sub.options.insert("mode".into(), legacy_mode.into());
+        sub.options.insert("permissions".into(), "default".into());
+        let new = p.begin(Action::Submit(sub), false, &mut ws);
+        let config = json!([
+            {"id":"mode","name":"Mode","type":"select","currentValue":legacy_mode,
+             "options":[{"value":"default","name":"Default"},{"value":"accept-edits","name":"Accept edits"},{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}]}
+        ]);
+        let prompt = send(
+            &mut ws,
+            p.receive(json!({"id":new["id"],"result":{"sessionId":"s","configOptions":config}}))
+                .unwrap(),
+        );
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(
+            ws.get(id)
+                .unwrap()
+                .options
+                .get("permissions")
+                .map(String::as_str),
+            Some(expected_perm)
+        );
+    }
+
+    let mut p = Agent::antigravity();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "execute".into());
+    let mut sub = ws.submit(id).unwrap();
+    sub.options.insert("mode".into(), "plan".into());
+    sub.options.insert("permissions".into(), "full".into());
+    let new = p.begin(Action::Submit(sub), false, &mut ws);
+    let plan_config = json!([
+        {"id":"mode","name":"Mode","type":"select","currentValue":"plan",
+         "options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}
+    ]);
+    let exit_plan = send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s","configOptions":plan_config}}))
+            .unwrap(),
+    );
+    assert_eq!(exit_plan["method"], "session/set_config_option");
+    assert_eq!(
+        exit_plan["params"],
+        json!({"sessionId":"s","configId":"mode","value":"default"})
+    );
+    let default_config = json!([
+        {"id":"mode","name":"Mode","type":"select","currentValue":"default",
+         "options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}
+    ]);
+    let prompt = send(
+        &mut ws,
+        p.receive(json!({"id":exit_plan["id"],"result":{"configOptions":default_config}}))
+            .unwrap(),
+    );
+    assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(
+        ws.get(id)
+            .unwrap()
+            .options
+            .get("permissions")
+            .map(String::as_str),
+        Some("full")
+    );
+}

@@ -691,6 +691,9 @@ local function connect(agent, flags)
     local level = chosen.permissions or "default"
     local perm, full
     if perm_by_id then
+      if level == "default" and type(chosen.mode) == "string" and perm_by_mode[chosen.mode] then
+        level = perm_by_mode[chosen.mode]
+      end
       perm = perm_by_id[level]
       if not perm then
         return run:finish("failed", name .. " cannot enforce this permissions setting · " .. level)

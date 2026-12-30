@@ -222,6 +222,73 @@ async fn claude_permissions_keep_their_meaning_under_the_shared_names() {
 }
 
 #[tokio::test]
+async fn migration_020_moves_antigravity_modes_to_permissions_without_overwriting_explicit_choices()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let mut connection = connect(dir.path()).await;
+    for migration in MIGRATOR.iter().filter(|m| m.version < 20) {
+        sqlx::raw_sql(migration.sql.clone())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql(
+        r#"INSERT INTO sessions(id, directory, draft, backend, options, provider_options) VALUES
+         (0, x'2f', '', 'antigravity', '{"mode":"plan","permissions":"default"}', '{}'),
+         (1, x'2f', '', NULL, '{"mode":"accept-edits","permissions":"default"}', '{}'),
+         (2, x'2f', '', 'antigravity', '{"mode":"auto"}', '{}'),
+         (3, x'2f', '', 'antigravity', '{"mode":"plan","permissions":"full"}', '{}'),
+         (4, x'2f', '', 'antigravity', '{"mode":"default","model":"gemini-4-neon"}', '{}'),
+         (5, x'2f', '', 'opencode', '{"mode":"plan","permissions":"default"}', '{}'),
+         (6, x'2f', '', 'codex', '{"permissions":"workspace"}', '{"antigravity":{"mode":"plan","permissions":"default"}}'),
+         (7, x'2f', '', 'codex', '{"permissions":"workspace"}', '{"antigravity":{"mode":"accept-edits","permissions":"full"}}'),
+         (8, x'2f', '', NULL, '{"mode":"accept-edits"}', '{}'),
+         (9, x'2f', '', NULL, '{"mode":"plan"}', '{}');
+         INSERT INTO conversations(id, session_id, provider, native_id)
+         VALUES(1, 1, 'antigravity', 'a');
+         UPDATE sessions SET active_conversation_id=1 WHERE id=1;"#,
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/020_antigravity_permissions.sql"
+    ))
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT options, provider_options FROM sessions ORDER BY id")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (r#"{"permissions":"plan"}"#.into(), "{}".into()),
+            (r#"{"permissions":"workspace"}"#.into(), "{}".into()),
+            (r#"{"permissions":"auto"}"#.into(), "{}".into()),
+            (r#"{"permissions":"full"}"#.into(), "{}".into()),
+            (r#"{"model":"gemini-4-neon"}"#.into(), "{}".into()),
+            (
+                r#"{"mode":"plan","permissions":"default"}"#.into(),
+                "{}".into()
+            ),
+            (
+                r#"{"permissions":"workspace"}"#.into(),
+                r#"{"antigravity":{"permissions":"plan"}}"#.into()
+            ),
+            (
+                r#"{"permissions":"workspace"}"#.into(),
+                r#"{"antigravity":{"permissions":"full"}}"#.into()
+            ),
+            (r#"{"permissions":"workspace"}"#.into(), "{}".into()),
+            (r#"{"mode":"plan"}"#.into(), "{}".into()),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn failed_upgrade_rolls_back_the_legacy_import() {
     let dir = tempfile::tempdir().unwrap();
     legacy_database(dir.path(), 1).await;
@@ -1322,7 +1389,7 @@ async fn history_migrates_v16_and_separates_imports_from_new_sessions() {
             .fetch_one(&mut db.connection)
             .await
             .unwrap(),
-        19
+        20
     );
     let before = db.load().await.unwrap();
     let mut after = db.load().await.unwrap();
@@ -2428,7 +2495,7 @@ async fn turn_relations_migrate_v18_and_keep_saved_turns() {
         .fetch_one(&mut db.connection)
         .await
         .unwrap();
-    assert_eq!(version, 19);
+    assert_eq!(version, 20);
     assert_eq!(db.turn_relations(about(&[session])).await.unwrap(), []);
     let saved = db.relate_turns(relation(turn, turn, "kept")).await.unwrap();
     assert_eq!(saved.unwrap().from_session, session);
