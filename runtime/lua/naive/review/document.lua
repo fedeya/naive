@@ -87,14 +87,17 @@ function M.get(pr)
       parts = {}
     end
     local fold = row.fold
-    local closed = fold
-      and not (
-        fold == "Changes"
-        or fold:match("^comment:")
-        or fold:match("^thread:")
-        or fold:match("^hunk:")
-        or fold:match("^step:")
-      )
+    local closed = row.folded
+    if closed == nil then
+      closed = fold
+        and not (
+          fold == "Changes"
+          or fold:match("^comment:")
+          or fold:match("^thread:")
+          or fold:match("^hunk:")
+          or fold:match("^step:")
+        )
+    end
     if fold and row.thread and (fold:match("^thread:") or fold:match("^inline:")) then
       closed = row.hunk ~= nil or row.thread.isResolved or row.thread.isOutdated
     end
@@ -174,6 +177,7 @@ function M.current(pr, doc, item)
     or current.full ~= item.full
     or current.commit ~= item.commit
     or current.reply ~= item.reply
+    or current.file_path ~= item.file_path
     or current.image ~= item.image
   then
     return false

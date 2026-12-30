@@ -1167,3 +1167,193 @@ t.it("ticks pending Checks only on display, refreshes on return and cancels on d
   frame()
   assert(model.scope.closed and not timer(1000) and not timer(20000))
 end)
+
+t.it("renders plugin Overview sections, fetches needed files, jumps to Diff files and cancels stale async loads", function(app)
+  app:open("/work/demo")
+  local review = require("naive.review")
+  local ui = require("naive.ui")
+  local timers, queue, files_calls, head = {}, {}, 0, "rev1"
+  local stub <close> = t.stub(naive, {
+    defer = function(ms, run)
+      if ms == 0 then table.insert(queue, run) else timers[run] = ms end
+    end,
+    cancel_timer = function(run) timers[run] = nil end,
+  })
+  local model
+  local pr_files = {
+    {
+      filename = "crates/naive-store/migrations/021_demo.sql",
+      additions = 3,
+      deletions = 0,
+      patch = "@@ -0,0 +1,3 @@\n+CREATE TABLE demo (id INTEGER);",
+    },
+  }
+  local remote <close> = t.stub(require("naive.review.api"), {
+    read = function(pr, done)
+      model = pr
+      done({
+        title = "Add demo table",
+        state = "OPEN",
+        headRefName = "feat/demo",
+        baseRefName = "main",
+        headRefOid = head,
+        baseRefOid = "base0",
+        changedFiles = 1,
+        additions = 3,
+        deletions = 0,
+        body = "PR description body.",
+      })
+    end,
+    stack = function(_, done) done({}) end,
+    threads = function(_, done) done({}) end,
+    files = function(_, done)
+      files_calls = files_calls + 1
+      done(pr_files)
+    end,
+  })
+  act.later = function()
+    while #queue > 0 do table.remove(queue, 1)() end
+  end
+  local function frame()
+    app:panes(120, 30)
+    app:feed("L")
+  end
+
+  local skipped_calls, async_canceled, pending_resume = 0, 0, nil
+  local cleanup <close> = setmetatable({}, {
+    __close = function()
+      review.register_section("skip-other", nil)
+      review.register_section("radar", nil)
+      review.register_section("notes", nil)
+      review.register_section("broken", nil)
+      review.register_section("slow", nil)
+    end,
+  })
+
+  review.register_section("skip-other", {
+    order = 5,
+    needs = { "commits" },
+    match = function(ctx) return ctx.repo == "other/repo" end,
+    load = function()
+      skipped_calls = skipped_calls + 1
+      return "should not run"
+    end,
+  })
+
+  review.register_section("radar", {
+    title = "Architecture signals",
+    order = 10,
+    needs = { "files" },
+    match = function(ctx) return ctx.repo == "demo/app" end,
+    load = function(ctx)
+      local out = {}
+      for _, f in ipairs(ctx.files or {}) do
+        out[#out + 1] = { ui.span("SQL  ", "warning", true), ui.span(f.filename, "text"), file = f.filename }
+      end
+      return { status = #out .. " signal", status_style = "warning", lines = out }
+    end,
+  })
+
+  local note_version = 1
+  review.register_section("notes", {
+    title = "API notes",
+    order = 20,
+    load = function(ctx)
+      return { markdown = "Revision `" .. ctx.head .. "` v" .. note_version }
+    end,
+  })
+
+  review.register_section("broken", {
+    title = "Broken section",
+    order = 30,
+    load = function() error("boom") end,
+  })
+
+  review.register_section("slow", {
+    title = "Slow section",
+    order = 40,
+    load = function(ctx)
+      ctx.scope:defer(function() async_canceled = async_canceled + 1 end)
+      local result = naive.task.wait(function(done)
+        pending_resume = done
+      end)
+      return { markdown = "Slow result " .. tostring(result) }
+    end,
+  })
+
+  act.open = function() review.open("https://github.com/demo/app/pull/7") end
+  app:feed("P")
+  frame()
+
+  t.eq(0, skipped_calls)
+  t.eq(1, files_calls)
+
+  local doc = model.documents.Overview
+  assert(doc, "expected Overview document")
+  local radar_line = doc.targets["section:radar:line:1"]
+  assert(radar_line, "expected radar line row")
+  t.eq("crates/naive-store/migrations/021_demo.sql", radar_line.file_path)
+  assert(doc.targets["section:notes"], "expected notes section")
+  assert(doc.targets["section:broken"], "expected isolated error section")
+  t.eq(true, doc.targets["section:broken"].folded)
+  assert(not doc.targets["section:slow"], "pending async section should stay hidden before completion")
+
+  local stale_resume = pending_resume
+  assert(stale_resume, "expected slow async task to be suspended")
+
+  note_version = 2
+  review.invalidate_section("notes")
+  frame()
+  local updated = false
+  for _, row in ipairs(model.documents.Overview.rows) do
+    for _, part in ipairs(row.line) do
+      if part.text:find("v2", 1, true) then updated = true end
+    end
+  end
+  assert(updated, "expected invalidate_section to refresh notes section")
+
+  head = "rev2"
+  app:feed("R")
+  frame()
+  t.eq(1, async_canceled)
+  stale_resume("stale")
+  frame()
+  assert(not model.documents.Overview.targets["section:slow"], "stale async resume must not populate new revision")
+
+  local active_resume = pending_resume
+  assert(active_resume and active_resume ~= stale_resume)
+  active_resume("fresh")
+  frame()
+  assert(model.documents.Overview.targets["section:slow"], "current async resume should populate section")
+
+  local view
+  for _, candidate in pairs(naive.resources.states(model.resource)) do
+    if candidate.model then view = candidate break end
+  end
+  assert(view, "expected active review view")
+  local reached = false
+  for _ = 1, 30 do
+    local state = naive.ui.document_state(view.id)
+    if state and state.cursor and state.cursor.item == "section:radar:line:1" then
+      reached = true
+      break
+    end
+    app:feed("j")
+    frame()
+  end
+  assert(reached, "expected cursor to reach section:radar:line:1")
+  app:feed("\r")
+  frame()
+  t.eq("Diff", view.tab)
+  t.eq("file:crates/naive-store/migrations/021_demo.sql", view.navigation[model.buffers.Diff].item)
+
+  app:feed("gb")
+  frame()
+  review.register_section("radar", nil)
+  frame()
+  assert(not model.documents.Overview.targets["section:radar"], "unregistered section must disappear")
+
+  app:feed("q")
+  frame()
+  assert(model.scope.closed)
+end)

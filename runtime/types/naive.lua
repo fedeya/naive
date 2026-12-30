@@ -1100,6 +1100,44 @@
 ---@field text string Raw code block source without the closing newline.
 ---@field indent? integer Leading prefix columns when nested inside a list or quote.
 
+---@class Naive.ReviewContext
+---@field repo string Repository in `owner/name` form.
+---@field number integer Pull request number.
+---@field url string Pull request URL on GitHub.
+---@field session Naive.SessionId Owning session id.
+---@field head string Current head commit SHA.
+---@field base string Current base commit SHA.
+---@field from string Head branch name.
+---@field to string Base branch name.
+---@field title string Pull request title.
+---@field state string Pull request state (`OPEN`, `MERGED`, `CLOSED`).
+---@field draft boolean
+---@field data table Raw GitHub overview payload.
+---@field files? table[] Loaded pull request files when available.
+---@field commits? table[] Loaded pull request commits when available.
+---@field threads? table[] Loaded review threads when available.
+---@field scope? Naive.Scope Child scope canceled on revision change, reload or review close.
+
+---@class Naive.ReviewSectionLine: Naive.StyledLine
+---@field url? string Optional URL opened when the row is activated.
+---@field file? string Optional pull request file path revealed in the Diff tab when activated.
+
+---@class Naive.ReviewSectionResult
+---@field title? string Section heading override.
+---@field status? string|Naive.Span Right-aligned status badge on the heading.
+---@field status_style? Naive.Style Highlight style when `status` is a string.
+---@field folded? boolean Initial fold state for this result.
+---@field markdown? string Markdown body, including fenced blocks such as Mermaid.
+---@field lines? (string|Naive.ReviewSectionLine)[] Styled lines inside the section.
+
+---@class Naive.ReviewSection
+---@field title? string Default heading when `load` omits one.
+---@field order? number Display order in Overview (default 100).
+---@field needs? ("files"|"commits"|"threads")[] Pull request resources to load before running `load`.
+---@field folded? boolean Default initial fold state (default false).
+---@field match? fun(ctx: Naive.ReviewContext): boolean Optional synchronous filter run before loading `needs` or spawning `load`.
+---@field load fun(ctx: Naive.ReviewContext): (string|Naive.ReviewSectionResult)? Runs in a revision-scoped task; may yield.
+
 ---@class Naive.FencedBlockContext
 ---@field language string Lowercased language tag.
 ---@field colors {dark: boolean, background: string, surface: string, panel: string, text: string, muted: string, border: string, accent: string, info: string, special: string} Active palette hex colors.

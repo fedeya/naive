@@ -374,6 +374,33 @@ local order = require("naive.review.order")
 order.prompt = order.prompt .. " Always start with database migrations."
 ```
 
+### Add sections to Overview
+
+Plugins can add collapsible sections to the **Overview** tab with `require("naive.review").register_section(name, spec)`. Register with `nil` to remove a section, and call `review.invalidate_section(name?)` when external state changes so open reviews reload it.
+
+Each section declares `load(ctx)`, which runs inside a revision-scoped task (`ctx.scope`) and may yield on `naive.system`, `naive.net.request` or `naive.agent.ask`. Pass `match(ctx)` to skip unrelated repositories before loading any resources, and `needs = { "files" }` (or `"commits"`, `"threads"`) to wait until Review fetches them. Return `nil` to hide the section, a Markdown string, or a table with `title`, `status`, `status_style`, `folded`, `markdown` and `lines`. Rows in `lines` can set `file` to jump to that file in **Diff** or `url` to open a link when activated.
+
+```lua
+local review = require("naive.review")
+local ui = require("naive.ui")
+
+review.register_section("migrations", {
+  title = "Database migrations",
+  order = 10,
+  needs = { "files" },
+  load = function(ctx)
+    local lines = {}
+    for _, file in ipairs(ctx.files or {}) do
+      if file.filename:match("^crates/naive%-store/migrations/") then
+        lines[#lines + 1] = { ui.span(file.filename, "warning"), file = file.filename }
+      end
+    end
+    if #lines == 0 then return nil end
+    return { status = #lines .. " SQL", status_style = "warning", lines = lines }
+  end,
+})
+```
+
 ## Project sources
 
 The [projects module](../runtime/lua/naive/projects.lua) has an ordered list of sources. By default, [zoxide](https://github.com/ajeetdsouza/zoxide) puts the directories you visit most at the top, and the directories under each `NAIVE_PROJECTS` root follow by name. Repeated paths appear once. Without zoxide, only the roots remain. Naive reads its ranking and never changes it.
