@@ -975,20 +975,16 @@ local function project(state, members, original, prefix)
       local blocks = state.draw(api.items[kind], item, v)
       if blocks then
         item_turn.sensitive, head.sensitive = true, true
-        if not parent then
-          gap = after
-        end
+        gap = after
         return visit(blocks, parent, key .. "/", true)
       end
     end
     local style = api.blocks[kind] or {}
-    if not parent then
-      gap = math.max(after, style.before or 0)
-      if #head.rows == 0 and head.index == 1 then
-        gap = 0
-      end
-      after = style.after or 0
+    gap = math.max(after, style.before or 0)
+    if #head.rows == 0 and head.index == 1 then
+      gap = 0
     end
+    after = style.after or 0
     if kind == "prompt" then
       local pad = string.rep(" ", math.max(0, (style.margin or 0) + (style.padding or 0) - state.margin))
       local marker = style.prefix or ui.span("")
@@ -1186,17 +1182,19 @@ local function project(state, members, original, prefix)
         source(node.source, parent, composed)
       elseif node.kind == "fold" then
         local key = path .. "fold/" .. node.key
-        if not parent then
-          gap, after = after, 0
-        end
+        gap, after = after, 0
         fold(key, parent, node)
+        local outer_after = after
+        gap, after = 0, 0
         visit(node.children, key, key .. "/", composed)
+        gap, after = 0, outer_after
       elseif node.kind == "text" then
         local clip = type(node.text) == "table" and width
         if clip then
           assert(#node.text > 0, "Expected one or more transcript text lines")
         end
         local guide = node.guide
+        gap, after = after, 0
         add(formatted(path .. "text/" .. node.key, parent, node.text, nil, guide, node.format, node.language, clip))
       else
         error("Invalid transcript block")

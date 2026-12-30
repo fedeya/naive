@@ -453,6 +453,8 @@ check("summary folds initial delegation acknowledgement and preserves late repli
   app:lua([[assert(naive.registers.get().text == "Yes, pair the laptop.", naive.registers.get().text)]])
   app:feed("gg]iza")
   check_history(app, { "I'll check session sync.", "Update epic", "Yes, pair the laptop." })
+  local screen = app:screen()
+  assert(screen:find("Delegate Sync audit[^\n]*\n%s*\n%s*I'll check session sync%.\n%s*\n[^\n]*Sync audit"), screen)
   app:feed("za")
   app:submit("What port?")
   app:notify("append", { text = "Use 8080." })
