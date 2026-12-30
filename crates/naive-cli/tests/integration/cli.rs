@@ -2168,6 +2168,70 @@ with sqlite3.connect("data/naive.db") as db:
     }
 
     #[test]
+    fn attached_composers_show_the_daemons_nested_defaults_and_session_choices() {
+        let agent = Agent::new();
+        agent.configure(r#"naive.backends.setup("*", { reasoning = "high" })"#);
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+            return {
+              capabilities = {},
+              connect = function()
+                return {
+                  options = function(publish)
+                    publish {
+                      { id = "model", name = "Model", default = "demo", choices = {
+                        { id = "small", options = {
+                          { id = "reasoning", name = "Reasoning", default = "low",
+                            choices = { { id = "medium" }, { id = "low" } } },
+                        } },
+                        { id = "demo", options = {
+                          { id = "reasoning", name = "Reasoning", default = "medium",
+                            choices = { { id = "medium" }, { id = "high" } } },
+                        } },
+                      } },
+                    }
+                  end,
+                  submit = function(run, text, cwd, native_id, chosen)
+                    run:started("thread")
+                    run:final("result", "received-" .. chosen.reasoning)
+                    run:finish("completed")
+                  end,
+                }
+              end,
+            }
+            "#,
+        )
+        .unwrap();
+        let mut first = agent.open();
+        let mut grid = first.open_project();
+        wait_visible(&first, &mut grid, "demo · high");
+        first.paste("check");
+        first.send("\r");
+        wait_visible(&first, &mut grid, "received-high");
+
+        let mut second = agent.open();
+        let mut other = screen();
+        wait_visible(&second, &mut other, "demo · high");
+        second.send("gam");
+        wait_visible(&second, &mut other, "● demo");
+        second.send("small\r");
+        wait_visible(&second, &mut other, "small · low");
+        second.send("gam");
+        wait_visible(&second, &mut other, "● small");
+        second.send("demo\r");
+        wait_visible(&second, &mut other, "demo · high");
+        second.send("gar");
+        wait_visible(&second, &mut other, "● high");
+        second.send("medium\r");
+        wait_visible(&second, &mut other, "demo · medium");
+        wait_visible(&first, &mut grid, "demo · medium");
+        first.paste("check again");
+        first.send("\r");
+        wait_visible(&first, &mut grid, "received-medium");
+    }
+
+    #[test]
     fn daemon_hook_completion_allows_the_next_submission() {
         let agent = Agent::new();
         agent.configure(
