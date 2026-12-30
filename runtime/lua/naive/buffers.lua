@@ -97,7 +97,8 @@ return function(lent, entry_for)
     for _, buffer in ipairs(waiting) do
       if not models[buffer].entry.disposed then
         if #hooks > 0 then
-          local snapshot = { table.unpack(hooks) }
+          local snapshot = {}
+          for i = 1, #hooks do snapshot[i] = hooks[i] end
           for _, hook in ipairs(snapshot) do if hook.run then hook.run(buffer) end end
         end
         models[buffer].ready = true

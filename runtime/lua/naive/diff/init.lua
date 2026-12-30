@@ -65,13 +65,13 @@ local function has_review_state(model)
   return #(model.comments or {}) > 0 or next(model.reviewed or {}) ~= nil or (model.context or 3) ~= 3
 end
 
-local function save_review_state(model, prune_empty)
+local function save_review_state(model)
   local dir = model.root or model.cwd
   if not dir then
     return
   end
   local key = store_key(model.host, dir, model.base)
-  if prune_empty and not has_review_state(model) then
+  if not has_review_state(model) then
     remove_review_entry(key)
     if model.cwd and model.cwd ~= dir then
       local cwd_key = store_key(model.host, model.cwd, model.base)
@@ -99,7 +99,9 @@ local function restore_review_state(model)
   model.comments = saved and saved.comments or {}
   model.reviewed = saved and saved.reviewed or {}
   model.context = saved and saved.context or 3
-  save_review_state(model)
+  if has_review_state(model) then
+    save_review_state(model)
+  end
 end
 
 local function comment_counts(model)
@@ -1306,7 +1308,7 @@ local function open_resource(uri)
         end
       end)
       scope:defer(function()
-        save_review_state(model, true)
+        save_review_state(model)
         models[resource] = nil
       end)
     end,

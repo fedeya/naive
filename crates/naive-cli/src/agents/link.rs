@@ -53,8 +53,17 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Link {
     out: mpsc::UnboundedSender<Request>,
     version: u32,
+    retained: Mutex<Option<Vec<Uuid>>>,
     /// Ends once everything was sent and the other side closed.
     task: JoinHandle<()>,
+}
+
+fn live_sessions(app: &App) -> Vec<Uuid> {
+    app.sessions()
+        .iter()
+        .filter(|s| !s.deleted)
+        .map(|s| s.uuid)
+        .collect()
 }
 
 pub struct Links {
@@ -284,12 +293,14 @@ impl Links {
             links.links.push(Link {
                 out,
                 version: found.version,
+                retained: Mutex::new(None),
                 task,
             });
         }
+        links.retain(app);
         if !reused {
             links.current = links.links.len();
-            links.start(registry, prefix, data, &events, &calls)?;
+            links.start(registry, prefix, data, live_sessions(app), &events, &calls)?;
         }
         if !finished.is_empty() {
             tokio::spawn(async move {
@@ -361,6 +372,7 @@ impl Links {
         registry: &Registry,
         prefix: &Path,
         data: &Path,
+        live: Vec<Uuid>,
         events: &mpsc::Sender<Event>,
         calls: &mpsc::Sender<Call>,
     ) -> io::Result<()> {
@@ -396,6 +408,7 @@ impl Links {
         self.links.push(Link {
             out,
             version: VERSION,
+            retained: Mutex::new(Some(live)),
             task,
         });
         Ok(())
@@ -524,15 +537,17 @@ impl Links {
     }
 
     pub fn retain(&self, app: &App) {
-        let live: Vec<Uuid> = app
-            .sessions()
-            .iter()
-            .filter(|s| !s.deleted)
-            .map(|s| s.uuid)
-            .collect();
+        let live = live_sessions(app);
         for link in &self.links {
-            if link.version >= 11 {
-                let _ = link.out.send(Request::Retain(live.clone()));
+            if link.version < 11 {
+                continue;
+            }
+            let mut last = lock(&link.retained);
+            if last.as_deref() == Some(live.as_slice()) {
+                continue;
+            }
+            if link.out.send(Request::Retain(live.clone())).is_ok() {
+                *last = Some(live.clone());
             }
         }
     }
@@ -884,6 +899,7 @@ mod tests {
                 links.links.push(Link {
                     out,
                     version: VERSION,
+                    retained: Mutex::new(None),
                     task,
                 });
                 ends.push(there);
@@ -1144,5 +1160,69 @@ mod tests {
             .await
             .is_err()
         );
+        agents.retain(&f.app);
+        assert!(
+            timeout(
+                Duration::from_millis(50),
+                protocol::receive::<Request>(&mut f.new, protocol::AGENTS),
+            )
+            .await
+            .is_err()
+        );
+        f.app.open("/second".into());
+        let second = f.app.current().unwrap().id;
+        assert!(f.app.delete(second));
+        f.app.open("/third".into());
+        let third_uuid = f.app.current().unwrap().uuid;
+        agents.retain(&f.app);
+        let Request::Retain(updated) = request(&mut f.new).await else {
+            panic!("expected updated Request::Retain after session set change")
+        };
+        assert!(updated.contains(&third_uuid));
+    }
+
+    #[tokio::test]
+    async fn reconnecting_in_open_reconciles_mcp_grants_immediately() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let prefix = dir.path().join("ws");
+        let path = dir.path().join("ws-1.agents");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let mut app = App::default();
+        app.open("/keep".into());
+        let keep = app.current().unwrap().uuid;
+        app.open("/drop".into());
+        let drop_id = app.current().unwrap().id;
+        assert!(app.delete(drop_id));
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            protocol::send(&mut stream, &Reply::Welcome(VERSION))
+                .await
+                .unwrap();
+            assert!(matches!(request(&mut stream).await, Request::Attach));
+            protocol::send(
+                &mut stream,
+                &Reply::Handoff(Handoff {
+                    executable: super::super::wire::Executable::current(),
+                    providers: Vec::new(),
+                    next: 1,
+                }),
+            )
+            .await
+            .unwrap();
+            protocol::send(&mut stream, &Reply::Ready).await.unwrap();
+            let Request::Retain(live) = request(&mut stream).await else {
+                panic!("expected Request::Retain immediately on reconnect")
+            };
+            assert_eq!(live, vec![keep]);
+            assert!(matches!(request(&mut stream).await, Request::Stop));
+        });
+
+        let registry = Registry::from(Vec::new());
+        let (links, _, _) = Links::open(&registry, &prefix, dir.path(), &mut app)
+            .await
+            .unwrap();
+        links.close(false).await;
+        server.await.unwrap();
     }
 }

@@ -33,20 +33,21 @@ local function interrupt_label(ctx, current)
   return hint .. " " .. label
 end
 
+local state_paused = setmetatable({}, { __mode = "k" })
 local fallback_paused = {}
 local fallback_order = {}
 local FALLBACK_LIMIT = 32
 
 local function get_paused(ctx)
   if ctx.window_state then
-    return ctx.window_state._activity_paused
+    return state_paused[ctx.window_state]
   end
   return ctx.window and fallback_paused[ctx.window] or nil
 end
 
 local function set_paused(ctx, value)
   if ctx.window_state then
-    ctx.window_state._activity_paused = value
+    state_paused[ctx.window_state] = value
     return
   end
   local id = ctx.window
@@ -63,12 +64,16 @@ local function set_paused(ctx, value)
     end
     return
   end
-  if fallback_paused[id] == nil then
-    fallback_order[#fallback_order + 1] = id
-    while #fallback_order > FALLBACK_LIMIT do
-      local oldest = table.remove(fallback_order, 1)
-      fallback_paused[oldest] = nil
+  for i = #fallback_order, 1, -1 do
+    if fallback_order[i] == id then
+      table.remove(fallback_order, i)
+      break
     end
+  end
+  fallback_order[#fallback_order + 1] = id
+  while #fallback_order > FALLBACK_LIMIT do
+    local oldest = table.remove(fallback_order, 1)
+    fallback_paused[oldest] = nil
   end
   fallback_paused[id] = value
 end

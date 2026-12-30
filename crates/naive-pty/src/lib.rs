@@ -76,6 +76,7 @@ struct Replay {
     next_offset: u64,
     next_seq: u64,
     exited: bool,
+    #[cfg(test)]
     status: Option<PtyExitStatus>,
     eof: bool,
     sink: Option<Sink>,
@@ -262,7 +263,10 @@ impl PtyHost {
                             });
                         let mut replay = stream.reader();
                         replay.exited = true;
-                        replay.status = status.clone();
+                        #[cfg(test)]
+                        {
+                            replay.status = status.clone();
+                        }
                         let seq = replay.sequence();
                         stream.publish(replay, PtyEvent::Exited { seq, status });
                         break;

@@ -74,8 +74,11 @@ function M.settings(scope, id, setting)
   if option("concealcursor", modes) then return "No matching value for concealcursor" end
 end
 
-function M._delete(id)
-  buffers[id] = nil
+function M._bind()
+  local scope = naive.scope("options", { clear = true })
+  scope:on(naive.sessions.events.deleted, function(event)
+    buffers[event.session_id] = nil
+  end)
 end
 
 return M

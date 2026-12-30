@@ -543,7 +543,7 @@ fn draw_layer<'a>(
                 ..Default::default()
             };
             if let Some(draft) = editors.draft(app) {
-                let inner = input_area(palette, frame, app, id, area, &view, false);
+                let (inner, _) = input_area(palette, frame, app, id, area, &view, false);
                 cursor = field(
                     palette,
                     frame,
@@ -621,9 +621,8 @@ fn widget(
             let visual = view.vim
                 && id == app.panel()
                 && editors.vim_for(app, id).is_some_and(|e| e.visual());
-            let inner = input_area(palette, frame, app, id, area, view, visual);
-            if let Some(footer) = &view.footer {
-                let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
+            let (inner, footer_row) = input_area(palette, frame, app, id, area, view, visual);
+            if let (Some(footer), Some(row)) = (&view.footer, footer_row) {
                 input_footer(palette, frame, id, row, footer, hits);
             }
             if view.vim {
@@ -634,7 +633,11 @@ fn widget(
                     if editing(app, id)
                         && let Some(index) = editor.completion_index()
                     {
-                        if view.margin_top > 0 && !view.completion_hint.is_empty() {
+                        if view.margin_top > 0
+                            && area.height > 0
+                            && inner.width > 0
+                            && !view.completion_hint.is_empty()
+                        {
                             let row = Rect::new(inner.x, area.y, inner.width, 1);
                             frame.render_widget(palette.line(&view.completion_hint), row);
                         }
@@ -687,7 +690,7 @@ fn input_area(
     area: Rect,
     view: &InputView,
     visual: bool,
-) -> Rect {
+) -> (Rect, Option<Rect>) {
     let focused = app.panel() == id;
     let mut area = area;
     let margin_top = u16::from(view.margin_top).min(area.height);
@@ -732,12 +735,16 @@ fn input_area(
     let mut inner = area.inner(Margin::new(view.padding.into(), 0));
     let top = u16::from(view.top).min(inner.height);
     inner.y = inner.y.saturating_add(top);
-    inner.height = inner
-        .height
-        .saturating_sub(top)
-        .saturating_sub(u16::from(view.bottom))
-        .saturating_sub(u16::from(view.footer.is_some()));
-    inner
+    inner.height = inner.height.saturating_sub(top);
+    let bottom = u16::from(view.bottom).min(inner.height);
+    inner.height = inner.height.saturating_sub(bottom);
+    let footer = if view.footer.is_some() && inner.height > 0 && inner.width > 0 {
+        inner.height -= 1;
+        Some(Rect::new(inner.x, inner.bottom(), inner.width, 1))
+    } else {
+        None
+    };
+    (inner, footer)
 }
 
 /// Draw both sides of the row and register its clickable spans.
@@ -1940,38 +1947,87 @@ pub(super) mod tests {
 
     #[test]
     fn input_area_handles_zero_and_tiny_heights_without_panicking() {
-        let app = App::default();
+        let mut app = App::default();
+        app.open("/tiny".into());
+        app.dispatch(Command::Insert);
+        app.dispatch(Command::SetDraft {
+            session: app.current().unwrap().id,
+            text: "/".into(),
+        });
         let palette = Palette(Default::default());
+        let id = app.panels.prompt();
         let view = InputView {
+            vim: true,
             margin_top: 2,
             top: 1,
             bottom: 1,
             padding: 1,
             border: true,
-            footer: Some(naive_ui::Footer::default()),
+            completion_hint: vec![naive_ui::Span {
+                text: "HINT".into(),
+                ..Default::default()
+            }],
+            footer: Some(naive_ui::Footer {
+                left: vec![naive_ui::Span {
+                    text: "CLICK".into(),
+                    ..Default::default()
+                }],
+                right: vec![],
+                clickable: vec![true],
+            }),
             ..Default::default()
         };
+        let pane = naive_ui::Pane {
+            text: None,
+            id,
+            bounds: naive_ui::Bounds::default(),
+            document: None,
+            input: Some(view.clone()),
+        };
         for area in [
-            Rect::new(0, 0, 10, 0),
-            Rect::new(0, 0, 10, 1),
-            Rect::new(0, 0, 10, 3),
+            Rect::new(0, 0, 12, 0),
+            Rect::new(0, 0, 12, 1),
+            Rect::new(0, 0, 12, 2),
+            Rect::new(0, 0, 12, 3),
+            Rect::new(0, 0, 12, 5),
             Rect::new(0, 0, 2, 2),
         ] {
-            let mut terminal = Terminal::new(TestBackend::new(10, area.height.max(1))).unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(12, 8)).unwrap();
+            let mut editors = Editors::default();
+            let mut hits = Hits::default();
             terminal
                 .draw(|frame| {
-                    let inner = input_area(
+                    let (inner, footer) = input_area(&palette, frame, &app, id, area, &view, false);
+                    assert_eq!(inner.height, 0);
+                    assert_eq!(footer, None);
+                    frame.buffer_mut().reset();
+                    widget(
                         &palette,
                         frame,
                         &app,
-                        app.panels.prompt(),
-                        area,
-                        &view,
-                        false,
+                        &mut editors,
+                        &mut hits,
+                        (&pane, area),
                     );
-                    assert_eq!(inner.height, 0);
                 })
                 .unwrap();
+            assert!(
+                !hits
+                    .targets
+                    .iter()
+                    .any(|(_, cmd)| matches!(cmd, Command::Activate(_, _))),
+                "unexpected footer hit for {area:?}"
+            );
+            let buf = terminal.backend().buffer();
+            for y in area.bottom()..8 {
+                for x in 0..12 {
+                    assert_eq!(
+                        buf[(x, y)].symbol(),
+                        " ",
+                        "painted outside {area:?} at ({x}, {y})"
+                    );
+                }
+            }
         }
     }
 }

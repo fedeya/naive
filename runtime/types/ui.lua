@@ -670,6 +670,7 @@ function ui.select(items, opts, choose) end
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history or ctx.activity.
 ---@field window integer
+---@field window_state? table Per-window state table when rendered via history.
 ---@field session Naive.SessionId
 ---@field width integer
 ---@field height integer Available rows in the history footer or live text area.

@@ -103,23 +103,18 @@ t.it("validates media before replacing the snapshot and keeps HTML labels separa
 end)
 
 t.it("removes unsubscribed after_setup hooks without leaving tombstones or skipping siblings", function(app)
-  local weak = setmetatable({}, { __mode = "v" })
-  local stops = {}
-  for i = 1, 20 do
-    local marker = {}
-    weak[i] = marker
-    stops[i] = naive.keymap.after_setup(function()
-      return marker
-    end)
-  end
-  for _, stop in ipairs(stops) do
+  collectgarbage("collect")
+  collectgarbage("collect")
+  local before = collectgarbage("count")
+  for _ = 1, 20000 do
+    local stop = naive.keymap.after_setup(function() end)
     stop()
     stop()
   end
-  stops = nil
   collectgarbage("collect")
   collectgarbage("collect")
-  t.eq(nil, next(weak))
+  local growth = collectgarbage("count") - before
+  assert(growth < 256, ("expected bounded memory after unsubscribing hooks, grew by %.1f KiB"):format(growth))
   local order, target = {}, nil
   local stop_first
   stop_first = naive.keymap.after_setup(function(buf)

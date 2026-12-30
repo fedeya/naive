@@ -781,7 +781,6 @@ end
 naive.sessions.on_enter = hook("enter")
 naive.sessions.on_delete = hook("delete_session")
 function hooks.delete(session)
-  options._delete(session)
   naive.sessions.events.deleted:emit({ session_id = session })
   if hooks.delete_session then return hooks.delete_session(session) end
 end
@@ -1382,6 +1381,7 @@ naive.sessions.events = {
   directory_requested = naive.stream.new({ name = "sessions.events.directory_requested", deferred = true }),
   deleted = naive.stream.new({ name = "sessions.events.deleted", deferred = true }),
 }
+options._bind()
 naive.workspace = require("naive.workspace")
 naive.remote = require("naive.remote")
 if naive.role ~= "daemon" then naive.locations = require("naive.locations") end
