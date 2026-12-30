@@ -1435,7 +1435,7 @@ require("naive.defaults").setup {
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn until the user moves, even while the whole conversation fits, and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
 - Lua controls the outer placement of each group. The client controls its internal splits. Each leaf needs at least 12 columns and four rows. A split reserves one additional column or row between its children. When a resize leaves too little room, the group shows its selected leaf until it fits again.
-- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives all visible workspace and window dividers as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` when no area is focused. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (a blend of `accent` and `border`) to show focus. A single divider stays neutral, since it touches both sides and the background already dims on the one without focus. With more dividers the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A window group with a single visible window has no internal separator.
+- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It runs once per layer and receives that layer’s workspace and window dividers as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` when no area is focused. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and uses `window.separator.active` (a blend of `accent` and `border`) to show focus. A single divider stays neutral, since it touches both sides and the background already dims on the one without focus. With more dividers the cells touching the focused window light up. Drag any divider with the left mouse button to resize its split without changing focus. Custom renderers keep the same drag targets. A window group with a single visible window has no internal separator.
 - `title` names the window in the status line. The host leaves headings to the Lua renderer. The default layout only shows a position label when reading earlier output, selecting turns or zooming. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
 ### Resizable workspace regions
@@ -1453,9 +1453,35 @@ end
 ```
 
 - Give each split a unique, stable `key`. The second child goes to the right by default. Set `direction = "down"` to place it below the first.
-- `size` is the initial width or height of the first child in cells or a fraction of the region (default `0.5`). After a drag or keyboard resize the client remembers the requested cell count by key, including while the split is absent. Both minima default to one cell. Allow one extra cell for the divider. Omit the split in Lua when its minima cannot fit.
+- The initial `size` applies to the first child. Whole cells such as `30` imply `sizing = "cells"`. Fractions between zero and one, including the default `0.5`, imply `sizing = "ratio"`. Fractions use the space left after reserving one cell for the divider. Both minima default to one cell. Omit the split in Lua when its minima cannot fit.
+- When nesting splits, pass each subtree’s combined minimum to the parent as `min_first` or `min_second`. Along the same axis, add both child minima and one divider cell. Across axes, use the larger minimum. This keeps outer drags from shrinking a nested split below its minimum.
+- After a drag or keyboard resize, the client remembers the requested cell count or proportion by key, even while hidden. Set `sizing` explicitly to override how adjustments persist. For example, `size = 0.5, sizing = "cells"` starts halfway and keeps a fixed width after the first adjustment. From an action, call `naive.windows.release_split(key)` to forget an adjustment without closing either child.
 - `naive.windows.in_layout_split()` tells an action whether the focused panel is inside a workspace split. `naive.windows.resize_cells(direction, cells)` moves the nearest visible divider on that axis, starting inside the window group. Dragging preserves focus.
 - Migrate `ui.windows { left = ... }` to a layout split around the group. Place headings in the appropriate column. A root document has its own key and stays outside `naive.windows.list()`. Omit that child in Lua to hide it. The former `companion` field and `on_dismiss` callback are removed.
+
+### Floating workspace regions
+
+Use `ui.overlay { base, front }` wherever you can place a workspace split. The first node fills the region. The second sits above it, inset by a tenth of each dimension, rounded down. A one-cell border fits inside the inset when both margins allow it. The front and its border intercept clicks and scrolling within their bounds. The exposed base stays interactive. Dialogs still take priority.
+
+For example, a log viewer can share the editor's space or float above it. Keep the window key stable across both placements to retain the window ID, `win.state` and document readers. The front sets `win.floating` independently of group zoom.
+
+```lua
+local ui, windows = naive.ui, naive.windows
+local floating = false
+
+local function toggle_log()
+  floating = not floating
+  windows.focus_group("log")
+end
+
+local function layout(editor, log_resource)
+  local log = ui.windows { key = "log", resource = log_resource }
+  if floating then return ui.overlay { editor, log } end
+  return ui.split { key = "tools", size = 0.6, editor, log }
+end
+```
+
+Call `windows.focus_group(key)` from an action such as `toggle_log`. It requests focus once, on the next composition, even if the group has never mounted. A returning group resumes its selected window, focused child and mode when available. A new terminal starts in Terminal mode. An absent key leaves normal fallback in effect. Mounting a new key does not notify subscribers to `naive.windows.opened`. Omit the group to hide it or call `windows.release(key)` to retire it and notify subscribers to `naive.windows.closed`. An action can call `release` and `release_split` multiple times to retire a subtree in call order.
 
 ### Composing window contents
 
@@ -1492,7 +1518,7 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 | `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
 | `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |
 | `naive.windows.resize_cells("left", 5)` | Move the nearest divider on that axis by a positive number of cells. Use `left`, `right`, `up` or `down`. Moving left grows the right side. Minimum sizes apply and zoomed or collapsed groups stay unchanged. |
-| `naive.windows.resize(10)` | Increase the window's share of the nearest split by ten percentage points. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
+| `naive.windows.resize(10)` | Grow the focused side by ten percentage points in its parent split, falling back to the nearest enclosing workspace split for a single window or standalone panel. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
 | `naive.windows.zoom()` | Toggle between the selected window and the group's tree. |
 | `naive.windows.close(id?)` | Retire the named or focused split's ID and expand its sibling. Closing the last window of an independent tab releases its group. |
 | `naive.windows.set_turn(cursor, selection_start)` | Move to a loaded turn and optionally anchor a selection. Omit the second argument to clear the selection. |

@@ -25,7 +25,10 @@ pub use terminals::{
     TerminalSpec, TerminalSplit,
 };
 use windows::Windows;
-pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, WindowLeaf};
+pub use windows::{
+    Bounds, Divider, LayoutOverlay, LayoutSlot, SplitSize, ViewState, WindowAction, WindowLayout,
+    WindowLeaf,
+};
 
 pub use naive_core::{
     Action, AdvertisedTurn, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef,
@@ -541,7 +544,6 @@ impl App {
 
     /// Resolve focus before rendering so a hidden field cannot consume input.
     pub fn reconcile_focus(&mut self, visible: impl Iterator<Item = PanelId>) {
-        self.remember_capture();
         let visible: Vec<_> = visible.collect();
         let previous = std::mem::take(&mut self.view.windows.visible);
         self.view.windows.visible = visible

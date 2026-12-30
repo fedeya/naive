@@ -120,7 +120,7 @@ impl Shot {
         &self,
         frame: &mut Frame,
         area: Rect,
-        cursor: bool,
+        cursor: impl FnOnce(Position) -> bool,
         decorations: &mut Vec<Decorated>,
     ) -> Option<SetCursorStyle> {
         let inside = |at: Position| at.x < area.width && at.y < area.height;
@@ -138,7 +138,9 @@ impl Shot {
             at: moved(cell.at),
             ..cell.clone()
         }));
-        let (at, shape) = self.cursor.filter(|(at, _)| cursor && inside(*at))?;
+        let (at, shape) = self
+            .cursor
+            .filter(|(at, _)| inside(*at) && cursor(moved(*at)))?;
         frame.set_cursor_position(moved(at));
         shape
     }
@@ -326,7 +328,7 @@ mod tests {
     ) -> Vec<Decorated> {
         let mut decorations = Vec::new();
         let shot = renderer.capture(term).unwrap();
-        shot.draw(frame, area, cursor, &mut decorations);
+        shot.draw(frame, area, |_| cursor, &mut decorations);
         decorations
     }
 
