@@ -309,8 +309,14 @@
 ---@class Naive.TabOptions
 ---@field scope? "root"|"focused" Defaults to the focused pane's nearest tab group. Root selects numbered session windows.
 
+---@alias Naive.DisplayRule fun(request: Naive.PaneRequest): Naive.PanePlacement?
+
+---@class Naive.DisplayOptions
+---@field scope? Naive.Lifetime Remove the rule when this scope closes or is replaced.
+---@field desc? string Description shown in :events.
+
 ---@class Naive.Display
----@field register fun(rule: fun(request: Naive.PaneRequest): Naive.PanePlacement?): fun() Newest rule runs first. Call the returned function to unregister.
+---@field register fun(rule: Naive.DisplayRule, opts?: Naive.DisplayOptions): fun() Newest rule runs first. Return nil to delegate. Call the returned function to unregister early.
 ---@field remove_context fun() Disable the default PR and Goal placement rule.
 
 ---@class Naive.Tabs

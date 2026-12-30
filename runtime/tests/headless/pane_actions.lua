@@ -326,6 +326,62 @@ case("display rules route workspace resources and unregister", function(app)
   app:lua([[assert(tree:parent(wins.current().group)==tree:group("context") and naive.tabs.count()==2)]])
 end)
 
+case("display rules expire on scope close, clear and named reload", function(app)
+  app:lua([[
+    tree=naive.tabs.tree()
+    function route_reports(name)
+      scope=naive.scope("reports",{clear=true,role="client"})
+      naive.display.register(function(req)
+        if req.uri:match("^view://") then return {group="reports"} end
+      end,{scope=scope,desc="Group reports"})
+      wins.open(named(name))
+    end
+    function check_route()
+      assert(tree:parent(wins.current().group)==tree:group("reports"))
+    end
+    function check_split()
+      assert(tree:parent(wins.current().group).kind=="split","disposed display rule still routed the view")
+    end
+    route_reports("one")
+  ]])
+  app:lua([[check_route(); scope:close(); wins.open(named("after-close"))]])
+  app:lua([[check_split(); route_reports("two")]])
+  app:lua([[check_route(); scope:clear(); wins.open(named("after-clear"))]])
+  app:lua([[check_split(); route_reports("three")]])
+  app:lua([[
+    check_route()
+    naive.scope("reports",{clear=true,role="client"})
+    wins.open(named("after-reload"))
+  ]])
+  app:lua([[check_split()]])
+end)
+
+case("user display rules precede context and delegate unmatched requests", function(app)
+  app:lua([[
+    tree=naive.tabs.tree()
+    function open_goal(id)
+      wins.open(naive.resources.get_or_create{uri="epic://"..id,render=function()
+        return ui.scroll{key="goal",text=id}
+      end})
+    end
+    function parent() return tree:parent(wins.current().group) end
+    naive.display.register(function(req)
+      assert(req.uri~="epic://custom","older rule ran after a match")
+    end)
+    naive.display.register(function(req)
+      if req.uri=="epic://custom" then return {group="custom"} end
+    end,{scope=naive.scope()})
+    open_goal("custom")
+  ]])
+  app:lua([[assert(parent()==tree:group("custom") and not tree:group("context")); open_goal("default")]])
+  app:lua([[
+    assert(parent()==tree:group("context"))
+    naive.display.remove_context()
+    open_goal("plain")
+  ]])
+  app:lua([[assert(parent().kind=="split")]])
+end)
+
 case("explicit target overrides a named route", function(app)
   app:lua([[
     install(pair(leaf("chat"),tabs("context",leaf("pr"))))

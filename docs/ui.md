@@ -1499,14 +1499,17 @@ The numbered bar shows root windows. The unnumbered bar belongs to its pane. Cli
 
 `:totab` moves a live split or overlay to its enclosing tab group. `:toright`, `:tobelow` and `:tofloat` move it beside or over its sibling. From a tab they use the previous tab as the destination. For example, select PR #141, then PR #155, and run `:toright` to compare them. Lua can call `naive.windows.move("right")`, `"down"`, `"float"` or `"tab"`. Moving keeps the reader, folds and selection.
 
-Display rules run newest first for every bundled tree. Return nil to pass. The returned function removes a rule. Call `naive.display.remove_context()` to disable the default PR and Goal rule entirely. A plugin can send its `report://` resources to the same pane as PRs and Goals while respecting explicit splits and overlays.
+`naive.display.register(rule, opts)` runs rules newest first in every bundled tree. The first placement wins. Return nil to try the next rule. A rule in `init.lua` can override the bundled `context` placement for individual PRs or Goals. Call `naive.display.remove_context()` only to disable that fallback entirely.
+
+Pass a [scope](state.md) to remove the rule on `scope:close()`, `scope:clear()` or a named reload. The returned function also removes just this rule. This plugin sends reports to the shared pane and respects explicit splits and overlays.
 
 ```lua
+local scope = naive.scope("reports", { clear = true, role = "client" })
 local remove = naive.display.register(function(request)
   if request.uri:match("^report://") and not request.split and not request.overlay then
     return { group = "context", direction = "right" }
   end
-end)
+end, { scope = scope, desc = "Group reports with reviews" })
 ```
 
 **Pre-release migration.** Move calls to `naive.tabs.move` to `naive.windows.move`. Use `naive.display.register` and `naive.display.remove_context` in place of the old tab routing functions.
