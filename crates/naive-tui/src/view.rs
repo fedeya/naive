@@ -348,19 +348,15 @@ fn workspace(
     };
     let mut polls_local_titles = false;
     let panes = layout.compose_with_titles(app, body.width, body.height, cursor, &mut |id| {
-        if let Some(title) = titles.get(&id) {
-            return Some(
-                title
-                    .process
-                    .as_deref()
-                    .unwrap_or_else(|| title.osc.trim())
-                    .to_owned(),
-            );
+        let shared = titles.get(&id);
+        if let Some(process) = shared.and_then(|title| title.process.as_ref()) {
+            return Some(process.clone());
         }
-        children.get(&id).map(|term| {
+        if let Some(term) = children.get(&id) {
             polls_local_titles |= term.is_local();
-            term.title()
-        })
+            return Some(term.title());
+        }
+        shared.map(|title| title.detached_osc.clone())
     });
     if polls_local_titles {
         hits.redraw_after(std::time::Duration::from_secs(1));

@@ -135,7 +135,7 @@ impl Responder {
     }
     pub fn process(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<TerminalAlert>) {
         self.0.vt_write(bytes);
-        let (reply, mut alerts, _) = drain(&mut self.0);
+        let (reply, mut alerts) = drain(&mut self.0);
         limit_alerts(&mut alerts, &mut self.2);
         (reply, alerts)
     }
@@ -375,14 +375,14 @@ impl Terminal {
         })
     }
 
-    pub fn process(&mut self, bytes: &[u8], visible: bool) -> Option<String> {
+    pub fn process(&mut self, bytes: &[u8], visible: bool) {
         {
             let mut hold = self.hold.borrow_mut();
             hold.visible = visible;
             hold.dirty = true;
         }
         self.emulator.vt_write(bytes);
-        self.flush_replies()
+        self.flush_replies();
     }
 
     /// Follow the cells of the outer terminal that sets the layout. One that
@@ -483,8 +483,8 @@ impl Terminal {
         Ok(())
     }
 
-    fn flush_replies(&mut self) -> Option<String> {
-        let (bytes, mut alerts, title) = drain(&mut self.emulator);
+    fn flush_replies(&mut self) {
+        let (bytes, mut alerts) = drain(&mut self.emulator);
         limit_alerts(&mut alerts, &mut self.last_bell);
         self.alerts
             .extend(alerts.into_iter().take(ALERTS - self.alerts.len()));
@@ -494,7 +494,6 @@ impl Terminal {
         {
             self.warning = Some("Terminal busy · reply not sent".into());
         }
-        title
     }
 
     fn resize(&mut self, size: PtySize) -> io::Result<()> {
@@ -691,18 +690,16 @@ fn limit_alerts(alerts: &mut Vec<TerminalAlert>, last_bell: &mut Option<Instant>
     alerts.truncate(ALERTS);
 }
 
-fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>, Option<String>) {
+fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
     const CLIPBOARD: &[u8] = b"\x1bP1+r4D73=";
     let mut bytes = Vec::new();
     let mut alerts = Vec::new();
-    let mut title = None;
     for event in term.events() {
         match event {
             VtEvent::PtyWrite(reply) if reply.starts_with(CLIPBOARD) => {
                 bytes.extend_from_slice(b"\x1bP0+r4D73\x1b\\");
             }
             VtEvent::PtyWrite(mut reply) => bytes.append(&mut reply),
-            VtEvent::TitleChanged(value) => title = Some(value),
             VtEvent::Bell => alerts.push(TerminalAlert::Bell),
             VtEvent::DesktopNotification { title, body } => {
                 alerts.push(TerminalAlert::Notification { title, body });
@@ -710,7 +707,7 @@ fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>, Option<String>) {
             _ => {}
         }
     }
-    (bytes, alerts, title)
+    (bytes, alerts)
 }
 
 pub(super) use input::Action;

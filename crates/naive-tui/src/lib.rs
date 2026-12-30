@@ -52,7 +52,7 @@ enum PrefixInput {
 #[derive(Default)]
 struct SharedTitle {
     process: Option<String>,
-    osc: String,
+    detached_osc: String,
 }
 
 pub struct Tui {
@@ -225,6 +225,8 @@ impl Tui {
         let resource = ResourceId::Terminal(id);
         self.attaching.remove(&resource);
         if let Some(child) = self.children.remove(&resource) {
+            let title = self.terminal_titles.entry(resource).or_default();
+            child.osc_title().clone_into(&mut title.detached_osc);
             if let Some(offset) = child.viewport_offset() {
                 self.terminal_scroll.insert(resource, offset);
             } else {
@@ -245,10 +247,8 @@ impl Tui {
         let resource = ResourceId::Terminal(id);
         let input = self.attaching.remove(&resource).unwrap_or_default();
         let mut child = terminal::Terminal::shared(id, size, tx, bytes)?;
-        let title = self.terminal_titles.entry(resource).or_default();
-        let osc = child.osc_title();
-        if !osc.is_empty() {
-            osc.clone_into(&mut title.osc);
+        if let Some(title) = self.terminal_titles.get_mut(&resource) {
+            title.detached_osc.clear();
         }
         let saved = self.terminal_scroll.remove(&resource);
         if let Some(old) = self.children.get(&resource) {
@@ -285,11 +285,8 @@ impl Tui {
             }
             return true;
         }
-        if let Some(child) = self.children.get_mut(&resource)
-            && let Some(osc) = child.process(&output.bytes, active)
-            && let Some(title) = self.terminal_titles.get_mut(&resource)
-        {
-            title.osc = osc;
+        if let Some(child) = self.children.get_mut(&resource) {
+            child.process(&output.bytes, active);
         }
         active
     }
@@ -1217,21 +1214,51 @@ mod prefetch_tests {
     }
 
     #[tokio::test]
+    async fn shared_terminal_clears_osc_title_on_empty_snapshot() {
+        let (mut app, mut tui, mut layout) = shared_terminal().await;
+        let size = tui.terminal_size();
+        let mut responder = Responder::new(size).unwrap();
+        let title = b"\x1b]2;build\x07";
+        responder.process(title);
+        tui.feed_terminal(&mut app, 7, title.to_vec());
+        assert_eq!(layout.label(&mut app, &mut tui), "build");
+        tui.detach_terminal(7);
+        responder.process(b"\x1b]2;\x07");
+        assert_eq!(layout.label(&mut app, &mut tui), "build");
+
+        let snapshot = responder.snapshot(64 << 20).unwrap();
+        tui.attach_terminal(7, size, mpsc::unbounded_channel().0, &snapshot)
+            .unwrap();
+        assert_eq!(layout.label(&mut app, &mut tui), "");
+        tui.detach_terminal(7);
+        assert_eq!(layout.label(&mut app, &mut tui), "");
+    }
+
+    #[tokio::test]
     async fn shared_terminal_keeps_osc_title_under_process_until_exit() {
         let (mut app, mut tui, mut layout) = shared_terminal().await;
         tui.feed_terminal(&mut app, 7, b"\x1b]2;  build  \x07".to_vec());
         assert_eq!(layout.label(&mut app, &mut tui), "build");
         tui.terminal_process(&mut app, 7, "make".into());
+        assert_eq!(layout.label(&mut app, &mut tui), "make");
         tui.detach_terminal(7);
         tui.terminal_process(&mut app, 7, String::new());
         assert_eq!(app.terminals()[0].process(), None);
         assert_eq!(layout.label(&mut app, &mut tui), "build");
-        tui.attach_terminal(7, tui.terminal_size(), mpsc::unbounded_channel().0, &[])
+        let size = tui.terminal_size();
+        let mut responder = Responder::new(size).unwrap();
+        responder.process(b"\x1b]2;build\x07");
+        let snapshot = responder.snapshot(64 << 20).unwrap();
+        tui.attach_terminal(7, size, mpsc::unbounded_channel().0, &snapshot)
             .unwrap();
         assert_eq!(layout.label(&mut app, &mut tui), "build");
         tui.feed_terminal(&mut app, 7, b"\x1b]2;test\x07".to_vec());
         assert_eq!(layout.label(&mut app, &mut tui), "test");
+        tui.feed_terminal(&mut app, 7, b"\x1b]2;\x07".to_vec());
+        assert_eq!(layout.label(&mut app, &mut tui), "");
+        tui.feed_terminal(&mut app, 7, b"\x1b]2;done\x07".to_vec());
         tui.detach_terminal(7);
+        assert_eq!(layout.label(&mut app, &mut tui), "done");
         tui.feed_terminal(&mut app, 7, vec![]);
         assert_eq!(layout.label(&mut app, &mut tui), "");
     }
