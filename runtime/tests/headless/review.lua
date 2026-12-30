@@ -68,6 +68,8 @@ end
 app:feed("Rgd")
 app:lua("view = naive.windows.current().state; threads(1)")
 contains("a b.lua")
+contains("old\u{fffd}foo")
+contains("second\u{fffd}\u{fffd}")
 app:feed("gb")
 contains("review")
 app:feed("gdz4")

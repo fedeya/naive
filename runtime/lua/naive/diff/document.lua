@@ -355,6 +355,7 @@ function M.build(model, opts)
     buffer = model.buffer,
     rows = {},
     targets = {},
+    line_targets = {},
     order = {},
     files = {},
     hunks = {},
@@ -450,7 +451,7 @@ function M.build(model, opts)
       header_line.background = "diff.file"
       local header = add(header_line, nil, file.key, file.key)
       header.file_index, header.file_path = file_index, file.path
-      header.padding_top, header.default_folded = file_index > 1 and 1 or 0, reviewed or file.generated
+      header.gap, header.default_folded = file_index > 1 and 1 or 0, reviewed or file.generated
       doc.files[#doc.files + 1] = file.key
 
       for _, comment in ipairs(bucket and bucket.file_level or {}) do
@@ -518,42 +519,114 @@ function M.build(model, opts)
       width and (width - 4) or nil
     )
     hline.background = "diff.file"
-    add(hline, nil, "outdated", "outdated").padding_top = 1
+    add(hline, nil, "outdated", "outdated").gap = 1
     for _, comment in ipairs(orphan_comments) do
       render_comment(comment, "outdated", add, doc, { width = width, indent = 3, attached = false })
     end
   end
 
-  local items = {}
-  for i, row in ipairs(doc.rows) do
+  local function make_source_line(row, line_id)
     local source = row.source and (row.source.raw or row.source.text)
-    items[i] = {
-      id = row.id,
-      parent = row.parent,
-      folded = row.default_folded == true,
-      padding_top = row.padding_top,
-      padding_bottom = row.padding_bottom,
-      gutter = gutter_for(row),
-      expanded = row.expanded and render.sanitize_spans(row.expanded) or nil,
-      wrap_words = not source and not row.split_row and not row.comment and not row.line.background,
-      lines = {
-        {
-          id = "text",
-          spans = render.sanitize_spans(row.line),
-          version = source,
-          background = row.line.background,
-          padding = row.line.padding == true,
-          prefix = row.line.prefix_spans or (row.line.prefix and span(display(row.line.prefix), "muted")),
-          continuation = row.line.continuation_span
-            or (row.line.continuation and span(display(row.line.continuation), "muted")),
-        },
-      },
+    local line = row.line
+    return {
+      id = line_id,
+      spans = render.sanitize_spans(line),
+      version = source,
+      background = line.background,
+      padding = line.padding == true,
+      prefix = line.prefix_spans or (line.prefix and span(display(line.prefix), "muted")),
+      continuation = line.continuation_span or (line.continuation and span(display(line.continuation), "muted")),
     }
   end
 
+  local items, chunk_seq = {}, {}
+  local open_item, open_hunk, open_map
+  local function flush_chunk()
+    open_item, open_hunk, open_map = nil, nil, nil
+  end
+  for _, row in ipairs(doc.rows) do
+    local packable = row.hunk
+      and row.kind ~= "hunk"
+      and not row.fold
+      and not row.comment
+      and (row.source or row.split_row)
+    if packable then
+      if open_hunk ~= row.hunk then
+        local seq = (chunk_seq[row.hunk] or 0) + 1
+        chunk_seq[row.hunk] = seq
+        local chunk_id = row.hunk .. ":body:" .. seq
+        open_map = {}
+        open_item = {
+          id = chunk_id,
+          parent = row.parent,
+          foldable = false,
+          folded = false,
+          wrap_words = false,
+          lines = {},
+        }
+        open_hunk = row.hunk
+        items[#items + 1] = open_item
+        doc.line_targets[chunk_id] = open_map
+        doc.targets[chunk_id] = row
+        doc.ends[row.hunk] = chunk_id
+      end
+      local line_id = tostring(#open_item.lines + 1)
+      open_item.lines[#open_item.lines + 1] = make_source_line(row, line_id)
+      open_map[line_id] = row
+      if row.attached_comments then
+        flush_chunk()
+      end
+    else
+      flush_chunk()
+      local source = row.source and (row.source.raw or row.source.text)
+      items[#items + 1] = {
+        id = row.id,
+        parent = row.parent,
+        folded = row.default_folded == true,
+        gap = row.gap,
+        padding_top = row.padding_top,
+        padding_bottom = row.padding_bottom,
+        gutter = gutter_for(row),
+        expanded = row.expanded and render.sanitize_spans(row.expanded) or nil,
+        wrap_words = not source and not row.split_row and not row.comment and not row.line.background,
+        lines = { make_source_line(row, "text") },
+      }
+      if row.hunk and row.kind ~= "hunk" then
+        doc.ends[row.hunk] = row.id
+      end
+    end
+  end
+
   doc.buffer:replace(items)
+  for _, row in ipairs(doc.rows) do
+    row.line, row.expanded = nil, nil
+  end
+  items = nil
+  if #doc.rows > 1000 then
+    collectgarbage("collect")
+  end
   model.doc = doc
   return doc
+end
+
+---Resolve a document row from a cursor/target position table or item ID.
+---@param doc table?
+---@param pos table|string?
+---@return table?
+function M.row_at(doc, pos)
+  if not doc or not pos then
+    return nil
+  end
+  if type(pos) == "string" then
+    return doc.targets[pos]
+  end
+  if pos.item and pos.line and doc.line_targets then
+    local by_line = doc.line_targets[pos.item]
+    if by_line and by_line[pos.line] then
+      return by_line[pos.line]
+    end
+  end
+  return pos.item and doc.targets[pos.item] or nil
 end
 
 ---Mount the `ui.document` node for a diff view.
@@ -573,11 +646,16 @@ function M.mount(view)
     cursorline = true,
     activate_on_click = true,
     navigate = view.navigation[doc.buffer],
-    decorate = function(pos)
-      local row = doc.targets[pos.item]
-      if row and row.line.background then
-        return row.line
+    layout_key = function(cursor)
+      local row = cursor and M.row_at(doc, cursor)
+      if not row then
+        return ""
       end
+      return (row.file_index or 0)
+        .. ":"
+        .. (row.hunk_index or 0)
+        .. ":"
+        .. (row.comment_id or (row.attached_comments and 1 or 0))
     end,
     export_lines = function(lines)
       if model.doc == doc then

@@ -407,16 +407,22 @@ local function attach(buffer, row, threads)
 end
 
 local function attach_discussions(buffer, row, anchors, old_line, new_line, add, hunk, gallery)
-  if not anchors then return end
+  if not anchors then
+    return
+  end
   local left = old_line and anchors["LEFT" .. old_line]
   local right = new_line and anchors["RIGHT" .. new_line]
   local discussions = left or right
   if left and right then
     discussions = { table.unpack(left) }
-    for _, thread in ipairs(right) do discussions[#discussions + 1] = thread end
+    for _, thread in ipairs(right) do
+      discussions[#discussions + 1] = thread
+    end
   end
   attach(buffer, row, discussions)
-  for _, thread in ipairs(discussions or {}) do discussion(thread, add, hunk, gallery) end
+  for _, thread in ipairs(discussions or {}) do
+    discussion(thread, add, hunk, gallery)
+  end
 end
 
 local function patch_rows(file, hunk, add, anchors, buffer, pr)
@@ -459,7 +465,11 @@ local function files(pr, add, buffer)
   local function file_rows(position)
     local file = pr.files[position]
     local path = file.filename
+    local generated = render.is_generated(path)
     local changes = stats(file)
+    if generated then
+      table.insert(changes, 1, span("generated  ", "muted"))
+    end
     local label = path:gsub("%c", " ")
     local dir, name = label:match("^(.-)([^/]+)$")
     local file_header = join({
@@ -476,7 +486,7 @@ local function files(pr, add, buffer)
         patch_rows(file, hunk, add, anchors[path], buffer, pr)
       end
     end)
-    header.file = position
+    header.file, header.generated = position, generated
     attach(buffer, header, anchors[path] and anchors[path].file)
   end
   local steps = order.shown(pr)
@@ -537,7 +547,7 @@ local function commits(pr, add, buffer)
           if type(file.patch) == "string" then
             file.lines = file.lines or diff.parse(file.patch)
             local lines, ranges = render.highlight(file.filename, file)
-            local digits = render.max_digits({ file })
+            local digits = render.max_digits { file }
             local hunk
             for index, line in ipairs(lines) do
               local styled = line.kind == "hunk"

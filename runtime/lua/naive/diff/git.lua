@@ -44,30 +44,9 @@ local M = {}
 ---@field paths string[]
 ---@field label string
 
-local generated_names = {
-  ["Cargo.lock"] = true,
-  ["package-lock.json"] = true,
-  ["pnpm-lock.yaml"] = true,
-  ["yarn.lock"] = true,
-  ["bun.lock"] = true,
-  ["bun.lockb"] = true,
-  ["go.sum"] = true,
-  ["poetry.lock"] = true,
-  ["uv.lock"] = true,
-  ["Gemfile.lock"] = true,
-  ["composer.lock"] = true,
-  ["flake.lock"] = true,
-}
-
 local MAX_UNTRACKED = 40
 
-function M.is_generated(path)
-  local name = path:match("([^/]+)$") or path
-  return generated_names[name] == true
-    or name:match("%.min%.js$") ~= nil
-    or name:match("%.min%.css$") ~= nil
-    or name:match("%.snap$") ~= nil
-end
+M.is_generated = render.is_generated
 
 local function strip_header_path(text)
   return ((text:match("^([^\t]+)") or text):gsub("^a/", ""):gsub("^b/", ""))

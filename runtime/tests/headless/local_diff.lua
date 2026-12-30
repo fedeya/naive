@@ -118,6 +118,37 @@ app:wait(40)
 contains("Diff")
 contains("unstaged")
 contains("3 files")
+
+app:feed("<C-w>z")
+app:wait(20)
+contains("▾ src")
+local function find_in_screen(text)
+  local y = 0
+  for line in (app:screen() .. "\n"):gmatch("(.-)\n") do
+    local at = line:find(text, 1, true)
+    if at then
+      return utf8.len(line:sub(1, at - 1)), y
+    end
+    y = y + 1
+  end
+  error("missing " .. text .. "\n" .. app:screen())
+end
+local cx, cy = find_in_screen("cache.lua")
+app:click(cx, cy)
+app:wait(20)
+app:lua([[
+  local view = require("naive.diff").current()
+  local st = naive.ui.document_state(view.id)
+  assert(st.cursor.item == "file:src/cache.lua", tostring(st.cursor.item))
+]])
+app:feed("gg<C-w>z")
+app:wait(20)
+
+app:feed("]hjjza")
+app:wait(20)
+contains("return check(token)")
+app:feed("gg")
+app:wait(20)
 contains("src/auth.lua")
 contains("src/cache.lua")
 contains("src/brand_new.lua")

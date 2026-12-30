@@ -1167,3 +1167,45 @@ t.it("ticks pending Checks only on display, refreshes on return and cancels on d
   frame()
   assert(model.scope.closed and not timer(1000) and not timer(20000))
 end)
+
+t.it("unfolds PR diff files by default while keeping generated lockfiles collapsed in multi-file PRs", function()
+  local review_doc = require("naive.review.document")
+  local replaced
+  local fake_buf = {
+    replace = function(_, items)
+      replaced = items
+    end,
+  }
+  local function build_pr(files)
+    diff.index(files)
+    local pr = {
+      tab = "Diff",
+      data = { additions = 2, deletions = 1, changedFiles = #files },
+      files = files,
+      threads = {},
+      buffers = { Diff = fake_buf },
+      documents = {},
+      inputs = { Diff = { get = function() return files end } },
+    }
+    review_doc.get(pr)
+    local states = {}
+    for _, item in ipairs(replaced) do
+      if item.id:match("^file:") then
+        states[item.id] = item.folded
+      end
+    end
+    return states
+  end
+
+  local multi = build_pr {
+    { filename = "src/auth.lua", additions = 1, deletions = 1, patch = "@@ -1,1 +1,1 @@\n-old\n+new" },
+    { filename = "Cargo.lock", additions = 1, deletions = 0, patch = "@@ -1,1 +1,1 @@\n+ver" },
+  }
+  t.eq(false, multi["file:src/auth.lua"])
+  t.eq(true, multi["file:Cargo.lock"])
+
+  local single_lock = build_pr {
+    { filename = "Cargo.lock", additions = 1, deletions = 0, patch = "@@ -1,1 +1,1 @@\n+ver" },
+  }
+  t.eq(false, single_lock["file:Cargo.lock"])
+end)

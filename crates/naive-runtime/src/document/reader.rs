@@ -551,6 +551,7 @@ impl Reader {
             .map(|j| j.get::<bool>("reset"))
             .transpose()?
             .unwrap_or(false);
+        let prior = old.map(|o| &o.layout);
         let pending = old.map(|r| &r.pending);
         let saved = pending.and_then(|p| p.saved.as_ref());
         let mut changed = reset || transfer;
@@ -562,12 +563,26 @@ impl Reader {
         } else {
             old.map(|r| Rc::clone(&r.folds)).unwrap_or_default()
         };
+        let mut apply_fold = |k: String, v: bool| {
+            let unchanged = prior.is_some_and(|l| {
+                l.ids
+                    .get(k.as_str())
+                    .is_some_and(|&i| !l.parts[i].foldable || l.parts[i].folded == v)
+            });
+            if !unchanged {
+                changed = true;
+            }
+            if folds.get(&k) != Some(&v) {
+                Rc::make_mut(&mut folds).insert(k, v);
+            }
+        };
         if !reset
             && let Some(p) = pending
             && !p.folds.is_empty()
         {
-            Rc::make_mut(&mut folds).extend(p.folds.clone());
-            changed = true;
+            for (k, &v) in &p.folds {
+                apply_fold(k.clone(), v);
+            }
         }
         if let Some(j) = jump
             && let Some(map) = j.get::<Option<Table>>("folds")?
@@ -576,11 +591,9 @@ impl Reader {
                 let (k, Value::Boolean(v)) = pair? else {
                     return Err(Error::runtime("expected a fold state"));
                 };
-                Rc::make_mut(&mut folds).insert(k, v);
-                changed = true;
+                apply_fold(k, v);
             }
         }
-        let prior = old.map(|o| &o.layout);
         let filter = opts.get("filter")?;
         let width: usize = opts.get("width")?;
         let cell = opts
@@ -1952,6 +1965,68 @@ mod tests {
             }
         }
         assert!(r.follow);
+        Ok(())
+    }
+
+    #[test]
+    fn noop_fold_navigation_reuses_existing_layout() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store = ...
+            store:replace {
+                { id = "file:a", folded = false, gutter = { open = { text = "v " }, closed = { text = "> " } }, lines = { { id = "1", text = "a.rs" } } },
+                { id = "hunk:1", parent = "file:a", folded = false, gutter = { open = { text = "v " }, closed = { text = "> " } }, lines = { { id = "1", text = "@@ -1 +1 @@" } } },
+                { id = "line:1", parent = "hunk:1", lines = { { id = "1", text = "+one" } } },
+                { id = "file:b", folded = true, gutter = { open = { text = "v " }, closed = { text = "> " } }, lines = { { id = "1", text = "b.rs" } } },
+                { id = "line:2", parent = "file:b", lines = { { id = "1", text = "+two" } } },
+            }
+        "#,
+        )
+        .call::<()>(data.clone())?;
+        let store = data.borrow::<Store>()?;
+        let mount = |old: Option<&Reader>, nav: Option<&str>| {
+            let opts = lua.create_table()?;
+            opts.set("width", 40)?;
+            opts.set("height", 10)?;
+            if let Some(expr) = nav {
+                let t: Table = lua.load(expr).eval()?;
+                opts.set("navigate", t)?;
+            }
+            Reader::mount(&store, old, opts, 1)
+        };
+        let first = mount(None, None)?;
+        let jumped_open = mount(
+            Some(&first),
+            Some("return { item = 'hunk:1', folds = { ['file:a'] = false, ['hunk:1'] = false } }"),
+        )?;
+        assert!(Rc::ptr_eq(&first.layout, &jumped_open.layout));
+        assert_eq!(
+            jumped_open
+                .layout
+                .row(jumped_open.state.cursor.as_ref().unwrap().row)
+                .0
+                .item
+                .id
+                .as_ref(),
+            "hunk:1"
+        );
+        let unfolded = mount(
+            Some(&jumped_open),
+            Some("return { item = 'line:2', folds = { ['file:b'] = false } }"),
+        )?;
+        assert!(!Rc::ptr_eq(&jumped_open.layout, &unfolded.layout));
+        assert_eq!(
+            unfolded
+                .layout
+                .row(unfolded.state.cursor.as_ref().unwrap().row)
+                .0
+                .item
+                .id
+                .as_ref(),
+            "line:2"
+        );
         Ok(())
     }
 }

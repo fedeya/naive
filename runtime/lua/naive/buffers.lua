@@ -818,6 +818,7 @@ return function(lent, entry_for)
         ctx.reader:move(result.last, { extend = reader.anchor ~= nil })
       end
       lent.commit_reader(ctx)
+      ui.redraw()
     end
     return frame
   end

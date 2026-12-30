@@ -458,7 +458,8 @@ impl Layout {
         let mut parts: Vec<Rc<Part>> = Vec::with_capacity(store.items.len());
         let mut hidden = HashMap::new();
         let plain = filter.is_none() && store.parents.is_empty();
-        let mut ids: HashMap<Arc<str>, usize> = HashMap::new();
+        let mut ids: HashMap<Arc<str>, usize> =
+            HashMap::with_capacity(if plain { 0 } else { store.items.len() });
         let same_order = prior.is_some_and(|p| Rc::ptr_eq(&p.ids, &store.ids));
         for (i, item) in store.items.iter().enumerate() {
             if let Some(parent) = &item.parent {

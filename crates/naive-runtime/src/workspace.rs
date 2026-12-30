@@ -185,6 +185,24 @@ impl Scene {
                     (!self.rows_dirty || self.reader_dirty == Some(*panel)).then_some(*panel);
                 self.rows_dirty = true;
             }
+            Msg::Command(Command::ListKey(panel, keys, ..))
+                if matches!(
+                    keys.as_str(),
+                    "j" | "k"
+                        | "<Up>"
+                        | "<Down>"
+                        | "<C-u>"
+                        | "<C-d>"
+                        | "<C-b>"
+                        | "<C-f>"
+                        | "gg"
+                        | "G"
+                ) =>
+            {
+                self.reader_dirty =
+                    (!self.rows_dirty || self.reader_dirty == Some(*panel)).then_some(*panel);
+                self.rows_dirty = true;
+            }
             Msg::Command(Command::ScrollList(..) | Command::FocusPanel(_)) => {
                 self.reader_dirty = None;
                 self.rows_dirty = true;
