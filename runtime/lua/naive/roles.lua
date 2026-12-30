@@ -174,6 +174,16 @@ end
 
 ---The host adds the registry of agents just before init.lua.
 function M.install_backends()
+  local ready = naive.state.atom({})
+  naive.backends.options_ready = ready
+  naive.on("backend.options", function(event)
+    local before = ready:get()
+    if before[event.backend] then return end
+    local next = {}
+    for name in pairs(before) do next[name] = true end
+    next[event.backend] = true
+    ready:set(next)
+  end)
   if daemon then
     return
   end

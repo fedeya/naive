@@ -487,6 +487,8 @@
 ---@field title? string
 
 ---@class Naive.UI
+---@field _track fun(root: boolean, fn: function, ...): any
+---@field demand fun(opts?: {equals?: function}): Naive.Observable<any>, fun(value: any)
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node

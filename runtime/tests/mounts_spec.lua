@@ -49,6 +49,10 @@ t.describe("Shared state", function()
     local state = naive.bridge.shared("demo", function(key, value, host)
       heard[#heard + 1] = { host or "local", key, value }
     end)
+    local changes = {}
+    local stop = naive.state.watch(function() return state.get("a", "studio") end, function(value)
+      changes[#changes + 1] = value or "gone"
+    end)
     receive { type = "reply", id = request("demo").id, payload = { { key = "a", value = 1 } } }
     t.eq(nil, request("demo", "studio"))
 
@@ -58,10 +62,14 @@ t.describe("Shared state", function()
     t.eq({ 1, 2, nil, 3 }, { state.get("a"), state.get("a", "studio"), state.get("b"), state.get("b", "studio") })
     t.eq({ { "local", "a", 1 }, { "studio", "a", 2 }, { "studio", "b", 3 } }, heard)
 
+    assert(naive.hosts.connections:get().studio)
     heard = {}
     naive.hosts._changed("studio", nil, "Disconnected")
     t.eq({ 1, nil }, { state.get("a"), state.get("a", "studio") })
     flush()
+    stop()
+    assert(not naive.hosts.connections:get().studio)
+    t.eq({ 2, "gone" }, changes)
     table.sort(heard, function(a, b)
       return a[2] < b[2]
     end)

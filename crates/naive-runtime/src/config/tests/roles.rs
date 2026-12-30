@@ -906,12 +906,10 @@ fn the_daemon_writes_recaps_and_suggestions_for_its_clients() {
     pair.client.lua(
         r#"
         naive.agent.ask = function() error("asked from the client") end
-        sessions[1].conversation = require("naive.events").local_events()
-        sessions[1].conversation.on = function() return function() end end
-        naive.resources.visible = function() return true end
+        sessions[1].conversation = naive.resources.create { render = function() return naive.ui.text("Chat") end }
         recap = require("naive.recap")
         recap.command()
-function shown()
+        function shown()
           local node = recap.render({ session = sessions[1], owns_draft = true, height = 30, width = 80 })
           local line = node and node.text[#node.text]
           return line and line[2].text
