@@ -130,12 +130,14 @@ local function normalize_check(node)
       and type(node.checkSuite.workflowRun.workflow) == "table"
       and node.checkSuite.workflowRun.workflow.name
     or nil
-  local url = node.detailsUrl
+  local url = type(node.detailsUrl) == "string" and node.detailsUrl ~= "" and node.detailsUrl
+    or type(node.targetUrl) == "string" and node.targetUrl ~= "" and node.targetUrl
+    or nil
   return {
     name = name,
     status = status,
     conclusion = conclusion,
-    url = type(url) == "string" and url ~= "" and url or nil,
+    url = url,
     workflow = type(workflow) == "string" and workflow ~= "" and workflow or nil,
     job_id = job_id_of(url),
   }
@@ -478,7 +480,8 @@ naive.tools.register("ci_logs", {
             status = item.status,
             conclusion = item.conclusion,
             url = item.url,
-            detail = "Not a GitHub Actions job; open url for logs.",
+            detail = item.url and "Not a GitHub Actions job; open url for logs."
+              or "Not a GitHub Actions job; no log URL available.",
           }
           return fetch(i + 1)
         end

@@ -117,6 +117,12 @@ local function sample_snapshot()
       {
         context = "deploy-preview",
         state = "PENDING",
+        targetUrl = "https://preview.example.com/42",
+      },
+      {
+        context = "legacy-lint",
+        state = "FAILURE",
+        targetUrl = "https://legacy.example.com/builds/7",
       },
     },
   }
@@ -157,7 +163,7 @@ t.it("reads a linked PR summary and optional sections via pull_request_read", fu
 
   local ok, err = pcall(function()
     local summary = call("pull_request_read", {})
-    t.eq({ "Add annotations", "OPEN", "abcdef1234567890", 1, 2, 1, 2 }, {
+    t.eq({ "Add annotations", "OPEN", "abcdef1234567890", 1, 2, 1, 3 }, {
       summary.title,
       summary.state,
       summary.head_sha,
@@ -172,12 +178,13 @@ t.it("reads a linked PR summary and optional sections via pull_request_read", fu
 
     local full = call("pull_request_read", { include = { "body", "checks", "comments", "threads", "files" } })
     t.eq("Detailed description", full.body)
-    t.eq({ 6, "COMPLETED", "123456", "QUEUED", "IN_PROGRESS" }, {
+    t.eq({ 7, "COMPLETED", "123456", "QUEUED", "IN_PROGRESS", "https://preview.example.com/42" }, {
       #full.check_runs,
       full.check_runs[1].status,
       full.check_runs[1].job_id,
       full.check_runs[5].status,
       full.check_runs[6].status,
+      full.check_runs[6].url,
     })
     t.eq({ 2, "comment", "review" }, { #full.comments, full.comments[1].kind, full.comments[2].kind })
     t.eq({ 1, "t1" }, { #full.threads, full.threads[1].id })
@@ -223,13 +230,17 @@ t.it("fetches failing and named CI logs and handles external checks", function()
 
   local ok, err = pcall(function()
     local failing_logs = call("ci_logs", { tail_lines = 2 })
-    t.eq(2, #failing_logs.checks)
+    t.eq(3, #failing_logs.checks)
     t.eq(
       { "cargo test", "line 3\nerror: failed test", true },
       { failing_logs.checks[1].name, failing_logs.checks[1].log, failing_logs.checks[1].truncated }
     )
     t.eq({ "external-ci", nil }, { failing_logs.checks[2].name, failing_logs.checks[2].log })
     assert(failing_logs.checks[2].detail:find("Not a GitHub Actions job", 1, true))
+    t.eq(
+      { "legacy-lint", "https://legacy.example.com/builds/7", nil },
+      { failing_logs.checks[3].name, failing_logs.checks[3].url, failing_logs.checks[3].log }
+    )
     t.eq({ "repos/acme/app/actions/jobs/123456/logs" }, fetched)
 
     local named = call("ci_logs", { check = "clip", tail_lines = 10 })
