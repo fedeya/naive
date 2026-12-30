@@ -187,10 +187,7 @@ def check_blocking(path, name):
         node = node.parent
     if worker and node and node.type == "function_item":
         entry = (path.as_posix(), node.child_by_field_name("name").text)
-        if entry in {
-            ("crates/naive-backend/src/transport.rs", b"connect"),
-            ("crates/naive-backend/src/process.rs", b"capture"),
-        }:
+        if entry == ("crates/naive-backend/src/transport.rs", b"connect"):
             return
     return "await the future instead of driving a runtime with block_on"
 

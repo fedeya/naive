@@ -1240,6 +1240,8 @@
 
 ---Backend workers have their own Lua state with only these fields.
 ---@class Naive.Worker
+---@field after fun(ms: integer, callback: fun()): fun() Run callback once after a delay in milliseconds. Returns a cancel function.
+---@field uuid fun(): string Generate a lowercase hyphenated UUIDv7 string.
 ---@field thumbnail fun(source: {path: string, root?: string, placeholder?: integer[]}|{base64: string}|{bytes: string}): Naive.Thumbnail?
 ---@field system? fun(command: string[], opts?: {stdin_path?: string, timeout?: integer}): Naive.ProcessResult Wait for a short command and capture binary stdout and stderr.
 ---@field fs Naive.Files
