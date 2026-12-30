@@ -210,13 +210,22 @@ function naive.quit()
   request("quit", true)
 end
 
+local events = require("naive.events")
+events.outside_render = outside
+naive.state = require("naive.state")
+naive.ui.demand = naive.state._demand
+function naive.ui._track(root, render, ...)
+  return naive.state._render(lent.load, root, render, ...)
+end
+naive.scope = require("naive.scope")
+naive.stream = require("naive.stream")
 local tasks = require("naive.task")
 naive.task = tasks
 
 function naive.sleep(ms)
   tasks.wait(function(done)
     naive.defer(ms, done, true)
-    return function() naive.defer(0, done) end
+    return function() naive.cancel_timer(done) end
   end)
 end
 
@@ -728,13 +737,13 @@ naive.windows.on_close = hook("close_group")
 local opened = {}
 function hooks.open(session, key, startup)
   opened[key] = opened[key] or session
-  naive.emit("window.open", { session = session, key = key, startup = startup })
+  naive.windows.opened:emit({ session = session, key = key, startup = startup })
   if hooks.open_group then hooks.open_group(session, key, startup) end
 end
 function hooks.close(key)
   local session = opened[key] or 0
   opened[key] = nil
-  naive.emit("window.close", { session = session, key = key })
+  naive.windows.closed:emit({ session = session, key = key })
   if hooks.close_group then hooks.close_group(session, key) end
 end
 naive.sessions.on_enter = hook("enter")
@@ -1218,7 +1227,7 @@ function naive.sessions.set_backend(name, options)
     local id, from = session.id, session.provider
     local remember = true
     if from ~= name then
-      local event = naive.dispatch("session.before_backend_change", { session = session, from = from, to = name })
+      local event = naive.sessions.before_backend_change:run({ session = session, from = from, to = name })
       if event.cancelled then return end
       remember = event.remember == true
     elseif not options or not next(options) then
@@ -1285,7 +1294,7 @@ local function invoke(callback, requests, float, tool, ...)
   end
   if result.edits then lent.resolve_keys(result.edits) end
   if result.open and (result.open.argv or result.open.resource) then
-    naive.emit("terminal.open_requested", { session_id = lent.session })
+    naive.terminals.open_requested:emit({ session_id = lent.session })
   end
   for _, commit in ipairs(result.commit or {}) do commit() end
   if redraw then result.redraw = true end
@@ -1293,17 +1302,35 @@ local function invoke(callback, requests, float, tool, ...)
   return result
 end
 
-local events = require("naive.events")
-events.outside_render = outside
-naive.group = events.group
-naive.on = events.on
-naive.emit = events.emit
-naive.dispatch = events.dispatch
+naive.hook = require("naive.hook")
+naive.sessions.before_submit = naive.hook.new({ name = "sessions.before_submit" })
+naive.sessions.before_prepare = naive.hook.new({ name = "sessions.before_prepare" })
+naive.sessions.before_backend_change = naive.hook.new({ name = "sessions.before_backend_change" })
+naive.registers.put = naive.hook.new({ name = "registers.put" })
+naive.terminals.bell = naive.stream.new({ name = "terminals.bell", deferred = true })
+naive.terminals.notification = naive.stream.new({ name = "terminals.notification", deferred = true })
+naive.terminals.open_requested = naive.stream.new({ name = "terminals.open_requested", deferred = true })
+naive.windows.opened = naive.stream.new({ name = "windows.opened", deferred = true })
+naive.windows.closed = naive.stream.new({ name = "windows.closed", deferred = true })
+naive.ui.selection = naive.stream.new({ name = "ui.selection", deferred = true })
+naive.registers.yank = naive.stream.new({ name = "registers.yank", deferred = true })
+naive.sessions.events = {
+  created = naive.stream.new({ name = "sessions.events.created", deferred = true }),
+  started = naive.stream.new({ name = "sessions.events.started", deferred = true }),
+  finished = naive.stream.new({ name = "sessions.events.finished", deferred = true }),
+  synced = naive.stream.new({ name = "sessions.events.synced", deferred = true }),
+  request = naive.stream.new({ name = "sessions.events.request", deferred = true }),
+  signal = naive.stream.new({ name = "sessions.events.signal", deferred = true }),
+  moved = naive.stream.new({ name = "sessions.events.moved", deferred = true }),
+  idle = naive.stream.new({ name = "sessions.events.idle", deferred = true }),
+  directory_requested = naive.stream.new({ name = "sessions.events.directory_requested", deferred = true }),
+}
+naive.workspace = require("naive.workspace")
 naive.remote = require("naive.remote")
 if naive.role ~= "daemon" then naive.locations = require("naive.locations") end
 
 function hooks.before_submit(event, state)
-  state.task = tasks.spawn(function() naive.dispatch("session.before_submit", event) end)
+  state.task = tasks.spawn(function() naive.sessions.before_submit:run(event) end)
   local ok, err = pcall(state.task.join, state.task)
   state.done = true
   if not ok and not state.cancelled then
@@ -1319,16 +1346,51 @@ end
 
 function naive.sessions.on_finish(callback)
   assert(type(callback) == "function", "expected a turn callback")
-  return naive.on("session.finish", function(event)
+  return naive.sessions.events.finished:on(function(event)
     callback(event.session.id, event.outcome)
   end)
 end
 
 function naive.sessions.on_request(callback)
   assert(type(callback) == "function", "expected a turn callback")
-  return naive.on("session.request", function(event)
+  return naive.sessions.events.request:on(function(event)
     callback(event.session.id, event.request_id)
   end)
+end
+
+local impulses = {
+  ["terminal.bell"] = naive.terminals.bell,
+  ["terminal.notification"] = naive.terminals.notification,
+  ["selection.finish"] = naive.ui.selection,
+  ["session.create"] = naive.sessions.events.created,
+  ["session.start"] = naive.sessions.events.started,
+  ["session.finish"] = naive.sessions.events.finished,
+  ["session.synced"] = naive.sessions.events.synced,
+  ["session.request"] = naive.sessions.events.request,
+  ["session.signal"] = naive.sessions.events.signal,
+  ["session.moved"] = naive.sessions.events.moved,
+  ["session.directory"] = naive.sessions.events.directory_requested,
+}
+
+function naive._route(name, event)
+  local stream = impulses[name]
+  if stream then return stream:emit(event) end
+  naive.defer(0, function()
+    if name == "storage.ready" then
+      naive.workspace.storage_ready:set(true)
+    elseif name == "workspace.start" then
+      naive.workspace.started:set(true)
+    elseif name == "workspace.focus" then
+      naive.state.batch(function()
+        naive.workspace.attached:set(event.attached)
+        naive.workspace.focused:set(event.focused)
+      end)
+    elseif name == "backend.options" then
+      roles.options_received(event.backend)
+    else
+      naive.workspace._update(name:sub(9), event)
+    end
+  end, true)
 end
 
 local fields = {
@@ -1343,5 +1405,5 @@ return invoke, function(name, session, value, extra)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
   if extras[name] then event[extras[name]] = extra end
-  naive.emit(name, event)
+  naive._route(name, event)
 end, hooks

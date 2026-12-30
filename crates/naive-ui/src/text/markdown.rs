@@ -1194,7 +1194,22 @@ impl<'a> Renderer<'a> {
             last.source.end -= (last.text.len() - end).min(last.source.len());
             last.text = last.text[..end].to_owned().into();
         }
+        let meta = if !code.language.is_empty() {
+            let text: String = code.runs.iter().map(|run| run.text.as_ref()).collect();
+            Some(Arc::new(super::CodeBlock {
+                language: code.language.as_str().into(),
+                text: text.into(),
+            }))
+        } else {
+            None
+        };
+        let start = self.writer.rows.len();
         self.block(&code.runs, source, Some(&code.language));
+        if let Some(meta) = meta {
+            for row in &mut self.writer.rows[start..] {
+                row.code_block = Some(Arc::clone(&meta));
+            }
+        }
     }
 
     fn draw_table(&mut self, mut table: Table, source: usize) {

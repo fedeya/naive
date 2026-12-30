@@ -194,9 +194,9 @@ function M.delegate(ctx, args) return start(ctx, args, args.task, true) end
 function M.create(ctx, args) return start(ctx, args, args.prompt, false) end
 
 local failures = {}
-local group = naive.group("delegation", { clear = true, role = "daemon" })
+local group = naive.scope("delegation", { clear = true, role = "daemon" })
 
-group:on("session.before_prepare", function(event)
+group:hook(naive.sessions.before_prepare, function(event)
   local from, id = event.session.links[isolation], event.session.id
   if not from then return end
   event.source = function(path, done, step)
@@ -524,12 +524,12 @@ local function relate_authors(turn, item)
   for _, agent in ipairs(kind and origin.data.agents or {}) do relate(agent.turn, turn.uuid, kind) end
 end
 
-group:on("session.start", function(event)
+group:on(naive.sessions.events.started, function(event)
   local turn = turns.find(event.session.id, event.turn_uuid, { items = 0 })
   if turn then relate_authors(turn, turn.prompt_item) end
 end, { desc = "Relate turns to the agents that prompted them" })
 
-group:on("session.finish", function(event)
+group:on(naive.sessions.events.finished, function(event)
   local id = event.session.id
   local turn = turns.find(id, event.turn_uuid)
   for _, item in ipairs(turn and turn.items or {}) do
@@ -538,7 +538,7 @@ group:on("session.finish", function(event)
   deliver_pending(id)
 end, { desc = "Deliver messages and task results" })
 
-group:on("session.synced", function(event)
+group:on(naive.sessions.events.synced, function(event)
   local id = event.session.id
   if waiting[id] and not naive.sessions.turns(id, { last = 0 }) then
     return naive.sessions.load(id, function() deliver_pending(id) end)

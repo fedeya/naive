@@ -95,6 +95,19 @@ return function(lent, request)
     return entry_for(resource).visible
   end
 
+  function M.visibility(resource)
+    local entry = entry_for(resource)
+    entry.visibility = entry.visibility or naive.state.atom(entry.visible)
+    return entry.visibility
+  end
+
+  function M.scope(resource)
+    local entry = entry_for(resource)
+    assert(not entry.disposed, "resource disposed")
+    entry.scope = entry.scope or naive.scope()
+    return entry.scope
+  end
+
   local function reading(win)
     if win.state and win.state.reading then win.state.reading(win) end
   end
@@ -253,6 +266,8 @@ return function(lent, request)
       local visible = visible_resources[resource] == true
       if visible ~= entry.visible then
         entry.visible = visible
+        local visibility = entry.visibility
+        if visibility then naive.state._publish(visibility, visible) end
         entry.events.emit(visible and "visible" or "hidden", { resource = resource })
       end
       if not next(entry.states) and not pins[resource] and not retained(resource) then
@@ -261,8 +276,15 @@ return function(lent, request)
           named[entry.key], entry.disposed = nil, true
           documents.dispose(entry)
         end
+        local scope = entry.scope
+        entry.scope = nil
+        if scope then naive.defer(0, function() scope:close() end, true) end
         entry.events.emit("dispose", { resource = resource })
       end
+    end
+    if composed then
+      naive.state._finish_demands()
+      naive.workspace._present(session and session.id)
     end
     if session then restart.resume(session) end
   end

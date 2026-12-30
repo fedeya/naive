@@ -1,7 +1,7 @@
 local link = "naive:opencode:move"
-local group = naive.group("opencode_moves", { clear = true, role = "daemon" })
+local group = naive.scope("opencode_moves", { clear = true, role = "daemon" })
 
-group:on("session.moved", function(event)
+group:on(naive.sessions.events.moved, function(event)
   local session = event.session
   if session.conversation_provider ~= "opencode" then return end
   if not event.followed then
@@ -11,7 +11,7 @@ group:on("session.moved", function(event)
   end
 end, { desc = "Remember moves that OpenCode has not heard of" })
 
-group:on("session.before_submit", function(event)
+group:hook(naive.sessions.before_submit, function(event)
   local session = event.session
   if not session.links[link] or session.provider ~= "opencode" or session.conversation_provider ~= "opencode" then
     return

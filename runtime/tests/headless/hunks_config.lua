@@ -38,7 +38,7 @@ map("o", "z", function(ctx)
   end)
 end, opts)
 puts = {}
-naive.group("hunks"):on("put", function(event)
+naive.scope("hunks"):hook(naive.registers.put, function(event)
   puts[#puts + 1] = { event.value.text, event.before, event.count }
 end)
 function check(text, name)

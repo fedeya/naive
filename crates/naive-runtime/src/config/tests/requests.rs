@@ -234,8 +234,17 @@ fn agents_are_idle_once_their_background_work_ends() {
         naive.g.sounds = false
         naive.g.github = false
         events = {}
-        for _, name in ipairs({ "finish", "background", "idle" }) do
-          naive.on("session." .. name, function(event)
+        local streams = naive.sessions.events
+        local stop
+        streams.started:on(function(event)
+          if stop then stop() end
+          local state = naive.sessions.state(event.session)
+          stop = naive.state.watch(function() return state:get().background end, function(count)
+            table.insert(events, "background/" .. count)
+          end)
+        end)
+        for name, stream in pairs({ finish = streams.finished, idle = streams.idle }) do
+          stream:on(function(event)
             table.insert(events, name .. "/" .. event.session.background)
           end)
         end
@@ -309,7 +318,7 @@ fn turn_listeners_skip_duplicate_requests_and_stale_events() {
         naive.g.sounds = false
         naive.g.github = false
         events = {}
-        naive.on("session.request", function(event)
+        naive.sessions.events.request:on(function(event)
           table.insert(events, event.session.id .. "/" .. event.request_id .. "/" .. #event.session.requests)
         end)
         naive.sessions.on_finish(function(id, outcome)
@@ -359,7 +368,7 @@ fn backend_signals_are_transient_and_scoped_to_the_latest_run() {
     let mut team = super::delegation::Team::new(
         r#"
         signals = {}
-        naive.on("session.signal", function(event)
+        naive.sessions.events.signal:on(function(event)
           table.insert(signals, event.session.id .. "/" .. event.data.kind)
         end)
     "#,
@@ -401,8 +410,8 @@ fn start_listeners_hear_each_accepted_prompt_once_and_which_one_named_the_sessio
         naive.g.github = false
         naive.g.titles = false
         events, started, finished = {}, {}, {}
-        naive.on("session.finish", function(event) table.insert(finished, event.turn_uuid) end)
-        naive.on("session.start", function(event)
+        naive.sessions.events.finished:on(function(event) table.insert(finished, event.turn_uuid) end)
+        naive.sessions.events.started:on(function(event)
           local session = event.session
           table.insert(started, event.turn_uuid)
           table.insert(events, session.title .. "/" .. session.native_id .. "/" .. tostring(event.untitled))
