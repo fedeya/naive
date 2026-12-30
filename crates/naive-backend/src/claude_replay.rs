@@ -655,7 +655,9 @@ fn worktrees_move_the_session_but_shell_directories_do_not() {
     );
     assert_eq!(agent.directories, ["/trees/fix"]);
     agent.finish();
-    agent.workspace.relocate(agent.session, "/trees/fix".into());
+    agent
+        .workspace
+        .relocate(agent.session, "/trees/fix".into(), None);
     agent.submit("three");
     assert!(agent.killed.is_empty());
     agent.begin();
@@ -668,9 +670,11 @@ fn worktrees_move_the_session_but_shell_directories_do_not() {
     );
     assert_eq!(agent.directories, ["/trees/fix", "/app"]);
     agent.finish();
-    agent.workspace.relocate(agent.session, "/app".into());
+    agent.workspace.relocate(agent.session, "/app".into(), None);
 
-    agent.workspace.relocate(agent.session, "/trees/own".into());
+    agent
+        .workspace
+        .relocate(agent.session, "/trees/own".into(), None);
     agent.submit("four");
     assert_eq!(agent.killed.len(), 1);
     agent.exit(Exit::default());

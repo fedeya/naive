@@ -271,23 +271,54 @@ mod attached {
         }
 
         fn wait_after(&self, marker: &str, text: &str) -> String {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            let mut seen = Vec::new();
-            while !String::from_utf8_lossy(&seen)
-                .split_once(marker)
-                .is_some_and(|(_, screen)| screen.contains(text))
-            {
-                let left = deadline.saturating_duration_since(Instant::now());
-                let Ok(bytes) = self.output.recv_timeout(left) else {
-                    panic!(
-                        "{text:?} missing after {marker:?} in {}",
-                        String::from_utf8_lossy(&seen)
-                    );
-                };
-                seen.extend(bytes);
-            }
-            String::from_utf8_lossy(&seen).into_owned()
+            wait_for(
+                &self.output,
+                format_args!("{text:?} after {marker:?}"),
+                |seen| {
+                    let (_, screen) = seen.split_once(marker)?;
+                    screen.contains(text).then(|| seen.to_owned())
+                },
+            )
         }
+    }
+
+    fn wait_for<T>(
+        output: &Receiver<Vec<u8>>,
+        expected: impl std::fmt::Display,
+        parse: impl Fn(&str) -> Option<T>,
+    ) -> T {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(bytes) = output.recv_timeout(left) else {
+                panic!("{expected} missing in {}", String::from_utf8_lossy(&seen));
+            };
+            seen.extend(bytes);
+            if let Some(value) = parse(&String::from_utf8_lossy(&seen)) {
+                return value;
+            }
+        }
+    }
+
+    fn wait_pid(output: &Receiver<Vec<u8>>, prefix: &str) -> String {
+        wait_for(output, prefix, |seen| {
+            let (_, rest) = seen.split_once(prefix)?;
+            let end = rest.find(|c: char| !c.is_ascii_digit())?;
+            assert!(end > 0, "missing PID after {prefix:?} in {seen}");
+            Some(rest[..end].to_owned())
+        })
+    }
+
+    #[test]
+    fn pid_waits_for_the_delimiter_across_terminal_reads() {
+        let (tx, output) = channel();
+        for chunk in ["descendant-", "46", "19", "\r\n"] {
+            tx.send(chunk.as_bytes().to_vec()).unwrap();
+        }
+        drop(tx);
+        assert_eq!(wait_pid(&output, "descendant-"), "4619");
+        assert!(output.try_recv().is_err());
     }
 
     #[test]
@@ -735,17 +766,7 @@ exec /bin/sh -c "$4"
             terminal.paste("hello agent");
             wait_visible(terminal, &mut grid, "hello agent");
             terminal.send("\r");
-            Self::pid(terminal, "begin-")
-        }
-
-        fn pid(terminal: &Terminal, prefix: &str) -> String {
-            let seen = terminal.wait(prefix);
-            let pid = |seen: &str| {
-                let (_, rest) = seen.split_once(prefix)?;
-                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-                (rest.len() > digits.len()).then_some(digits)
-            };
-            pid(&seen).unwrap_or_else(|| panic!("{seen}"))
+            wait_pid(&terminal.output, "begin-")
         }
 
         fn parent(pid: &str) -> String {
@@ -1172,7 +1193,7 @@ exec /bin/sh -c "$4"
         client.send("\x03");
         client.wait("NORMAL");
         client.send(":background\r");
-        let pid = Agent::pid(&client, "spawned-");
+        let pid = wait_pid(&client.output, "spawned-");
         client.wait("NORMAL");
         assert!(Agent::alive(&pid));
         assert!(Command::new("kill").arg(pid).status().unwrap().success());
@@ -1201,7 +1222,7 @@ exec /bin/sh -c "$4"
         client.wait("NORMAL");
         for command in [":expire\r", ":cancel\r"] {
             client.send(command);
-            let pid = Agent::pid(&client, "descendant-");
+            let pid = wait_pid(&client.output, "descendant-");
             client.wait("NORMAL");
             Agent::ends(&pid);
         }
@@ -2147,6 +2168,70 @@ with sqlite3.connect("data/naive.db") as db:
     }
 
     #[test]
+    fn attached_composers_show_the_daemons_nested_defaults_and_session_choices() {
+        let agent = Agent::new();
+        agent.configure(r#"naive.backends.setup("*", { reasoning = "high" })"#);
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+            return {
+              capabilities = {},
+              connect = function()
+                return {
+                  options = function(publish)
+                    publish {
+                      { id = "model", name = "Model", default = "demo", choices = {
+                        { id = "small", options = {
+                          { id = "reasoning", name = "Reasoning", default = "low",
+                            choices = { { id = "medium" }, { id = "low" } } },
+                        } },
+                        { id = "demo", options = {
+                          { id = "reasoning", name = "Reasoning", default = "medium",
+                            choices = { { id = "medium" }, { id = "high" } } },
+                        } },
+                      } },
+                    }
+                  end,
+                  submit = function(run, text, cwd, native_id, chosen)
+                    run:started("thread")
+                    run:final("result", "received-" .. chosen.reasoning)
+                    run:finish("completed")
+                  end,
+                }
+              end,
+            }
+            "#,
+        )
+        .unwrap();
+        let mut first = agent.open();
+        let mut grid = first.open_project();
+        wait_visible(&first, &mut grid, "demo · high");
+        first.paste("check");
+        first.send("\r");
+        wait_visible(&first, &mut grid, "received-high");
+
+        let mut second = agent.open();
+        let mut other = screen();
+        wait_visible(&second, &mut other, "demo · high");
+        second.send("gam");
+        wait_visible(&second, &mut other, "● demo");
+        second.send("small\r");
+        wait_visible(&second, &mut other, "small · low");
+        second.send("gam");
+        wait_visible(&second, &mut other, "● small");
+        second.send("demo\r");
+        wait_visible(&second, &mut other, "demo · high");
+        second.send("gar");
+        wait_visible(&second, &mut other, "● high");
+        second.send("medium\r");
+        wait_visible(&second, &mut other, "demo · medium");
+        wait_visible(&first, &mut grid, "demo · medium");
+        first.paste("check again");
+        first.send("\r");
+        wait_visible(&first, &mut grid, "received-medium");
+    }
+
+    #[test]
     fn daemon_hook_completion_allows_the_next_submission() {
         let agent = Agent::new();
         agent.configure(
@@ -2702,7 +2787,7 @@ sys.exit(str(row))
         second.paste("private note");
         second.wait("private note");
         first.send("\r");
-        let pid = Agent::pid(&first, "begin-");
+        let pid = wait_pid(&first.output, "begin-");
         second.wait(&format!("begin-{pid}"));
         first.paste("revision");
         first.send("\r");

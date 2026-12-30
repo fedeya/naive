@@ -32,6 +32,7 @@
 ---@field images? string[] Image source URLs reported by ui.html.
 ---@field image_alts? string[] Corresponding labels in logical HTML lines.
 ---@field heading? integer Level of the Markdown or HTML heading on this row, from 1 to 6.
+---@field line? integer One-based source line index reported by naive.syntax.highlight.
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
 ---@field width? integer Width in cells of a row from ui.image_rows.
 ---@field graphics? {column: integer, pixels: userdata}[] Image strips at zero-based columns.
@@ -670,6 +671,7 @@ function ui.select(items, opts, choose) end
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history or ctx.activity.
 ---@field window integer
+---@field window_state? table Per-window state table when rendered via history.
 ---@field session Naive.SessionId
 ---@field width integer
 ---@field height integer Available rows in the history footer or live text area.

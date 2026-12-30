@@ -201,11 +201,14 @@ impl Agents {
     )]
     pub fn retain(&self, app: &App) {
         #[cfg(unix)]
-        if let Place::Local(local) = &self.place {
-            let live = |id: naive_client::SessionId| {
-                app.sessions().get(id.index()).is_some_and(|s| !s.deleted)
-            };
-            local.mcp.retain(live);
+        match &self.place {
+            Place::Local(local) => {
+                let live = |id: naive_client::SessionId| {
+                    app.sessions().get(id.index()).is_some_and(|s| !s.deleted)
+                };
+                local.mcp.retain(live);
+            }
+            Place::Shared(links) => links.retain(app),
         }
     }
 

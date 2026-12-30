@@ -151,7 +151,8 @@ local function yielded(prev, origin)
     local data = type(item.data) == "table" and item.data
     if sessions and data and type(data.agent) == "table" and sessions[data.agent.session] then return true end
     if origin.kind == "naive.move" and item.kind == "tool" and data and type(data.tool) == "string" then
-      if data.tool:gsub("^mcp__naive__", ""):gsub("^naive_", "") == "move_to_worktree" then return true end
+      local tool = data.tool:gsub("^mcp__naive__", ""):gsub("^naive_", "")
+      if tool == "move_to_worktree" or tool == "move_to_project" then return true end
     end
   end
   return false

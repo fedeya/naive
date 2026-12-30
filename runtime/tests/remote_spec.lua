@@ -865,3 +865,31 @@ t.it("explains which key was blocked and when to remove a lost Tailscale device"
     t.eq("Blocked the key for laptop." .. (auto and " Remove a lost device from Tailscale too." or ""), app.notices[1])
   end
 end)
+
+t.it("scopes the client-side paired listener under the remote client scope", function()
+  local app = fixture()
+  network(app)
+  local closed = 0
+  local real_is_open = naive.ui.is_open
+  local real_close = naive.ui.close
+  naive.ui.is_open = function(d)
+    return d ~= nil and d == app.dialog
+  end
+  naive.ui.close = function()
+    closed = closed + 1
+  end
+  local ok, err = pcall(function()
+    app.remote.share()
+    assert(app.dialog ~= nil)
+    naive.bridge.emit("naive.remote.paired")
+    t.eq(1, closed)
+    naive.scope("remote", { clear = true, role = "client" })
+    app.remote.share()
+    assert(app.dialog ~= nil)
+    naive.bridge.emit("naive.remote.paired")
+    t.eq(1, closed)
+  end)
+  naive.ui.is_open = real_is_open
+  naive.ui.close = real_close
+  assert(ok, err)
+end)

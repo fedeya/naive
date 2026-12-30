@@ -144,6 +144,7 @@ fn commands_and_host_services() {
         json!({"SetStage":{"session":ID,"stage":null}}),
         json!({"SetLink":{"session":ID,"key":"k","value":null}}),
         json!({"MoveSession":{"session":ID,"cwd":"/w"}}),
+        json!({"MoveSession":{"session":ID,"cwd":"/w","project":"/p"}}),
         json!({"DeleteSession":ID}),
         json!({"PrepareCheckout":ID}),
         json!("ListProjects"),

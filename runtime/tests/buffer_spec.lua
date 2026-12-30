@@ -37,8 +37,30 @@ end)
 t.it("highlights plain snippets and styles Markdown without requiring a list", function()
   local code = naive.syntax.highlight("local n = 42", "lua")
   t.eq("syntax.keyword", code[1][1].style)
+  local styles = {}
+  for _, span in ipairs(code[1]) do
+    if span.style then styles[span.text] = span.style end
+  end
+  t.eq("syntax.variable", styles.n)
+  t.eq("syntax.operator", styles["="])
   t.eq("syntax.number", code[1][#code[1]].style)
   assert(not code[1].background)
+  local punct = naive.syntax.highlight('{"ok": true}', "json")[1]
+  t.eq("syntax.punctuation", punct[1].style)
+  t.eq("syntax.punctuation", punct[#punct].style)
+  local wrapped = naive.syntax.highlight("// 🇺🇸x\n\nok", "rs", 4)
+  t.eq({ 1, 1, 2, 3 }, { wrapped[1].line, wrapped[2].line, wrapped[3].line, wrapped[4].line })
+  t.eq("🇺🇸x", wrapped[2][1].text)
+  t.eq("rs", naive.syntax.language("src/Main.RS"))
+  t.eq("makefile", naive.syntax.language("dir/Makefile"))
+  t.eq("make", naive.syntax.language("Makefile.in"))
+  t.eq("docker", naive.syntax.language("ops/Dockerfile.prod"))
+  t.eq("dotenv", naive.syntax.language(".env.local"))
+  t.eq("gitignore", naive.syntax.language(".gitignore"))
+  t.eq("toml", naive.syntax.language("Cargo.lock"))
+  t.eq("cmake", naive.syntax.language("CMakeLists.txt"))
+  t.eq("bash", naive.syntax.language("~/.zshrc"))
+  t.eq("", naive.syntax.language(nil))
   local title = ui.markdown("Read `docs`", 40, { bold = true, styles = { ["markdown.code"] = "info" } })
   assert(title[1][1].bold)
   t.eq("info", title[1][2].style)
@@ -100,4 +122,41 @@ t.it("validates media before replacing the snapshot and keeps HTML labels separa
   local row = ui.html('<p>界 <img src="a" alt="Café"> and <img src="b" alt="雪"></p>', nil, { logical = true })[1]
   t.eq("Café", row.image_alts[1])
   t.eq("雪", row.image_alts[2])
+end)
+
+t.it("removes unsubscribed after_setup hooks without leaving tombstones or skipping siblings", function(app)
+  collectgarbage("collect")
+  collectgarbage("collect")
+  local before = collectgarbage("count")
+  for _ = 1, 20000 do
+    local stop = naive.keymap.after_setup(function() end)
+    stop()
+    stop()
+  end
+  collectgarbage("collect")
+  collectgarbage("collect")
+  local growth = collectgarbage("count") - before
+  assert(growth < 256, ("expected bounded memory after unsubscribing hooks, grew by %.1f KiB"):format(growth))
+  local order, target = {}, nil
+  local stop_first
+  stop_first = naive.keymap.after_setup(function(buf)
+    if buf == target then
+      order[#order + 1] = "first"
+      stop_first()
+    end
+  end)
+  local stop_second = naive.keymap.after_setup(function(buf)
+    if buf == target then
+      order[#order + 1] = "second"
+    end
+  end)
+  app:open("/work/hooks")
+  naive.commands.add("make_hook_buf", function()
+    target = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "hook-test")
+  end)
+  app:feed(":")
+  app:filter("make_hook_buf")
+  app:feed("<CR>")
+  t.eq({ "first", "second" }, order)
+  stop_second()
 end)

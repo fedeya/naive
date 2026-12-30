@@ -1,6 +1,7 @@
 local worker = naive --[[@as Naive.Worker]]
 local compaction = require("naive.backends.compaction")
 local diffs = require("naive.backends.diff")
+local jsonl = require("naive.backends.jsonl")
 local session = require("naive.backends.session")
 
 local opening, closing = "<naive-instructions>\n", "\n</naive-instructions>"
@@ -209,56 +210,14 @@ local function finish_tool(item, entry)
   end
 end
 
----@param file file*
----@param stop integer
----@param limit integer
----@return integer
-local function page_start(file, stop, limit)
-  if limit == 0 then
-    return 0
+---@param line string
+---@return boolean
+local function match_turn(line)
+  if not line:find('"USER_INPUT"', 1, true) then
+    return false
   end
-  local tail_parts, start = {}, 0
-  while stop > 0 do
-    local offset = math.max(0, stop - 65536)
-    assert(file:seek("set", offset))
-    local block = assert(file:read(stop - offset))
-    local nl = offset == 0 and 1 or block:find("\n", 1, true)
-    if nl then
-      local chunk
-      if #tail_parts > 0 then
-        local ordered = { block }
-        for i = #tail_parts, 1, -1 do
-          ordered[#ordered + 1] = tail_parts[i]
-        end
-        chunk = table.concat(ordered)
-        tail_parts = {}
-      else
-        chunk = block
-      end
-      local prompts = {}
-      for pos, line in chunk:gmatch("()([^\n]+)") do
-        if pos >= nl and line:find('"USER_INPUT"', 1, true) then
-          local ok, entry = pcall(worker.json.decode, line)
-          if ok and type(entry) == "table" and entry.type == "USER_INPUT" and extract_prompt(entry.content) then
-            prompts[#prompts + 1] = offset + pos - 1
-          end
-        end
-      end
-      for i = #prompts, 1, -1 do
-        if limit == 0 then
-          return start
-        end
-        start, limit = prompts[i], limit - 1
-      end
-      if nl > 1 then
-        tail_parts[1] = block:sub(1, nl - 1)
-      end
-    else
-      tail_parts[#tail_parts + 1] = block
-    end
-    stop = offset
-  end
-  return 0
+  local ok, entry = pcall(worker.json.decode, line)
+  return ok and type(entry) == "table" and entry.type == "USER_INPUT" and extract_prompt(entry.content) ~= nil
 end
 
 ---@param lines fun(): string?
@@ -326,20 +285,7 @@ local function decode(lines)
     end
   end
 
-  for _, past in ipairs(turns) do
-    local answered = false
-    for _, item in ipairs(past.items) do
-      if item.kind ~= "thinking" and item.kind ~= "compaction" then
-        answered = true
-      end
-      if item.status == "running" and past.status == "completed" then
-        past.status = "interrupted"
-      end
-    end
-    if not answered and past.status == "completed" then
-      past.status = "interrupted"
-    end
-  end
+  jsonl.finalize_turns(turns)
   return turns
 end
 
@@ -369,30 +315,7 @@ end
 ---@param limit integer
 ---@return Naive.HistoricalTurn[]? turns, string? reason, string? cursor
 local function read(path, cursor, limit)
-  local file <close> = path and io.open(path, "rb")
-  if not file then
-    return nil, "Antigravity transcript is not available locally"
-  end
-  local size = assert(file:seek("end"))
-  local stop = tonumber(cursor) or size
-  if stop > size or stop < 0 then
-    return nil, "Conversation changed while reading history"
-  end
-  local start = page_start(file, stop, limit)
-  assert(file:seek("set", start))
-  local pos = start
-  local turns = decode(function()
-    if pos >= stop then
-      return nil
-    end
-    local line = file:read("L")
-    if not line then
-      return nil
-    end
-    pos = pos + #line
-    return line
-  end)
-  return turns, nil, start > 0 and tostring(start) or nil
+  return jsonl.read_page(path, cursor, limit, "Antigravity transcript is not available locally", match_turn, decode)
 end
 
 ---@param id string

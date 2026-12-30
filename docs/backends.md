@@ -64,7 +64,7 @@ group:hook(naive.sessions.before_submit, function(event)
 end)
 ```
 
-Set `event.resume = true` to reuse this session's most recent thread for the selected agent when `session.unseen_turns` is present. To quote chat, read `naive.sessions.turns(session.id)` and filter by `turn.accepted` to skip failed sends and the pending prompt. Naive frames `event.context` separately from `event.text` in the user message and removes that frame when reading history. If you implement `history`, preserve the complete prompt there. The receiving provider can store both fields.
+Set `event.resume = true` to reuse this session's most recent thread for the selected agent when `session.unseen_turns` is present, or `event.resume = false` to start a fresh thread on the next turn. To quote chat, read `naive.sessions.turns(session.id)` and filter by `turn.accepted` to skip failed sends and the pending prompt. Naive frames `event.context` separately from `event.text` in the user message and removes that frame when reading history. If you implement `history`, preserve the complete prompt there. The receiving provider can store both fields.
 
 ## Module contract
 
@@ -145,6 +145,8 @@ For each option, Naive uses the first value the backend offers from this list.
 3. The default for every backend, from `naive.backends.setup("*", { effort = "high" })`.
 4. The option's `default`.
 5. The first choice.
+
+The daemon sends attached clients the configured defaults for each model when they connect and whenever the backend updates its choices. The composer and option pickers apply saved session choices on top of those defaults.
 
 Naive suppresses warnings for wildcard options missing from a backend’s catalog. The backend still receives those settings so it can reject restrictions it cannot enforce. A setting for a named backend still warns about unknown options. Both forms warn about unsupported values for an offered option.
 
@@ -297,7 +299,7 @@ A file picker can use `type` to distinguish directories from files. The video pl
 
 The [dispatcher](../runtime/lua/naive/rpc.lua) pairs request IDs with callbacks. Set `rpc.jsonrpc = "2.0"` to include the version field on outgoing messages. `rpc:request(method, params, function(result, err) ... end)` schedules a request. `rpc:notify(method, params)` sends a notification. `rpc:on(method, function(params, id, method) ... end)` handles incoming traffic. The wildcard `"*"` handles unmatched methods. Use `rpc:reply(id, result)` or `rpc:reject(id, code, message)` to answer a request.
 
-Use `naive.json.null` for explicit JSON null, `naive.json.is_array(value)` to identify arrays in decoded input, `naive.json.encode(value)` for JSON text and `naive.json.decode(text)` to read it. Empty Lua tables encode as objects. The host supplies `naive.version`.
+Use `naive.json.null` for explicit JSON null, `naive.json.is_array(value)` to identify arrays in decoded input, `naive.json.encode(value)` for JSON text and `naive.json.decode(text)` to read it. Empty Lua tables encode as objects. The host supplies `naive.version`, `naive.uuid()` for lowercase hyphenated UUIDv7 identifiers, and `naive.after(ms, fn)` to run a callback once on the worker event loop after a delay in milliseconds. `naive.after` returns a cancel function that prevents the callback from running if called before it fires; pending timers are cancelled automatically when the worker stops or disconnects.
 
 The [Rust transport](../crates/naive-backend/src/transport.rs) owns the subprocess, bounded channels and 60-second RPC deadlines. Streaming turns have no overall deadline. For a process launched with `naive.spawn`, `require("naive.rpc")(send)` returns a dispatcher and its receive function. These requests have no host deadline. A fatal Lua or transport error disconnects that provider and fails its outstanding turns and history reads. Other providers keep running. Restart Naive to reconnect. Prompts are never retried automatically.
 

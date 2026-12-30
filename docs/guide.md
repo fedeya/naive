@@ -213,7 +213,7 @@ To edit next to the agent, focus the transcript and press `Ctrl-w e`. Neovim rec
 | `Ctrl-w v` / `Ctrl-w s` | Open a live conversation view to the right or below. |
 | `Ctrl-w x` | Swap the focused window with its sibling. |
 | `Ctrl-w h/j/k/l` | Move focus left, down, up or right. |
-| `<prefix>h/j/k/l` | Move the divider left, down, up or right. Repeat within 500 ms without the prefix, or drag the divider with the mouse. |
+| `<prefix>h/j/k/l` | Move the divider left, down, up or right. Repeat with plain `h/j/k/l` within 500 ms, or drag the divider with the mouse. `Ctrl-h/j/k/l` switches panes immediately. |
 | `Ctrl-w r`, `<prefix>wr`, `:resize` | Move the divider repeatedly with `h/j/k/l` (with or without Ctrl) or the arrow keys. Finish with `Esc` or `Enter`. |
 | `Ctrl-w +` / `Ctrl-w -` | Grow or shrink the focused window along its nearest split. |
 | `Ctrl-w z` | Zoom the focused window inside its group or restore the split tree. |

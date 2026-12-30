@@ -7,16 +7,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. Version 11 omits internal `Turn` indices and tracks draft recovery
+/// carry. Version 11 adds Retain for revoking deleted sessions' MCP grants.
+/// Version 12 omits internal `Turn` indices and tracks draft recovery
 /// explicitly on `LiveTurn`.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 /// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
 /// Versions before 10 ignore the origin of a steer and deliver only its text.
-/// Versions before 11 send raw internal `Turn` indices that the receiver now
-/// validates and rebuilds on decode.
+/// Such a host cannot give the origin back if the workspace restarts again
+/// before that turn ends. Versions before 11 do not accept Retain. Versions
+/// before 12 send raw internal `Turn` indices and legacy draft markers that
+/// the receiver now validates and rebuilds on decode.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 11 && matches!(version, 3..=10))
+    version == VERSION || (VERSION == 12 && matches!(version, 3..=11))
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -81,6 +84,8 @@ pub enum Request {
     CachedImages(Vec<String>),
     /// The workspace has recorded the end of this turn.
     Forget(Uuid, usize),
+    /// Revoke MCP grants for any session not in this live set.
+    Retain(Vec<Uuid>),
 }
 
 /// From the agents.
@@ -177,6 +182,7 @@ mod tests {
             }),
             Request::CachedImages(vec!["k".into()]),
             Request::Forget(uuid, 0),
+            Request::Retain(vec![uuid]),
             Request::Stop,
             Request::Attach,
             Request::StopIfIdle,
@@ -232,7 +238,7 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 11);
+        assert_eq!(VERSION, 12);
         assert_eq!(
             sent,
             json!([
@@ -245,13 +251,14 @@ mod tests {
                 act(json!({ "Steer": { "run": at, "text": "s", "origin": { "kind": "k" } } })),
                 { "CachedImages": ["k"] },
                 { "Forget": [zero, 0] },
+                { "Retain": [zero] },
                 "Stop", "Attach", "StopIfIdle", "Park", "Retire",
             ])
         );
         assert_eq!(
             received,
             json!([
-                { "Welcome": 11 },
+                { "Welcome": 12 },
                 { "CheckImages": ["k"] },
                 { "Image": image() },
                 { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },

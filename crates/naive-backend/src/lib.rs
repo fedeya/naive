@@ -40,6 +40,8 @@ pub struct Registry {
     providers: HashMap<String, Provider>,
 }
 
+const BUNDLED_MODULES: &[(&str, &str)] = &include!(concat!(env!("OUT_DIR"), "/modules.rs"));
+
 /// The name that `naive.backends.setup` takes to cover every backend. It is not
 /// a valid backend ID.
 const EVERY: &str = "*";
@@ -262,124 +264,7 @@ impl Provider {
         package.set("path", self.path.clone())?;
         runtimepath::install(&lua, self.dirs.clone())?;
         let preload = package.get::<Table>("preload")?;
-        for (name, source) in [
-            (
-                "naive.rpc",
-                include_str!("../../../runtime/lua/naive/rpc.lua"),
-            ),
-            (
-                "naive.backends.codex",
-                include_str!("../../../runtime/lua/naive/backends/codex/init.lua"),
-            ),
-            (
-                "naive.backends.codex.agents",
-                include_str!("../../../runtime/lua/naive/backends/codex/agents.lua"),
-            ),
-            (
-                "naive.backends.codex.command",
-                include_str!("../../../runtime/lua/naive/backends/codex/command.lua"),
-            ),
-            (
-                "naive.link_target",
-                include_str!("../../../runtime/lua/naive/link_target.lua"),
-            ),
-            (
-                "naive.backends.codex.image",
-                include_str!("../../../runtime/lua/naive/backends/codex/image.lua"),
-            ),
-            (
-                "naive.backends.codex.mcp",
-                include_str!("../../../runtime/lua/naive/backends/codex/mcp.lua"),
-            ),
-            (
-                "naive.backends.codex.edit",
-                include_str!("../../../runtime/lua/naive/backends/codex/edit.lua"),
-            ),
-            (
-                "naive.backends.codex.options",
-                include_str!("../../../runtime/lua/naive/backends/codex/options.lua"),
-            ),
-            (
-                "naive.backends.codex.history",
-                include_str!("../../../runtime/lua/naive/backends/codex/history.lua"),
-            ),
-            (
-                "naive.backends.session",
-                include_str!("../../../runtime/lua/naive/backends/session.lua"),
-            ),
-            (
-                "naive.backends.claude",
-                include_str!("../../../runtime/lua/naive/backends/claude/init.lua"),
-            ),
-            (
-                "naive.backends.claude.history",
-                include_str!("../../../runtime/lua/naive/backends/claude/history.lua"),
-            ),
-            (
-                "naive.backends.claude.options",
-                include_str!("../../../runtime/lua/naive/backends/claude/options.lua"),
-            ),
-            (
-                "naive.backends.claude.tools",
-                include_str!("../../../runtime/lua/naive/backends/claude/tools.lua"),
-            ),
-            (
-                "naive.backends.opencode",
-                include_str!("../../../runtime/lua/naive/backends/opencode/init.lua"),
-            ),
-            (
-                "naive.backends.opencode.history",
-                include_str!("../../../runtime/lua/naive/backends/opencode/history.lua"),
-            ),
-            (
-                "naive.backends.acp",
-                include_str!("../../../runtime/lua/naive/backends/acp/init.lua"),
-            ),
-            (
-                "naive.backends.acp.transcript",
-                include_str!("../../../runtime/lua/naive/backends/acp/transcript.lua"),
-            ),
-            (
-                "naive.backends.antigravity",
-                include_str!("../../../runtime/lua/naive/backends/antigravity/init.lua"),
-            ),
-            (
-                "naive.backends.antigravity.history",
-                include_str!("../../../runtime/lua/naive/backends/antigravity/history.lua"),
-            ),
-            (
-                "naive.backends.questions",
-                include_str!("../../../runtime/lua/naive/backends/questions.lua"),
-            ),
-            (
-                "naive.backends.compaction",
-                include_str!("../../../runtime/lua/naive/backends/compaction.lua"),
-            ),
-            (
-                "naive.backends.activity",
-                include_str!("../../../runtime/lua/naive/backends/activity.lua"),
-            ),
-            (
-                "naive.backends.thinking",
-                include_str!("../../../runtime/lua/naive/backends/thinking.lua"),
-            ),
-            (
-                "naive.video",
-                include_str!("../../../runtime/lua/naive/video.lua"),
-            ),
-            (
-                "naive.backends.offline",
-                include_str!("../../../runtime/lua/naive/backends/offline.lua"),
-            ),
-            (
-                "naive.backends.images",
-                include_str!("../../../runtime/lua/naive/backends/images.lua"),
-            ),
-            (
-                "naive.backends.diff",
-                include_str!("../../../runtime/lua/naive/backends/diff.lua"),
-            ),
-        ] {
+        for &(name, source) in BUNDLED_MODULES {
             preload.set(
                 name,
                 lua.create_function(move |lua, ()| {
@@ -390,6 +275,10 @@ impl Provider {
         let api = lua.create_table()?;
         api.set("json", json_api(&lua)?)?;
         api.set("fs", fs_api(&lua)?)?;
+        api.set(
+            "uuid",
+            lua.create_function(|_, ()| Ok(naive_core::Uuid::now_v7().to_string()))?,
+        )?;
         api.set("thumbnail", lua.create_function(thumbnail::thumbnail)?)?;
         api.set(
             "markdown_links",

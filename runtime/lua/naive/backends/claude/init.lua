@@ -113,6 +113,7 @@
 local worker = naive --[[@as Naive.Worker]]
 local activity = require("naive.backends.activity")
 local compaction = require("naive.backends.compaction")
+local idle = require("naive.backends.idle")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
@@ -120,17 +121,8 @@ local options = require("naive.backends.claude.options")
 local tools = require("naive.backends.claude.tools")
 local str = tools.str
 
-local IDLE_LIMIT = 4
-
 ---@type Naive.Backend
 local backend
-
----@return string
-local function uuid()
-  return (("xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx"):gsub("x", function()
-    return ("%x"):format(math.random(0, 15))
-  end))
-end
 
 ---@param request Naive.ClaudeRequest
 ---@return table[]?
@@ -161,7 +153,7 @@ local function connect(_, flags)
   ---@param request table
   ---@param callback? fun(reply: table?, err: string?)
   local function control(conversation, request, callback)
-    local id = uuid()
+    local id = worker.uuid()
     conversation.controls[id] = callback
     conversation.process:send({ type = "control_request", request_id = id, request = request })
   end
@@ -177,19 +169,13 @@ local function connect(_, flags)
   end
 
   local function retire()
-    ---@type Naive.ClaudeConversation[]
-    local idle = {}
-    for _, conversation in pairs(conversations) do
-      if conversation.process and not conversation.turn and #conversation.tasks == 0
-          and not conversation.woken then
-        idle[#idle + 1] = conversation
-      end
-    end
-    table.sort(idle, function(a, b) return a.used > b.used end)
-    for i = IDLE_LIMIT + 1, #idle do
-      idle[i].process:close()
-      idle[i].process = nil
-    end
+    idle.retire(conversations, function(conversation)
+      return conversation.process ~= nil and not conversation.turn and #conversation.tasks == 0
+        and not conversation.woken
+    end, function(conversation)
+      conversation.process:close()
+      conversation.process = nil
+    end)
   end
 
   ---@param conversation Naive.ClaudeConversation
@@ -606,7 +592,7 @@ local function connect(_, flags)
       end
     elseif kind == "system" and message.subtype == "compact_boundary" then
       activity(turn, nil)
-      turn.run:item(compaction(str(message.uuid) or uuid()))
+      turn.run:item(compaction(str(message.uuid) or worker.uuid()))
       local tokens = type(message.compact_metadata) == "table" and message.compact_metadata.post_tokens
       if type(tokens) == "number" then context(conversation, tokens) end
     end
@@ -678,7 +664,7 @@ local function connect(_, flags)
     if not turn or turn.run ~= run or not turn.begun or turn.interrupted or turn.steering then
       return done("Claude Code cannot accept input right now")
     end
-    local id = uuid()
+    local id = worker.uuid()
     turn.steering = { uuid = id, done = done }
     user_message(conversation, id, text)
   end
@@ -736,7 +722,7 @@ local function connect(_, flags)
       if task.task_id then conversation.earlier[task.task_id] = true end
     end
     conversation.turn = {
-      run = run, text = text, uuid = uuid(), sent = false, begun = false, interrupted = false, spoke = false,
+      run = run, text = text, uuid = worker.uuid(), sent = false, begun = false, interrupted = false, spoke = false,
       counts = {}, items = {}, requests = {}, thoughts = {}, moves = {},
     }
     local suggest = run.from_draft and flags.prompt_suggestions == true

@@ -272,4 +272,24 @@ mod unix {
             }
         }
     }
+
+    #[test]
+    fn kill_terminates_the_entire_process_group() {
+        let (host, rx) = shell("sleep 30 & printf '%d\\n' \"$!\"; wait");
+        let output = read_until(&rx, b"\n");
+        let grandchild: i32 = std::str::from_utf8(&output)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let grandchild = Pid::from_raw(grandchild).unwrap();
+        assert!(test_kill_process(grandchild).is_ok());
+        host.kill().unwrap();
+        read_until(&rx, b"");
+        let deadline = Instant::now() + TIMEOUT;
+        while test_kill_process(grandchild).is_ok() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }

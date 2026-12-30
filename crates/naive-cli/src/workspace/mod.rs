@@ -5,8 +5,8 @@ mod terminal;
 pub mod wire;
 use crate::Agents;
 use naive_client::{
-    Action, AgentEvent, App, Command, Effect, History, Msg, NewSession, Response, RunId, SessionId,
-    Uuid,
+    Action, AgentEvent, App, Command, Effect, History, Msg, NewSession, OptionSpec, Response,
+    RunId, SessionId, Settings, Uuid,
 };
 use naive_protocol::{
     ClientFrame, ClientRequest as C, DaemonEvent as E, DaemonReply as R, HostPath, Provider,
@@ -98,6 +98,28 @@ impl Peer {
         }
     }
 }
+
+fn client_options(app: &App, backend: &str, specs: &[OptionSpec]) -> Vec<OptionSpec> {
+    fn apply(specs: &mut [OptionSpec], defaults: &Settings) {
+        for spec in specs {
+            if let Some(value) = defaults.get(&spec.id)
+                && spec.choices.iter().any(|choice| choice.id == *value)
+            {
+                spec.default.clone_from(value);
+            }
+            for choice in &mut spec.choices {
+                apply(&mut choice.options, defaults);
+            }
+        }
+    }
+
+    let mut options = specs.to_vec();
+    if let Some(defaults) = app.option_defaults.get(backend) {
+        apply(&mut options, &defaults.values);
+    }
+    options
+}
+
 fn session_snapshot(s: &naive_core::Session, default: &str) -> SessionSnapshot {
     SessionSnapshot {
         session: s.uuid,
@@ -298,7 +320,7 @@ impl Hub {
                 return self.broadcast(&E::StorageFailed);
             }
             Msg::BackendCapabilities(n, c) => (n, Some(*c), None),
-            Msg::BackendOptions(n, o) => (n, None, Some(o.clone())),
+            Msg::BackendOptions(n, o) => (n, None, Some(o)),
             Msg::Agent(event) => {
                 let Some(s) = app.workspace().get(event.session()) else {
                     return;
@@ -372,7 +394,7 @@ impl Hub {
             p.capabilities = c;
         }
         if let Some(o) = options {
-            p.options = o;
+            p.options = client_options(app, name, o);
         }
         let event = E::ProviderUpdated(p.clone());
         self.broadcast(&event);
@@ -608,7 +630,7 @@ impl Hub {
                                 .map(|(name, capabilities, options)| Provider {
                                     name: name.to_owned(),
                                     capabilities,
-                                    options: options.to_vec(),
+                                    options: client_options(app, name, options),
                                     offline: None,
                                 })
                                 .collect(),
@@ -994,7 +1016,18 @@ impl Hub {
                 }
                 Effect::None
             }
-            C::MoveSession { session: uuid, cwd } => app.relocate(session(uuid)?, cwd.0, false)?.1,
+            C::MoveSession {
+                session: uuid,
+                cwd,
+                project,
+            } => {
+                let project = match project {
+                    Some(path) if path.0 == cwd.0 => naive_client::MoveProject::Directory,
+                    Some(path) => naive_client::MoveProject::Path(path.0),
+                    None => naive_client::MoveProject::Keep,
+                };
+                app.relocate(session(uuid)?, cwd.0, project, false)?.1
+            }
             C::PrepareCheckout(uuid) => {
                 let id = session(uuid)?;
                 if !app.begin_setup(id) {

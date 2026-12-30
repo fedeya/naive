@@ -50,6 +50,127 @@ impl Protocol {
 }
 
 #[test]
+fn worker_uuid_produces_unique_v7_identifiers_across_vms() {
+    let first = Protocol::default()
+        .0
+        .lua
+        .load("return naive.uuid(), naive.uuid()")
+        .eval::<(String, String)>()
+        .unwrap();
+    let second = Protocol::default()
+        .0
+        .lua
+        .load("return naive.uuid()")
+        .eval::<String>()
+        .unwrap();
+    assert_ne!(first.0, first.1);
+    assert_ne!(first.0, second);
+    for id in [&first.0, &first.1, &second] {
+        let parsed = naive_core::Uuid::parse_str(id).unwrap();
+        assert_eq!(parsed.get_version_num(), 7);
+    }
+}
+
+#[test]
+fn in_memory_advances_and_cancels_naive_after_timers() {
+    use super::InMemory;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("delayed.lua"),
+        r#"
+        return {
+          capabilities = { interrupt = true },
+          connect = function()
+            local cancels = {}
+            return {
+              submit = function(run, text)
+                run:started("mem-" .. run.session)
+                local cancel = naive.after(100, function()
+                  run:delta("m", "first:")
+                  naive.after(50, function()
+                    run:final("m", "first:" .. text)
+                    run:finish("completed")
+                  end)
+                end)
+                cancels[run] = cancel
+              end,
+              interrupt = function(run)
+                if cancels[run] then
+                  cancels[run]()
+                  cancels[run] = nil
+                end
+                run:finish("interrupted")
+              end,
+            }
+          end,
+        }
+        "#,
+    )
+    .unwrap();
+    let lua = mlua::Lua::new();
+    lua.globals()
+        .get::<mlua::Table>("package")
+        .unwrap()
+        .set("path", dir.path().join("?.lua"))
+        .unwrap();
+    let mut mem = InMemory::new(lua, "delayed".into(), "delayed".into()).unwrap();
+    let mut ws = Workspace::default();
+    let s1 = ws.open("/a".into());
+    ws.set_draft(s1, "done".into());
+    for ev in mem
+        .command("delayed", Action::Submit(ws.submit(s1).unwrap()))
+        .unwrap()
+    {
+        assert!(ws.apply(ev));
+    }
+    assert_eq!(mem.pending_timers(), 1);
+    assert!(
+        mem.advance(std::time::Duration::from_millis(99))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(mem.pending_timers(), 1);
+    for ev in mem.advance(std::time::Duration::from_millis(1)).unwrap() {
+        assert!(ws.apply(ev));
+    }
+    assert_eq!(mem.pending_timers(), 1);
+    assert_eq!(
+        ws.get(s1).unwrap().latest().unwrap().items[0].text,
+        "first:"
+    );
+    for ev in mem.advance(std::time::Duration::from_millis(50)).unwrap() {
+        assert!(ws.apply(ev));
+    }
+    assert_eq!(mem.pending_timers(), 0);
+    assert_eq!(
+        ws.get(s1).unwrap().latest().unwrap().status,
+        Status::Finished(Outcome::Completed)
+    );
+    assert_eq!(
+        ws.get(s1).unwrap().latest().unwrap().items[0].text,
+        "first:done"
+    );
+
+    let s2 = ws.open("/b".into());
+    ws.set_draft(s2, "abort".into());
+    let sub = ws.submit(s2).unwrap();
+    let run = sub.run;
+    for ev in mem.command("delayed", Action::Submit(sub)).unwrap() {
+        assert!(ws.apply(ev));
+    }
+    assert_eq!(mem.pending_timers(), 1);
+    for ev in mem.command("delayed", Action::Interrupt(run)).unwrap() {
+        assert!(ws.apply(ev));
+    }
+    assert_eq!(mem.pending_timers(), 0);
+    assert!(
+        mem.advance(std::time::Duration::from_secs(1))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn setup_delivers_boolean_flags_to_plugins_before_initialization() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -139,6 +260,7 @@ fn replay_interleaved_projects_interrupt_and_followup() {
                 Output::Send(req) => assert_eq!(req["method"], "turn/start"),
                 Output::Options(_) => panic!("options belong to describe"),
                 Output::Process(_) => panic!("this backend has one process"),
+                Output::Timer(_) => panic!("unexpected timer"),
                 Output::Event(ev) => {
                     if let AgentEvent::Turn {
                         run,
@@ -641,7 +763,7 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
             }),
         ));
         ws.apply(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
-        ws.relocate(session, "/trees/one".into());
+        ws.relocate(session, "/trees/one".into(), None);
         request
     };
     let start = send(
@@ -770,7 +892,7 @@ fn retiring_codex_releases_each_writer_only_when_its_turn_ends() {
 
 #[test]
 fn only_a_refused_resume_can_retry_before_sending_the_prompt() {
-    use crate::process::{Event, Exit, Request};
+    use super::TimerRequest;
     for (cancel, still_locked) in [(false, false), (false, true), (true, false)] {
         let (mut ws, session, mut p) = restored();
         apply(&mut ws, p.receive(json!({"id":1,"result":{"data":[]}})));
@@ -781,23 +903,26 @@ fn only_a_refused_resume_can_retry_before_sending_the_prompt() {
             }})
         };
         let wait = p.receive(locked(&resume["id"]));
-        let [Output::Process(Request::Start(id, _))] = &wait[..] else {
+        let [Output::Timer(TimerRequest::Schedule(id, delay))] = &wait[..] else {
             panic!("{wait:?}")
         };
+        assert_eq!(*delay, std::time::Duration::from_millis(500));
         if cancel {
-            assert!(p.command(Action::Interrupt(run)).is_empty());
-        }
-        let out = p.0.process(*id, Event::Exited(Exit::default())).unwrap();
-        if cancel {
+            let interrupted = p.command(Action::Interrupt(run));
             assert!(matches!(
-                &out[..],
-                [Output::Event(AgentEvent::Turn {
-                    change: Change::Finished(Outcome::Interrupted),
-                    ..
-                })]
+                &interrupted[..],
+                [
+                    Output::Timer(TimerRequest::Cancel(cancelled)),
+                    Output::Event(AgentEvent::Turn {
+                        change: Change::Finished(Outcome::Interrupted),
+                        ..
+                    })
+                ] if cancelled == id
             ));
+            assert!(p.0.fire_timer(*id).unwrap().is_empty());
             continue;
         }
+        let out = p.0.fire_timer(*id).unwrap();
         let [Output::Send(retry)] = &out[..] else {
             panic!("{out:?}")
         };

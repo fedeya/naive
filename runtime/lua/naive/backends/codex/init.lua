@@ -72,6 +72,7 @@
 ---@class Naive.CodexOpening
 ---@field run Naive.Run
 ---@field cancelled? boolean
+---@field cancel_retry? fun()
 
 ---@class Naive.CodexRequest
 ---@field id Naive.RpcId
@@ -93,6 +94,7 @@
 local worker = naive --[[@as Naive.Worker]]
 local activity = require("naive.backends.activity")
 local compaction = require("naive.backends.compaction")
+local suggestions = require("naive.backends.suggestions")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
@@ -402,9 +404,7 @@ local function connect(rpc, flags)
         if not retiring and flags.prompt_suggestions and run.from_draft and turn.status == "completed" then
           rpc:request("thread/sample", {
             threadId = thread, expectedTurnId = a.turn, turnTrigger = "automation", effort = "low",
-            prompt = "Predict what the user would type next in their language and style. "
-              .. "Return only their message in fewer than 20 words, or nothing if there is no clear next step. "
-              .. "Ignore automated messages. Do not use tools.",
+            prompt = suggestions.prompt,
           }, function(result)
             if type(result) == "table" and result.sourceTurnId == a.turn and type(result.text) == "string" then
               run:signal { kind = "prompt_suggestion", text = result.text }
@@ -442,6 +442,13 @@ local function connect(rpc, flags)
     local opening = pending[run.session]
     if opening and opening.run == run then
       opening.cancelled = true
+      if opening.cancel_retry then
+        local cancel = opening.cancel_retry
+        opening.cancel_retry = nil
+        pending[run.session] = nil
+        cancel()
+        run:finish("interrupted")
+      end
     elseif a and a.run == run and not a.turn then
       a.cancelled = true
     elseif a and a.run == run then
@@ -563,16 +570,18 @@ local function connect(rpc, flags)
       if error_message(err, "") ~= "thread " .. native_id .. " already has an active writer" then
         return opened(result, err)
       end
-      worker.spawn({ "sleep", "0.5" }, {
-        on_line = function() end,
-        on_exit = function()
-          if opening.cancelled then
-            pending[session] = nil
-            return run:finish("interrupted")
-          end
-          rpc:request("thread/resume", params, opened)
-        end,
-      })
+      if opening.cancelled then
+        pending[session] = nil
+        return run:finish("interrupted")
+      end
+      opening.cancel_retry = worker.after(500, function()
+        opening.cancel_retry = nil
+        if opening.cancelled then
+          pending[session] = nil
+          return run:finish("interrupted")
+        end
+        rpc:request("thread/resume", params, opened)
+      end)
     end)
   end
   return api

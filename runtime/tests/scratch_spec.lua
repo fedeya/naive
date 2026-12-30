@@ -47,3 +47,35 @@ t.it("reports scratch creation errors without changing the active session", func
   t.eq("Cannot create scratch directory · Permission denied", app:notice())
   t.eq("/work/app", app:current().cwd)
 end)
+
+local function sidebar_text(app)
+  for _, pane in ipairs(app:panes(100, 30)) do
+    if pane.key == "sessions" then
+      local lines = {}
+      for _, row in ipairs(pane.rows or {}) do lines[#lines + 1] = row.text end
+      return table.concat(lines, "\n")
+    end
+  end
+  error("missing sessions pane")
+end
+
+t.it("moves a standalone session to a real project via :move", function(app)
+  local scratch = "/data/.naive-scratch-Abcd1234"
+  projects.sources = { function(done) done({ "/work/app" }) end }
+  app:open(scratch)
+  t.eq("No project", projects.label(app:current()))
+  assert(sidebar_text(app):find("No project", 1, true))
+
+  run(app, "move")
+  assert(app:dialog().rows[1]:find("app"))
+  app:feed("<CR>")
+  t.eq(nil, app:dialog())
+  t.eq("/work/app", app:current().cwd)
+  t.eq("/work/app", app:current().root)
+  t.eq("app", projects.label(app:current()))
+  t.eq("Moved to app", app:notice())
+  local sidebar = sidebar_text(app)
+  assert(sidebar:find("app", 1, true), sidebar)
+  assert(not sidebar:find("No project", 1, true), sidebar)
+  assert(not sidebar:find(".naive-scratch-", 1, true), sidebar)
+end)

@@ -1120,19 +1120,19 @@ mod tests {
     }
 
     #[test]
-    fn legacy_v10_live_turn_preserves_draft_recovery_for_owners_and_strips_it_for_viewers() {
+    fn legacy_live_turn_preserves_draft_recovery_for_owners_and_strips_it_for_viewers() {
         let mut ws = Workspace::default();
         let id = ws.create("/work".into());
         ws.set_draft(id, "Recover me".into());
         let submission = ws.submit(id).unwrap();
         let live = LiveTurn::submitted("local".into(), &submission);
 
-        let mut v10_sending = serde_json::to_value(&live).unwrap();
-        v10_sending.as_object_mut().unwrap().remove("from_draft");
-        v10_sending["turn"]["draft_revision"] = serde_json::json!(0);
-        v10_sending["turn"]["item_index"] = serde_json::json!({});
+        let mut legacy_sending = serde_json::to_value(&live).unwrap();
+        legacy_sending.as_object_mut().unwrap().remove("from_draft");
+        legacy_sending["turn"]["draft_revision"] = serde_json::json!(0);
+        legacy_sending["turn"]["item_index"] = serde_json::json!({});
 
-        let owner_sending: LiveTurn = serde_json::from_value(v10_sending.clone()).unwrap();
+        let owner_sending: LiveTurn = serde_json::from_value(legacy_sending.clone()).unwrap();
         assert!(owner_sending.from_draft);
         let (mut owner_ws, owner_id) = restored("Recover me", None);
         let run = owner_ws.adopt(owner_id, owner_sending).unwrap();
@@ -1143,7 +1143,7 @@ mod tests {
         ));
         assert_eq!(owner_ws.get(owner_id).unwrap().draft, "Recover me");
 
-        let viewer_sending: SharedLiveTurn = serde_json::from_value(v10_sending).unwrap();
+        let viewer_sending: SharedLiveTurn = serde_json::from_value(legacy_sending).unwrap();
         assert!(!viewer_sending.live().from_draft);
         let (mut viewer_ws, viewer_id) = restored("Recover me", None);
         let run = viewer_sending.adopt(&mut viewer_ws, viewer_id).unwrap();
@@ -1161,19 +1161,19 @@ mod tests {
             origin: None,
         });
         let steer_idx = running_live.turn.items.len() - 1;
-        let mut v10_steer = serde_json::to_value(&running_live).unwrap();
-        v10_steer.as_object_mut().unwrap().remove("from_draft");
-        v10_steer
+        let mut legacy_steer = serde_json::to_value(&running_live).unwrap();
+        legacy_steer.as_object_mut().unwrap().remove("from_draft");
+        legacy_steer
             .as_object_mut()
             .unwrap()
             .remove("steer_from_draft");
-        v10_steer["turn"]
+        legacy_steer["turn"]
             .as_object_mut()
             .unwrap()
             .remove("steering_item");
-        v10_steer["turn"]["steering"] = serde_json::json!([0, steer_idx]);
+        legacy_steer["turn"]["steering"] = serde_json::json!([0, steer_idx]);
 
-        let owner_steer: LiveTurn = serde_json::from_value(v10_steer.clone()).unwrap();
+        let owner_steer: LiveTurn = serde_json::from_value(legacy_steer.clone()).unwrap();
         assert!(owner_steer.steer_from_draft);
         let (mut owner_ws, owner_id) = restored("Steer me", Some(reference()));
         let run = owner_ws.adopt(owner_id, owner_steer).unwrap();
@@ -1181,7 +1181,7 @@ mod tests {
         owner_ws.apply(AgentEvent::turn(run, Change::Steered(Err("busy".into()))));
         assert_eq!(owner_ws.get(owner_id).unwrap().draft, "Steer me");
 
-        let viewer_steer: SharedLiveTurn = serde_json::from_value(v10_steer).unwrap();
+        let viewer_steer: SharedLiveTurn = serde_json::from_value(legacy_steer).unwrap();
         assert!(!viewer_steer.live().steer_from_draft);
         let (mut viewer_ws, viewer_id) = restored("Steer me", Some(reference()));
         let run = viewer_steer.adopt(&mut viewer_ws, viewer_id).unwrap();

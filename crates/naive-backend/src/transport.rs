@@ -20,8 +20,8 @@ use tokio::{
 
 use crate::{
     Provider, Registry,
-    process::Processes,
-    protocol::{Output, Protocol},
+    process::{Group, Processes},
+    protocol::{Output, Protocol, TimerRequest},
     runtimepath::Sources,
 };
 
@@ -213,14 +213,18 @@ async fn run(
     let (program, args) = command
         .split_first()
         .ok_or_else(|| io::Error::other("Empty backend command"))?;
-    let mut child = Command::new(program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("{program} · {e}")))?;
+    let mut group = Group::new(child.id());
     let pipes = Pipes {
         stdin: child.stdin.take().expect("piped stdin"),
         lines: BufReader::new(child.stdout.take().expect("piped stdout")).lines(),
@@ -230,8 +234,13 @@ async fn run(
         result = communicate(&provider.name, protocol, Some(pipes), &mut processes, inbox, events) => result,
     };
     processes.shutdown().await;
-    if timeout(Duration::from_secs(1), child.wait()).await.is_err() {
-        let _ = child.kill().await;
+    if timeout(Duration::from_secs(1), child.wait()).await.is_ok() {
+        group.disarm();
+    } else {
+        group.kill();
+        group.disarm();
+        let _ = child.start_kill();
+        let _ = timeout(Duration::from_secs(1), child.wait()).await;
     }
     result
 }
@@ -245,6 +254,8 @@ async fn communicate(
     events: &mpsc::Sender<Event>,
 ) -> io::Result<()> {
     let mut pending = BTreeMap::new();
+    let mut timers: BTreeMap<(Instant, u64), ()> = BTreeMap::new();
+    let mut timer_deadlines: HashMap<u64, Instant> = HashMap::new();
     let mut output = protocol.drain();
     let mut described = false;
     let mut retired = false;
@@ -267,6 +278,18 @@ async fn communicate(
                     }
                 }
                 Output::Process(request) => processes.apply(request)?,
+                Output::Timer(TimerRequest::Schedule(id, delay)) => {
+                    let when = Instant::now()
+                        .checked_add(delay)
+                        .ok_or_else(|| io::Error::other("Timer delay out of range"))?;
+                    timers.insert((when, id), ());
+                    timer_deadlines.insert(id, when);
+                }
+                Output::Timer(TimerRequest::Cancel(id)) => {
+                    if let Some(when) = timer_deadlines.remove(&id) {
+                        timers.remove(&(when, id));
+                    }
+                }
                 Output::Send(message) => {
                     let Some(pipes) = &mut pipes else {
                         return Err(io::Error::other("RPC requires a backend command"));
@@ -288,11 +311,17 @@ async fn communicate(
             ));
         }
         let deadline = pending.first_key_value().map(|(_, (when, _))| *when);
+        let next_timer = timers.first_key_value().map(|(&(when, _), _)| when);
         output = tokio::select! {
             _ = events.closed() => return Ok(()),
             _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 let (_, (_,method)) = pending.pop_first().unwrap();
                 return Err(io::Error::new(io::ErrorKind::TimedOut,format!("Request timed out · {method}")));
+            }
+            _ = sleep_until(next_timer.unwrap_or_else(Instant::now)), if next_timer.is_some() => {
+                let ((_, id), _) = timers.pop_first().unwrap();
+                timer_deadlines.remove(&id);
+                protocol.fire_timer(id).map_err(lua_error)?
             }
             Ok(_) = inbox.retiring.wait_for(|retiring| *retiring), if protocol.ready() && !retired => {
                 if let Ok(action) = inbox.actions.try_recv() {

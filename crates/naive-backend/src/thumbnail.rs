@@ -1,12 +1,12 @@
 //! Decode near the provider, so a remote client never needs access to its files.
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::{BufReader, Cursor, Read},
     os::unix::fs::MetadataExt,
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -399,19 +399,84 @@ impl UserData for OriginalImage {
     }
 }
 
+struct ByteLru<V> {
+    clock: u64,
+    total_bytes: usize,
+    entries: HashMap<String, (u64, usize, V)>,
+    order: BTreeMap<u64, String>,
+}
+
+impl<V> ByteLru<V> {
+    fn new() -> Self {
+        Self {
+            clock: 0,
+            total_bytes: 0,
+            entries: HashMap::new(),
+            order: BTreeMap::new(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&V> {
+        self.entries.get(key).map(|(_, _, value)| value)
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn touch(&mut self, key: &str) -> Option<&V> {
+        let entry = self.entries.get_mut(key)?;
+        self.order.remove(&entry.0);
+        self.clock += 1;
+        entry.0 = self.clock;
+        self.order.insert(self.clock, key.to_owned());
+        Some(&entry.2)
+    }
+
+    fn insert(
+        &mut self,
+        key: String,
+        bytes: usize,
+        value: V,
+        max_bytes: usize,
+        max_len: Option<usize>,
+    ) {
+        if let Some((old_stamp, old_bytes, _)) = self.entries.remove(&key) {
+            self.order.remove(&old_stamp);
+            self.total_bytes -= old_bytes;
+        }
+        self.clock += 1;
+        let stamp = self.clock;
+        self.order.insert(stamp, key.clone());
+        self.entries.insert(key, (stamp, bytes, value));
+        self.total_bytes += bytes;
+        while self.total_bytes > max_bytes || max_len.is_some_and(|max| self.entries.len() > max) {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            if let Some((_, evicted_bytes, _)) = self.entries.remove(&oldest) {
+                self.total_bytes -= evicted_bytes;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn remove(&mut self, key: &str) {
+        if let Some((stamp, bytes, _)) = self.entries.remove(key) {
+            self.order.remove(&stamp);
+            self.total_bytes -= bytes;
+        }
+    }
+}
+
 fn source(key: &str) -> Option<Arc<[u8]>> {
-    let mut sources = SOURCES.lock().ok()?;
-    let index = sources.iter().position(|(other, _)| other == key)?;
-    let entry = sources.remove(index)?;
-    let bytes = entry.1.clone();
-    sources.push_back(entry);
-    Some(bytes)
+    SOURCES.lock().ok()?.touch(key).cloned()
 }
 
 fn original(key: &str) -> Option<(String, Graphic)> {
     let Some(source) = source(key) else {
         let cache = CACHE.lock().ok()?;
-        let entry = cache.iter().find(|entry| entry.key == key)?;
+        let entry = cache.get(key)?;
         let image = entry.graphic.clone()?;
         return (entry.original == (image.width, image.height)).then(|| (key.into(), image));
     };
@@ -440,33 +505,25 @@ fn remember(key: &str, bytes: &[u8]) {
     let Ok(mut sources) = SOURCES.lock() else {
         return;
     };
-    let index = sources.iter().position(|(other, _)| other == key);
-    let source = index
-        .and_then(|index| sources.remove(index))
-        .unwrap_or_else(|| (key.into(), bytes.into()));
-    sources.push_back(source);
-    let mut size = sources.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
-    while size > 64 << 20 {
-        size -= sources.pop_front().unwrap().1.len();
+    if sources.touch(key).is_some() {
+        return;
     }
+    sources.insert(key.into(), bytes.len(), bytes.into(), 64 << 20, None);
 }
 
 fn cached(key: &str) -> Option<Arc<Entry>> {
-    let mut cache = CACHE.lock().ok()?;
-    let index = cache.iter().position(|entry| entry.key == key)?;
-    let entry = cache.remove(index)?;
-    cache.push_back(entry.clone());
-    Some(entry)
+    CACHE.lock().ok()?.touch(key).cloned()
 }
 
 fn cache_preview(entry: Arc<Entry>) {
     if let Ok(mut cache) = CACHE.lock() {
-        cache.retain(|old| old.key != entry.key);
-        cache.push_back(entry);
-        let mut size = cache.iter().map(|entry| entry.bytes()).sum::<usize>();
-        while size > CACHE_BYTES || cache.len() > 128 {
-            size -= cache.pop_front().unwrap().bytes();
-        }
+        cache.insert(
+            entry.key.clone(),
+            entry.bytes(),
+            entry,
+            CACHE_BYTES,
+            Some(128),
+        );
     }
 }
 
@@ -532,12 +589,12 @@ pub struct Graphic {
     pub png: Arc<str>,
 }
 
-static CACHE: Mutex<VecDeque<Arc<Entry>>> = Mutex::new(VecDeque::new());
-static SOURCES: Mutex<VecDeque<(String, Arc<[u8]>)>> = Mutex::new(VecDeque::new());
+static CACHE: LazyLock<Mutex<ByteLru<Arc<Entry>>>> = LazyLock::new(|| Mutex::new(ByteLru::new()));
+static SOURCES: LazyLock<Mutex<ByteLru<Arc<[u8]>>>> = LazyLock::new(|| Mutex::new(ByteLru::new()));
 
 pub fn graphic(key: &str) -> Option<Graphic> {
     let cache = CACHE.lock().ok()?;
-    cache.iter().find(|entry| entry.key == key)?.graphic.clone()
+    cache.get(key)?.graphic.clone()
 }
 
 /// A layout probe must neither read a file nor promote the entire transcript
@@ -546,9 +603,7 @@ pub fn image_cached(key: &str) -> (bool, bool) {
     if graphic(key).is_some() {
         return (true, false);
     }
-    let retained = SOURCES
-        .lock()
-        .is_ok_and(|sources| sources.iter().any(|(id, _)| id == key));
+    let retained = SOURCES.lock().is_ok_and(|sources| sources.contains(key));
     (false, retained)
 }
 
@@ -910,7 +965,7 @@ mod tests {
     }
 
     fn evict(key: &str) {
-        CACHE.lock().unwrap().retain(|entry| entry.key != key);
+        CACHE.lock().unwrap().remove(key);
         assert!(graphic(key).is_none());
     }
 
@@ -970,7 +1025,7 @@ mod tests {
                 wire.extend_from_slice(&bytes);
             }
             evict(key);
-            SOURCES.lock().unwrap().retain(|(id, _)| id != key);
+            SOURCES.lock().unwrap().remove(key);
             transfer.header.receive(&mut wire.as_slice()).await.unwrap();
             assert!(image_cached(key).0);
             evict(key);
@@ -982,7 +1037,7 @@ mod tests {
             if scaled {
                 assert_eq!(graphic(key).unwrap().png, transfer.png);
                 evict(key);
-                SOURCES.lock().unwrap().retain(|(id, _)| id != key);
+                SOURCES.lock().unwrap().remove(key);
                 assert!(run_decode(&lua, live)?.is_none());
             }
         }
@@ -998,12 +1053,12 @@ mod tests {
         assert!(reuse_image(&make(77).key));
         let large = make(1601);
         assert!(reuse_image(&large.key));
-        SOURCES.lock().unwrap().retain(|(key, _)| key != &large.key);
+        SOURCES.lock().unwrap().remove(&large.key);
         assert!(graphic(&large.key).is_some());
         assert!(!reuse_image(&large.key));
 
         let other = make(1602);
-        CACHE.lock().unwrap().retain(|entry| entry.key != other.key);
+        CACHE.lock().unwrap().remove(&other.key);
         assert!(source(&other.key).is_some());
         assert!(!reuse_image(&other.key));
     }
@@ -1118,7 +1173,7 @@ mod tests {
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!(decoded.as_bytes(), pixels.as_bytes());
 
-        SOURCES.lock().unwrap().retain(|(key, _)| key != &entry.key);
+        SOURCES.lock().unwrap().remove(&entry.key);
         assert!(original(&entry.key).is_none());
         assert_eq!(graphic(&entry.key).unwrap().width, 1440);
 
@@ -1185,5 +1240,24 @@ mod tests {
 
         assert!(decode(b"<svg><broken").is_none());
         assert!(decode(b"<html><body>not svg</body></html>").is_none());
+    }
+
+    #[test]
+    fn byte_lru_evicts_least_recently_used_by_bytes_and_count() {
+        let mut lru = ByteLru::new();
+        lru.insert("a".into(), 10, 1, 25, Some(3));
+        lru.insert("b".into(), 10, 2, 25, Some(3));
+        assert_eq!(lru.touch("a"), Some(&1));
+        lru.insert("c".into(), 10, 3, 25, Some(3));
+        assert!(!lru.contains("b"));
+        assert_eq!(lru.get("a"), Some(&1));
+        assert_eq!(lru.get("c"), Some(&3));
+        assert_eq!(lru.total_bytes, 20);
+
+        lru.insert("d".into(), 1, 4, 100, Some(2));
+        assert!(!lru.contains("a"));
+        assert_eq!(lru.get("c"), Some(&3));
+        assert_eq!(lru.get("d"), Some(&4));
+        assert_eq!(lru.total_bytes, 11);
     }
 }

@@ -779,7 +779,11 @@ function hooks.close(key)
   if hooks.close_group then hooks.close_group(session, key) end
 end
 naive.sessions.on_enter = hook("enter")
-naive.sessions.on_delete = hook("delete")
+naive.sessions.on_delete = hook("delete_session")
+function hooks.delete(session)
+  naive.sessions.events.deleted:emit({ session_id = session })
+  if hooks.delete_session then return hooks.delete_session(session) end
+end
 naive.terminals.on_toggle = hook("toggle")
 
 local function layout(callback)
@@ -794,7 +798,7 @@ naive.resources, workspace = require("naive.resources")(lent, function(spec)
 end, layout)
 if naive.role == "daemon" then
   hooks.enter = function() return true end
-  hooks.delete = function() return {} end
+  hooks.delete_session = function() return {} end
   hooks.toggle = function() end
 else
   naive.tabs, naive.display = workspace.tabs, workspace.display
@@ -1247,12 +1251,18 @@ function naive.sessions.place(id, checkout)
   request("place", { id = session_id(id), cwd = checkout.cwd, project = checkout.project })
 end
 ---@param id Naive.SessionId
----@param opts {cwd: string, followed?: boolean}
+---@param opts {cwd: string, project?: string|boolean, followed?: boolean}
 ---@param done? fun(moved: boolean, reason?: string)
 function naive.sessions.move(id, opts, done)
   assert(done == nil or type(done) == "function", "expected a move callback")
-  assert(type(opts.cwd) == "string" and opts.cwd:sub(1, 1) == "/", "expected an absolute directory")
-  request("move", { id = session_id(id), cwd = opts.cwd, followed = opts.followed == true, done = done })
+  assert(type(opts.cwd) == "string" and opts.cwd ~= "", "expected a directory")
+  assert(opts.project == nil or type(opts.project) == "boolean"
+    or (type(opts.project) == "string" and opts.project:sub(1, 1) == "/"),
+    "expected a boolean or an absolute project path")
+  request("move", {
+    id = session_id(id), cwd = opts.cwd, project = opts.project,
+    followed = opts.followed == true, done = done,
+  })
 end
 ---@param id Naive.SessionId
 ---@param step string
@@ -1375,7 +1385,9 @@ naive.sessions.events = {
   moved = naive.stream.new({ name = "sessions.events.moved", deferred = true }),
   idle = naive.stream.new({ name = "sessions.events.idle", deferred = true }),
   directory_requested = naive.stream.new({ name = "sessions.events.directory_requested", deferred = true }),
+  deleted = naive.stream.new({ name = "sessions.events.deleted", deferred = true }),
 }
+options._bind()
 naive.workspace = require("naive.workspace")
 naive.remote = require("naive.remote")
 if naive.role ~= "daemon" then naive.locations = require("naive.locations") end
@@ -1452,9 +1464,13 @@ local fields = {
 local extras = {
   ["session.start"] = "turn_uuid", ["session.finish"] = "turn_uuid", ["session.moved"] = "followed",
 }
-return invoke, function(name, session, value, extra)
+local more = {
+  ["session.moved"] = "from_root",
+}
+return invoke, function(name, session, value, extra, third)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
   if extras[name] then event[extras[name]] = extra end
+  if more[name] then event[more[name]] = third end
   naive._route(name, event)
 end, hooks

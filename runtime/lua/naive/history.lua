@@ -1763,6 +1763,7 @@ local function sync(state, widths, views, sizes, version)
     naive.transcript._invalidators[state.buffer] = state.close
     naive.resources.on(state.buffer.resource, "dispose", function()
       suspend(state)
+      state.image_cache, state.image_order = {}, {}
       naive.transcript._invalidators[state.buffer] = nil
       require("naive.objects")._attach(state.buffer, nil)
       models[state.buffer] = nil
@@ -1927,10 +1928,12 @@ local function sync(state, widths, views, sizes, version)
   end
   state.pending = pending
   if pending and not state.timer then
-    state.timer = naive.defer(10, function()
+    local function redraw()
       state.timer = nil
       ui.redraw()
-    end)
+    end
+    state.timer = redraw
+    naive.defer(10, redraw)
   end
 end
 
@@ -1993,6 +1996,46 @@ local function sent(session, before)
     and (session.loaded_turns > before.loaded_turns or before.steerable and session.busy and not session.steerable)
 end
 
+local IMAGE_CACHE_LIMIT = 64
+
+local function cached_image_rows(state, image, slot, cell)
+  local key = table.concat({ slot.width, slot.height, cell and cell.width or 1, cell and cell.height or 2 }, ":")
+  local cache, order = state.image_cache, state.image_order
+  local sizes = cache[image]
+  local lines = sizes and sizes[key]
+  if lines then
+    for i = #order, 1, -1 do
+      local entry = order[i]
+      if entry[1] == image and entry[2] == key then
+        if i < #order then
+          table.remove(order, i)
+          order[#order + 1] = entry
+        end
+        break
+      end
+    end
+    return lines
+  end
+  lines = ui.image_rows(image, slot, cell)
+  if not sizes then
+    sizes = {}
+    cache[image] = sizes
+  end
+  sizes[key] = lines
+  order[#order + 1] = { image, key }
+  while #order > IMAGE_CACHE_LIMIT do
+    local evicted = table.remove(order, 1)
+    local bucket = cache[evicted[1]]
+    if bucket then
+      bucket[evicted[2]] = nil
+      if not next(bucket) then
+        cache[evicted[1]] = nil
+      end
+    end
+  end
+  return lines
+end
+
 return function(area, opts)
   local api = naive.transcript
   local render = opts.render or area.window.projection or api.render
@@ -2020,6 +2063,8 @@ return function(area, opts)
       index = {},
       rows = {},
       jobs = {},
+      image_cache = {},
+      image_order = {},
       active = 0,
     }
     state.prepare = function(widths, draw, views)
@@ -2029,7 +2074,6 @@ return function(area, opts)
     end
     models[buffer] = state
   end
-  local cache = {}
   local function decorate(pos, _, cell)
     local row = state.rows[state.index[pos.item]]
     if not row then
@@ -2040,15 +2084,7 @@ return function(area, opts)
       for _, slot in ipairs(pos.media) do
         local image = row.thumbnails[slot.id]
         if image then
-          local key =
-            table.concat({ slot.width, slot.height, cell and cell.width or 1, cell and cell.height or 2 }, ":")
-          local sizes = cache[image] or {}
-          cache[image] = sizes
-          local lines = sizes[key]
-          if not lines then
-            lines = ui.image_rows(image, slot, cell)
-            sizes[key] = lines
-          end
+          local lines = cached_image_rows(state, image, slot, cell)
           local strip = lines[slot.row]
           if strip then
             graphics[#graphics + 1] = { column = slot.column, pixels = strip.pixels }
@@ -2212,6 +2248,7 @@ return function(area, opts)
   end
   local function footer(turn)
     turn.sessions = area.sessions
+    turn.window_state = win.state
     local published = false
     turn.follow = nil
     local reading = ui.document_state(win:key("naive.history"))

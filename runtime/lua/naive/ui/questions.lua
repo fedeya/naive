@@ -6,14 +6,22 @@ local function track(session, item, state)
   if not drafts[session] then
     drafts[session] = {}
     local scope = naive.scope()
-    scope:on(naive.sessions.events.finished, function(event)
-      if event.session.id ~= session then return end
+    local function clear()
       scope:close()
-      for _, saved in pairs(drafts[session]) do
+      local saved_items = drafts[session]
+      drafts[session] = nil
+      for _, saved in pairs(saved_items or {}) do
         if saved.dialog and ui.is_open(saved.dialog) then ui.close() end
       end
-      drafts[session] = nil
+    end
+    scope:on(naive.sessions.events.finished, function(event)
+      if event.session.id ~= session then return end
+      clear()
     end, { desc = "Clear questionnaire drafts" })
+    scope:on(naive.sessions.events.deleted, function(event)
+      if event.session_id ~= session then return end
+      clear()
+    end, { desc = "Clear questionnaire drafts on session delete" })
   end
   drafts[session][item.id] = state
 end

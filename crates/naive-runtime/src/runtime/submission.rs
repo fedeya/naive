@@ -33,12 +33,16 @@ impl Pending {
         {
             self.submit.attach_context(&context);
         }
-        if self.event.get::<bool>("resume")? && self.submit.conversation.is_none() {
-            let session = &app.sessions()[self.submit.run.session.index()];
-            let segment = session
-                .previous_segment()
-                .ok_or_else(|| mlua::Error::runtime("No previous thread for this agent"))?;
-            self.submit.conversation = Some(segment.conversation.clone());
+        match self.event.get::<Option<bool>>("resume")? {
+            Some(false) => self.submit.conversation = None,
+            Some(true) if self.submit.conversation.is_none() => {
+                let session = &app.sessions()[self.submit.run.session.index()];
+                let segment = session
+                    .previous_segment()
+                    .ok_or_else(|| mlua::Error::runtime("No previous thread for this agent"))?;
+                self.submit.conversation = Some(segment.conversation.clone());
+            }
+            _ => {}
         }
         Ok(Some(self.submit))
     }
