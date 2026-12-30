@@ -1015,48 +1015,6 @@ fn malformed_actions_do_not_reserve_ids_and_resolved_ids_cannot_be_reused() {
 }
 
 #[test]
-fn older_decline_handlers_receive_only_the_original_request_id() {
-    let (mut protocol, run, output) = local_adapter(
-        r#"
-        return {
-          capabilities = { decline = true },
-          connect = function() return {
-            submit = function(run)
-              run:started("thread")
-              run:requested("old", "Review changes")
-            end,
-            decline = function(run, id)
-              assert(id == "old")
-              run:resolved(id)
-            end,
-          } end,
-        }
-    "#,
-    );
-    let [
-        _,
-        Output::Event(AgentEvent::Turn {
-            change: Change::Requested(request),
-            ..
-        }),
-    ] = &output[..]
-    else {
-        panic!()
-    };
-    assert_eq!(request.actions.len(), 1);
-    assert_eq!(request.actions[0].id, "decline");
-    let events = protocol.command(Action::Respond(naive_core::Response {
-        run,
-        request: request.id.clone(),
-        action: "decline".into(),
-        text: None,
-    }));
-    assert!(
-        matches!(&events[..], [Output::Event(AgentEvent::Turn { change: Change::Resolved(id), .. })] if id == "old")
-    );
-}
-
-#[test]
 fn reasoning_starts_before_any_summary_arrives() {
     let (mut p, _) = starting();
     p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));

@@ -151,7 +151,6 @@ struct Run {
     title_seed: Option<String>,
     from_draft: bool,
     respond: bool,
-    legacy_decline: bool,
     requests: HashMap<String, Vec<String>>,
 }
 
@@ -351,9 +350,6 @@ impl UserData for Run {
             run.emit(lua, Change::Notice(message))
         });
         methods.add_method_mut("request", |lua, run, spec: Table| {
-            if run.legacy_decline {
-                return Err(mlua::Error::runtime("run:request needs a respond handler"));
-            }
             let mut actions = Vec::<RequestAction>::new();
             let offered = spec.get::<Table>("actions")?;
             for entry in offered.sequence_values::<Table>() {
@@ -385,24 +381,6 @@ impl UserData for Run {
                         .get::<Option<String>>("description")?
                         .unwrap_or_default(),
                     actions,
-                    responding: false,
-                },
-            )
-        });
-        methods.add_method_mut("requested", |lua, run, (id, description)| {
-            run.request(
-                lua,
-                Request {
-                    id,
-                    data: Default::default(),
-                    kind: "approval".into(),
-                    title: "Approval".into(),
-                    description,
-                    actions: vec![RequestAction {
-                        id: "decline".into(),
-                        detail: None,
-                        label: "Decline".into(),
-                    }],
                     responding: false,
                 },
             )
@@ -481,25 +459,11 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
         .sequence_values::<Table>()
         .map(|turn| {
             let turn = turn?;
-            let mut items: Vec<ItemSnapshot> =
-                if let Some(items) = turn.get::<Option<Table>>("items")? {
-                    items
-                        .sequence_values::<Table>()
-                        .map(|item| snapshot(lua, item?))
-                        .collect::<Result<_>>()?
-                } else {
-                    turn.get::<Table>("messages")?
-                        .sequence_values::<Table>()
-                        .map(|m| {
-                            let m = m?;
-                            Ok(ItemSnapshot {
-                                id: m.get("id")?,
-                                info: ItemInfo::message(ItemStatus::Completed),
-                                text: Some(m.get("text")?),
-                            })
-                        })
-                        .collect::<Result<_>>()?
-                };
+            let mut items: Vec<ItemSnapshot> = turn
+                .get::<Table>("items")?
+                .sequence_values::<Table>()
+                .map(|item| snapshot(lua, item?))
+                .collect::<Result<_>>()?;
             for item in &mut items {
                 if item.info.kind == "message"
                     && item.info.data.is_null()
@@ -595,7 +559,6 @@ pub(crate) struct Protocol {
     runs: HashMap<RunId, AnyUserData>,
     pub command: Option<Vec<String>>,
     pub capabilities: Capabilities,
-    legacy_decline: bool,
 }
 
 impl Protocol {
@@ -649,13 +612,11 @@ impl Protocol {
             }
             Ok(enabled)
         };
-        let respond = check("respond")?;
-        let legacy_decline = check("decline")? && !respond;
         let capabilities = Capabilities {
             history: check("history")?,
             interrupt: check("interrupt")?,
             steer: check("steer")?,
-            respond: respond || legacy_decline,
+            respond: check("respond")?,
         };
         if let Some(initialize) = api.get::<Option<Function>>("initialize")? {
             let ready = lua.create_function(|lua, ()| {
@@ -674,7 +635,6 @@ impl Protocol {
             runs: HashMap::new(),
             command,
             capabilities,
-            legacy_decline,
         })
     }
 
@@ -773,7 +733,6 @@ impl Protocol {
                     from_draft: s.from_draft,
                     requests: HashMap::new(),
                     respond: self.capabilities.respond,
-                    legacy_decline: self.legacy_decline,
                 })?;
                 let Some(cwd) = s.directory.to_str() else {
                     return Ok(vec![Output::Event(AgentEvent::turn(
@@ -806,7 +765,6 @@ impl Protocol {
                 let native_id = conversation.native_id.clone();
                 let root = directory.clone();
                 let respond = self.capabilities.respond;
-                let legacy_decline = self.legacy_decline;
                 let done = self.lua.create_function(
                     move |lua, (turns, error, older, live, prompt, native_turn_id): HistoryReply| {
                         let result = match turns {
@@ -827,7 +785,6 @@ impl Protocol {
                                 title_seed: None,
                                 from_draft: false,
                                 respond,
-                                legacy_decline,
                                 requests: HashMap::new(),
                             })?;
                             Some((id, handle, live))
@@ -883,18 +840,12 @@ impl Protocol {
                     }
                     actions.clear();
                 }
-                if self.legacy_decline {
-                    self.api
-                        .get::<Function>("decline")?
-                        .call::<()>((handle.clone(), response.request))?;
-                } else {
-                    self.api.get::<Function>("respond")?.call::<()>((
-                        handle.clone(),
-                        response.request,
-                        response.action,
-                        response.text,
-                    ))?;
-                }
+                self.api.get::<Function>("respond")?.call::<()>((
+                    handle.clone(),
+                    response.request,
+                    response.action,
+                    response.text,
+                ))?;
             }
             Action::Steer { run, text, .. } => {
                 let Some(handle) = self.runs.get(&run) else {

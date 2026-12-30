@@ -634,7 +634,7 @@ vim:feed("iw")
 vim:lua([[expect_register("new", "character")]])
 
 local function draft_with(text)
-  local draft = naive.headless.new { width = 60, height = 20 }
+  local draft = naive.headless.new { width = 91, height = 20 }
   draft:open("/work/labels")
   draft:feed("<Esc>i")
   draft:input { Paste = text }

@@ -45,13 +45,11 @@ impl Input {
                 ClientFrame::Request {
                     request: C::CreateSession { .. }
                         | C::Submit { .. }
-                        | C::ImportSession { .. }
                         | C::SetTitle { .. }
                         | C::PromoteSession { .. }
                         | C::SetStage { .. }
                         | C::SetLink { .. }
                         | C::SetBackend { .. }
-                        | C::SetOption { .. }
                         | C::MarkRead { .. }
                         | C::DeleteSession(_),
                     ..
@@ -657,31 +655,7 @@ impl Hub {
                             .send(&E::Bye(message), &[]);
                         self.disconnect(peer, runtime);
                     }
-                    C::ListImportable { cwd, provider } => {
-                        let tx = self.tx.clone();
-                        let result = runtime.list_importable(app, cwd.0, provider, move |items| {
-                            let tx = tx.clone();
-                            tokio::spawn(async move {
-                                let _ = tx
-                                    .send(Input::Done(
-                                        peer,
-                                        id,
-                                        items.map(|items| (R::Importable(items), vec![])),
-                                    ))
-                                    .await;
-                            });
-                        });
-                        if let Err(error) = result
-                            && let Some(p) = self.peers.get_mut(&peer)
-                        {
-                            p.reply(id, Err(err(error)));
-                        }
-                    }
-                    C::ListProjects
-                    | C::ResolvePath(_)
-                    | C::ListFiles { .. }
-                    | C::ReadFile { .. }
-                    | C::GitStatus(_) => {
+                    C::ListProjects | C::ResolvePath(_) => {
                         let tx = self.tx.clone();
                         tokio::spawn(async move {
                             let result = services::handle(request).await;
@@ -872,21 +846,6 @@ impl Hub {
                 runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);
                 return Ok((R::SessionCreated(app.sessions()[id.index()].uuid), vec![]));
             }
-            C::ImportSession { cwd, conversation } => {
-                let backend = Some(conversation.provider.clone());
-                let (id, _) = app.create_shared(
-                    cwd.0,
-                    NewSession {
-                        conversation: Some(conversation),
-                        backend,
-                        background: true,
-                        ..Default::default()
-                    },
-                    None,
-                )?;
-                runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);
-                return Ok((R::SessionCreated(app.sessions()[id.index()].uuid), vec![]));
-            }
             C::WindowResult { token, accepted } => {
                 if let Some(request) = self.windows.remove(&(peer, token)) {
                     request.finish(accepted)
@@ -963,15 +922,6 @@ impl Hub {
                         .ok_or("Request or action is no longer available")?,
                 )
             }
-            C::SetOption {
-                session: uuid,
-                option,
-                value,
-            } => app.dispatch(Command::SetOption {
-                session: session(uuid)?,
-                option,
-                value,
-            }),
             C::SetBackend {
                 session: uuid,
                 backend,

@@ -4,7 +4,7 @@
 ---@alias Naive.Status "preparing"|"new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
 ---@alias Naive.Split "right"|"down"
 ---@alias Naive.SessionId integer One-based UI session ID.
----@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"
+---@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"panels.left"|"panels.down"|"panels.up"|"panels.right"
 ---@alias Naive.Mapping function|string
 ---Chooses the action for a key before the program receives it. Return nil to pass the key through.
 ---@alias Naive.KeyExpression fun(): Naive.Mapping?
@@ -139,6 +139,8 @@
 ---so it is still there when the history loads.
 ---@class Naive.Origin
 ---@field kind string Such as `my-plugin.build`.
+---@field continues? boolean Whether this prompt continues earlier work automatically.
+---@field source_turn? string|string[] Turn UUID(s) that started the work this prompt continues.
 ---@field data? any JSON value.
 
 ---@class Naive.TurnItem: Naive.TranscriptItem
@@ -517,15 +519,11 @@
 ---@field operator string|fun(self: Naive.DocumentAction, run: fun(value: Naive.OperatorSnapshot), opts?: {default?: string}): table
 ---@field no_target fun(self: Naive.DocumentAction): table
 ---@field handled fun(self: Naive.DocumentAction): table
----@field buffer Naive.Document
 ---@field host integer|"root"
 ---@field window? Naive.Window
 ---@field mount string
 ---@field target? Naive.DocumentTarget
----@field cursor? Naive.DocumentPosition
----@field anchor? Naive.DocumentPosition
 ---@field shape? "character"|"line"|"block" Present during visual selection.
----@field top? Naive.DocumentPosition
 
 ---@class Naive.MarkdownStream
 ---@field resize fun(self: Naive.MarkdownStream, width: integer, extra?: integer[]) Queue reflow at a positive column count.
@@ -548,7 +546,6 @@
 ---@field tab? boolean
 ---@field replace? integer ID of a visible window.
 ---@field reuse? boolean Reveal an existing view before attempting placement.
----@field collapse_below? integer
 ---@field state? table Initial state for a new window.
 
 ---@class Naive.ResourceProvider

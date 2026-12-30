@@ -1,4 +1,3 @@
-use super::{TextFormat, TextRow};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::RgbaImage;
@@ -41,18 +40,13 @@ pub struct Thumbnail {
     image: RgbaImage,
     pub size: (u32, u32),
     pub cell: (u16, u16),
-    pub action: Option<Arc<str>>,
     pub graphic: Option<Arc<Graphic>>,
-    columns: u32,
-    rows: u32,
 }
 
 impl Thumbnail {
-    pub fn new(rgba: &[u8], width: u32, height: u32, columns: u32, rows: u32) -> Option<Self> {
+    pub fn new(rgba: &[u8], width: u32, height: u32) -> Option<Self> {
         if !(1..=128).contains(&width)
             || !(1..=80).contains(&height)
-            || columns == 0
-            || rows == 0
             || rgba.len() != (width * height * 4).div_ceil(3) as usize * 4
         {
             return None;
@@ -65,10 +59,7 @@ impl Thumbnail {
             graphic: None,
             size: (width, height),
             cell: (1, 2),
-            action: None,
             image: RgbaImage::from_raw(width, height, bytes)?,
-            columns: columns.min(128),
-            rows: rows.min(40),
         })
     }
 }
@@ -204,26 +195,6 @@ impl Thumbnail {
         }
         rows
     }
-
-    pub(super) fn lines(&self, text: &str, width: usize) -> Vec<TextRow> {
-        let mut lines = Vec::new();
-        for row in self.fit(self.columns.min(width.max(1) as u32), self.rows) {
-            let mut line = TextRow::plain(1, String::new()).fill(lines.last());
-            if let Some(value) = &self.action {
-                line.actions.push(super::TextAction {
-                    range: 0..row.cells.len(),
-                    value: value.clone(),
-                    underline: false,
-                });
-            }
-            line.pixels = Some(Box::new(row));
-            lines.push(line);
-        }
-        if !text.is_empty() {
-            lines.extend(TextFormat::Plain.rows(text, width));
-        }
-        lines
-    }
 }
 
 #[cfg(test)]
@@ -259,7 +230,7 @@ mod tests {
         );
 
         let rgba = STANDARD.encode([255, 0, 0, 255, 0, 0, 255, 255]);
-        let image = Thumbnail::new(rgba.as_bytes(), 2, 1, 8, 8).unwrap();
+        let image = Thumbnail::new(rgba.as_bytes(), 2, 1).unwrap();
         let right = view(4.0, (1.0, 0.5));
         let rows = image.view(&right, sections(right));
         assert_eq!((rows.len(), rows[0].cells.len()), (30, 50));
@@ -269,7 +240,7 @@ mod tests {
     #[test]
     fn a_whole_image_never_samples_past_its_thumbnail() {
         let rgba = STANDARD.encode(vec![255; 128 * 61 * 4]);
-        let image = Thumbnail::new(rgba.as_bytes(), 128, 61, 128, 40).unwrap();
+        let image = Thumbnail::new(rgba.as_bytes(), 128, 61).unwrap();
         for size in (129..2000).map(|w| (w, w * 61 / 128)).chain([(990, 468)]) {
             for (zoom, center) in [(0.1, 0.5), (3.0, 1.0)] {
                 let view = Viewport {
@@ -285,20 +256,14 @@ mod tests {
     }
 
     #[test]
-    fn pairs_pixels_and_preserves_text_in_narrow_views() {
+    fn pairs_pixels_and_rejects_invalid_thumbnails() {
         let rgba = STANDARD.encode([255, 0, 0, 255, 0, 0, 255, 255]);
-        let body = Thumbnail::new(rgba.as_bytes(), 1, 2, 8, 8).unwrap();
-        let rows = body.lines("ok", 1);
-        assert_eq!(rows.len(), 3);
-        assert_eq!(
-            rows[0].pixels.as_ref().unwrap().cells[0],
-            [[255, 0, 0, 255], [0, 0, 255, 255]]
-        );
-        assert_eq!(rows[1].text, "o");
-        assert_eq!((rows[0].offset, rows[0].filler), (1, Some(0)));
-        assert_eq!((rows[1].offset, rows[2].offset), (1, 2));
-        assert_eq!(body.lines("", 5).len(), 5);
-        assert!(Thumbnail::new(b"broken", 1, 2, 8, 8).is_none());
-        assert!(Thumbnail::new(rgba.as_bytes(), 1, 1, 8, 8).is_none());
+        let body = Thumbnail::new(rgba.as_bytes(), 1, 2).unwrap();
+        let rows = body.fit(1, 8);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cells[0], [[255, 0, 0, 255], [0, 0, 255, 255]]);
+        assert_eq!(body.fit(5, 8).len(), 5);
+        assert!(Thumbnail::new(b"broken", 1, 2).is_none());
+        assert!(Thumbnail::new(rgba.as_bytes(), 1, 1).is_none());
     }
 }
