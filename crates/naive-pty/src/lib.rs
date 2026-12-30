@@ -53,31 +53,30 @@ pub enum PtyExitStatus {
     Signal(String),
 }
 
-/// Historical output only. Discard DA/CPR replies, bells and notifications
-/// while replaying. The size is current, not a history of previous sizes.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PtySnapshot {
     pub size: PtySize,
-    /// Raw suffix ending at next_offset (exclusive). Truncation may split
-    /// a character or escape sequence. This is not a screen checkpoint.
     pub bytes: Vec<u8>,
     pub next_offset: u64,
-    /// First event not covered by this snapshot, including resizes and exit.
     pub next_seq: u64,
     pub exited: bool,
     pub status: Option<PtyExitStatus>,
 }
 
 const MAX_PENDING_RESIZES: usize = 256;
+#[cfg(test)]
 const REPLAY_BYTES: usize = 1024 * 1024;
 
 #[derive(Default)]
 struct Replay {
     size: PtySize,
+    #[cfg(test)]
     bytes: VecDeque<u8>,
     next_offset: u64,
     next_seq: u64,
     exited: bool,
+    #[cfg(test)]
     status: Option<PtyExitStatus>,
     eof: bool,
     sink: Option<Sink>,
@@ -94,10 +93,13 @@ impl Replay {
     fn append(&mut self, bytes: &[u8]) -> u64 {
         let offset = self.next_offset;
         self.next_offset += bytes.len() as u64;
-        let tail = &bytes[bytes.len().saturating_sub(REPLAY_BYTES)..];
-        let discard = (self.bytes.len() + tail.len()).saturating_sub(REPLAY_BYTES);
-        self.bytes.drain(..discard);
-        self.bytes.extend(tail);
+        #[cfg(test)]
+        {
+            let tail = &bytes[bytes.len().saturating_sub(REPLAY_BYTES)..];
+            let discard = (self.bytes.len() + tail.len()).saturating_sub(REPLAY_BYTES);
+            self.bytes.drain(..discard);
+            self.bytes.extend(tail);
+        }
         offset
     }
 }
@@ -261,7 +263,10 @@ impl PtyHost {
                             });
                         let mut replay = stream.reader();
                         replay.exited = true;
-                        replay.status = status.clone();
+                        #[cfg(test)]
+                        {
+                            replay.status = status.clone();
+                        }
                         let seq = replay.sequence();
                         stream.publish(replay, PtyEvent::Exited { seq, status });
                         break;
@@ -317,9 +322,7 @@ impl PtyHost {
         self.foreground.lock().unwrap().name()
     }
 
-    /// Queue events before attaching, then skip events with seq below next_seq.
-    /// Discard query replies (DA/CPR), bells and notifications from historical
-    /// replay. Stage 2 must designate one live query responder per PTY.
+    #[cfg(test)]
     pub fn snapshot(&self) -> PtySnapshot {
         let replay = self.stream.replay.lock().unwrap();
         PtySnapshot {
@@ -361,12 +364,18 @@ fn shutdown(process: &Mutex<Option<Process>>, force: bool) -> io::Result<()> {
     }
     #[cfg(unix)]
     if force {
-        use rustix::process::{Pid, Signal, kill_process};
+        use rustix::process::{Pid, Signal, kill_process, kill_process_group};
         let pid = child
             .process_id()
             .and_then(|id| Pid::from_raw(id as i32))
             .ok_or_else(|| io::Error::other("Missing PTY process ID"))?;
-        kill_process(pid, Signal::KILL)?;
+        match kill_process_group(pid, Signal::KILL) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::SRCH) => {
+                let _ = kill_process(pid, Signal::KILL);
+            }
+            Err(err) => return Err(err.into()),
+        }
     } else {
         child.kill()?;
     }

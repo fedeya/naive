@@ -64,7 +64,7 @@ impl<'a> Place<'a> {
 fn point(row: &SourceRow, byte: usize) -> DocumentPoint {
     DocumentPoint {
         item: row.item.to_string(),
-        line: row.line.clone(),
+        line: row.line.to_string(),
         byte,
         row_index: row.row_index,
     }
@@ -369,7 +369,7 @@ mod tests {
                 generation: 10,
                 revision: 3,
                 item: "item".into(),
-                line: number.to_string(),
+                line: number.to_string().into(),
                 byte: 0,
                 row_index: None,
                 cells: (0..8).map(|i| (i..i + 1, i..i + 1)).collect(),
@@ -425,7 +425,7 @@ mod tests {
                 generation: 10,
                 revision: 3,
                 item: "table".into(),
-                line: number.to_string(),
+                line: number.to_string().into(),
                 byte: 0,
                 row_index: None,
                 cells: cells.into(),

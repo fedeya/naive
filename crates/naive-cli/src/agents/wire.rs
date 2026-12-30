@@ -7,15 +7,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. Version 10 carries the origin of a steer apart from its text.
-pub const VERSION: u32 = 10;
+/// carry. Version 11 adds Retain for revoking deleted sessions' MCP grants.
+pub const VERSION: u32 = 11;
 
 /// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
 /// Versions before 10 ignore the origin of a steer and deliver only its text.
 /// Such a host cannot give the origin back if the workspace restarts again
-/// before that turn ends.
+/// before that turn ends. Versions before 11 do not accept Retain.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 10 && matches!(version, 3..=9))
+    version == VERSION || (VERSION == 11 && matches!(version, 3..=10))
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -80,6 +80,8 @@ pub enum Request {
     CachedImages(Vec<String>),
     /// The workspace has recorded the end of this turn.
     Forget(Uuid, usize),
+    /// Revoke MCP grants for any session not in this live set.
+    Retain(Vec<Uuid>),
 }
 
 /// From the agents.
@@ -176,6 +178,7 @@ mod tests {
             }),
             Request::CachedImages(vec!["k".into()]),
             Request::Forget(uuid, 0),
+            Request::Retain(vec![uuid]),
             Request::Stop,
             Request::Attach,
             Request::StopIfIdle,
@@ -231,7 +234,7 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 10);
+        assert_eq!(VERSION, 11);
         assert_eq!(
             sent,
             json!([
@@ -244,13 +247,14 @@ mod tests {
                 act(json!({ "Steer": { "run": at, "text": "s", "origin": { "kind": "k" } } })),
                 { "CachedImages": ["k"] },
                 { "Forget": [zero, 0] },
+                { "Retain": [zero] },
                 "Stop", "Attach", "StopIfIdle", "Park", "Retire",
             ])
         );
         assert_eq!(
             received,
             json!([
-                { "Welcome": 10 },
+                { "Welcome": 11 },
                 { "CheckImages": ["k"] },
                 { "Image": image() },
                 { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },

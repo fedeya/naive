@@ -285,7 +285,7 @@ pub struct SourceRow {
     pub generation: i64,
     pub revision: u64,
     pub item: std::sync::Arc<str>,
-    pub line: String,
+    pub line: std::sync::Arc<str>,
     pub byte: usize,
     /// One-based strip within a media line. All strips share byte zero.
     pub row_index: Option<usize>,

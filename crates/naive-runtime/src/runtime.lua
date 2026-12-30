@@ -779,7 +779,11 @@ function hooks.close(key)
   if hooks.close_group then hooks.close_group(session, key) end
 end
 naive.sessions.on_enter = hook("enter")
-naive.sessions.on_delete = hook("delete")
+naive.sessions.on_delete = hook("delete_session")
+function hooks.delete(session)
+  naive.sessions.events.deleted:emit({ session_id = session })
+  if hooks.delete_session then return hooks.delete_session(session) end
+end
 naive.terminals.on_toggle = hook("toggle")
 
 local function layout(callback)
@@ -794,7 +798,7 @@ naive.resources, workspace = require("naive.resources")(lent, function(spec)
 end, layout)
 if naive.role == "daemon" then
   hooks.enter = function() return true end
-  hooks.delete = function() return {} end
+  hooks.delete_session = function() return {} end
   hooks.toggle = function() end
 else
   naive.tabs, naive.display = workspace.tabs, workspace.display
@@ -1381,7 +1385,9 @@ naive.sessions.events = {
   moved = naive.stream.new({ name = "sessions.events.moved", deferred = true }),
   idle = naive.stream.new({ name = "sessions.events.idle", deferred = true }),
   directory_requested = naive.stream.new({ name = "sessions.events.directory_requested", deferred = true }),
+  deleted = naive.stream.new({ name = "sessions.events.deleted", deferred = true }),
 }
+options._bind()
 naive.workspace = require("naive.workspace")
 naive.remote = require("naive.remote")
 if naive.role ~= "daemon" then naive.locations = require("naive.locations") end

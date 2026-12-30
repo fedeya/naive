@@ -861,6 +861,7 @@
 ---@field signal Naive.Topic<Naive.SignalEvent>
 ---@field request Naive.Topic<Naive.RequestEvent>
 ---@field idle Naive.Topic<Naive.IdleEvent>
+---@field deleted Naive.Topic<{ session_id: Naive.SessionId }>
 
 ---@class Naive.Hook<T>
 ---@field add fun(self: Naive.Hook<T>, fn: fun(event: T), opts?: Naive.ListenerOptions): fun()

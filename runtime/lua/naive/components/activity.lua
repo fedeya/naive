@@ -33,18 +33,61 @@ local function interrupt_label(ctx, current)
   return hint .. " " .. label
 end
 
-local paused = {}
+local state_paused = setmetatable({}, { __mode = "k" })
+local fallback_paused = {}
+local fallback_order = {}
+local FALLBACK_LIMIT = 32
+
+local function get_paused(ctx)
+  if ctx.window_state then
+    return state_paused[ctx.window_state]
+  end
+  return ctx.window and fallback_paused[ctx.window] or nil
+end
+
+local function set_paused(ctx, value)
+  if ctx.window_state then
+    state_paused[ctx.window_state] = value
+    return
+  end
+  local id = ctx.window
+  if not id then return end
+  if value == nil then
+    if fallback_paused[id] ~= nil then
+      fallback_paused[id] = nil
+      for i = #fallback_order, 1, -1 do
+        if fallback_order[i] == id then
+          table.remove(fallback_order, i)
+          break
+        end
+      end
+    end
+    return
+  end
+  for i = #fallback_order, 1, -1 do
+    if fallback_order[i] == id then
+      table.remove(fallback_order, i)
+      break
+    end
+  end
+  fallback_order[#fallback_order + 1] = id
+  while #fallback_order > FALLBACK_LIMIT do
+    local oldest = table.remove(fallback_order, 1)
+    fallback_paused[oldest] = nil
+  end
+  fallback_paused[id] = value
+end
 
 ---@param ctx Naive.TranscriptFooterContext
 local function new_messages(ctx)
   if not ctx.follow then
-    if ctx.window then paused[ctx.window] = nil end
+    set_paused(ctx, nil)
     return
   end
-  local seen = paused[ctx.window]
+  local seen = get_paused(ctx)
   if not seen or seen.session ~= ctx.session then
     local turn, id, bytes = ctx.latest_item("message")
-    paused[ctx.window] = { session = ctx.session, turn = turn, id = id, bytes = bytes }
+    set_paused(ctx, { session = ctx.session, turn = turn, id = id, bytes = bytes })
     return
   end
   if not seen.unread then

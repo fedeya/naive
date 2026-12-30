@@ -608,7 +608,7 @@ impl Mount {
                 generation,
                 revision: layout.revision,
                 item: Arc::clone(&p.item.id),
-                line: p.item.lines[r.line].id.clone(),
+                line: Arc::from(p.item.lines[r.line].id.as_str()),
                 byte: r.byte,
                 row_index: r.row_index,
                 cells,

@@ -572,6 +572,68 @@ t.describe("Local diff", function()
     t.eq("-    return false\n+    return nil, 'missing token'", exported)
   end)
 
+  t.it("does not let empty diff visits evict real review state and bounds review_store with LRU", function(app)
+    require("naive.defaults").setup { sidebar = false }
+    local real_load, real_root, real_branch = git.load, git.root, git.default_branch
+    git.load = function()
+      return sample_patch, nil, {}
+    end
+    git.root = function()
+      return nil
+    end
+    git.default_branch = function()
+      return "main"
+    end
+    local ok, err = pcall(function()
+      app:open("/repo")
+      app:panes(100, 24)
+      local target, seen_context
+      naive.commands.add("open_diff_target", function()
+        diff.open(target)
+      end)
+      naive.commands.add("read_diff_context", function()
+        local cur = diff.current()
+        seen_context = cur and cur.model.context or nil
+      end)
+      local function open_scope(base)
+        target = base
+        app:feed(":")
+        app:filter("open_diff_target")
+        app:feed("<CR>")
+        app:panes(100, 24)
+      end
+      local function current_context()
+        seen_context = nil
+        app:feed(":")
+        app:filter("read_diff_context")
+        app:feed("<CR>")
+        return seen_context
+      end
+      open_scope("keep")
+      app:feed("U")
+      app:panes(100, 24)
+      t.eq(12, current_context())
+
+      for i = 1, 70 do
+        open_scope("clean-" .. i)
+      end
+      open_scope("keep")
+      t.eq(12, current_context())
+
+      for i = 1, 65 do
+        open_scope("real-" .. i)
+        app:feed("U")
+        app:panes(100, 24)
+      end
+      open_scope("keep")
+      t.eq(3, current_context())
+      open_scope("real-65")
+      t.eq(12, current_context())
+    end)
+    git.load, git.root, git.default_branch = real_load, real_root, real_branch
+    assert(ok, err)
+  end)
+
   t.it("preserves multiline syntax across diff hunks without leaking between old and new sides", function()
     local ui = require("naive.ui")
     local patch = table.concat({

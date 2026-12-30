@@ -1,7 +1,16 @@
 //! Images that an embedded program draws with the Kitty graphics protocol.
 //! The emulator keeps the pixels and answers the program. Each frame copies the
 //! visible placements, and every outer terminal draws them as its own images.
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+static NEXT_TERMINAL: AtomicU64 = AtomicU64::new(1);
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ghostty_vt::{
@@ -85,6 +94,8 @@ impl Region {
 
 /// What the outer terminals hold of one image of a program.
 struct Mirror {
+    terminal: u64,
+    image_id: u32,
     stamp: u64,
     format: Pixels,
     size: (u32, u32),
@@ -96,8 +107,17 @@ struct Mirror {
 }
 
 impl Mirror {
-    fn new(stamp: u64, size: (u32, u32), format: Pixels, pixels: Vec<u8>) -> Self {
+    fn new(
+        terminal: u64,
+        image_id: u32,
+        stamp: u64,
+        size: (u32, u32),
+        format: Pixels,
+        pixels: Vec<u8>,
+    ) -> Self {
         let mut copy = Self {
+            terminal,
+            image_id,
             stamp,
             format,
             size,
@@ -202,7 +222,10 @@ impl Mirror {
         } else {
             STANDARD.encode(self.rows(region).collect::<Vec<_>>().concat())
         };
-        let mut key = format!("terminal:{}", self.stamp);
+        let mut key = format!(
+            "terminal:{}:{}:{}",
+            self.terminal, self.image_id, self.stamp
+        );
         if region != self.whole() {
             key.push_str(":part");
         }
@@ -217,6 +240,7 @@ impl Mirror {
 }
 
 pub(super) struct Images {
+    terminal: u64,
     placements: ImageIterator,
     /// The copy of each visible image.
     copies: HashMap<u32, Mirror>,
@@ -227,6 +251,7 @@ pub(super) struct Images {
 impl Images {
     pub fn new() -> Result<Self> {
         Ok(Self {
+            terminal: NEXT_TERMINAL.fetch_add(1, Ordering::Relaxed),
             placements: ImageIterator::new()?,
             copies: HashMap::new(),
             parts: true,
@@ -295,7 +320,9 @@ impl Images {
                             copy.update(stamp, &pixels, parts);
                             copy
                         }
-                        _ => Mirror::new(stamp, size, format, pixels.into_owned()),
+                        _ => {
+                            Mirror::new(self.terminal, id, stamp, size, format, pixels.into_owned())
+                        }
                     });
                 }
                 let Some(mut copy) = copy else { continue };
@@ -924,5 +951,43 @@ mod tests {
         huge[16..24].copy_from_slice(&[0, 0, 0x40, 0, 0, 0, 0x40, 0]);
         send(&mut program, "a=T,f=100,i=8", &huge);
         assert!(program.kitty_graphics().unwrap().image(8).is_none());
+    }
+
+    #[test]
+    fn separate_terminals_with_matching_image_generation_do_not_collide() {
+        let mut first = emulator(20, 6, (8, 16));
+        let mut second = emulator(20, 6, (8, 16));
+        send(&mut first, "a=T,f=32,s=1,v=1,i=7", &[255, 0, 0, 255]);
+        send(&mut second, "a=T,f=32,s=1,v=1,i=7", &[0, 255, 0, 255]);
+        let mut state_a = RenderState::new().unwrap();
+        let mut state_b = RenderState::new().unwrap();
+        let mut images_a = Images::new().unwrap();
+        let mut images_b = Images::new().unwrap();
+        let vis_a = images_a
+            .visible(&first, &state_a.update(&first).unwrap())
+            .unwrap();
+        let vis_b = images_b
+            .visible(&second, &state_b.update(&second).unwrap())
+            .unwrap();
+        assert_eq!(vis_a.len(), 1);
+        assert_eq!(vis_b.len(), 1);
+        assert_ne!(vis_a[0].0.key, vis_b[0].0.key);
+
+        let mut left = super::super::render::Renderer::new().unwrap();
+        let mut right = super::super::render::Renderer::new().unwrap();
+        let mut strips = left.capture(&first).unwrap().images(Rect::new(0, 0, 10, 6));
+        strips.extend(
+            right
+                .capture(&second)
+                .unwrap()
+                .images(Rect::new(10, 0, 10, 6)),
+        );
+        let mut outer = Outer::new((8, 16));
+        let mut placed = outer.paint(&strips);
+        placed.sort_by_key(|p| p.viewport_col);
+        assert_eq!(placed.len(), 2);
+        assert_ne!(placed[0].image_id, placed[1].image_id);
+        assert_eq!(outer.pixels(placed[0].image_id), [255, 0, 0, 255]);
+        assert_eq!(outer.pixels(placed[1].image_id), [0, 255, 0, 255]);
     }
 }

@@ -143,6 +143,7 @@ fn blend_scaled(color: Color, target: Color, scale: u16) -> Color {
     Color::Rgb(mix(r, tr), mix(g, tg), mix(b, tb))
 }
 
+#[cfg(test)]
 fn blend(color: Color, target: Color, amount: f32) -> Color {
     let scale = (amount.clamp(0.0, 1.0) * 256.0).round() as u16;
     blend_scaled(color, target, scale)
@@ -188,6 +189,7 @@ fn dim_inactive(
         return;
     }
     let target = palette.bg("dim");
+    let bg_scale = ((amount * 0.75).clamp(0.0, 1.0) * 256.0).round() as u16;
     let lit = palette.lit();
     let chrome = ["base", "panel"].map(|name| palette.bg(name));
     let active = registry.transcript();
@@ -220,7 +222,7 @@ fn dim_inactive(
             {
                 continue;
             }
-            cell.bg = blend(cell.bg, target, amount * 0.75);
+            cell.bg = blend_scaled(cell.bg, target, bg_scale);
         }
     }
 }
@@ -541,7 +543,7 @@ fn draw_layer<'a>(
                 ..Default::default()
             };
             if let Some(draft) = editors.draft(app) {
-                let inner = input_area(palette, frame, app, id, area, &view, false);
+                let (inner, _) = input_area(palette, frame, app, id, area, &view, false);
                 cursor = field(
                     palette,
                     frame,
@@ -619,9 +621,8 @@ fn widget(
             let visual = view.vim
                 && id == app.panel()
                 && editors.vim_for(app, id).is_some_and(|e| e.visual());
-            let inner = input_area(palette, frame, app, id, area, view, visual);
-            if let Some(footer) = &view.footer {
-                let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
+            let (inner, footer_row) = input_area(palette, frame, app, id, area, view, visual);
+            if let (Some(footer), Some(row)) = (&view.footer, footer_row) {
                 input_footer(palette, frame, id, row, footer, hits);
             }
             if view.vim {
@@ -632,7 +633,11 @@ fn widget(
                     if editing(app, id)
                         && let Some(index) = editor.completion_index()
                     {
-                        if view.margin_top > 0 && !view.completion_hint.is_empty() {
+                        if view.margin_top > 0
+                            && area.height > 0
+                            && inner.width > 0
+                            && !view.completion_hint.is_empty()
+                        {
                             let row = Rect::new(inner.x, area.y, inner.width, 1);
                             frame.render_widget(palette.line(&view.completion_hint), row);
                         }
@@ -685,11 +690,12 @@ fn input_area(
     area: Rect,
     view: &InputView,
     visual: bool,
-) -> Rect {
+) -> (Rect, Option<Rect>) {
     let focused = app.panel() == id;
     let mut area = area;
-    area.y += u16::from(view.margin_top);
-    area.height -= u16::from(view.margin_top);
+    let margin_top = u16::from(view.margin_top).min(area.height);
+    area.y = area.y.saturating_add(margin_top);
+    area.height = area.height.saturating_sub(margin_top);
     if let Some(name) = &view.background {
         frame.render_widget(Block::new().bg(palette.bg(name)), area);
     }
@@ -727,10 +733,18 @@ fn input_area(
         area
     };
     let mut inner = area.inner(Margin::new(view.padding.into(), 0));
-    inner.y += u16::from(view.top);
-    inner.height -= u16::from(view.top) + u16::from(view.bottom);
-    inner.height -= u16::from(view.footer.is_some());
-    inner
+    let top = u16::from(view.top).min(inner.height);
+    inner.y = inner.y.saturating_add(top);
+    inner.height = inner.height.saturating_sub(top);
+    let bottom = u16::from(view.bottom).min(inner.height);
+    inner.height = inner.height.saturating_sub(bottom);
+    let footer = if view.footer.is_some() && inner.height > 0 && inner.width > 0 {
+        inner.height -= 1;
+        Some(Rect::new(inner.x, inner.bottom(), inner.width, 1))
+    } else {
+        None
+    };
+    (inner, footer)
 }
 
 /// Draw both sides of the row and register its clickable spans.
@@ -1927,6 +1941,92 @@ pub(super) mod tests {
                 let cursor = terminal.get_cursor_position().unwrap();
                 assert!(terminal.size().unwrap().width > cursor.x);
                 assert!(height > cursor.y);
+            }
+        }
+    }
+
+    #[test]
+    fn input_area_handles_zero_and_tiny_heights_without_panicking() {
+        let mut app = App::default();
+        app.open("/tiny".into());
+        app.dispatch(Command::Insert);
+        app.dispatch(Command::SetDraft {
+            session: app.current().unwrap().id,
+            text: "/".into(),
+        });
+        let palette = Palette(Default::default());
+        let id = app.panels.prompt();
+        let view = InputView {
+            vim: true,
+            margin_top: 2,
+            top: 1,
+            bottom: 1,
+            padding: 1,
+            border: true,
+            completion_hint: vec![naive_ui::Span {
+                text: "HINT".into(),
+                ..Default::default()
+            }],
+            footer: Some(naive_ui::Footer {
+                left: vec![naive_ui::Span {
+                    text: "CLICK".into(),
+                    ..Default::default()
+                }],
+                right: vec![],
+                clickable: vec![true],
+            }),
+            ..Default::default()
+        };
+        let pane = naive_ui::Pane {
+            text: None,
+            id,
+            bounds: naive_ui::Bounds::default(),
+            document: None,
+            input: Some(view.clone()),
+        };
+        for area in [
+            Rect::new(0, 0, 12, 0),
+            Rect::new(0, 0, 12, 1),
+            Rect::new(0, 0, 12, 2),
+            Rect::new(0, 0, 12, 3),
+            Rect::new(0, 0, 12, 5),
+            Rect::new(0, 0, 2, 2),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(12, 8)).unwrap();
+            let mut editors = Editors::default();
+            let mut hits = Hits::default();
+            terminal
+                .draw(|frame| {
+                    let (inner, footer) = input_area(&palette, frame, &app, id, area, &view, false);
+                    assert_eq!(inner.height, 0);
+                    assert_eq!(footer, None);
+                    frame.buffer_mut().reset();
+                    widget(
+                        &palette,
+                        frame,
+                        &app,
+                        &mut editors,
+                        &mut hits,
+                        (&pane, area),
+                    );
+                })
+                .unwrap();
+            assert!(
+                !hits
+                    .targets
+                    .iter()
+                    .any(|(_, cmd)| matches!(cmd, Command::Activate(_, _))),
+                "unexpected footer hit for {area:?}"
+            );
+            let buf = terminal.backend().buffer();
+            for y in area.bottom()..8 {
+                for x in 0..12 {
+                    assert_eq!(
+                        buf[(x, y)].symbol(),
+                        " ",
+                        "painted outside {area:?} at ({x}, {y})"
+                    );
+                }
             }
         }
     }
