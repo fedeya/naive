@@ -159,7 +159,6 @@ async fn sessions(connection: &mut SqliteConnection) -> sqlx::Result<Vec<(i64, S
 
 impl Store {
     pub async fn load(&mut self) -> sqlx::Result<SavedState> {
-        self.data_version = self.version().await?;
         let (keys, sessions): (Vec<_>, _) = self.sessions().await?.into_iter().unzip();
         let (active, previous): (Option<i64>, Option<i64>) =
             sqlx::query_as("SELECT active, previous FROM navigation WHERE singleton = 1")
@@ -171,33 +170,16 @@ impl Store {
             previous: index(previous),
             sessions,
         };
-        self.locks
-            .reset(state.sessions.iter().map(|s| s.uuid).zip(keys));
+        self.keys = state.sessions.iter().map(|s| s.uuid).zip(keys).collect();
         Ok(state)
-    }
-
-    /// Read every session again if another client has committed since the last call.
-    pub async fn poll(&mut self) -> sqlx::Result<Option<Vec<(i64, SavedSession)>>> {
-        let version = self.version().await?;
-        if version == self.data_version {
-            return Ok(None);
-        }
-        self.data_version = version;
-        self.sessions().await.map(Some)
-    }
-
-    async fn version(&mut self) -> sqlx::Result<i64> {
-        sqlx::query_scalar("PRAGMA data_version")
-            .fetch_one(&mut self.connection)
-            .await
     }
 
     async fn sessions(&mut self) -> sqlx::Result<Vec<(i64, SavedSession)>> {
         sessions(&mut self.connection).await
     }
 
-    /// Write what this client changed between two snapshots. Other clients own
-    /// the rest of the database, including sessions this client only displays.
+    /// Write what changed between two snapshots. Sessions still reserved by an
+    /// un-adopted agent host keep their saved conversation state untouched.
     pub async fn save(&mut self, before: &SavedState, state: &SavedState) -> sqlx::Result<()> {
         self.save_history(before, state, Vec::new()).await
     }
@@ -227,9 +209,9 @@ impl Store {
         for record in &state.sessions {
             let old = previous.get(&record.uuid).copied();
             if record.deleted {
-                let key = self.locks.key(record.uuid);
+                let key = self.keys.get(&record.uuid).copied();
                 if let Some(id) = key
-                    && self.locks.owned(record.uuid)
+                    && !self.locks.reserved(record.uuid)
                     && old.is_none_or(|o| !o.deleted)
                 {
                     candidates.extend(sqlx::query_scalar::<_,String>(
@@ -240,7 +222,7 @@ impl Store {
                 keys.push(key);
                 continue;
             }
-            let id = match self.locks.key(record.uuid) {
+            let id = match self.keys.get(&record.uuid).copied() {
                 Some(id) => id,
                 None => {
                     let id: i64 = sqlx::query_scalar(
@@ -254,11 +236,6 @@ impl Store {
                     .bind(record.parent_uuid)
                     .fetch_one(&mut *tx)
                     .await?;
-                    if !self.locks.acquire_key(id).map_err(sqlx::Error::Io)? {
-                        return Err(sqlx::Error::Protocol(
-                            "New session is already locked".into(),
-                        ));
-                    }
                     created.push((record.uuid, id));
                     id
                 }
@@ -294,7 +271,8 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
-            if self.locks.owned(record.uuid) {
+            let writable = !self.locks.reserved(record.uuid);
+            if writable {
                 if old.is_some_and(|o| o.parent_uuid.is_some()) && record.parent_uuid.is_none() {
                     sqlx::query("UPDATE sessions SET parent_uuid=NULL WHERE id=?1")
                         .bind(id)
@@ -411,10 +389,7 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
-            if result.is_some()
-                && record.summary.completed_at == 0
-                && !self.locks.owned(record.uuid)
-            {
+            if result.is_some() && record.summary.completed_at == 0 && !writable {
                 sqlx::query("UPDATE sessions SET last_result=?2 WHERE id=?1 AND last_result IS NULL AND activity=?3 AND NOT deleted")
                     .bind(id).bind(result).bind(integer(record.activity)?).execute(&mut *tx).await?;
             }
@@ -455,7 +430,7 @@ impl Store {
                 .await?;
         }
         for change in changes {
-            if self.locks.owned(change.uuid()) {
+            if !self.locks.reserved(change.uuid()) {
                 change.write(&mut tx).await?;
             }
         }
@@ -468,7 +443,7 @@ impl Store {
         }
         tx.commit().await?;
         for (uuid, id) in created {
-            self.locks.bind(uuid, id);
+            self.keys.insert(uuid, id);
         }
         if let Some(guard) = guard
             && !orphaned.is_empty()

@@ -9,21 +9,18 @@ use std::{
 
 use naive_client::{
     Action, AgentEvent, App, Change, Command, ConversationRef, HistoricalTurn, History,
-    HistoryCursor, Msg, NewRelation, RunId, SavedSession, SavedState, SessionId, Status,
-    StoredPage, Turn, TurnRelation, Uuid,
+    HistoryCursor, Msg, NewRelation, RunId, SavedState, SessionId, Status, StoredPage, Turn,
+    TurnRelation, Uuid,
 };
 use naive_core::PageFailure;
 use naive_store::{Backfill, Boundary, Orphan, Store};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
-    time::{MissedTickBehavior, interval},
 };
 
 mod imports;
 pub use imports::Imports;
-
-const POLL: Duration = Duration::from_millis(250);
 
 struct Snapshot {
     revision: u64,
@@ -519,7 +516,6 @@ impl Load {
 
 pub enum SyncEvent {
     Import(Box<imports::Event>),
-    Rows(Vec<(i64, SavedSession)>),
     Committed(u64),
     Related(Uuid, Result<Vec<TurnRelation>, String>),
     History(Box<Load>),
@@ -589,18 +585,7 @@ async fn write(
     mut rx: watch::Receiver<Queue>,
     tx: mpsc::UnboundedSender<SyncEvent>,
 ) -> io::Result<()> {
-    let mut poll = interval(POLL);
-    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            changed = rx.changed() => if changed.is_err() { return Ok(()) },
-            _ = poll.tick() => {
-                if let Some(rows) = store.poll().await.map_err(io::Error::other)? {
-                    let _ = tx.send(SyncEvent::Rows(rows));
-                }
-                continue;
-            }
-        }
+    while rx.changed().await.is_ok() {
         let batch = matches!(
             &rx.borrow().lock().unwrap_or_else(|e| e.into_inner())[..],
             [Job::Save(s)] if s.changes.is_empty()
@@ -692,6 +677,7 @@ async fn write(
             }
         }
     }
+    Ok(())
 }
 
 async fn send_page(

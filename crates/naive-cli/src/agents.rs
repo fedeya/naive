@@ -79,8 +79,13 @@ impl Agents {
 
     /// Find or start a process for new turns and continue outstanding ones.
     #[cfg(unix)]
-    pub async fn shared(registry: Registry, prefix: &Path, app: &mut App) -> io::Result<Opened> {
-        let (links, events, calls) = link::Links::open(&registry, prefix, app).await?;
+    pub async fn shared(
+        registry: Registry,
+        prefix: &Path,
+        data: &Path,
+        app: &mut App,
+    ) -> io::Result<Opened> {
+        let (links, events, calls) = link::Links::open(&registry, prefix, data, app).await?;
         let agents = Self {
             place: Place::Shared(links),
         };

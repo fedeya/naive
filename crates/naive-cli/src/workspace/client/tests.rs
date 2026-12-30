@@ -1,5 +1,5 @@
 use super::*;
-use naive_client::{Bounds, Change, ItemStatus, LastResult, Outcome, SessionLocks, TerminalSplit};
+use naive_client::{Bounds, Change, ItemStatus, LastResult, Outcome, TerminalSplit};
 use naive_runtime::Role;
 
 struct Viewer {
@@ -278,30 +278,27 @@ impl Host {
 }
 
 #[tokio::test]
-async fn external_row_lock_acquisition_and_release_reach_an_attached_viewer() {
+async fn external_turn_reservation_and_release_reach_an_attached_viewer() {
     let mut host = Host::new();
     let mut daemon = App::default();
     daemon.open("/a".into());
-    let store = naive_store::Store::open(host.dir.path()).await.unwrap();
-    let locks = store.locks();
     let uuid = daemon.sessions()[0].uuid;
-    locks.bind(uuid, 42);
-    daemon.locks = Some(Box::new(locks));
+    let reservation = naive_store::reserve_turn(host.dir.path(), uuid).unwrap();
+    let store = naive_store::Store::open(host.dir.path()).await.unwrap();
+    daemon.locks = Some(Box::new(store.locks()));
+    assert!(daemon.has_external_locks());
     let mut viewer = Viewer::new();
     let id = viewer.summary(&daemon);
-    let _rx = host.join(&mut daemon, 1).await;
-    let other = naive_store::Store::open(host.dir.path()).await.unwrap();
-    let external = other.locks();
-    external.bind(uuid, 42);
-    assert!(external.acquire(uuid));
-    host.hub.refresh_ownership(&daemon);
+    let (out, _rx) = Outbox::new();
+    host.input(&mut daemon, Input::Join(1, 0, out, false)).await;
     host.deliver(1, &mut viewer);
     assert!(viewer.app.read_only(id));
     assert!(!viewer.app.set_title(id, "blocked".into()));
-    drop(external);
-    drop(other);
+    drop(reservation);
     host.hub.refresh_ownership(&daemon);
     host.deliver(1, &mut viewer);
+    assert!(!daemon.has_external_locks());
+    assert!(!host.hub.has_locked());
     assert!(!viewer.app.read_only(id));
     assert!(viewer.app.set_title(id, "editable".into()));
 }

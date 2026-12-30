@@ -177,7 +177,13 @@ mod attached {
             Self::start(dir, cols, args, false)
         }
 
-        fn start(dir: &Path, cols: u16, args: &[&str], graphics: bool) -> Self {
+        fn start_with_env(
+            dir: &Path,
+            cols: u16,
+            args: &[&str],
+            graphics: bool,
+            env: &[(&str, Option<&Path>)],
+        ) -> Self {
             let size = PtySize {
                 rows: 24,
                 cols,
@@ -194,6 +200,12 @@ mod attached {
             command.env("NAIVE_DATA_DIR", dir.join("data"));
             command.env("NAIVE_PROJECTS", dir.join("projects"));
             command.env_remove("NAIVE_SOCKET");
+            for (key, value) in env {
+                match value {
+                    Some(path) => command.env(key, path),
+                    None => command.env_remove(key),
+                }
+            }
             let path = std::env::var("PATH").unwrap();
             command.env("PATH", format!("{}:{path}", dir.join("bin").display()));
             let child = pty.slave.spawn_command(command).unwrap();
@@ -211,6 +223,26 @@ mod attached {
                 output,
                 master: pty.master,
             }
+        }
+
+        fn start(dir: &Path, cols: u16, args: &[&str], graphics: bool) -> Self {
+            Self::start_with_env(dir, cols, args, graphics, &[])
+        }
+
+        fn drain_output(&self, timeout: Duration) -> String {
+            let deadline = Instant::now() + timeout;
+            let mut seen = Vec::new();
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                match self.output.recv_timeout(left) {
+                    Ok(bytes) => seen.extend(bytes),
+                    Err(_) => break,
+                }
+            }
+            String::from_utf8_lossy(&seen).into_owned()
         }
 
         fn send(&mut self, bytes: &str) {
@@ -321,6 +353,172 @@ exec /bin/sh -c "$4"
         fn drop(&mut self) {
             self.stop(true);
         }
+    }
+
+    #[test]
+    fn single_writer_rejects_conflicting_workspaces_and_isolates_clean() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let xdg_data = dir.join("xdg");
+        let xdg_config = dir.join("xdg_config");
+        let data = xdg_data.join("naive");
+        let config = xdg_config.join("naive/init.lua");
+        let alt_config = dir.join("other.lua");
+        fs::create_dir_all(dir.join("projects/alpha")).unwrap();
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        let zoxide = dir.join("bin/zoxide");
+        fs::write(&zoxide, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&zoxide, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(&config, "").unwrap();
+        fs::write(&alt_config, "").unwrap();
+
+        let doctor_clean = Command::new(env!("CARGO_BIN_EXE_naive"))
+            .args(["doctor", "--clean"])
+            .env("XDG_DATA_HOME", &xdg_data)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env_remove("NAIVE_DATA_DIR")
+            .output()
+            .unwrap();
+        assert!(doctor_clean.status.success());
+        let report = String::from_utf8_lossy(&doctor_clean.stdout);
+        assert!(!report.contains(&data.display().to_string()), "{report}");
+        assert!(report.contains("clean"), "{report}");
+
+        struct StopOnDrop<'a> {
+            xdg_data: &'a Path,
+            xdg_config: &'a Path,
+        }
+        impl Drop for StopOnDrop<'_> {
+            fn drop(&mut self) {
+                let _ = Command::new(env!("CARGO_BIN_EXE_naive"))
+                    .args(["stop", "--force"])
+                    .env("XDG_DATA_HOME", self.xdg_data)
+                    .env("XDG_CONFIG_HOME", self.xdg_config)
+                    .env_remove("NAIVE_DATA_DIR")
+                    .output();
+            }
+        }
+        let _stop = StopOnDrop {
+            xdg_data: &xdg_data,
+            xdg_config: &xdg_config,
+        };
+        let env = [
+            ("XDG_DATA_HOME", Some(xdg_data.as_path())),
+            ("XDG_CONFIG_HOME", Some(xdg_config.as_path())),
+            ("NAIVE_DATA_DIR", None),
+        ];
+
+        let mut primary = Terminal::start_with_env(dir, 100, &[], false, &env);
+        primary.wait("alpha");
+
+        for conflicting in [
+            &["--standalone"][..],
+            &["--config", alt_config.to_str().unwrap()][..],
+        ] {
+            let mut rival = Terminal::start_with_env(dir, 100, conflicting, false, &env);
+            let status = rival.child.wait().unwrap();
+            let out = rival.drain_output(Duration::from_secs(2));
+            assert!(
+                !status.success(),
+                "{conflicting:?} unexpectedly succeeded: {out}"
+            );
+            assert!(
+                out.contains("naive stop") && out.contains("NAIVE_DATA_DIR"),
+                "{conflicting:?} error was: {out}"
+            );
+        }
+
+        let mut clean =
+            Terminal::start_with_env(dir, 100, &["--clean", "--standalone"], false, &env);
+        clean.wait("alpha");
+        clean.send("\x03");
+        clean.wait("NORMAL");
+        clean.send(":qa\r");
+        assert!(clean.child.wait().unwrap().success());
+
+        primary.send("\x03");
+        primary.wait("NORMAL");
+        primary.send(":quit\r");
+        assert!(primary.child.wait().unwrap().success());
+    }
+
+    #[tokio::main(flavor = "current_thread")]
+    async fn find_ephemeral_clean_dir(draft: &str) -> Option<std::path::PathBuf> {
+        let run =
+            std::path::PathBuf::from(format!("/tmp/naive-{}", rustix::process::getuid().as_raw()));
+        let entries = fs::read_dir(&run).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_none_or(|name| !name.starts_with("clean-"))
+            {
+                continue;
+            }
+            if !path.join("naive.db").exists() {
+                continue;
+            }
+            if let Ok(rows) = naive_store::read_sessions(&path).await
+                && rows.iter().any(|row| row.draft == draft)
+            {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn clean_standalone_preserves_sessions_across_restart_and_cleans_up_on_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let xdg_data = dir.join("xdg");
+        let xdg_config = dir.join("xdg_config");
+        fs::create_dir_all(dir.join("projects/alpha")).unwrap();
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        let zoxide = dir.join("bin/zoxide");
+        fs::write(&zoxide, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&zoxide, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let env = [
+            ("XDG_DATA_HOME", Some(xdg_data.as_path())),
+            ("XDG_CONFIG_HOME", Some(xdg_config.as_path())),
+            ("NAIVE_DATA_DIR", None),
+        ];
+        let marker = format!("keep-clean-restart-{}", std::process::id());
+        let mut terminal =
+            Terminal::start_with_env(dir, 100, &["--clean", "--standalone"], false, &env);
+        let mut grid = screen_with(100);
+        wait_visible(&terminal, &mut grid, "alpha");
+        terminal.send("\r");
+        wait_visible(&terminal, &mut grid, "Write a message");
+        terminal.paste(&marker);
+        wait_visible(&terminal, &mut grid, &marker);
+
+        terminal.send("\x03");
+        wait_visible(&terminal, &mut grid, "NORMAL");
+        terminal.send(":restart\r");
+        terminal.wait_reopened(&marker);
+
+        let ephemeral = find_ephemeral_clean_dir(&marker)
+            .expect("restarted --clean --standalone should keep its temporary database");
+
+        terminal.send("\x03");
+        terminal.wait("NORMAL");
+        terminal.send(":restart\r");
+        terminal.wait_reopened(&marker);
+        assert!(ephemeral.exists());
+
+        terminal.send("\x03");
+        terminal.wait("NORMAL");
+        terminal.send(":quit\r");
+        assert!(terminal.child.wait().unwrap().success());
+        assert!(
+            !ephemeral.exists(),
+            "temporary workspace directory was not removed on exit: {}",
+            ephemeral.display()
+        );
     }
 
     #[test]

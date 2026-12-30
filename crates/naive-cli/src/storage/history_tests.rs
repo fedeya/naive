@@ -355,6 +355,7 @@ async fn backfill_is_shared_even_while_another_client_owns_the_draft() {
         owner.synced.recv().await,
         Some(SyncEvent::Committed(_))
     ));
+    close(owner).await;
     let mut reader = open(dir.path()).await.unwrap();
     let mut loads = Loads::default();
     let request = reader.app.workspace_mut().load_history(id).unwrap();
@@ -375,6 +376,7 @@ async fn backfill_is_shared_even_while_another_client_owns_the_draft() {
     .await;
     assert_eq!(reader.app.sessions()[id.index()].turns.len(), 2);
     close(reader).await;
+    let mut owner = open(dir.path()).await.unwrap();
     let request = owner.app.workspace_mut().load_history(id).unwrap();
     page(&mut owner, &mut Loads::default(), request, &[]).await;
     close(owner).await;
@@ -717,6 +719,7 @@ async fn a_second_client_only_previews_provider_pages_until_the_running_turn_is_
     close(owner).await;
     let mut owner = open(dir.path()).await.unwrap();
     let live = LiveTurn::joined(RunId::session(id), thread("codex"), "live".into());
+    let saved_live = serde_json::to_vec(&live).unwrap();
     let uuid = live.uuid();
     let run = owner.app.adopt(id, live).unwrap();
     owner.saves.adopted(&owner.app);
@@ -757,6 +760,10 @@ async fn a_second_client_only_previews_provider_pages_until_the_running_turn_is_
     let s = &owner.app.sessions()[id.index()];
     assert_eq!(s.turns.len(), 2);
     assert_eq!(s.active_turn().unwrap().uuid, uuid);
+    let session = s.uuid;
+    let reservation = naive_store::reserve_turn(dir.path(), session).unwrap();
+    close(owner).await;
+
     let mut reader = open(dir.path()).await.unwrap();
     let mut loads = Loads::default();
     let request = reader.app.workspace_mut().load_recent(id, 2).unwrap();
@@ -790,14 +797,26 @@ async fn a_second_client_only_previews_provider_pages_until_the_running_turn_is_
     )
     .await;
     assert_eq!(reader.app.sessions()[id.index()].turns[0].prompt, "old");
+    close(reader).await;
+
     let mut db = Store::open(dir.path()).await.unwrap();
-    let session = owner.app.sessions()[id.index()].uuid;
     let (stored, pending) = db.history(session, id, i64::MAX, 0).await.unwrap();
     assert!(stored.turns.is_empty());
     assert_eq!(pending.unwrap().next, 0);
-    close(reader).await;
+    drop(db);
+    drop(reservation);
+
+    let mut owner = open(dir.path()).await.unwrap();
+    let live: LiveTurn = serde_json::from_slice(&saved_live).unwrap();
+    let run = owner.app.adopt(id, live).unwrap();
+    owner.saves.adopted(&owner.app);
+    assert!(matches!(
+        owner.synced.recv().await,
+        Some(SyncEvent::Committed(_))
+    ));
     finish(&mut owner, run);
     close(owner).await;
+
     let mut reader = open(dir.path()).await.unwrap();
     let request = reader.app.workspace_mut().load_recent(id, 0).unwrap();
     page(
@@ -807,11 +826,13 @@ async fn a_second_client_only_previews_provider_pages_until_the_running_turn_is_
         &[("codex", None, "old|middle|live", None)],
     )
     .await;
+    close(reader).await;
+
+    let mut db = Store::open(dir.path()).await.unwrap();
     let (stored, pending) = db.history(session, id, i64::MAX, 0).await.unwrap();
     assert!(pending.is_none());
     assert_eq!(stored.turns.len(), 3);
     assert_eq!(stored.turns[2].uuid, uuid);
-    close(reader).await;
 }
 
 #[tokio::test]
@@ -1417,6 +1438,9 @@ async fn sync_reads_back_to_the_saved_tail_and_updates_the_open_window() {
         assert_eq!(s.activity, 2);
         assert!(!s.busy());
     }
+    let uuid = local.app.current().unwrap().uuid;
+    close(local).await;
+    let reservation = naive_store::reserve_turn(dir.path(), uuid).unwrap();
     let mut other = open(dir.path()).await.unwrap();
     assert!(
         imports
@@ -1424,9 +1448,9 @@ async fn sync_reads_back_to_the_saved_tail_and_updates_the_open_window() {
             .unwrap_err()
             .contains("read-only")
     );
+    drop(reservation);
     close(other).await;
     imports.close().await;
-    close(local).await;
     let mut local = open(dir.path()).await.unwrap();
     let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
     page(&mut local, &mut Loads::default(), request, &[]).await;
@@ -1823,6 +1847,7 @@ async fn unsupported_legacy_head_allows_submit_and_keeps_the_import_cursor() {
             ["continue", "more"]
         );
         assert!(s.older_failed && s.has_older());
+        close(local).await;
         let mut db = Store::open(dir.path()).await.unwrap();
         assert_eq!(db.backfill_state(uuid).await.unwrap().unwrap().0, cursor);
         let (saved, _) = db.history(uuid, id, i64::MAX, 2).await.unwrap();
@@ -1831,11 +1856,14 @@ async fn unsupported_legacy_head_allows_submit_and_keeps_the_import_cursor() {
         assert_eq!(saved.turns[0].items[0].text, "Echo continue");
         drop(db);
         if !switched {
+            let mut local = open(dir.path()).await.unwrap();
             let mut capabilities = backend.capabilities();
             capabilities.history = true;
             local
                 .app
                 .update(Msg::BackendCapabilities("echo".into(), capabilities));
+            let action = local.app.workspace_mut().load_recent(id, 2).unwrap();
+            page(&mut local, &mut loads, action, &[]).await;
             let action = local.app.workspace_mut().load_older(id).unwrap();
             page(
                 &mut local,
@@ -1853,7 +1881,7 @@ async fn unsupported_legacy_head_allows_submit_and_keeps_the_import_cursor() {
                 ["old", "continue", "more"]
             );
             assert!(!s.has_older());
+            close(local).await;
         }
-        close(local).await;
     }
 }

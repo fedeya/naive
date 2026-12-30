@@ -48,7 +48,7 @@ fn version_one_handshake_and_summary_exclude_private_state() {
     let local = ws.open("/work".into());
     assert_ne!(id, local);
     assert!(ws.get(local).unwrap().host.is_none());
-    ws.sync(id, "/moved".into(), Record::default());
+    ws.project(id, "/moved".into(), Record::default());
     assert_eq!(ws.get(id).unwrap().host.as_deref(), Some("lab"));
     assert_eq!(ws.get(id).unwrap().draft, "private");
 }

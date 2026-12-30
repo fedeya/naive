@@ -1,7 +1,11 @@
-use super::Terminal;
+use super::{Endpoint, Terminal};
 use std::rc::Rc;
 
 impl Terminal {
+    pub fn is_local(&self) -> bool {
+        matches!(*self.pty, Endpoint::Local(_))
+    }
+
     pub fn title(&self) -> String {
         self.pty
             .foreground_process()

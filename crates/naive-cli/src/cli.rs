@@ -34,6 +34,9 @@ struct Cli {
     #[arg(long, hide = true, require_equals = true)]
     restart_data: Option<String>,
 
+    #[arg(long, hide = true, require_equals = true)]
+    restart_clean: Option<String>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -70,7 +73,11 @@ enum Command {
     /// Host the agents of a workspace.
     #[cfg(unix)]
     #[command(hide = true)]
-    Agents { socket: PathBuf },
+    Agents {
+        socket: PathBuf,
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// Check configuration, backend, local tools and paths.
     Doctor,
     /// Write a shell completion script to stdout.
@@ -128,7 +135,7 @@ pub fn run() -> io::Result<()> {
         #[cfg(unix)]
         Some(Command::Mcp) => naive_mcp::proxy(),
         #[cfg(unix)]
-        Some(Command::Agents { socket }) => crate::agents::serve(socket),
+        Some(Command::Agents { socket, data }) => crate::agents::serve(socket, data),
         Some(Command::Dev(cmd)) => crate::dev::run(source, cmd),
         Some(Command::Doctor) => doctor(source, &mut io::stdout().lock()),
         #[cfg(unix)]
@@ -142,7 +149,7 @@ pub fn run() -> io::Result<()> {
         Some(Command::Stop { .. } | Command::Server) => Err(io::Error::other(
             "A background workspace requires Unix sockets",
         )),
-        _ if args.standalone => crate::standalone(source, args.restart_data),
+        _ if args.standalone => crate::standalone(source, args.restart_data, args.restart_clean),
         _ => crate::shared(source, args.restart_data),
     }
 }
@@ -185,7 +192,7 @@ fn ssh(host: &str, binary: &str, source: Source) -> io::Result<()> {
 fn doctor(source: Source, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "naive {}", env!("CARGO_PKG_VERSION"))?;
     let config = source.load()?;
-    match source {
+    match &source {
         Source::Bundled => writeln!(out, "[ok] Config · bundled defaults")?,
         Source::Default(path) if !path.exists() => {
             writeln!(
@@ -231,7 +238,7 @@ fn doctor(source: Source, out: &mut impl Write) -> io::Result<()> {
     check_program(out, "Shell", &shell)?;
     check_program(out, "Neovim", "nvim")?;
 
-    let data = naive_store::data_dir()?;
+    let data = crate::workspace_data_dir(&source)?;
     if data.try_exists()? && !data.is_dir() {
         return Err(io::Error::other(format!(
             "Expected a data directory · {}",

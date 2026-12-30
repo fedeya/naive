@@ -419,18 +419,13 @@ fn mounted_sessions_keep_their_catalog_and_never_claim_local_rows() {
         fn reserved(&self, _: Uuid) -> bool {
             panic!("remote reservation")
         }
-        fn acquire(&self, _: Uuid) -> bool {
-            panic!("remote acquisition")
+        fn adopt(&self, _: Uuid) {
+            panic!("remote adoption")
         }
-        fn owned(&self, _: Uuid) -> bool {
-            panic!("remote ownership")
+        fn has_reserved(&self) -> bool {
+            false
         }
-        fn busy(&self, _: Uuid) -> bool {
-            panic!("remote lock")
-        }
-        fn bind(&self, _: Uuid, _: i64) {
-            panic!("remote binding")
-        }
+        fn refresh_reserved(&self) {}
     }
     let mut app = client();
     app.locks = Some(Box::new(LocalOnly));

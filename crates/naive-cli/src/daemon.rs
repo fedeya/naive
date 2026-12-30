@@ -101,13 +101,17 @@ impl Paths {
             .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
                 (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
             });
-        let run = format!("/tmp/naive-{}", rustix::process::getuid().as_raw());
+        let run = run_dir();
         Ok(Self {
-            socket: Path::new(&run).join(format!("{name:016x}.sock")),
+            socket: run.join(format!("{name:016x}.sock")),
             lock: data.join(format!("server-{name:016x}.lock")),
             log: data.join(format!("server-{name:016x}.log")),
         })
     }
+}
+
+pub(crate) fn run_dir() -> PathBuf {
+    PathBuf::from(format!("/tmp/naive-{}", rustix::process::getuid().as_raw()))
 }
 
 fn absolute(path: &Path) -> io::Result<PathBuf> {
@@ -115,7 +119,7 @@ fn absolute(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Refuse a directory that someone else could have prepared in /tmp.
-fn private_run_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn private_run_dir(dir: &Path) -> io::Result<()> {
     match DirBuilder::new().mode(0o700).create(dir) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
         _ => {}
@@ -239,7 +243,7 @@ fn spawn(source: &Source, log: &Path, data: Option<&str>) -> io::Result<Child> {
 
 /// Attach to the workspace and return its farewell.
 pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_tui::Farewell> {
-    let data = naive_store::data_dir()?;
+    let data = crate::prepare_workspace_data_dir(source)?;
     naive_store::private_dir(&data)?;
     let paths = Paths::new(&data, source)?;
     let deadline = Instant::now() + START;
@@ -295,7 +299,7 @@ pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_
 #[tokio::main(flavor = "current_thread")]
 pub async fn stop(source: &Source, force: bool) -> io::Result<&'static str> {
     const NOTHING: &str = "Naive is not running";
-    let data = naive_store::data_dir()?;
+    let data = crate::workspace_data_dir(source)?;
     if !data.exists() {
         return Ok(NOTHING);
     }

@@ -38,9 +38,13 @@ const RESULTS: Duration = Duration::from_secs(10 * 60);
 
 /// Run until nothing is left to do. `socket` is in a private directory.
 #[tokio::main(flavor = "current_thread")]
-pub async fn serve(socket: PathBuf) -> io::Result<()> {
+pub async fn serve(socket: PathBuf, data: Option<PathBuf>) -> io::Result<()> {
     let _ = rustix::process::setsid();
-    host(&socket, naive_store::data_dir()?, crate::signals()?).await
+    let data = match data {
+        Some(dir) => dir,
+        None => naive_store::data_dir()?,
+    };
+    host(&socket, data, crate::signals()?).await
 }
 
 async fn host(
@@ -91,7 +95,7 @@ struct Agents {
     mcp: naive_mcp::Server,
     slots: Slots,
     data: PathBuf,
-    reservations: HashMap<RunId, std::fs::File>,
+    reservations: HashMap<RunId, naive_store::TurnReservation>,
     live: HashMap<RunId, LiveTurn>,
     capabilities: HashMap<String, Capabilities>,
     options: HashMap<String, Vec<OptionSpec>>,

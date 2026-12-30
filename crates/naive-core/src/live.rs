@@ -77,6 +77,7 @@ impl SharedLiveTurn {
         if let Some(outcome) = outcome {
             session.apply(run, Change::Finished(outcome), None);
         }
+        workspace.touch_summary(id);
         Some(run)
     }
 }
@@ -443,6 +444,7 @@ impl Workspace {
             s.turns.pop();
             s.history_revision += 1;
             s.revision += 1;
+            self.touch_summary(id);
         }
     }
 
@@ -460,6 +462,7 @@ impl Workspace {
             s.turns.pop();
             s.history_revision += 1;
             s.revision += 1;
+            self.touch_summary(run.session);
         }
     }
 
@@ -478,7 +481,9 @@ impl Workspace {
 
     /// Continue a turn that another process kept running.
     pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
-        self.sessions.get_mut(id.0)?.adopt(live, true)
+        let run = self.sessions.get_mut(id.0)?.adopt(live, true)?;
+        self.touch_summary(id);
+        Some(run)
     }
 }
 

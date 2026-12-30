@@ -42,13 +42,11 @@ impl TextSpec {
                 Some((bounds.height, text.clone(), actions[start..].to_vec()));
             return Ok(text);
         }
-        let mut uses_titles = false;
         let Value::Function(render) = &self.content else {
             unreachable!()
         };
         let rows = lua.scope(|scope| {
             let lookup = scope.create_function_mut(|_, handle: AnyUserData| {
-                uses_titles = true;
                 Ok(title(handle.borrow::<Resource>()?.id))
             })?;
             lent.set("title", lookup)?;
@@ -56,11 +54,7 @@ impl TextSpec {
             lent.set("title", Value::Nil)?;
             result
         })?;
-        let mut text = styled_text(rows, bounds.height, actions)?;
-        if uses_titles {
-            text.redraw_after = Some(std::time::Duration::from_secs(1));
-        }
-        Ok(text)
+        styled_text(rows, bounds.height, actions)
     }
 }
 

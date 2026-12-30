@@ -367,8 +367,6 @@ pub enum Msg {
     BackendOptions(String, Vec<OptionSpec>),
     Disconnected(String, String),
     StorageFailed,
-    /// Every saved session with its durable ID, after another client wrote.
-    Synced(Vec<(i64, SavedSession)>),
 }
 
 pub struct Update {
@@ -652,7 +650,7 @@ impl App {
                 persist: false,
             };
         }
-        let mut redraw = true;
+        let redraw = true;
         let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. })
             if self.view.active == Some(*session) && *window == self.panels.transcript())
             || matches!(
@@ -845,17 +843,6 @@ impl App {
                     |ws| ws.apply_stored(page),
                 );
             }
-            Msg::Synced(rows) => {
-                let had_focus = self.view.active.is_some();
-                redraw = self.sync(rows);
-                if had_focus && self.view.active.is_none() {
-                    let effect = self.focus_recent();
-                    self.notify("Session deleted in another Naive window".into());
-                    effect
-                } else {
-                    self.refresh_history()
-                }
-            }
             Msg::StorageFailed => {
                 self.storage_failed = true;
                 self.workspace_mut().set_local_history(false);
@@ -1033,10 +1020,12 @@ impl App {
 
     /// Continue a turn that kept running while no client was attached.
     pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
-        if !self.claim_row(id) {
-            return None;
+        let uuid = self.workspace().get(id)?.uuid;
+        let run = self.projection.workspace.adopt(id, live)?;
+        if let Some(locks) = &self.locks {
+            locks.adopt(uuid);
         }
-        self.projection.workspace.adopt(id, live)
+        Some(run)
     }
 
     /// Project a daemon turn without claiming the SQLite row or taking this
@@ -1452,11 +1441,18 @@ impl App {
     }
     pub fn read_only(&self, id: SessionId) -> bool {
         self.reserved(id)
-            || self.locks.as_ref().is_some_and(|locks| {
-                self.workspace()
-                    .get(id)
-                    .is_some_and(|s| s.host.is_none() && locks.busy(s.uuid))
-            })
+    }
+
+    pub fn has_external_locks(&self) -> bool {
+        self.locks
+            .as_ref()
+            .is_some_and(|locks| locks.has_reserved())
+    }
+
+    pub fn refresh_external_locks(&self) {
+        if let Some(locks) = &self.locks {
+            locks.refresh_reserved();
+        }
     }
 
     pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) -> bool {
@@ -2306,18 +2302,7 @@ impl App {
         self.panels.set_transcript(None);
         self.focus_panel(self.panels.native_transcript());
         self.view.mode = Mode::Normal;
-        self.view.notice = if self.reserved(id) {
-            Some("Agent in shared workspace · read only".into())
-        } else {
-            self.locks
-                .as_ref()
-                .is_some_and(|locks| {
-                    self.workspace()
-                        .get(id)
-                        .is_some_and(|s| s.host.is_none() && locks.busy(s.uuid))
-                })
-                .then(|| state::IN_USE.into())
-        };
+        self.view.notice = self.reserved(id).then(|| state::IN_USE.into());
         let start = self
             .on_enter
             .as_ref()

@@ -18,7 +18,7 @@ mod workspace;
 
 use std::{
     io::{self, IsTerminal},
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -58,25 +58,181 @@ async fn shared(source: config::Source, restart: Option<String>) -> io::Result<(
     require_terminal()?;
     let executable = std::env::current_exe()?;
     let farewell = daemon::attach(&source, restart.as_deref()).await?;
-    finish(&executable, farewell)
+    finish(&executable, farewell, None)
 }
 
 #[cfg(not(unix))]
 fn shared(source: config::Source, restart: Option<String>) -> io::Result<()> {
-    standalone(source, restart)
+    standalone(source, restart, None)
+}
+
+struct EphemeralDir {
+    path: PathBuf,
+    name: String,
+}
+
+impl EphemeralDir {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for EphemeralDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn ephemeral_dir(root: &Path, prefix: &str, reuse: Option<&str>) -> io::Result<EphemeralDir> {
+    if let Some(name) = reuse {
+        let single_normal = matches!(
+            Path::new(name).components().collect::<Vec<_>>().as_slice(),
+            [std::path::Component::Normal(_)]
+        );
+        if !name.starts_with(prefix) || !single_normal {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid temporary workspace directory",
+            ));
+        }
+        let path = root.join(name);
+        let info = std::fs::symlink_metadata(&path)?;
+        #[cfg(unix)]
+        let valid = {
+            use std::os::unix::fs::MetadataExt;
+            info.is_dir()
+                && info.uid() == rustix::process::getuid().as_raw()
+                && info.mode() & 0o077 == 0
+        };
+        #[cfg(not(unix))]
+        let valid = info.is_dir();
+        if !valid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Invalid temporary workspace directory · {}", path.display()),
+            ));
+        }
+        return Ok(EphemeralDir {
+            path,
+            name: name.to_owned(),
+        });
+    }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir_in(root)?;
+    let path = dir.keep();
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("Invalid temporary workspace directory"))?
+        .to_owned();
+    Ok(EphemeralDir { path, name })
+}
+
+pub(crate) fn workspace_data_dir(source: &config::Source) -> io::Result<PathBuf> {
+    if std::env::var_os("NAIVE_DATA_DIR").is_some_and(|p| !p.is_empty()) {
+        return naive_store::data_dir();
+    }
+    if matches!(source, config::Source::Bundled) {
+        #[cfg(unix)]
+        return Ok(daemon::run_dir().join("clean"));
+        #[cfg(not(unix))]
+        return Ok(std::env::temp_dir().join("naive-clean"));
+    }
+    naive_store::data_dir()
+}
+
+pub(crate) fn prepare_workspace_data_dir(source: &config::Source) -> io::Result<PathBuf> {
+    if std::env::var_os("NAIVE_DATA_DIR").is_some_and(|p| !p.is_empty()) {
+        return naive_store::data_dir();
+    }
+    if matches!(source, config::Source::Bundled) {
+        #[cfg(unix)]
+        {
+            let run = daemon::run_dir();
+            daemon::private_run_dir(&run)?;
+            return Ok(run.join("clean"));
+        }
+        #[cfg(not(unix))]
+        return Ok(std::env::temp_dir().join("naive-clean"));
+    }
+    naive_store::data_dir()
+}
+
+enum StandaloneDir {
+    Persistent(PathBuf),
+    Ephemeral(EphemeralDir),
+}
+
+impl StandaloneDir {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Persistent(path) => path,
+            Self::Ephemeral(dir) => &dir.path,
+        }
+    }
+
+    fn restart_clean(&self) -> Option<&str> {
+        match self {
+            Self::Persistent(_) => None,
+            Self::Ephemeral(dir) => Some(dir.name()),
+        }
+    }
+}
+
+fn prepare_standalone_data_dir(
+    source: &config::Source,
+    restart_clean: Option<&str>,
+) -> io::Result<StandaloneDir> {
+    if std::env::var_os("NAIVE_DATA_DIR").is_some_and(|p| !p.is_empty()) {
+        return Ok(StandaloneDir::Persistent(naive_store::data_dir()?));
+    }
+    if matches!(source, config::Source::Bundled) {
+        #[cfg(unix)]
+        {
+            let run = daemon::run_dir();
+            daemon::private_run_dir(&run)?;
+            return Ok(StandaloneDir::Ephemeral(ephemeral_dir(
+                &run,
+                "clean-",
+                restart_clean,
+            )?));
+        }
+        #[cfg(not(unix))]
+        {
+            let root = std::env::temp_dir();
+            return Ok(StandaloneDir::Ephemeral(ephemeral_dir(
+                &root,
+                "naive-clean-",
+                restart_clean,
+            )?));
+        }
+    }
+    Ok(StandaloneDir::Persistent(naive_store::data_dir()?))
 }
 
 /// Run a separate workspace that lasts as long as this terminal.
 #[tokio::main(flavor = "current_thread")]
-async fn standalone(source: config::Source, restart: Option<String>) -> io::Result<()> {
+async fn standalone(
+    source: config::Source,
+    restart: Option<String>,
+    restart_clean: Option<String>,
+) -> io::Result<()> {
     require_terminal()?;
     let executable = std::env::current_exe()?;
+    let data = prepare_standalone_data_dir(&source, restart_clean.as_deref())?;
     let shutdown = signals()?;
     let (server, client) = tokio::io::duplex(1 << 16);
     let (processes, jobs) = process::Processes::interactive();
     let (ended, farewell) = tokio::join!(
         run(
             &source,
+            data.path(),
             restart,
             shutdown,
             server::Listener::Once(Some(server)),
@@ -85,13 +241,14 @@ async fn standalone(source: config::Source, restart: Option<String>) -> io::Resu
         attach::attach(client, jobs, std::future::pending()),
     );
     ended?;
-    match farewell? {
-        Some(restart @ Farewell::Restart(..)) => finish(&executable, restart),
+    let farewell = farewell?;
+    match farewell {
+        Some(restart @ Farewell::Restart(..)) => finish(&executable, restart, data.restart_clean()),
         _ => Ok(()),
     }
 }
 
-fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
+fn finish(executable: &Path, farewell: Farewell, restart_clean: Option<&str>) -> io::Result<()> {
     match farewell {
         Farewell::Bye(text) => {
             if !text.is_empty() {
@@ -109,18 +266,24 @@ fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
             {
                 use std::os::unix::process::CommandExt;
                 let mut command = std::process::Command::new(executable);
-                command.args(
-                    std::env::args_os()
-                        .skip(1)
-                        .filter(|arg| !arg.as_encoded_bytes().starts_with(b"--restart-data=")),
-                );
+                command.args(std::env::args_os().skip(1).filter(|arg| {
+                    let bytes = arg.as_encoded_bytes();
+                    !bytes.starts_with(b"--restart-data=")
+                        && !bytes.starts_with(b"--restart-clean=")
+                }));
                 if let Some(data) = data {
                     command.arg(format!("--restart-data={data}"));
+                }
+                if let Some(name) = restart_clean {
+                    command.arg(format!("--restart-clean={name}"));
                 }
                 Err(command.exec())
             }
             #[cfg(not(unix))]
-            Err(io::Error::other("Restart requires Unix"))
+            {
+                let _ = (data, restart_clean);
+                Err(io::Error::other("Restart requires Unix"))
+            }
         }
     }
 }
@@ -131,11 +294,13 @@ fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
 async fn serve(source: config::Source, restart: Option<String>) -> io::Result<()> {
     let _ = rustix::process::setsid();
     let shutdown = signals()?;
-    let Some(lock) = daemon::lock(&naive_store::data_dir()?, &source).await? else {
+    let dir = prepare_workspace_data_dir(&source)?;
+    let Some(lock) = daemon::lock(&dir, &source).await? else {
         return Ok(());
     };
     run(
         &source,
+        &dir,
         restart,
         shutdown,
         server::Listener::Shared(lock),
@@ -164,6 +329,7 @@ fn signals() -> io::Result<impl Future<Output = io::Result<()>>> {
 
 async fn run(
     source: &config::Source,
+    dir: &Path,
     restart: Option<String>,
     shutdown: impl Future<Output = io::Result<()>>,
     listener: server::Listener,
@@ -187,8 +353,7 @@ async fn run(
             .restarted(data)
             .map_err(|e| io::Error::other(e.to_string()))?;
     }
-    let dir = naive_store::data_dir()?;
-    let local = storage::open(&dir)
+    let local = storage::open(dir)
         .await
         .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", dir.display())))?;
     let storage::LocalWorkspace {
@@ -228,7 +393,7 @@ async fn run(
     tui.appearance = config.appearance;
     #[cfg(unix)]
     let opened = match shared {
-        Some(prefix) => Agents::shared(config.backends, &prefix, &mut app).await?,
+        Some(prefix) => Agents::shared(config.backends, &prefix, dir, &mut app).await?,
         None => Agents::local(config.backends, control.directory.path())?,
     };
     #[cfg(not(unix))]
@@ -399,8 +564,7 @@ async fn event_loop(
     let mut restart: Option<(Option<String>, Instant)> = None;
     let mut frames = Frames::default();
     let shared = connections.shared();
-    let mut ownership = tokio::time::interval(Duration::from_secs(1));
-    ownership.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut ownership: Option<tokio::time::Interval> = None;
     let mut msg = if shared {
         Msg::Timer
     } else {
@@ -687,6 +851,21 @@ async fn event_loop(
             let preparing = app
                 .current()
                 .is_some_and(|s| matches!(s.setup, Some(Setup::Running { .. })));
+            let watch_ownership = shared
+                && connections.hub.attached()
+                && (app.has_external_locks() || connections.hub.has_locked());
+            if watch_ownership {
+                if ownership.is_none() {
+                    let mut interval = tokio::time::interval_at(
+                        Instant::now() + Duration::from_secs(1),
+                        Duration::from_secs(1),
+                    );
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    ownership = Some(interval);
+                }
+            } else {
+                ownership = None;
+            }
             tokio::select! {
                 _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
@@ -695,7 +874,9 @@ async fn event_loop(
                 event = imports.next() => if let Some(message) = imports.handle(app, &saves, &loads, event) {
                     break message
                 },
-                _ = ownership.tick(), if shared && connections.hub.attached() => connections.hub.refresh_ownership(app),
+                _ = async { ownership.as_mut().unwrap().tick().await }, if ownership.is_some() => {
+                    connections.hub.refresh_ownership(app);
+                }
                 incoming = connections.next_input() => match incoming {
                     server::Incoming::Peer(input) => {
                         let mutation = input.mutates();
@@ -733,7 +914,6 @@ async fn event_loop(
                             break Msg::Agent(*event)
                         },
                     },
-                    storage::SyncEvent::Rows(rows) => break Msg::Synced(rows),
                     storage::SyncEvent::Related(token, result) => break Msg::Related(token, result),
                     storage::SyncEvent::Committed(revision) => agents.committed(app, revision),
                 },
@@ -814,5 +994,47 @@ mod tests {
             }
         }
         assert_eq!(paints, [7, 15, 21, 29, 37, 45, 53, 61, 69, 77, 85, 93]);
+    }
+
+    #[test]
+    fn ephemeral_dir_reuses_valid_clean_dir_and_rejects_unsafe_names() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let created = ephemeral_dir(root.path(), "clean-", None).unwrap();
+        let path = created.path.clone();
+        let name = created.name().to_owned();
+        std::fs::write(path.join("marker"), "kept").unwrap();
+        std::mem::forget(created);
+
+        let reused = ephemeral_dir(root.path(), "clean-", Some(&name)).unwrap();
+        assert_eq!(reused.path, path);
+        assert_eq!(
+            std::fs::read_to_string(path.join("marker")).unwrap(),
+            "kept"
+        );
+        drop(reused);
+        assert!(!path.exists());
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), root.path().join("clean-link")).unwrap();
+        for bad in [
+            "../escape",
+            "other-dir",
+            "clean-a/b",
+            "clean-missing",
+            "clean-link",
+        ] {
+            let err = ephemeral_dir(root.path(), "clean-", Some(bad))
+                .err()
+                .unwrap();
+            assert!(
+                matches!(
+                    err.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
+                ),
+                "{bad}: {err:?}"
+            );
+        }
+        assert!(outside.path().exists());
     }
 }

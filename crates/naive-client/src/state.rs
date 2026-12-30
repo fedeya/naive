@@ -46,20 +46,20 @@ pub struct SavedSession {
     pub deleted: bool,
 }
 
-/// Several clients can display a session, but only one can write to it. Calls
-/// must return immediately because they run inside an update.
+/// Sessions whose turns are still held by an agent process from a previous
+/// workspace stay read-only until that turn ends or this workspace adopts it.
 pub trait SessionLocks {
     /// A host still has a turn for this session, even between workspaces.
     fn reserved(&self, uuid: Uuid) -> bool;
-    /// Take ownership until this client exits. Return false if another has it.
-    fn acquire(&self, session: Uuid) -> bool;
-    fn owned(&self, session: Uuid) -> bool;
-    /// Whether another client owns this session right now.
-    fn busy(&self, session: Uuid) -> bool;
-    fn bind(&self, session: Uuid, key: i64);
+    /// This workspace adopted the surviving turn for this session.
+    fn adopt(&self, uuid: Uuid);
+    /// Whether any session still has an un-adopted turn reservation.
+    fn has_reserved(&self) -> bool;
+    /// Re-check all tracked reservations and clear any that have ended.
+    fn refresh_reserved(&self);
 }
 
-pub(super) const IN_USE: &str = "Active in another Naive window · read only";
+pub(super) const IN_USE: &str = "Agent in shared workspace · read only";
 
 impl App {
     pub fn restore(state: SavedState) -> (Self, Command) {
@@ -125,76 +125,7 @@ impl App {
         id
     }
 
-    /// Bring in sessions saved by other clients. This client's own sessions,
-    /// reading positions and navigation stay as they are.
-    pub(super) fn sync(&mut self, rows: Vec<(i64, SavedSession)>) -> bool {
-        let Some(locks) = self.locks.take() else {
-            return false;
-        };
-        let mut changed = false;
-        let local: std::collections::HashMap<_, _> = self
-            .sessions()
-            .iter()
-            .filter(|s| s.host.is_none())
-            .map(|s| (s.uuid, s.id.index()))
-            .collect();
-        for (key, record) in rows {
-            locks.bind(record.uuid, key);
-            if let Some(&index) = local.get(&record.uuid) {
-                let Some(s) = self.sessions().get(index).filter(|s| !s.deleted) else {
-                    continue;
-                };
-                let id = s.id;
-                if locks.owned(s.uuid) {
-                    if record.summary.read_at > s.summary.read_at {
-                        self.projection
-                            .workspace
-                            .mark_read(id, record.summary.read_at);
-                        changed = true;
-                    }
-                    continue;
-                }
-                if record.deleted {
-                    self.forget(id);
-                    changed = true;
-                } else if self.projection.workspace.sync(
-                    id,
-                    record.directory,
-                    Record {
-                        project: record.project,
-                        pending: record.pending,
-                        draft: record.draft,
-                        conversation: record.conversation,
-                        previous_conversations: record.previous_conversations,
-                        provider_options: record.provider_options,
-                        title: record.title,
-                        activity: record.activity,
-                        summary: record.summary,
-                        updated_at: record.updated_at,
-                        options: record.options,
-                        backend: record.backend,
-                        uuid: Some(record.uuid),
-                        parent: record
-                            .parent_uuid
-                            .and_then(|uuid| self.session_by_uuid(uuid)),
-                        stage: record.stage,
-                        links: record.links,
-                        context: record.context,
-                        deleted: false,
-                    },
-                ) {
-                    changed = true;
-                }
-            } else {
-                self.add(record);
-                changed = true;
-            }
-        }
-        self.locks = Some(locks);
-        changed
-    }
-
-    /// Read turns that another client finished while this session was visible.
+    /// Read turns that a session has not loaded yet.
     pub(super) fn refresh_history(&mut self) -> Effect {
         self.view
             .active
@@ -209,13 +140,14 @@ impl App {
             .map_or(Effect::None, Effect::Agent)
     }
 
-    /// Only the client that owns a session can edit its draft or start a turn.
+    /// Only the owner of a session can edit its draft or start a turn.
     pub(super) fn reserved(&self, id: SessionId) -> bool {
         self.projection.read_only.contains(&id)
             || self.locks.as_ref().is_some_and(|locks| {
-                self.projection.workspace.get(id).is_some_and(|s| {
-                    s.host.is_none() && !locks.owned(s.uuid) && locks.reserved(s.uuid)
-                })
+                self.projection
+                    .workspace
+                    .get(id)
+                    .is_some_and(|s| s.host.is_none() && locks.reserved(s.uuid))
             })
     }
 
@@ -224,19 +156,7 @@ impl App {
             self.view.notice = Some(IN_USE.into());
             return false;
         }
-        self.claim_row(session)
-    }
-
-    pub(super) fn claim_row(&mut self, session: SessionId) -> bool {
-        let owned = self.locks.as_ref().is_none_or(|locks| {
-            self.workspace()
-                .get(session)
-                .is_none_or(|s| s.host.is_some() || locks.acquire(s.uuid))
-        });
-        if !owned {
-            self.view.notice = Some(IN_USE.into());
-        }
-        owned
+        true
     }
 
     pub(super) fn prepend_positions(&mut self, session: SessionId, count: usize) {
