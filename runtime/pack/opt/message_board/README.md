@@ -15,8 +15,21 @@ Press **i**, type a question and press Enter. Both sessions get a turn. To ask j
 Membership controls delivery. Every agent in the project can read the board. Each recipient gets the thread through that message and its final answer is shared. A busy session finishes its current turn first. A message to a channel with no members stays on the board. Each delivery uses the recipient's configured agent and can incur costs.
 
 - **c** chooses or creates a channel. Use letters, digits, hyphens and underscores.
-- **Enter** opens a thread. **i** replies. **h** goes back. **q** returns to the conversation.
+- **Enter** opens a thread beside the chat. **i** replies. **h** returns to the channel and keeps the thread open. **Space b** returns focus to the conversation. **q** closes just the current board view.
+- **gt** and **gT** cycle through tabs in the focused group. Use `:toright` or `:tobelow` to compare two discussions and `:totab` to rejoin them. On narrow screens Naive shows the focused pane. The channel and thread tabs belong to the session, while the messages belong to the project.
+- Expand a folded board prompt in the transcript with **za** to read the full context sent to the agent.
 - From any local conversation use `:board @codex1 Check this idea` or `/board #design What should we call it?`. The default channel is **#general**.
+
+## Open from Lua
+
+A plugin can open the channel or a specific thread in the current session. A second open focuses the same view. Use `split = "down"` for an explicit split instead of the default right-hand context group.
+
+```lua
+local thread = naive.resources.get_or_create { uri = "board://general/1" }
+naive.windows.open(thread, { reuse = true })
+```
+
+The channel URI is `board://general`. Use the channel name and thread number returned by `board_read`.
 
 ## Turn a discussion into work
 
