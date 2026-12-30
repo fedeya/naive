@@ -874,18 +874,24 @@ impl Session {
             turn.handoff_context = prompt.handoff_context;
             turn.status = Status::Running;
             turn.prompt_status = ItemStatus::Completed;
+            self.summary_revision += 1;
             return true;
         }
         let Some(turn) = self.turns.last_mut().filter(|t| t.id == run && t.active()) else {
             return false;
         };
+        let needs_input_before = !turn.requests.is_empty();
         let change = match turn.update(change) {
             Ok(changed) => {
                 self.revision += u64::from(changed);
+                if (!turn.requests.is_empty()) != needs_input_before {
+                    self.summary_revision += 1;
+                }
                 return changed;
             }
             Err(change) => *change,
         };
+        let mut summary_changed = false;
         match change {
             Change::Started(reference) if turn.status == Status::Sending => {
                 if self.title.is_none() {
@@ -907,6 +913,7 @@ impl Session {
                 }
                 self.conversation = Some(reference);
                 turn.accept();
+                summary_changed = true;
             }
             Change::Steered(result) => {
                 let Some((revision, index)) = turn.settle_steer(result) else {
@@ -954,10 +961,14 @@ impl Session {
                 self.summary.result = Some((&outcome).into());
                 self.summary.completed_at = self.updated_at;
                 turn.finish(outcome, duration_ms);
+                summary_changed = true;
             }
             _ => return false,
         }
         self.revision += 1;
+        if summary_changed {
+            self.summary_revision += 1;
+        }
         true
     }
 }

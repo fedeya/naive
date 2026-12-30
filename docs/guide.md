@@ -44,7 +44,7 @@ Run `naive` to open the workspace or attach to the one already running. When wor
 | `naive stop` | Stop the [background workspace](server.md). Add `--force` to end running agents and terminals too. |
 | `naive --standalone` | Open an independent workspace that ends with this terminal. |
 | `naive --help` or `naive --version` | Print help or the installed version without loading Lua. |
-| `naive --clean` | Skip user configuration and use bundled defaults. Saved sessions still load from the usual database. |
+| `naive --clean` | Skip user configuration and use bundled defaults in an isolated data directory (unless `NAIVE_DATA_DIR` is set). |
 | `naive --config ./test.lua` | Load a specific file and search its neighboring `lua/` directory for modules. The file must exist. To load plugins from other places, [add their directories](ui.md#plugin-directories). |
 | `naive doctor` | Load the selected configuration and every backend module, check executable availability and project roots, and report the data directory. Warn about [bundled modules that you replaced](ui.md#replace-a-bundled-module). |
 | `naive completions zsh` | Write a completion script to stdout. Supported shells are Bash, Elvish, Fish, PowerShell and Zsh. |

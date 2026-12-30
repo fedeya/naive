@@ -1,9 +1,7 @@
-//! One OS lock per session. The first client to write keeps it until exit, so
-//! two processes never edit one draft or resume one conversation. The OS
-//! releases it even on a crash.
+//! Turn reservations held by surviving agent processes between workspaces.
 use std::{
-    collections::HashMap,
-    fs::{File, TryLockError},
+    collections::HashSet,
+    fs::{self, File, TryLockError},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
@@ -11,46 +9,52 @@ use std::{
 
 use naive_client::{SessionLocks, Uuid};
 
-/// A running agent can outlive the workspace holding the row lock. Use the
-/// UUID because the agent can start before the row gets its database ID.
-pub fn reserve_turn(data: &Path, uuid: Uuid) -> io::Result<File> {
-    let file = crate::private_file(&data.join("sessions").join(format!("{uuid}.turn")))?;
-    file.lock_shared()?;
-    Ok(file)
+/// Held by an agent host while a turn is running or waiting to settle.
+/// Dropping it removes the reservation file once no other holder remains.
+pub struct TurnReservation {
+    file: File,
+    path: PathBuf,
 }
 
-/// Shared by the UI thread and the writer. Lock calls never wait.
+impl Drop for TurnReservation {
+    fn drop(&mut self) {
+        if self.file.try_lock().is_ok() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// A running agent can outlive the workspace that started it. Use the UUID
+/// because the agent can start before the row gets its database ID.
+pub fn reserve_turn(data: &Path, uuid: Uuid) -> io::Result<TurnReservation> {
+    let dir = data.join("sessions");
+    crate::private_dir(&dir)?;
+    let path = dir.join(format!("{uuid}.turn"));
+    let file = crate::private_file(&path)?;
+    file.lock_shared()?;
+    Ok(TurnReservation { file, path })
+}
+
+/// Tracks sessions whose turns are still held by an un-adopted agent host.
+/// Lock calls never wait.
 #[derive(Clone)]
 pub struct Locks(Arc<Mutex<Inner>>);
 
 struct Inner {
     dir: PathBuf,
-    keys: HashMap<Uuid, i64>,
-    held: HashMap<i64, File>,
+    reserved: HashSet<Uuid>,
 }
 
-impl Inner {
-    fn key(&self, session: Uuid) -> Option<i64> {
-        self.keys.get(&session).copied()
-    }
-
-    fn file(&self, key: i64) -> io::Result<File> {
-        crate::private_file(&self.dir.join(format!("{key}.lock")))
-    }
-
-    fn acquire(&mut self, key: i64) -> io::Result<bool> {
-        if self.held.contains_key(&key) {
-            return Ok(true);
-        }
-        let file = self.file(key)?;
-        match file.try_lock() {
+fn probe_turn(path: &Path) -> bool {
+    match File::options().read(true).write(true).open(path) {
+        Ok(file) => match file.try_lock() {
             Ok(()) => {
-                self.held.insert(key, file);
-                Ok(true)
+                let _ = fs::remove_file(path);
+                false
             }
-            Err(TryLockError::WouldBlock) => Ok(false),
-            Err(TryLockError::Error(e)) => Err(e),
-        }
+            Err(TryLockError::WouldBlock | TryLockError::Error(_)) => true,
+        },
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
     }
 }
 
@@ -58,69 +62,61 @@ impl Locks {
     pub(crate) fn new(dir: &Path) -> io::Result<Self> {
         let dir = dir.join("sessions");
         crate::private_dir(&dir)?;
-        Ok(Self(Arc::new(Mutex::new(Inner {
-            dir,
-            keys: HashMap::new(),
-            held: HashMap::new(),
-        }))))
+        let mut reserved = HashSet::new();
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            match path.extension().and_then(|ext| ext.to_str()) {
+                Some("lock") => {
+                    let _ = fs::remove_file(&path);
+                }
+                Some("turn") => {
+                    let Some(uuid) = path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .and_then(|stem| Uuid::parse_str(stem).ok())
+                    else {
+                        continue;
+                    };
+                    if probe_turn(&path) {
+                        reserved.insert(uuid);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(Self(Arc::new(Mutex::new(Inner { dir, reserved }))))
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.0.lock().unwrap()
     }
-
-    pub(crate) fn reset(&self, keys: impl IntoIterator<Item = (Uuid, i64)>) {
-        self.inner().keys = keys.into_iter().collect();
-    }
-
-    pub(crate) fn key(&self, session: Uuid) -> Option<i64> {
-        self.inner().key(session)
-    }
-
-    pub(crate) fn acquire_key(&self, key: i64) -> io::Result<bool> {
-        self.inner().acquire(key)
-    }
 }
 
 impl SessionLocks for Locks {
     fn reserved(&self, uuid: Uuid) -> bool {
-        let path = self.inner().dir.join(format!("{uuid}.turn"));
-        match File::options().read(true).write(true).open(path) {
-            Ok(file) => file.try_lock().is_err(),
-            Err(err) => err.kind() != io::ErrorKind::NotFound,
-        }
-    }
-
-    fn acquire(&self, session: Uuid) -> bool {
         let mut inner = self.inner();
-        inner
-            .key(session)
-            .is_none_or(|key| inner.acquire(key).unwrap_or(false))
+        if !inner.reserved.contains(&uuid) {
+            return false;
+        }
+        let path = inner.dir.join(format!("{uuid}.turn"));
+        let still = probe_turn(&path);
+        if !still {
+            inner.reserved.remove(&uuid);
+        }
+        still
     }
 
-    fn owned(&self, session: Uuid) -> bool {
-        let inner = self.inner();
-        inner
-            .key(session)
-            .is_none_or(|key| inner.held.contains_key(&key))
+    fn adopt(&self, uuid: Uuid) {
+        self.inner().reserved.remove(&uuid);
     }
 
-    fn busy(&self, session: Uuid) -> bool {
-        let inner = self.inner();
-        inner.key(session).is_some_and(|key| {
-            if inner.held.contains_key(&key) {
-                return false;
-            }
-            let path = inner.dir.join(format!("{key}.lock"));
-            match File::open(path) {
-                Ok(file) => matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => false,
-                Err(_) => false,
-            }
-        })
+    fn has_reserved(&self) -> bool {
+        !self.inner().reserved.is_empty()
     }
 
-    fn bind(&self, session: Uuid, key: i64) {
-        self.inner().keys.insert(session, key);
+    fn refresh_reserved(&self) {
+        let mut inner = self.inner();
+        let Inner { dir, reserved } = &mut *inner;
+        reserved.retain(|uuid| probe_turn(&dir.join(format!("{uuid}.turn"))));
     }
 }

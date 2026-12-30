@@ -1270,7 +1270,7 @@ impl Runtime {
             (current, app.organized())
         };
         let previous = version(app);
-        let created_from = (!matches!(msg, Msg::Synced(_))).then_some(app.sessions().len());
+        let created_from = Some(app.sessions().len());
         if let Msg::Terminal(events) = &msg {
             for event in events {
                 if let Err(error) = self.emit_terminal(app, event) {

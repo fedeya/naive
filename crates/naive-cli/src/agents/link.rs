@@ -172,10 +172,12 @@ async fn receive(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> io::Result
     Err(io::ErrorKind::UnexpectedEof.into())
 }
 
-fn spawn(socket: &Path) -> io::Result<Child> {
+fn spawn(socket: &Path, data: &Path) -> io::Result<Child> {
     Command::new(env::current_exe()?)
         .arg("agents")
         .arg(socket)
+        .arg("--data")
+        .arg(data)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
@@ -212,6 +214,7 @@ impl Links {
     pub async fn open(
         registry: &Registry,
         prefix: &Path,
+        data: &Path,
         app: &mut App,
     ) -> io::Result<(Self, mpsc::Receiver<Event>, mpsc::Receiver<Call>)> {
         let (events, received) = mpsc::channel(256);
@@ -278,7 +281,7 @@ impl Links {
         }
         if !reused {
             links.current = links.links.len();
-            links.start(registry, prefix, &events, &calls)?;
+            links.start(registry, prefix, data, &events, &calls)?;
         }
         if !finished.is_empty() {
             tokio::spawn(async move {
@@ -349,6 +352,7 @@ impl Links {
         &mut self,
         registry: &Registry,
         prefix: &Path,
+        data: &Path,
         events: &mpsc::Sender<Event>,
         calls: &mpsc::Sender<Call>,
     ) -> io::Result<()> {
@@ -356,7 +360,7 @@ impl Links {
         let mut socket = prefix.as_os_str().to_owned();
         socket.push(format!("-{started:x}-{:x}.agents", std::process::id()));
         let socket = PathBuf::from(socket);
-        let mut child = spawn(&socket)?;
+        let mut child = spawn(&socket, data)?;
         let (out, requests) = mpsc::unbounded_channel();
         let _ = out.send(Request::Open(registry.providers()));
         for name in lock(&self.providers).iter() {

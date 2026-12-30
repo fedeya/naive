@@ -805,7 +805,7 @@ impl Store {
         let Some((id, key, native_turn_id, prompt, origin, provider, native_id)) = row else {
             return Ok(None);
         };
-        if self.locks.busy(uuid) || self.locks.reserved(uuid) {
+        if self.locks.reserved(uuid) {
             return Ok(None);
         }
         let earlier = sqlx::query_as(
@@ -862,7 +862,7 @@ impl Store {
         let _guard = blobs::guard(&self.blobs, false).await?;
         let mut prepared = prepare(&self.blobs, self.media, vec![change]).await?;
         let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
-        if self.locks.busy(uuid) || self.locks.reserved(uuid) {
+        if self.locks.reserved(uuid) {
             return Ok(None);
         }
         let Some(id) = sqlx::query_scalar(

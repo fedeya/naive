@@ -1063,4 +1063,143 @@ mod prefetch_tests {
             .unwrap();
         assert_eq!(command, Some(Command::Prefetch(app.sessions()[1].id)));
     }
+
+    struct TitleLayout {
+        resource: ResourceId,
+        panes: Vec<naive_ui::Pane>,
+    }
+
+    impl naive_ui::Workspace for TitleLayout {
+        fn cover(&mut self, _app: &mut App) {}
+
+        fn theme(&self) -> std::rc::Rc<naive_ui::Theme> {
+            std::rc::Rc::new(naive_ui::Theme::default())
+        }
+
+        fn compose_with_titles(
+            &mut self,
+            _app: &mut App,
+            width: u16,
+            height: u16,
+            _cursor: naive_ui::DraftCursor,
+            title: &mut dyn FnMut(ResourceId) -> Option<String>,
+        ) -> &[naive_ui::Pane] {
+            let label = title(self.resource).unwrap_or_default();
+            self.panes = vec![naive_ui::Pane {
+                id: _app.panels.prompt(),
+                bounds: naive_ui::Bounds {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height: 1.min(height),
+                },
+                input: None,
+                document: None,
+                text: Some(naive_ui::StyledText {
+                    lines: vec![naive_ui::Line {
+                        spans: vec![naive_ui::Span {
+                            text: label,
+                            style: String::new(),
+                            background: None,
+                            bold: false,
+                            italic: false,
+                        }],
+                        background: None,
+                        graphics: vec![],
+                    }],
+                    clickable: vec![false],
+                    redraw_after: None,
+                    dim_with: None,
+                }),
+            }];
+            &self.panes
+        }
+
+        fn float(
+            &mut self,
+            _app: &mut App,
+            _width: u16,
+            _height: u16,
+        ) -> Option<naive_ui::FloatView> {
+            None
+        }
+
+        fn passive_floats(
+            &self,
+            _app: &mut App,
+            _width: u16,
+            _height: u16,
+            _prefix: Option<naive_ui::KeyPreview>,
+        ) -> (Vec<naive_ui::FloatView>, Option<Duration>) {
+            (vec![], None)
+        }
+    }
+
+    #[tokio::test]
+    async fn title_queries_only_schedule_redraw_for_local_terminals() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let conversation = ResourceId::Conversation(app.current().unwrap().id);
+        let (tx, rx) = mpsc::channel(1);
+        let mut tui = Tui::new(rx);
+        let (close, _closed) = tokio::sync::oneshot::channel();
+        tx.try_send(Input::Attach(
+            1,
+            View {
+                size: ratatui::layout::Size::new(80, 24),
+                cell: None,
+                directory: "/".into(),
+                notice: None,
+                clipboard: mpsc::channel(1).0,
+                close,
+            },
+        ))
+        .ok()
+        .unwrap();
+        assert_eq!(tui.next_command(&mut app).await, None);
+
+        let mut layout = TitleLayout {
+            resource: conversation,
+            panes: vec![],
+        };
+        tui.draw(&mut app, &mut layout);
+        assert!(tui.hits.redraw_at.is_none());
+
+        app.register_terminal(
+            7,
+            TerminalSpec {
+                host: None,
+                cwd: "/work".into(),
+                argv: vec!["sh".into()],
+            },
+        );
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        tui.attach_terminal(7, naive_pty::PtySize::default(), cmd_tx, &[])
+            .unwrap();
+        layout.resource = ResourceId::Terminal(7);
+        tui.draw(&mut app, &mut layout);
+        assert!(tui.hits.redraw_at.is_none());
+
+        let (pty_tx, _pty_rx) = mpsc::channel(4);
+        tui.open_terminal(
+            &mut app,
+            TerminalSpec {
+                host: None,
+                cwd: std::env::temp_dir(),
+                argv: vec!["sh".into(), "-c".into(), "sleep 5".into()],
+            },
+            naive_client::TerminalPlacement::Reuse,
+            None,
+            pty_tx,
+        );
+        let local = app
+            .terminals()
+            .iter()
+            .map(|t| t.resource)
+            .find(|r| *r != ResourceId::Terminal(7))
+            .unwrap();
+        layout.resource = local;
+        tui.draw(&mut app, &mut layout);
+        assert!(tui.hits.redraw_at.is_some());
+    }
 }

@@ -18,7 +18,7 @@ mod workspace;
 
 use std::{
     io::{self, IsTerminal},
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -66,17 +66,62 @@ fn shared(source: config::Source, restart: Option<String>) -> io::Result<()> {
     standalone(source, restart)
 }
 
+pub(crate) fn workspace_data_dir(source: &config::Source) -> io::Result<PathBuf> {
+    if std::env::var_os("NAIVE_DATA_DIR").is_some_and(|p| !p.is_empty()) {
+        return naive_store::data_dir();
+    }
+    if matches!(source, config::Source::Bundled) {
+        #[cfg(unix)]
+        return Ok(daemon::run_dir().join("clean"));
+        #[cfg(not(unix))]
+        return Ok(std::env::temp_dir().join("naive-clean"));
+    }
+    naive_store::data_dir()
+}
+
+pub(crate) fn prepare_workspace_data_dir(
+    source: &config::Source,
+    standalone: bool,
+) -> io::Result<(PathBuf, Option<tempfile::TempDir>)> {
+    if std::env::var_os("NAIVE_DATA_DIR").is_some_and(|p| !p.is_empty()) {
+        return Ok((naive_store::data_dir()?, None));
+    }
+    if matches!(source, config::Source::Bundled) {
+        #[cfg(unix)]
+        {
+            let run = daemon::run_dir();
+            daemon::private_run_dir(&run)?;
+            if standalone {
+                let dir = tempfile::Builder::new().prefix("clean-").tempdir_in(&run)?;
+                return Ok((dir.path().to_owned(), Some(dir)));
+            }
+            return Ok((run.join("clean"), None));
+        }
+        #[cfg(not(unix))]
+        {
+            if standalone {
+                let dir = tempfile::Builder::new().prefix("naive-clean-").tempdir()?;
+                return Ok((dir.path().to_owned(), Some(dir)));
+            }
+            return Ok((std::env::temp_dir().join("naive-clean"), None));
+        }
+    }
+    Ok((naive_store::data_dir()?, None))
+}
+
 /// Run a separate workspace that lasts as long as this terminal.
 #[tokio::main(flavor = "current_thread")]
 async fn standalone(source: config::Source, restart: Option<String>) -> io::Result<()> {
     require_terminal()?;
     let executable = std::env::current_exe()?;
+    let (dir, temp_dir) = prepare_workspace_data_dir(&source, true)?;
     let shutdown = signals()?;
     let (server, client) = tokio::io::duplex(1 << 16);
     let (processes, jobs) = process::Processes::interactive();
     let (ended, farewell) = tokio::join!(
         run(
             &source,
+            &dir,
             restart,
             shutdown,
             server::Listener::Once(Some(server)),
@@ -85,7 +130,9 @@ async fn standalone(source: config::Source, restart: Option<String>) -> io::Resu
         attach::attach(client, jobs, std::future::pending()),
     );
     ended?;
-    match farewell? {
+    let farewell = farewell?;
+    drop(temp_dir);
+    match farewell {
         Some(restart @ Farewell::Restart(..)) => finish(&executable, restart),
         _ => Ok(()),
     }
@@ -131,11 +178,13 @@ fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
 async fn serve(source: config::Source, restart: Option<String>) -> io::Result<()> {
     let _ = rustix::process::setsid();
     let shutdown = signals()?;
-    let Some(lock) = daemon::lock(&naive_store::data_dir()?, &source).await? else {
+    let (dir, _) = prepare_workspace_data_dir(&source, false)?;
+    let Some(lock) = daemon::lock(&dir, &source).await? else {
         return Ok(());
     };
     run(
         &source,
+        &dir,
         restart,
         shutdown,
         server::Listener::Shared(lock),
@@ -164,6 +213,7 @@ fn signals() -> io::Result<impl Future<Output = io::Result<()>>> {
 
 async fn run(
     source: &config::Source,
+    dir: &Path,
     restart: Option<String>,
     shutdown: impl Future<Output = io::Result<()>>,
     listener: server::Listener,
@@ -187,8 +237,7 @@ async fn run(
             .restarted(data)
             .map_err(|e| io::Error::other(e.to_string()))?;
     }
-    let dir = naive_store::data_dir()?;
-    let local = storage::open(&dir)
+    let local = storage::open(dir)
         .await
         .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", dir.display())))?;
     let storage::LocalWorkspace {
@@ -228,7 +277,7 @@ async fn run(
     tui.appearance = config.appearance;
     #[cfg(unix)]
     let opened = match shared {
-        Some(prefix) => Agents::shared(config.backends, &prefix, &mut app).await?,
+        Some(prefix) => Agents::shared(config.backends, &prefix, dir, &mut app).await?,
         None => Agents::local(config.backends, control.directory.path())?,
     };
     #[cfg(not(unix))]
@@ -399,8 +448,7 @@ async fn event_loop(
     let mut restart: Option<(Option<String>, Instant)> = None;
     let mut frames = Frames::default();
     let shared = connections.shared();
-    let mut ownership = tokio::time::interval(Duration::from_secs(1));
-    ownership.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut ownership: Option<tokio::time::Interval> = None;
     let mut msg = if shared {
         Msg::Timer
     } else {
@@ -687,6 +735,21 @@ async fn event_loop(
             let preparing = app
                 .current()
                 .is_some_and(|s| matches!(s.setup, Some(Setup::Running { .. })));
+            let watch_ownership = shared
+                && connections.hub.attached()
+                && (app.has_external_locks() || connections.hub.has_locked());
+            if watch_ownership {
+                if ownership.is_none() {
+                    let mut interval = tokio::time::interval_at(
+                        Instant::now() + Duration::from_secs(1),
+                        Duration::from_secs(1),
+                    );
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    ownership = Some(interval);
+                }
+            } else {
+                ownership = None;
+            }
             tokio::select! {
                 _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
@@ -695,7 +758,9 @@ async fn event_loop(
                 event = imports.next() => if let Some(message) = imports.handle(app, &saves, &loads, event) {
                     break message
                 },
-                _ = ownership.tick(), if shared && connections.hub.attached() => connections.hub.refresh_ownership(app),
+                _ = async { ownership.as_mut().unwrap().tick().await }, if ownership.is_some() => {
+                    connections.hub.refresh_ownership(app);
+                }
                 incoming = connections.next_input() => match incoming {
                     server::Incoming::Peer(input) => {
                         let mutation = input.mutates();
@@ -733,7 +798,6 @@ async fn event_loop(
                             break Msg::Agent(*event)
                         },
                     },
-                    storage::SyncEvent::Rows(rows) => break Msg::Synced(rows),
                     storage::SyncEvent::Related(token, result) => break Msg::Related(token, result),
                     storage::SyncEvent::Committed(revision) => agents.committed(app, revision),
                 },

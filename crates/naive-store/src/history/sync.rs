@@ -179,7 +179,7 @@ impl Store {
         uuid: Uuid,
         conversation: ConversationRef,
     ) -> Result<SyncTail> {
-        if !self.locks.owned(uuid) || self.locks.reserved(uuid) {
+        if self.locks.reserved(uuid) {
             return Err(Error::Protocol(
                 "Session is read-only in this window".into(),
             ));

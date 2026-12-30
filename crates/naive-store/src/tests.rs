@@ -432,15 +432,15 @@ async fn newer_formats_fail_without_resetting_the_database() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn migrations_wait_for_running_clients_and_older_clients_keep_the_database() {
+async fn open_requires_an_exclusive_lock_and_migrates_once_released() {
     let dir = tempfile::tempdir().unwrap();
     legacy_database(dir.path(), 2).await;
     let other = private_file(&dir.path().join("naive.lock")).unwrap();
     let blocked = async || {
         let start = Instant::now();
-        assert!(
-            matches!(Store::open(dir.path()).await, Err(e) if e.kind() == io::ErrorKind::WouldBlock)
-        );
+        let err = Store::open(dir.path()).await.err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(err.to_string().contains("naive stop"));
         assert!(start.elapsed() >= LOCK_TIMEOUT);
     };
     other.try_lock_shared().unwrap();
@@ -451,6 +451,8 @@ async fn migrations_wait_for_running_clients_and_older_clients_keep_the_database
     other.unlock().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
     assert_eq!(db.load().await.unwrap().sessions[0].draft, "next draft");
+    let snapshot = read_sessions(dir.path()).await.unwrap();
+    assert_eq!(snapshot[0].draft, "next draft");
 }
 
 #[tokio::test(start_paused = true)]
@@ -482,18 +484,25 @@ async fn changing_journal_mode_requires_the_exclusive_lock_even_on_the_current_s
     assert_eq!(mode, "wal");
 }
 
-#[tokio::test]
-async fn several_clients_can_create_the_database_at_once() {
+#[tokio::test(start_paused = true)]
+async fn only_one_workspace_can_open_a_data_directory_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
-    let open = || Store::open(dir.path());
-    let (a, b, c) = tokio::join!(open(), open(), open());
-    for db in [a, b, c] {
-        assert!(db.unwrap().load().await.unwrap().sessions.is_empty());
-    }
+    let mut first = Store::open(dir.path()).await.unwrap();
+    first
+        .save(&SavedState::default(), &two_projects())
+        .await
+        .unwrap();
+    let err = Store::open(dir.path()).await.err().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    assert!(err.to_string().contains("NAIVE_DATA_DIR"));
+    assert_eq!(read_sessions(dir.path()).await.unwrap().len(), 2);
+    drop(first);
+    let mut second = Store::open(dir.path()).await.unwrap();
+    assert_eq!(second.load().await.unwrap().sessions.len(), 2);
 }
 
 #[tokio::test]
-async fn interleaved_remote_sessions_keep_local_rows_and_locks() {
+async fn interleaved_remote_sessions_keep_local_rows_across_restarts() {
     let tmp = tempfile::tempdir().unwrap();
     let mut writer = Client::open(tmp.path()).await;
     writer.app.open("/a".into());
@@ -502,29 +511,17 @@ async fn interleaved_remote_sessions_keep_local_rows_and_locks() {
         "/remote".into(),
         Default::default(),
     );
-    writer.save().await;
-    let mut other = Client::open(tmp.path()).await;
-    other.app.open("/b".into());
-    other.save().await;
-    writer.sync().await;
-    writer.save().await;
-    assert!(writer.app.read_only(writer.app.sessions()[2].id));
-    drop(other);
+    writer.app.open("/b".into());
     writer.edit(2, "private");
     writer.save().await;
-    let mut reader = Client::open(tmp.path()).await;
-    assert_eq!(reader.drafts(), ["", "private"]);
-    assert!(reader.app.read_only(reader.app.sessions()[1].id));
-    writer.edit(2, "changed");
-    writer.save().await;
-    reader.sync().await;
-    assert_eq!(reader.drafts(), ["", "changed"]);
     drop(writer);
-    reader.edit(1, "claimed");
-    reader.save().await;
-    let reopened = Client::open(tmp.path()).await;
-    assert_eq!(reopened.drafts(), ["", "claimed"]);
-    assert!(reopened.app.read_only(reopened.app.sessions()[1].id));
+    let mut reopened = Client::open(tmp.path()).await;
+    assert_eq!(reopened.drafts(), ["", "private"]);
+    reopened.edit(1, "changed");
+    reopened.save().await;
+    drop(reopened);
+    let final_client = Client::open(tmp.path()).await;
+    assert_eq!(final_client.drafts(), ["", "changed"]);
 }
 
 struct Client {
@@ -549,11 +546,6 @@ impl Client {
         self.saved = state;
     }
 
-    async fn sync(&mut self) -> Effect {
-        let rows = self.db.poll().await.unwrap().expect("another client wrote");
-        self.app.update(Msg::Synced(rows)).effect
-    }
-
     fn edit(&mut self, index: usize, text: &str) {
         self.app.dispatch(Command::SetDraft {
             session: self.app.sessions()[index].id,
@@ -574,67 +566,13 @@ impl Client {
     }
 }
 
-#[tokio::test]
-async fn clients_creating_sessions_together_keep_both_and_see_each_other() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut a = Client::open(dir.path()).await;
-    let mut b = Client::open(dir.path()).await;
-    a.app.open("/a".into());
-    a.edit(0, "from a");
-    b.app.open("/b".into());
-    b.edit(0, "from b");
-    a.save().await;
-    b.save().await;
-    a.sync().await;
-    b.sync().await;
-    assert_eq!(a.drafts(), ["from a", "from b"]);
-    assert_eq!(b.drafts(), ["from b", "from a"]);
-    a.save().await;
-    b.save().await;
-    assert_eq!(a.db.poll().await.unwrap(), None);
-    assert_eq!(b.db.poll().await.unwrap(), None);
-
-    let mut c = Client::open(dir.path()).await;
-    assert_eq!(c.drafts(), ["from a", "from b"]);
-    a.edit(0, "a again");
-    b.edit(0, "b again");
-    b.save().await;
-    a.save().await;
-    c.sync().await;
-    assert_eq!(c.drafts(), ["a again", "b again"]);
-}
-
-#[tokio::test]
-async fn clients_importing_one_conversation_together_can_both_keep_saving() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut a = Client::open(dir.path()).await;
-    let mut b = Client::open(dir.path()).await;
-    for client in [&mut a, &mut b] {
-        let shared = naive_client::NewSession {
-            conversation: Some(reference("codex", "shared")),
-            backend: Some("codex".into()),
-            ..Default::default()
-        };
-        let (token, _) = client.app.launch("/work".into(), shared).unwrap();
-        client.app.update(Msg::Resolved(token, Ok("/work".into())));
-        assert!(client.app.take_launched()[0].1.is_ok());
-    }
-    a.save().await;
-    b.save().await;
-    b.edit(0, "still saved");
-    b.save().await;
-    let saved = Client::open(dir.path()).await.saved.sessions;
-    assert_eq!(saved[0].conversation, Some(reference("codex", "shared")));
-    assert_eq!(saved[1].conversation, None);
-    assert_eq!(saved[1].draft, "still saved");
-}
-
 #[test]
-fn steering_only_probes_the_lock_for_a_running_turn() {
+fn steering_respects_turn_reservations_without_creating_lock_files() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::default();
     app.open("/work".into());
     let session = app.current().unwrap().id;
+    let uuid = app.current().unwrap().uuid;
     let provider = app.backend(session).to_owned();
     app.update(Msg::BackendCapabilities(
         provider.clone(),
@@ -646,7 +584,6 @@ fn steering_only_probes_the_lock_for_a_running_turn() {
         },
     ));
     let locks = Locks::new(dir.path()).unwrap();
-    locks.reset([(app.current().unwrap().uuid, 1)]);
     app.locks = Some(Box::new(locks));
     assert!(!app.steerable(session));
     assert!(
@@ -671,74 +608,86 @@ fn steering_only_probes_the_lock_for_a_running_turn() {
     )));
     assert!(app.steerable(session));
 
+    let _turn = reserve_turn(dir.path(), uuid).unwrap();
     let observer = Locks::new(dir.path()).unwrap();
-    observer.reset([(app.current().unwrap().uuid, 1)]);
     let _owner = app.locks.replace(Box::new(observer));
     assert!(!app.steerable(session));
 }
 
 #[tokio::test]
-async fn a_turn_reserves_its_session_after_the_writer_dies() {
+async fn a_turn_reserves_its_session_after_the_writer_dies_and_sweeps_stale_files() {
     let dir = tempfile::tempdir().unwrap();
     let mut owner = Client::open(dir.path()).await;
     owner.app.open("/work".into());
     owner.edit(0, "draft");
     owner.save().await;
-    let turn = reserve_turn(dir.path(), owner.app.current().unwrap().uuid).unwrap();
+    let uuid = owner.app.current().unwrap().uuid;
+    let stale_uuid = Uuid::now_v7();
+    let sessions_dir = dir.path().join("sessions");
+    fs::write(sessions_dir.join("0.lock"), b"").unwrap();
+    fs::write(sessions_dir.join(format!("{stale_uuid}.turn")), b"").unwrap();
+    let turn = reserve_turn(dir.path(), uuid).unwrap();
     drop(owner);
+
     let mut other = Client::open(dir.path()).await;
+    assert!(!sessions_dir.join("0.lock").exists());
+    assert!(!sessions_dir.join(format!("{stale_uuid}.turn")).exists());
+    assert!(sessions_dir.join(format!("{uuid}.turn")).exists());
+    assert!(other.app.has_external_locks());
     let id = other.app.current().unwrap().id;
     assert!(other.app.read_only(id));
     other.edit(0, "overwrite");
     assert_eq!(other.drafts(), ["draft"]);
     assert_eq!(other.app.dispatch(Command::Submit), Effect::None);
     drop(turn);
+    assert!(!sessions_dir.join(format!("{uuid}.turn")).exists());
     assert!(!other.app.read_only(id));
+    assert!(!other.app.has_external_locks());
     other.edit(0, "allowed");
     assert_eq!(other.drafts(), ["allowed"]);
 }
 
 #[tokio::test]
-async fn one_client_writes_a_session_until_it_exits() {
+async fn adopting_a_reserved_turn_clears_external_locks() {
     let dir = tempfile::tempdir().unwrap();
-    let mut a = Client::open(dir.path()).await;
-    a.app.open("/work".into());
-    a.edit(0, "draft");
-    a.save().await;
-
-    let mut b = Client::open(dir.path()).await;
-    assert_eq!(
-        b.app.notice(),
-        Some("Active in another Naive window · read only")
-    );
-    b.edit(0, "overwrite");
-    assert_eq!(b.drafts(), ["draft"]);
-    assert_eq!(b.app.dispatch(Command::Submit), Effect::None);
-    assert!(b.app.current().unwrap().turns.is_empty());
-
-    a.edit(0, "newer");
-    let id = a.app.sessions()[0].id;
-    let Ok((_, Effect::Open(request, path))) = a.app.relocate(id, "/trees/one".into(), false)
-    else {
-        panic!()
+    let mut owner = Client::open(dir.path()).await;
+    owner.app.open("/work".into());
+    owner.edit(0, "work");
+    let Effect::Agent(Action::Submit(submission)) = owner.app.dispatch(Command::Submit) else {
+        panic!("expected submission");
     };
-    a.app.update(Msg::Resolved(request, Ok(path)));
-    a.save().await;
-    b.sync().await;
-    assert_eq!(b.drafts(), ["newer"]);
-    let moved = b.app.current().unwrap();
-    assert_eq!(moved.directory, Path::new("/trees/one"));
-    assert_eq!(moved.project(), Path::new("/work"));
-    assert!(b.app.relocate(id, "/other".into(), false).is_err());
-    drop(a);
-    b.edit(0, "taken over");
-    b.save().await;
-    assert_eq!(b.app.notice(), None);
-    assert_eq!(Client::open(dir.path()).await.drafts(), ["taken over"]);
+    let live = naive_client::LiveTurn::submitted("codex".into(), &submission);
+    owner.save().await;
+    let uuid = owner.app.current().unwrap().uuid;
+    let _turn = reserve_turn(dir.path(), uuid).unwrap();
+    drop(owner);
+
+    let mut reopened = Client::open(dir.path()).await;
+    let id = reopened.app.current().unwrap().id;
+    assert!(reopened.app.has_external_locks());
+    assert!(reopened.app.read_only(id));
+    assert!(reopened.app.adopt(id, live).is_some());
+    assert!(!reopened.app.has_external_locks());
+    assert!(!reopened.app.read_only(id));
 }
 
 #[tokio::test]
-async fn a_deleted_session_disappears_everywhere_and_its_id_is_not_reused() {
+async fn refreshing_external_locks_clears_a_released_orphan_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let orphan = Uuid::now_v7();
+    let turn = reserve_turn(dir.path(), orphan).unwrap();
+
+    let client = Client::open(dir.path()).await;
+    assert!(client.app.has_external_locks());
+    client.app.refresh_external_locks();
+    assert!(client.app.has_external_locks());
+    drop(turn);
+    client.app.refresh_external_locks();
+    assert!(!client.app.has_external_locks());
+}
+
+#[tokio::test]
+async fn a_deleted_session_leaves_an_empty_row_and_its_id_is_not_reused() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = Client::open(dir.path()).await;
     a.db.save(&SavedState::default(), &two_projects())
@@ -746,27 +695,21 @@ async fn a_deleted_session_disappears_everywhere_and_its_id_is_not_reused() {
         .unwrap();
     drop(a);
     let mut a = Client::open(dir.path()).await;
-    let mut b = Client::open(dir.path()).await;
     let [first, last] = [0, 1].map(|i| a.app.sessions()[i].id);
-    assert_eq!(b.app.current().unwrap().id, last);
 
     a.app.open("/c".into());
     a.edit(2, "never saved");
     let unsaved = a.app.current().unwrap().id;
     assert!(a.app.delete(last) && a.app.delete(unsaved));
     a.save().await;
-    b.sync().await;
-    assert_eq!(b.app.current().unwrap().id, first);
-    assert!(b.app.notice().unwrap().contains("deleted in another"));
-    assert_eq!(b.app.live_sessions().count(), 1);
+    assert_eq!(a.app.live_sessions().count(), 1);
 
-    b.app.open("/new".into());
-    b.edit(2, "new");
-    b.save().await;
-    a.sync().await;
+    a.app.open("/new".into());
+    let new_index = a.app.sessions().len() - 1;
+    a.edit(new_index, "new");
+    a.save().await;
     assert_eq!(a.app.live_sessions().count(), 2);
-    assert_eq!(a.drafts(), ["café 🍊", "", "", "new"]);
-    a.app.delete(first);
+    assert!(a.app.delete(first));
     a.save().await;
     let rows: Vec<(i64, Vec<u8>, String, Option<String>)> =
         sqlx::query_as("SELECT id, directory, draft, title FROM sessions WHERE deleted")
@@ -782,59 +725,44 @@ async fn a_deleted_session_disappears_everywhere_and_its_id_is_not_reused() {
         .await
         .unwrap();
     assert_eq!(conversations, 0);
+    drop(a);
     let c = Client::open(dir.path()).await;
     assert_eq!(c.app.current().unwrap().draft, "new");
 }
 
 #[tokio::test]
-async fn a_stage_reaches_other_clients_but_only_its_owner_changes_it() {
+async fn reserved_sessions_reject_metadata_edits_until_released() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = Client::open(dir.path()).await;
     a.app.open("/work".into());
     a.edit(0, "draft");
     a.save().await;
+    let uuid = a.app.sessions()[0].uuid;
+    let turn = reserve_turn(dir.path(), uuid).unwrap();
+    drop(a);
+
     let mut b = Client::open(dir.path()).await;
     let id = b.app.sessions()[0].id;
     assert!(!b.app.set_stage(id, Some("settled".into())));
     assert!(!b.app.set_link(id, "issue:42".into(), Some("open".into())));
     assert!(!b.app.delete(id));
     assert!(b.app.notice().unwrap().contains("read only"));
-    assert!(a.app.set_stage(id, Some("review".into())));
-    a.save().await;
-    b.sync().await;
-    assert_eq!(b.app.sessions()[0].stage.as_deref(), Some("review"));
-    assert!(a.app.set_link(id, "issue:42".into(), Some("open".into())));
-    a.save().await;
-    b.sync().await;
-    assert_eq!(b.app.sessions()[0].links["issue:42"], "open");
-    assert!(a.app.set_link(id, "issue:42".into(), None));
-    a.save().await;
-    b.sync().await;
-    assert!(b.app.sessions()[0].links.is_empty());
-}
+    drop(turn);
+    assert!(b.app.set_stage(id, Some("review".into())));
+    assert!(b.app.set_link(id, "issue:42".into(), Some("open".into())));
+    b.save().await;
+    drop(b);
 
-#[tokio::test]
-async fn reading_a_session_saves_its_position_without_taking_or_reverting_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut a = Client::open(dir.path()).await;
-    a.app.open("/work".into());
-    a.edit(0, "old");
-    a.save().await;
-    let mut b = Client::open(dir.path()).await;
-    a.edit(0, "new");
-    a.save().await;
-    let mut state = b.app.saved_state();
-    let anchor = Some(Anchor {
-        turn: 0,
-        item: 0,
-        offset: 7,
-    });
-    state.sessions[0].anchor = anchor;
-    b.db.save(&b.saved, &state).await.unwrap();
-    a.edit(0, "newest");
-    a.save().await;
-    let row = b.db.load().await.unwrap().sessions.remove(0);
-    assert_eq!((row.draft.as_str(), row.anchor), ("newest", anchor));
+    let mut c = Client::open(dir.path()).await;
+    let id = c.app.sessions()[0].id;
+    assert_eq!(c.app.sessions()[0].stage.as_deref(), Some("review"));
+    assert_eq!(c.app.sessions()[0].links["issue:42"], "open");
+    assert!(c.app.set_link(id, "issue:42".into(), None));
+    c.save().await;
+    drop(c);
+
+    let d = Client::open(dir.path()).await;
+    assert!(d.app.sessions()[0].links.is_empty());
 }
 
 /// Text keeps the number of its byte, as in the databases from before rows
@@ -880,69 +808,6 @@ async fn positions_in_a_long_text_survive_a_restart() {
 }
 
 #[tokio::test]
-async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut a = Client::open(dir.path()).await;
-    a.app.open("/work".into());
-    a.edit(0, "question");
-    a.save().await;
-    let mut b = Client::open(dir.path()).await;
-
-    let Effect::Agent(Action::Submit(submission)) = a.app.dispatch(Command::Submit) else {
-        panic!("expected a turn");
-    };
-    let conversation = reference("codex", "thread");
-    let load = Effect::Agent(Action::LoadHistory {
-        follow: false,
-        session: b.app.sessions()[0].id,
-        directory: "/work".into(),
-        cursor: None,
-        limit: 1,
-        conversation: conversation.clone(),
-    });
-    a.agent(submission.run, Change::Started(conversation.clone()));
-    a.save().await;
-    assert_eq!(b.sync().await, load);
-    assert_eq!(b.app.sessions()[0].title.as_deref(), Some("question"));
-
-    a.agent(submission.run, Change::Finished(Outcome::Completed));
-    a.save().await;
-    assert_eq!(b.sync().await, Effect::None);
-    assert_eq!(
-        b.app.sessions()[0].updated_at,
-        a.app.sessions()[0].updated_at
-    );
-    let history = |b: &mut Client, turns: usize| {
-        b.app
-            .update(Msg::Agent(AgentEvent::History {
-                older: None,
-                session: b.app.sessions()[0].id,
-                conversation: conversation.clone(),
-                result: Ok((0..turns)
-                    .map(|_| HistoricalTurn {
-                        provider_change: None,
-                        native_turn_id: None,
-                        duration_ms: None,
-                        prompt: "question".into(),
-                        items: vec![],
-                        outcome: Outcome::Completed,
-                    })
-                    .collect()),
-            }))
-            .effect
-    };
-    assert_eq!(history(&mut b, 0), load);
-    assert_eq!(history(&mut b, 1), Effect::None);
-    assert_eq!(b.app.sessions()[0].turns.len(), 1);
-
-    a.edit(0, "next");
-    a.save().await;
-    assert_eq!(b.sync().await, Effect::None);
-    assert_eq!(b.drafts(), ["next"]);
-    assert!(!a.app.sessions()[0].outdated());
-}
-
-#[tokio::test]
 async fn existing_migration_checksums_are_verified_on_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
@@ -985,6 +850,7 @@ async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
     owner.app.open("/other".into());
     owner.agent(task.run, Change::Finished(Outcome::Completed));
     owner.save().await;
+    drop(owner);
     let mut reader = Client::open(dir.path()).await;
     let s = &reader.app.sessions()[0];
     assert_eq!(s.history, History::Unloaded);
@@ -1018,8 +884,6 @@ async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
         anchor: Some(anchor),
     });
     reader.save().await;
-    owner.sync().await;
-    assert!(!owner.app.sessions()[0].summary.unread());
     let state = reader.db.load().await.unwrap();
     assert_eq!(state.sessions[0].anchor_window, Some(1));
     assert_eq!(state.sessions[0].anchor, Some(anchor));
@@ -1032,7 +896,7 @@ async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
 }
 
 #[tokio::test]
-async fn context_use_follows_the_conversation_across_clients_and_restarts() {
+async fn context_use_follows_the_conversation_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let mut owner = Client::open(dir.path()).await;
     owner.app.open("/app".into());
@@ -1057,8 +921,24 @@ async fn context_use_follows_the_conversation_across_clients_and_restarts() {
     owner.agent(first, Change::Finished(Outcome::Completed));
     assert!(report(&mut owner, first, 90));
     owner.save().await;
-    let mut reader = Client::open(dir.path()).await;
-    assert_eq!(used(&reader), Some(90));
+    drop(owner);
+    let mut owner = Client::open(dir.path()).await;
+    assert_eq!(used(&owner), Some(90));
+    let id = owner.app.sessions()[0].id;
+    let one_turn = || HistoricalTurn {
+        provider_change: None,
+        native_turn_id: None,
+        duration_ms: None,
+        prompt: "work".into(),
+        items: vec![],
+        outcome: Outcome::Completed,
+    };
+    owner.app.update(Msg::Agent(AgentEvent::History {
+        session: id,
+        conversation: reference("codex", "one"),
+        older: None,
+        result: Ok(vec![one_turn()]),
+    }));
 
     let second = submit(&mut owner, "one");
     assert_eq!(used(&owner), Some(90));
@@ -1066,13 +946,22 @@ async fn context_use_follows_the_conversation_across_clients_and_restarts() {
     assert!(report(&mut owner, second, 120));
     owner.agent(second, Change::Finished(Outcome::Completed));
     owner.save().await;
-    reader.sync().await;
-    assert_eq!(used(&reader), Some(120));
+    drop(owner);
+    let mut owner = Client::open(dir.path()).await;
+    assert_eq!(used(&owner), Some(120));
+    let id = owner.app.sessions()[0].id;
+    owner.app.update(Msg::Agent(AgentEvent::History {
+        session: id,
+        conversation: reference("codex", "one"),
+        older: None,
+        result: Ok(vec![one_turn(), one_turn()]),
+    }));
 
     let third = submit(&mut owner, "two");
     assert_eq!(used(&owner), None);
     owner.agent(third, Change::Finished(Outcome::Completed));
     owner.save().await;
+    drop(owner);
     assert_eq!(used(&Client::open(dir.path()).await), None);
 }
 
@@ -1138,19 +1027,13 @@ async fn reported_session_options_persist_and_respect_user_edits_and_backend_swi
     assert!(late.redraw && late.persist);
     owner.save().await;
 
-    let reloaded = Client::open(dir.path()).await;
+    let reloaded = read_sessions(dir.path()).await.unwrap();
     assert_eq!(
-        reloaded.app.sessions()[0]
-            .options
-            .get("reasoning")
-            .map(String::as_str),
+        reloaded[0].options.get("reasoning").map(String::as_str),
         Some("high")
     );
     assert_eq!(
-        reloaded.app.sessions()[0]
-            .options
-            .get("mode")
-            .map(String::as_str),
+        reloaded[0].options.get("mode").map(String::as_str),
         Some("plan")
     );
 
@@ -1169,51 +1052,45 @@ async fn reported_session_options_persist_and_respect_user_edits_and_backend_swi
 }
 
 #[tokio::test]
-async fn session_uuids_link_children_across_client_orders_promotion_and_deletion() {
+async fn session_uuids_link_children_across_promotion_and_deletion() {
     let dir = tempfile::tempdir().unwrap();
-    let mut a = Client::open(dir.path()).await;
     let mut b = Client::open(dir.path()).await;
-    a.app.open("/a".into());
+    b.app.open("/a".into());
     b.app.open("/b".into());
     let parent = b.app.current().unwrap().id;
     let uuid = b.app.current().unwrap().uuid;
     assert_eq!(uuid.get_version_num(), 7);
     b.app.create_child(parent, Default::default()).unwrap();
-    let child = b.app.current().unwrap().id;
     let child_uuid = b.app.current().unwrap().uuid;
     assert_ne!(child_uuid, uuid);
-    a.save().await;
     b.save().await;
-    a.sync().await;
-    b.sync().await;
+    drop(b);
+
+    let mut b = Client::open(dir.path()).await;
     let assert_link = |app: &App| {
         let session = &app.sessions()[app.session_by_uuid(child_uuid).unwrap().index()];
         assert_eq!(session.parent, Some(app.session_by_uuid(uuid).unwrap()));
     };
-    assert_link(&a.app);
     assert_link(&b.app);
-    assert_link(&Client::open(dir.path()).await.app);
+    let parent = b.app.session_by_uuid(uuid).unwrap();
+    let child = b.app.session_by_uuid(child_uuid).unwrap();
     assert!(b.app.promote(child));
-    b.save().await;
-    a.sync().await;
-    assert_eq!(a.app.sessions()[2].parent, None);
     b.app.create_child(parent, Default::default()).unwrap();
     let second = b.app.current().unwrap().uuid;
-    b.edit(3, "keep me");
+    let second_index = b.app.sessions().len() - 1;
+    b.edit(second_index, "keep me");
     b.save().await;
-    a.sync().await;
     assert!(b.app.delete(parent));
     b.save().await;
-    a.sync().await;
+    drop(b);
+
     let c = Client::open(dir.path()).await;
-    for app in [&a.app, &b.app, &c.app] {
-        assert!(app.session_by_uuid(uuid).is_none());
-        for key in [child_uuid, second] {
-            let session = &app.sessions()[app.session_by_uuid(key).unwrap().index()];
-            assert_eq!(session.parent, None);
-            if key == second {
-                assert_eq!(session.draft, "keep me");
-            }
+    assert!(c.app.session_by_uuid(uuid).is_none());
+    for key in [child_uuid, second] {
+        let session = &c.app.sessions()[c.app.session_by_uuid(key).unwrap().index()];
+        assert_eq!(session.parent, None);
+        if key == second {
+            assert_eq!(session.draft, "keep me");
         }
     }
 }
@@ -1639,9 +1516,8 @@ async fn history_blobs_and_active_sequences_survive_reopen_and_delete() {
     let new_session = two_projects().sessions.pop().unwrap();
     let new_uuid = new_session.uuid;
     deleted.sessions.push(new_session);
-    assert!(db.locks.acquire_key(0).unwrap());
     db.save(&before, &deleted).await.unwrap();
-    assert!(db.locks.key(new_uuid).is_some());
+    assert!(db.keys.contains_key(&new_uuid));
     assert!(blocked.is_dir());
     assert!(!path.exists());
     assert_eq!(
@@ -1752,26 +1628,23 @@ async fn imported_media_is_tracked_and_backfill_sequences_decrease() {
 }
 
 #[tokio::test]
-async fn competing_backfills_do_not_claim_the_draft_or_delete_shared_text() {
-    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, SessionLocks, Turn};
+async fn repeated_backfills_keep_shared_blobs_until_all_sessions_delete() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Turn};
     let dir = tempfile::tempdir().unwrap();
     let mut first = Store::open(dir.path()).await.unwrap();
     let mut state = two_projects();
     state.sessions[1].conversation = Some(reference("codex", "b"));
     first.save(&SavedState::default(), &state).await.unwrap();
     drop(first);
-    let mut reader = Store::open(dir.path()).await.unwrap();
-    let (app, _) = App::restore(reader.load().await.unwrap());
-    let mut editor = Store::open(dir.path()).await.unwrap();
-    editor.load().await.unwrap();
+    let mut store = Store::open(dir.path()).await.unwrap();
+    let (app, _) = App::restore(store.load().await.unwrap());
     let body = format!("shared {}🍊 tail", "é".repeat(32764));
     let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
     for s in app.sessions() {
         let thread = s.conversation.as_ref().unwrap();
-        let (_, pending) = reader.history(s.uuid, s.id, i64::MAX, 1).await.unwrap();
+        let (_, pending) = store.history(s.uuid, s.id, i64::MAX, 1).await.unwrap();
         assert_eq!(pending.unwrap().next, 0);
-        assert!(!reader.locks.owned(s.uuid));
-        reader
+        store
             .backfill(s.uuid, reference("codex", "removed"), 0, None, vec![])
             .await
             .unwrap();
@@ -1793,7 +1666,7 @@ async fn competing_backfills_do_not_claim_the_draft_or_delete_shared_text() {
                 None,
             )
         };
-        reader
+        store
             .backfill(
                 s.uuid,
                 thread.clone(),
@@ -1803,17 +1676,16 @@ async fn competing_backfills_do_not_claim_the_draft_or_delete_shared_text() {
             )
             .await
             .unwrap();
-        assert!(editor.locks.acquire(s.uuid));
-        editor
+        store
             .backfill(s.uuid, thread.clone(), 0, None, vec![make()])
             .await
             .unwrap();
-        let (page, pending) = reader.history(s.uuid, s.id, i64::MAX, 5).await.unwrap();
+        let (page, pending) = store.history(s.uuid, s.id, i64::MAX, 5).await.unwrap();
         assert_eq!(pending.unwrap().next, -1);
         assert_eq!(page.turns.len(), 1);
         assert_eq!(page.turns[0].native_turn_id.as_deref(), Some("source"));
     }
-    let hits = reader.search_turns(search("shared")).await.unwrap();
+    let hits = store.search_turns(search("shared")).await.unwrap();
     assert_eq!(hits.matches.len(), 2);
     assert!(
         hits.matches
@@ -1821,7 +1693,7 @@ async fn competing_backfills_do_not_claim_the_draft_or_delete_shared_text() {
             .all(|h| !h.history_complete && h.match_in == "body")
     );
     assert!(
-        reader
+        store
             .search_turns(search("tail"))
             .await
             .unwrap()
@@ -1829,19 +1701,19 @@ async fn competing_backfills_do_not_claim_the_draft_or_delete_shared_text() {
             .is_empty()
     );
     for i in 0..2 {
-        let before = editor.load().await.unwrap();
+        let before = store.load().await.unwrap();
         state.sessions[i].deleted = true;
-        editor.save(&before, &state).await.unwrap();
+        store.save(&before, &state).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM turns_fts")
-                .fetch_one(&mut reader.connection)
+                .fetch_one(&mut store.connection)
                 .await
                 .unwrap(),
             1 - i as i64
         );
-        assert_eq!(reader.blobs.join(&hash).exists(), i == 0);
+        assert_eq!(store.blobs.join(&hash).exists(), i == 0);
         if i == 0 {
-            assert_eq!(blobs::read(&reader.blobs, &hash).unwrap(), body);
+            assert_eq!(blobs::read(&store.blobs, &hash).unwrap(), body);
         }
     }
 }
@@ -1942,7 +1814,6 @@ async fn sync_preserves_native_metadata_and_counts_repeated_attempts() {
 
 #[tokio::test]
 async fn incomplete_lists_providers_and_checks_running_without_a_lock() {
-    use naive_client::SessionLocks;
     let dir = tempfile::tempdir().unwrap();
     let mut state = two_projects();
     state.sessions[1].conversation = Some(reference("claude", "b"));
@@ -1974,7 +1845,6 @@ async fn incomplete_lists_providers_and_checks_running_without_a_lock() {
         .await
         .unwrap()
     );
-    assert!(!db.locks.owned(uuid));
     let (raw, b) = db.backfill_state(uuid).await.unwrap().unwrap();
     assert_eq!(b.next, -1);
     sqlx::query("UPDATE turns SET status='running'")
@@ -1991,7 +1861,6 @@ async fn incomplete_lists_providers_and_checks_running_without_a_lock() {
             .await
             .unwrap()
     );
-    assert!(db.locks.acquire(uuid));
     assert!(
         db.sync_tail(uuid, thread.clone())
             .await
@@ -2667,16 +2536,18 @@ async fn deleting_either_session_removes_its_turn_relations() {
 }
 
 #[tokio::test]
-async fn another_client_relates_turns_of_a_session_it_does_not_own() {
+async fn reserved_sessions_still_allow_relating_turns() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut owner, state, [first, _, third]) = related_store(dir.path()).await;
-    let mut other = Store::open(dir.path()).await.unwrap();
-    other.load().await.unwrap();
-    let saved = other.relate_turns(relation(first, third, "seen")).await;
+    let (owner, state, [first, _, third]) = related_store(dir.path()).await;
+    let _turn = reserve_turn(dir.path(), state.sessions[0].uuid).unwrap();
+    drop(owner);
+    let mut reopened = Store::open(dir.path()).await.unwrap();
+    reopened.load().await.unwrap();
+    let saved = reopened.relate_turns(relation(first, third, "seen")).await;
     assert!(saved.unwrap().is_some());
     let query = about(&[state.sessions[1].uuid]);
-    assert_eq!(owner.turn_relations(query).await.unwrap().len(), 1);
-    assert_eq!(count_relations(&mut owner).await, 1);
+    assert_eq!(reopened.turn_relations(query).await.unwrap().len(), 1);
+    assert_eq!(count_relations(&mut reopened).await, 1);
 }
 
 #[tokio::test]

@@ -313,6 +313,9 @@ pub struct Session {
     pub history_revision: u64,
     /// Advances with any change to the turns or to the state of their history.
     pub revision: u64,
+    /// Advances when fields projected into `SessionSummary` or active turn
+    /// lifecycle change.
+    pub summary_revision: u64,
     /// Choices made for this session. The rest follow the defaults.
     pub options: Settings,
     pub options_revision: u64,
@@ -392,6 +395,7 @@ impl Session {
             seen_activity: activity,
             history_revision: 0,
             revision: 0,
+            summary_revision: 1,
             options,
             options_revision: 0,
             options_run: None,
@@ -610,6 +614,7 @@ impl Session {
             && let Some(Status::Finished(outcome)) = history.last().map(|turn| &turn.status)
         {
             self.summary.result = Some(outcome.into());
+            self.summary_revision += 1;
         }
         let live = self.turns.pop().filter(Turn::active);
         let offset = usize::from(live.is_some());
@@ -621,6 +626,9 @@ impl Session {
         self.turns.extend(live);
         if self.title.is_none() && !self.has_older() {
             self.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
+            if self.title.is_some() {
+                self.summary_revision += 1;
+            }
         }
         self.history_revision += 1;
     }
@@ -637,6 +645,9 @@ impl Session {
         self.turns.splice(..0, turns);
         if !self.has_older() && self.title.is_none() {
             self.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
+            if self.title.is_some() {
+                self.summary_revision += 1;
+            }
         }
         self.history_revision += 1;
     }
@@ -717,9 +728,19 @@ impl Record {
 pub struct Workspace {
     local_history: bool,
     sessions: Vec<Session>,
+    summary_revision: u64,
 }
 
 impl Workspace {
+    pub fn summary_revision(&self) -> u64 {
+        self.summary_revision
+    }
+
+    pub(crate) fn touch_summary(&mut self, id: SessionId) {
+        self.summary_revision += 1;
+        self.sessions[id.0].summary_revision += 1;
+    }
+
     pub fn set_local_history(&mut self, enabled: bool) {
         self.local_history = enabled;
     }
@@ -741,6 +762,7 @@ impl Workspace {
         ) {
             s.setup = setup;
         }
+        self.touch_summary(id);
     }
     pub fn project(&mut self, id: SessionId, directory: PathBuf, record: Record) {
         let s = &mut self.sessions[id.0];
@@ -761,6 +783,7 @@ impl Workspace {
         s.conversation = record.conversation;
         s.parent = record.parent;
         s.revision += 1;
+        self.touch_summary(id);
     }
 
     pub fn observe_queue(&mut self, id: SessionId, text: String) {
@@ -768,6 +791,7 @@ impl Workspace {
         if s.turns.is_empty() {
             s.push_prompt(Some(text));
             s.turns[0].observed = true;
+            self.touch_summary(id);
         }
     }
 
@@ -801,6 +825,7 @@ impl Workspace {
         s.seen_activity = s.activity;
         s.history_revision += 1;
         s.revision += 1;
+        self.touch_summary(id);
     }
 
     pub fn sessions(&self) -> &[Session] {
@@ -845,6 +870,7 @@ impl Workspace {
         record.parent = record.parent.filter(|&p| self.get(p).is_some());
         self.sessions
             .push(Session::new(id, host, directory, record));
+        self.summary_revision += 1;
         id
     }
 
@@ -852,50 +878,72 @@ impl Workspace {
     /// session takes its ID and late events find nothing to change.
     pub fn delete(&mut self, id: SessionId) {
         if let Some(session) = self.sessions.get_mut(id.0) {
+            let next_summary = session.summary_revision + 1;
             let record = Record {
                 deleted: true,
                 uuid: Some(session.uuid),
                 ..Record::default()
             };
             *session = Session::new(id, session.host.take(), PathBuf::new(), record);
+            session.summary_revision = next_summary;
+            self.summary_revision += 1;
             for child in &mut self.sessions {
                 if child.parent == Some(id) {
                     child.parent = None;
+                    child.summary_revision += 1;
                 }
             }
         }
     }
 
     pub fn promote(&mut self, id: SessionId) {
-        if let Some(session) = self.sessions.get_mut(id.0) {
-            session.parent = None;
+        if let Some(session) = self.sessions.get_mut(id.0)
+            && session.parent.take().is_some()
+        {
+            self.touch_summary(id);
         }
     }
 
     /// Record where a session is in the user's workflow. This is not activity.
     pub fn set_stage(&mut self, id: SessionId, stage: Option<String>) {
-        if let Some(session) = self.sessions.get_mut(id.0) {
+        if let Some(session) = self.sessions.get_mut(id.0)
+            && session.stage != stage
+        {
             session.stage = stage;
+            self.touch_summary(id);
         }
     }
 
     pub fn clear_title(&mut self, id: SessionId) {
-        if let Some(s) = self.sessions.get_mut(id.0) {
-            s.title = None;
+        if let Some(s) = self.sessions.get_mut(id.0)
+            && s.title.take().is_some()
+        {
+            self.touch_summary(id);
         }
     }
     pub fn set_title(&mut self, id: SessionId, title: String) {
-        if let Some(session) = self.sessions.get_mut(id.0) {
+        if let Some(session) = self.sessions.get_mut(id.0)
+            && session.title.as_deref() != Some(title.as_str())
+        {
             session.title = Some(title);
+            self.touch_summary(id);
         }
     }
 
     pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) {
         if let Some(session) = self.sessions.get_mut(id.0) {
-            if let Some(state) = state {
-                session.links.insert(key, state);
+            let changed = if let Some(state) = state {
+                if session.links.get(&key) == Some(&state) {
+                    false
+                } else {
+                    session.links.insert(key, state);
+                    true
+                }
             } else {
-                session.links.remove(&key);
+                session.links.remove(&key).is_some()
+            };
+            if changed {
+                self.touch_summary(id);
             }
         }
     }
@@ -909,7 +957,9 @@ impl Workspace {
             return false;
         }
         session.push_prompt(None);
-        !matches!(session.setup, Some(Setup::Running { .. }))
+        let notify = !matches!(session.setup, Some(Setup::Running { .. }));
+        self.touch_summary(id);
+        notify
     }
 
     /// An existing directory is final. Only one setup may run at a time.
@@ -921,6 +971,7 @@ impl Workspace {
             since: Instant::now(),
             step: None,
         };
+        self.touch_summary(id);
         true
     }
 
@@ -934,6 +985,7 @@ impl Workspace {
         if let Some(setup) = self.setup_mut(id) {
             *setup = Setup::Failed(reason);
             self.restore_queued(id);
+            self.touch_summary(id);
         }
     }
 
@@ -951,6 +1003,7 @@ impl Workspace {
         session.project = Some(project).filter(|project| *project != directory);
         session.directory = directory;
         session.setup = None;
+        self.touch_summary(id);
         true
     }
 
@@ -976,7 +1029,9 @@ impl Workspace {
             return None;
         }
         session.project = Some(project).filter(|project| *project != directory);
-        Some(std::mem::replace(&mut session.directory, directory))
+        let old = std::mem::replace(&mut session.directory, directory);
+        self.touch_summary(id);
+        Some(old)
     }
 
     pub fn restore_queued(&mut self, id: SessionId) {
@@ -987,92 +1042,8 @@ impl Workspace {
             session.turns.pop();
             session.history_revision += 1;
             session.revision += 1;
+            self.touch_summary(id);
         }
-    }
-
-    /// Adopt what the client that owns this session saved, including where it
-    /// ended up. Return whether anything changed. The caller checks ownership.
-    /// Only legacy local SQLite rows carry a recoverable draft.
-    pub fn sync(&mut self, id: SessionId, directory: PathBuf, record: Record) -> bool {
-        let Record {
-            uuid: _,
-            project,
-            pending,
-            draft,
-            conversation,
-            previous_conversations,
-            provider_options,
-            title,
-            activity,
-            summary,
-            updated_at,
-            options,
-            backend,
-            stage,
-            parent,
-            links,
-            context,
-            deleted: _,
-        } = record;
-        let placed = !pending
-            && (self.place(id, directory.clone(), project.clone()) || {
-                let project = project.unwrap_or_else(|| directory.clone());
-                self.set_directory(id, directory, project).is_some()
-            });
-        let Some(s) = self.sessions.get_mut(id.0) else {
-            return false;
-        };
-        let restore_draft = s.host.is_none() && s.draft != draft;
-        if s.active_turn().is_some()
-            || !restore_draft
-                && (&s.conversation, &s.title, &s.options) == (&conversation, &title, &options)
-                && s.provider_options == provider_options
-                && s.previous_conversations == previous_conversations
-                && s.parent == parent
-                && s.summary == summary
-                && s.links == links
-                && s.context == context
-                && (s.activity, s.updated_at, &s.backend, &s.stage)
-                    == (activity, updated_at, &backend, &stage)
-        {
-            return placed;
-        }
-        if restore_draft {
-            s.local.draft = draft;
-            s.local.draft_revision += 1;
-        }
-        if s.conversation != conversation || s.previous_conversations != previous_conversations {
-            s.history = if conversation.is_some() {
-                History::Unloaded
-            } else {
-                History::Ready
-            };
-            s.pages = Pagination::Provider(None);
-            s.newer.clear();
-            s.previous_conversations = previous_conversations;
-            s.conversation = conversation;
-            s.turns.clear();
-            s.loading_older = false;
-            s.older_failed = false;
-            s.local.restore_limit = None;
-            s.history_revision += 1;
-            s.revision += 1;
-        }
-        s.title = title;
-        s.activity = activity;
-        s.summary = Summary {
-            read_at: summary.read_at.max(s.summary.read_at),
-            ..summary
-        };
-        s.updated_at = updated_at;
-        s.options = options;
-        s.provider_options = provider_options;
-        s.backend = backend;
-        s.parent = parent;
-        s.stage = stage;
-        s.links = links;
-        s.context = context;
-        true
     }
 
     pub fn set_draft(&mut self, id: SessionId, text: String) -> Option<()> {
@@ -1081,15 +1052,20 @@ impl Workspace {
         if session.draft != text {
             session.updated_at = now_micros();
             session.local.draft = text;
+            self.touch_summary(id);
         }
         Some(())
     }
 
     pub fn set_option(&mut self, id: SessionId, option: String, value: String) {
         if let Some(session) = self.sessions.get_mut(id.0) {
+            let changed = session.options.get(&option) != Some(&value);
             session.dirty_options.insert(option.clone());
             session.options.insert(option, value);
             session.options_revision += 1;
+            if changed {
+                self.touch_summary(id);
+            }
         }
     }
 
@@ -1121,6 +1097,7 @@ impl Workspace {
             session.options_run = None;
             session.dirty_options.clear();
             session.options_revision += 1;
+            self.touch_summary(id);
         }
         true
     }
@@ -1144,11 +1121,14 @@ impl Workspace {
             return false;
         }
         session.title = Some(title);
+        self.touch_summary(id);
         true
     }
 
     pub fn submit(&mut self, id: SessionId) -> Option<Submission> {
-        self.sessions.get_mut(id.0)?.submit(None)
+        let submission = self.sessions.get_mut(id.0)?.submit(None)?;
+        self.touch_summary(id);
+        Some(submission)
     }
 
     pub fn follow_up(
@@ -1161,6 +1141,7 @@ impl Workspace {
         let mut submission = session.submit(Some(text))?;
         session.turns.last_mut()?.origin.clone_from(&origin);
         submission.origin = origin;
+        self.touch_summary(id);
         Some(submission)
     }
 
@@ -1194,8 +1175,14 @@ impl Workspace {
     }
 
     pub fn mark_read(&mut self, id: SessionId, through: i64) {
-        if let Some(s) = self.sessions.get_mut(id.0) {
-            s.summary.read_at = s.summary.read_at.max(through);
+        if let Some(s) = self.sessions.get_mut(id.0)
+            && through > s.summary.read_at
+        {
+            let before = s.summary.unread();
+            s.summary.read_at = through;
+            if s.summary.unread() != before {
+                self.touch_summary(id);
+            }
         }
     }
 
@@ -1310,6 +1297,7 @@ impl Workspace {
         }
         s.activity = activity;
         s.revision += 1;
+        self.touch_summary(id);
     }
 
     pub fn remember_committed(&mut self, committed: &std::collections::HashMap<Uuid, Uuid>) {
@@ -1341,7 +1329,9 @@ impl Workspace {
             s.summary.result = Some(outcome.into());
             s.summary.completed_at = at;
             s.updated_at = at;
+            s.summary_revision += 1;
         }
+        let before_summary = s.summary_revision;
         s.pages = Pagination::Stored(page.before);
         s.older_failed = page.failed.is_some();
         if s.loading_older {
@@ -1355,6 +1345,9 @@ impl Workspace {
             s.finish_window(page.turns);
         }
         s.revision += 1;
+        if s.summary_revision != before_summary || page.recovered.is_some() {
+            self.summary_revision += 1;
+        }
         true
     }
 
@@ -1372,7 +1365,11 @@ impl Workspace {
                 duration_ms,
                 native_turn_id,
                 joined_uuid,
-            } => self.sessions.get_mut(run.session.0).is_some_and(|s| {
+            } => {
+                let Some(s) = self.sessions.get_mut(run.session.0) else {
+                    return false;
+                };
+                let before = s.summary_revision;
                 let run = s.local_run(run);
                 let applied = s.apply(run, change, duration_ms);
                 if applied
@@ -1381,38 +1378,61 @@ impl Workspace {
                 {
                     turn.identify(joined_uuid, native_turn_id);
                 }
+                if s.summary_revision != before {
+                    self.summary_revision += 1;
+                }
                 applied
-            }),
+            }
             AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => false,
-            AgentEvent::Background { run, count } => self
-                .sessions
-                .get_mut(run.session.0)
-                .filter(|s| s.background.0 == Some(run) && s.background.1 != count)
-                .map(|s| s.background.1 = count)
-                .is_some(),
-            AgentEvent::Context { run, context } => self
-                .sessions
-                .get_mut(run.session.0)
-                .filter(|s| s.background.0 == Some(run) && s.context != Some(context))
-                .map(|s| s.context = Some(context))
-                .is_some(),
-            AgentEvent::Options { run, options } => self
-                .sessions
-                .get_mut(run.session.0)
-                .filter(|s| !s.deleted && s.options_run == Some(run))
-                .is_some_and(|s| {
-                    let mut changed = false;
-                    for (key, value) in options {
-                        if !s.dirty_options.contains(&key) && s.options.get(&key) != Some(&value) {
-                            s.options.insert(key, value);
-                            changed = true;
+            AgentEvent::Background { run, count } => {
+                let changed = self
+                    .sessions
+                    .get_mut(run.session.0)
+                    .filter(|s| s.background.0 == Some(run) && s.background.1 != count)
+                    .map(|s| s.background.1 = count)
+                    .is_some();
+                if changed {
+                    self.touch_summary(run.session);
+                }
+                changed
+            }
+            AgentEvent::Context { run, context } => {
+                let changed = self
+                    .sessions
+                    .get_mut(run.session.0)
+                    .filter(|s| s.background.0 == Some(run) && s.context != Some(context))
+                    .map(|s| s.context = Some(context))
+                    .is_some();
+                if changed {
+                    self.touch_summary(run.session);
+                }
+                changed
+            }
+            AgentEvent::Options { run, options } => {
+                let changed = self
+                    .sessions
+                    .get_mut(run.session.0)
+                    .filter(|s| !s.deleted && s.options_run == Some(run))
+                    .is_some_and(|s| {
+                        let mut changed = false;
+                        for (key, value) in options {
+                            if !s.dirty_options.contains(&key)
+                                && s.options.get(&key) != Some(&value)
+                            {
+                                s.options.insert(key, value);
+                                changed = true;
+                            }
                         }
-                    }
-                    if changed {
-                        s.options_revision += 1;
-                    }
-                    changed
-                }),
+                        if changed {
+                            s.options_revision += 1;
+                        }
+                        changed
+                    });
+                if changed {
+                    self.touch_summary(run.session);
+                }
+                changed
+            }
             AgentEvent::History {
                 session,
                 conversation,
@@ -1432,6 +1452,7 @@ impl Workspace {
                 if expected != Some(&conversation) {
                     return false;
                 }
+                let before = s.summary_revision;
                 match result {
                     Err(_) if s.loading_older => {
                         s.loading_older = false;
@@ -1471,13 +1492,18 @@ impl Workspace {
                     }
                 }
                 s.revision += 1;
+                if s.summary_revision != before {
+                    self.summary_revision += 1;
+                }
                 true
             }
         }
     }
 
     pub fn disconnected(&mut self, provider: &str, default: &str, reason: &str) {
+        let mut touched = false;
         for session in &mut self.sessions {
+            let before = session.summary_revision;
             if let Pagination::Provider(Some(cursor)) = &session.pages
                 && cursor
                     .conversation(session)
@@ -1496,6 +1522,10 @@ impl Workspace {
             {
                 session.apply(run, Change::Finished(Outcome::Failed(reason.into())), None);
             }
+            touched |= session.summary_revision != before;
+        }
+        if touched {
+            self.summary_revision += 1;
         }
     }
 }

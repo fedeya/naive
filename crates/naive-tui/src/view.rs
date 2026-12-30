@@ -405,9 +405,16 @@ fn workspace(
     } else {
         naive_ui::DraftCursor::Inactive
     };
+    let mut polls_local_titles = false;
     let panes = layout.compose_with_titles(app, body.width, body.height, cursor, &mut |id| {
-        children.get(&id).map(|term| term.title())
+        children.get(&id).map(|term| {
+            polls_local_titles |= term.is_local();
+            term.title()
+        })
     });
+    if polls_local_titles {
+        hits.redraw_after(std::time::Duration::from_secs(1));
+    }
     editors.prune(app);
     let mut status = None;
     let mut badge = None;

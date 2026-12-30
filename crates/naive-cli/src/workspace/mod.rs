@@ -148,7 +148,8 @@ pub struct Hub {
     windows: HashMap<(u64, u64), crate::ipc::Request>,
     next_shell: u64,
     shells: HashMap<u64, terminal::Shell>,
-    known: HashMap<Uuid, SessionSummary>,
+    known: HashMap<Uuid, (u64, SessionSummary)>,
+    published_revision: Option<u64>,
     locked: HashSet<Uuid>,
     providers: HashMap<String, Provider>,
     pending: HashMap<(u64, Uuid), PendingHistory>,
@@ -175,6 +176,7 @@ impl Hub {
             next_shell: 0,
             shells: Default::default(),
             known: Default::default(),
+            published_revision: None,
             locked: Default::default(),
             providers: Default::default(),
             pending: Default::default(),
@@ -186,7 +188,15 @@ impl Hub {
             restart: None,
         }
     }
+    pub fn has_locked(&self) -> bool {
+        !self.locked.is_empty()
+    }
+
     pub fn refresh_ownership(&mut self, app: &App) {
+        if !app.has_external_locks() && self.locked.is_empty() {
+            return;
+        }
+        app.refresh_external_locks();
         for s in app.live_sessions() {
             let locked = app.read_only(s.id);
             let changed = if locked {
@@ -374,44 +384,59 @@ impl Hub {
             self.broadcast(&E::Notice(text));
         }
         self.plugins(runtime);
-        for s in app.sessions() {
-            let uuid = s.uuid;
-            if s.deleted {
-                if self.known.remove(&uuid).is_some() {
+        let revision = app.workspace().summary_revision();
+        if self.published_revision != Some(revision) {
+            self.published_revision = Some(revision);
+            for s in app.sessions() {
+                let uuid = s.uuid;
+                if s.deleted {
                     self.locked.remove(&uuid);
-                    self.broadcast(&E::SessionDeleted(uuid));
+                    if self.known.remove(&uuid).is_some() {
+                        self.broadcast(&E::SessionDeleted(uuid));
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let summary = SessionSummary::from_session(app.workspace(), s);
-            if self.known.get(&uuid) != Some(&summary) {
-                self.known.insert(uuid, summary.clone());
-                self.broadcast(&E::SessionUpdated(Box::new(summary)));
-            }
-            if let Some(turn) = s.active_turn()
-                && self.runs.insert(turn.id)
-            {
-                let event =
-                    E::TurnStarted(uuid, Box::new(s.shared_turn(&app.default_backend).unwrap()));
-                for (&peer, p) in &mut self.peers {
-                    if p.sessions.contains_key(&uuid)
-                        && self
-                            .pending
-                            .get(&(peer, uuid))
-                            .is_none_or(|request| request.older_only)
-                        && p.session(uuid, &event)
-                    {
-                        self.resets.insert((peer, uuid));
+                if self
+                    .known
+                    .get(&uuid)
+                    .is_some_and(|(known_rev, _)| *known_rev == s.summary_revision)
+                {
+                    continue;
+                }
+                let summary = SessionSummary::from_session(app.workspace(), s);
+                let changed = self.known.get(&uuid).is_none_or(|(_, old)| old != &summary);
+                self.known
+                    .insert(uuid, (s.summary_revision, summary.clone()));
+                if changed {
+                    self.broadcast(&E::SessionUpdated(Box::new(summary)));
+                }
+                if let Some(turn) = s.active_turn()
+                    && self.runs.insert(turn.id)
+                {
+                    let event = E::TurnStarted(
+                        uuid,
+                        Box::new(s.shared_turn(&app.default_backend).unwrap()),
+                    );
+                    for (&peer, p) in &mut self.peers {
+                        if p.sessions.contains_key(&uuid)
+                            && self
+                                .pending
+                                .get(&(peer, uuid))
+                                .is_none_or(|request| request.older_only)
+                            && p.session(uuid, &event)
+                        {
+                            self.resets.insert((peer, uuid));
+                        }
                     }
                 }
             }
+            self.runs.retain(|run| {
+                app.workspace()
+                    .get(run.session)
+                    .and_then(|s| s.active_turn())
+                    .is_some_and(|t| t.id == *run)
+            });
         }
-        self.runs.retain(|run| {
-            app.workspace()
-                .get(run.session)
-                .and_then(|s| s.active_turn())
-                .is_some_and(|t| t.id == *run)
-        });
         for (peer, uuid) in self.resets.drain() {
             let Some(p) = self.peers.get_mut(&peer) else {
                 continue;
@@ -1442,5 +1467,134 @@ mod tests {
                 } if !reason.is_empty()
             )
         }));
+    }
+
+    #[test]
+    fn summary_revision_skips_streaming_deltas_and_publishes_summary_mutations() {
+        let mut config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        app.open("/work".into());
+        let id = app.current().unwrap().id;
+        let uuid = app.sessions()[id.index()].uuid;
+        let (out, _wake) = Outbox::new();
+        hub.peers.insert(
+            1,
+            Peer {
+                remote: false,
+                out,
+                failed: false,
+                sessions: HashMap::from([(uuid, 0)]),
+                terminals: HashMap::new(),
+                colors: [None, None],
+                checks: VecDeque::new(),
+            },
+        );
+        hub.publish(&mut app, &mut config.runtime);
+        let _ = hub.peers[&1].out.events();
+
+        let Effect::Agent(Action::Submit(submission)) = app.submit_shared(id, "hello".into(), None)
+        else {
+            panic!("expected submit");
+        };
+        hub.publish(&mut app, &mut config.runtime);
+        let events = hub.peers[&1].out.events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, E::TurnStarted(u, _) if *u == uuid))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, E::SessionUpdated(s) if s.uuid == uuid))
+        );
+
+        app.workspace_mut().apply(AgentEvent::turn(
+            submission.run,
+            naive_client::Change::Started(naive_client::ConversationRef {
+                provider: "codex".into(),
+                native_id: "thread-1".into(),
+            }),
+        ));
+        hub.publish(&mut app, &mut config.runtime);
+        assert!(
+            hub.peers[&1]
+                .out
+                .events()
+                .iter()
+                .any(|e| matches!(e, E::SessionUpdated(s) if s.uuid == uuid))
+        );
+
+        let rev_before_delta = app.workspace().summary_revision();
+        assert!(app.workspace_mut().apply(AgentEvent::turn(
+            submission.run,
+            naive_client::Change::Delta {
+                item: "msg-1".into(),
+                text: "streaming token".into(),
+            },
+        )));
+        assert_eq!(app.workspace().summary_revision(), rev_before_delta);
+        hub.publish(&mut app, &mut config.runtime);
+        assert!(hub.peers[&1].out.events().is_empty());
+
+        app.workspace_mut().apply(AgentEvent::turn(
+            submission.run,
+            naive_client::Change::Requested(naive_client::Request {
+                data: serde_json::Value::Null,
+                id: "req-1".into(),
+                kind: "approval".into(),
+                title: "Approve".into(),
+                description: String::new(),
+                actions: vec![naive_client::RequestAction {
+                    id: "allow".into(),
+                    label: "Allow".into(),
+                    detail: None,
+                }],
+                responding: false,
+            }),
+        ));
+        assert_ne!(app.workspace().summary_revision(), rev_before_delta);
+        hub.publish(&mut app, &mut config.runtime);
+        assert!(
+            hub.peers[&1]
+                .out
+                .events()
+                .iter()
+                .any(|e| matches!(e, E::SessionUpdated(s) if s.uuid == uuid && s.needs_input))
+        );
+
+        app.workspace_mut().apply(AgentEvent::turn(
+            submission.run,
+            naive_client::Change::Finished(naive_client::Outcome::Completed),
+        ));
+        hub.publish(&mut app, &mut config.runtime);
+        assert!(
+            hub.peers[&1]
+                .out
+                .events()
+                .iter()
+                .any(|e| matches!(e, E::SessionUpdated(s) if s.uuid == uuid && s.activity == 1))
+        );
+
+        assert!(app.set_title(id, "Renamed".into()));
+        hub.publish(&mut app, &mut config.runtime);
+        assert!(
+            hub.peers[&1].out.events().iter().any(
+                |e| matches!(e, E::SessionUpdated(s) if s.title.as_deref() == Some("Renamed"))
+            )
+        );
+
+        assert!(app.delete(id));
+        hub.publish(&mut app, &mut config.runtime);
+        assert!(
+            hub.peers[&1]
+                .out
+                .events()
+                .iter()
+                .any(|e| matches!(e, E::SessionDeleted(u) if *u == uuid))
+        );
     }
 }

@@ -1,12 +1,14 @@
-//! Local session metadata and conversation history. Each client writes through one connection outside the
-//! UI loop, and several clients can share the database.
+//! Local session metadata and conversation history. One workspace owns each
+//! data directory exclusively while read-only snapshots can still inspect it.
 use std::{
+    collections::HashMap,
     env,
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
 };
 
+use naive_client::Uuid;
 use sqlx::{
     ConnectOptions, Connection, SqliteConnection, migrate::Migrator, sqlite::SqliteConnectOptions,
 };
@@ -18,14 +20,14 @@ mod history;
 pub use history::*;
 mod locks;
 mod sessions;
-pub use locks::{Locks, reserve_turn};
+pub use locks::{Locks, TurnReservation, reserve_turn};
 #[cfg(test)]
 mod tests;
 
 pub use sessions::read_sessions;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
-const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+const LOCK_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub fn data_dir() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("NAIVE_DATA_DIR").filter(|p| !p.is_empty()) {
@@ -45,7 +47,7 @@ pub struct Store {
     blobs: PathBuf,
     media: Option<Media>,
     locks: Locks,
-    data_version: i64,
+    keys: HashMap<Uuid, i64>,
     _lock: File,
 }
 
@@ -80,55 +82,37 @@ impl Store {
     pub async fn open(dir: &Path) -> io::Result<Self> {
         private_dir(dir)?;
         let lock = private_file(&dir.join("naive.lock"))?;
-        let path = dir.join("naive.db");
-        private_file(&path)?;
-        let latest = MIGRATOR.iter().map(|m| m.version).max().unwrap_or(0);
         let deadline = Instant::now() + LOCK_TIMEOUT;
-        let connection = loop {
-            if granted(lock.try_lock_shared())? {
-                let mut connection = connect(&path).await?;
-                let (version, mode): (i64, String) = sqlx::query_as(
-                    "SELECT user_version, journal_mode FROM pragma_user_version, pragma_journal_mode",
-                )
-                    .fetch_one(&mut connection)
-                    .await
-                    .map_err(io::Error::other)?;
-                if version >= latest && mode == "wal" {
-                    migrate(&mut connection).await.map_err(io::Error::other)?;
-                    break connection;
-                }
-                connection.close().await.map_err(io::Error::other)?;
-                lock.unlock()?;
-            }
+        loop {
             if granted(lock.try_lock())? {
-                let mut connection = connect(&path).await?;
-                let mode: String = sqlx::query_scalar("PRAGMA journal_mode = WAL")
-                    .fetch_one(&mut connection)
-                    .await
-                    .map_err(io::Error::other)?;
-                if mode != "wal" {
-                    return Err(io::Error::other("SQLite could not enable WAL mode"));
-                }
-                migrate(&mut connection).await.map_err(io::Error::other)?;
-                connection.close().await.map_err(io::Error::other)?;
-                lock.unlock()?;
-                continue;
+                break;
             }
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "A different version of Naive is using this database. Close it and try again",
+                    "Another Naive workspace is using this data directory · run `naive stop` or set NAIVE_DATA_DIR",
                 ));
             }
             sleep(Duration::from_millis(25)).await;
-        };
+        }
+        let path = dir.join("naive.db");
+        private_file(&path)?;
+        let mut connection = connect(&path).await?;
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode = WAL")
+            .fetch_one(&mut connection)
+            .await
+            .map_err(io::Error::other)?;
+        if mode != "wal" {
+            return Err(io::Error::other("SQLite could not enable WAL mode"));
+        }
+        migrate(&mut connection).await.map_err(io::Error::other)?;
         Ok(Self {
             connection,
             search: SearchReader::new(&path),
             locks: Locks::new(dir)?,
+            keys: HashMap::new(),
             blobs: dir.join("blobs"),
             media: None,
-            data_version: 0,
             _lock: lock,
         })
     }
