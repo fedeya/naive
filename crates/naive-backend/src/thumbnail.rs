@@ -6,7 +6,7 @@ use std::{
     io::{BufReader, Cursor, Read},
     os::unix::fs::MetadataExt,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -36,9 +36,121 @@ fn read(file: &File) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+const MAX_SVG_PIXELS: f64 = 16_000_000.0;
+
+fn fonts() -> &'static resvg::usvg::FontdbResolver {
+    static FONTS: OnceLock<resvg::usvg::FontdbResolver> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        resvg::usvg::FontdbResolver::new(|| {
+            let mut db = resvg::usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            let fallback = db
+                .faces()
+                .next()
+                .and_then(|face| face.families.first())
+                .map(|(name, _)| name.clone());
+            if let Some(fallback) = fallback {
+                let missing = |db: &resvg::usvg::fontdb::Database, family| {
+                    db.query(&resvg::usvg::fontdb::Query {
+                        families: &[family],
+                        ..Default::default()
+                    })
+                    .is_none()
+                };
+                if missing(&db, resvg::usvg::fontdb::Family::SansSerif) {
+                    db.set_sans_serif_family(fallback.clone());
+                }
+                if missing(&db, resvg::usvg::fontdb::Family::Serif) {
+                    db.set_serif_family(fallback.clone());
+                }
+                if missing(&db, resvg::usvg::fontdb::Family::Monospace) {
+                    db.set_monospace_family(fallback);
+                }
+            }
+            db
+        })
+    })
+}
+
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let mut slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    slice = &slice[..slice.len().min(4096)];
+    while let Some(i) = slice.iter().position(|b| !b.is_ascii_whitespace()) {
+        slice = &slice[i..];
+        if let Some(rest) = slice.strip_prefix(b"<?") {
+            let Some(end) = rest.windows(2).position(|w| w == b"?>") else {
+                return false;
+            };
+            slice = &rest[end + 2..];
+        } else if let Some(rest) = slice.strip_prefix(b"<!--") {
+            let Some(end) = rest.windows(3).position(|w| w == b"-->") else {
+                return false;
+            };
+            slice = &rest[end + 3..];
+        } else if slice.len() >= 9 && slice[..9].eq_ignore_ascii_case(b"<!doctype") {
+            let Some(end) = slice.iter().position(|&b| b == b'>') else {
+                return false;
+            };
+            slice = &slice[end + 1..];
+        } else {
+            return slice.len() >= 4
+                && slice[..4].eq_ignore_ascii_case(b"<svg")
+                && slice
+                    .get(4)
+                    .is_some_and(|&b| b.is_ascii_whitespace() || b == b'>' || b == b'/');
+        }
+    }
+    false
+}
+
+fn decode_svg(bytes: &[u8]) -> Option<DynamicImage> {
+    let options = resvg::usvg::Options {
+        resources_dir: None,
+        font_family: "sans-serif".to_owned(),
+        ..Default::default()
+    };
+    let mut resolvers = resvg::usvg::Resolvers {
+        font: fonts(),
+        ..Default::default()
+    };
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+    let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers).ok()?;
+    let size = tree.size();
+    let (w, h) = (f64::from(size.width()), f64::from(size.height()));
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let mut scale = (f64::from(MAX_SIDE) / w)
+        .min(f64::from(MAX_SIDE) / h)
+        .min(2.0);
+    let area = (w * scale) * (h * scale);
+    if area > MAX_SVG_PIXELS {
+        scale *= (MAX_SVG_PIXELS / area).sqrt();
+    }
+    let pw = (w * scale).round().clamp(1.0, f64::from(MAX_SIDE)) as u32;
+    let ph = (h * scale).round().clamp(1.0, f64::from(MAX_SIDE)) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(pw, ph)?;
+    let transform = resvg::tiny_skia::Transform::from_scale(
+        pw as f32 / size.width(),
+        ph as f32 / size.height(),
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let mut rgba = Vec::with_capacity((pw as usize) * (ph as usize) * 4);
+    for pixel in pixmap.pixels() {
+        let color = pixel.demultiply();
+        rgba.extend_from_slice(&[color.red(), color.green(), color.blue(), color.alpha()]);
+    }
+    Some(DynamicImage::ImageRgba8(image::RgbaImage::from_raw(
+        pw, ph, rgba,
+    )?))
+}
+
 fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     if bytes.len() as u64 > MAX_BYTES {
         return None;
+    }
+    if looks_like_svg(bytes) {
+        return decode_svg(bytes);
     }
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -1032,5 +1144,46 @@ mod tests {
             assert_eq!((graphic.width, graphic.height), expected);
             assert_eq!((pixels.width(), pixels.height()), expected);
         }
+    }
+
+    #[test]
+    fn svg_decodes_crisp_rgba_with_text_and_blocks_external_resources() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.png");
+        let png = encode(&DynamicImage::new_rgb8(8, 8)).unwrap();
+        std::fs::write(&secret, STANDARD.decode(&*png.png).unwrap()).unwrap();
+
+        let svg = format!(
+            "\u{feff}<?xml version=\"1.0\"?><!-- diagram -->\
+             <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"60\" height=\"30\">\
+             <rect x=\"0\" y=\"0\" width=\"30\" height=\"30\" fill=\"#ff0000\" fill-opacity=\"0.5\"/>\
+             <image href=\"{}\" x=\"30\" y=\"0\" width=\"30\" height=\"30\"/>\
+             <text x=\"4\" y=\"20\" font-size=\"14\" fill=\"#00ff00\">OK</text>\
+             </svg>",
+            secret.display()
+        );
+        let decoded = decode(svg.as_bytes())
+            .expect("SVG should decode")
+            .into_rgba8();
+        assert_eq!(decoded.dimensions(), (120, 60));
+
+        let Rgba([r, g, b, a]) = *decoded.get_pixel(2, 2);
+        assert!(r >= 250 && g == 0 && b == 0 && (120..=135).contains(&a));
+
+        let Rgba([_, _, _, external_alpha]) = *decoded.get_pixel(90, 15);
+        assert_eq!(external_alpha, 0, "external <image> href must not load");
+
+        let has_green = decoded
+            .pixels()
+            .any(|Rgba([r, g, _, a])| *g > 150 && *r < 80 && *a > 100);
+        assert!(has_green, "SVG <text> should rasterize visible pixels");
+
+        let huge = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="10000"><rect width="20000" height="10000" fill="#123456"/></svg>"##;
+        let clamped = decode(huge).expect("oversized SVG should scale down");
+        assert!(clamped.width() <= MAX_SIDE && clamped.height() <= MAX_SIDE);
+        assert!((clamped.width() as u64) * (clamped.height() as u64) <= MAX_SVG_PIXELS as u64);
+
+        assert!(decode(b"<svg><broken").is_none());
+        assert!(decode(b"<html><body>not svg</body></html>").is_none());
     }
 }

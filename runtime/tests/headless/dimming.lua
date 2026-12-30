@@ -122,7 +122,7 @@ end
 
 local function conversation(size)
   local app = naive.headless.new(size or { width = 150, height = 36, backend = "unanswered" })
-  app:lua("naive.group('notifications'):clear()")
+  app:lua("naive.scope('notifications', { clear = true }):close()")
   app:open("/work/dimming")
   app:submit("Explain the parser")
   app:notify("reply", { session = 1, text = "Read `src/parser.rs`\n\n```lua\nlocal value = 1\n```\n\nIt is ready" })

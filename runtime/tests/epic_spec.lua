@@ -39,7 +39,7 @@ end
 
 local function context(target)
   local event = { session = target, text = "Work", context = "Earlier chat" }
-  naive.dispatch("session.before_submit", event)
+  naive.sessions.before_submit:run(event)
   return event.context
 end
 
@@ -178,18 +178,19 @@ t.it("counts reported turn usage and distinct PRs only within the epic", functio
     local delivery, tokens, pulls = epic.metrics(lead, epic.tasks(sessions, 1))
     return { delivery, tokens }, pulls
   end
+  local clock <close> = t.stub(naive, { defer = function(_, callback) callback() end })
   t.eq({ "", "" }, (measure()))
   for _, id in ipairs({ 1, 2, 2, 3, 4 }) do
-    naive.dispatch("session.signal", { session = sessions[id], data = { kind = "token_usage", tokens = 400 } })
+    naive.sessions.events.signal:emit({ session = sessions[id], data = { kind = "token_usage", tokens = 400 } })
   end
   t.eq(nil, sessions[4].links["naive:epic:tokens"])
   local url = "https://github.com/example/api/pull/1"
   sessions[2].links[url], sessions[3].links[url] = "merged", "open"
   naive.g.github = false
-  naive.dispatch("github.link", { session_id = 3, url = url })
+  require("naive.github").linked:emit({ session_id = 3, url = url })
   assert(lead.links["naive:epic:first_pr"])
   lead.links["naive:epic:first_pr"] = "230"
-  naive.dispatch("github.link", { session_id = 2, url = url })
+  require("naive.github").linked:emit({ session_id = 2, url = url })
   t.eq({ "1 PR · 1 merged · first link 2m", "1.6k tokens · 400 coordinator" }, (measure()))
   lead.links["https://github.com/EXAMPLE/api/pull/1"] = "linked"
   lead.links["https://github.com/example/web/pull/1"] = "open"
@@ -238,7 +239,7 @@ t.it("tells a session what changed in the notes since it last saw them", functio
   disk["/epics/a.md"] = notes
   local event = { session = sessions[2], text = "Work", cancelled = true }
   local before = sessions[2].links["naive:epic:known"]
-  naive.dispatch("session.before_submit", event)
+  naive.sessions.before_submit:run(event)
   t.eq({ nil, before }, { event.context, sessions[2].links["naive:epic:known"] })
 end)
 

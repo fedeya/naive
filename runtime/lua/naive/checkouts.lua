@@ -348,7 +348,7 @@ end
 function M.prepare(id, path)
   local session = naive.sessions.list({ id = id })[1]
   if session then forget(session.uuid) end
-  local event = naive.dispatch("session.before_prepare", { session = session, source = M.create })
+  local event = naive.sessions.before_prepare:run({ session = session, source = M.create })
   event.source(path, function(checkout, reason)
     if checkout then return naive.sessions.place(id, checkout) end
     naive.sessions.fail(id, reason or "unknown error")

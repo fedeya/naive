@@ -5,19 +5,28 @@ local projects = require("naive.projects")
 local M = {}
 
 local provisional = {}
-local cleanup = naive.group("empty_sessions", { clear = true, role = "client" })
+local cleanup = naive.scope("empty_sessions", { clear = true, role = "client" })
 
-cleanup:on("session.create", function(event)
+local function keep(id)
+  if provisional[id] then
+    provisional[id]()
+    provisional[id] = nil
+  end
+end
+
+cleanup:on(naive.sessions.events.created, function(event)
   local session = event.session
-  if session.active and not session.parent then provisional[session.id] = true end
+  if session.active and not session.parent then
+    local id = session.id
+    keep(id)
+    provisional[id] = cleanup:watch(naive.sessions.state(session), function(current, previous)
+      if current.provider ~= previous.provider then keep(id) end
+    end)
+  end
 end)
 
-cleanup:on("terminal.open_requested", function(event)
-  provisional[event.session_id] = nil
-end)
-
-cleanup:on("session.backend_changed", function(event)
-  provisional[event.session.id] = nil
+cleanup:on(naive.terminals.open_requested, function(event)
+  keep(event.session_id)
 end)
 
 ---@param session Naive.Session
@@ -40,10 +49,10 @@ local function discard_empty(id)
   if candidate and empty(candidate) then naive.sessions.delete(candidate.id) end
 end
 
-cleanup:on("session.enter", function(event)
+cleanup:watch(naive.workspace.active_session, function(active)
   for id in pairs(provisional) do
-    if id ~= event.session.id then
-      provisional[id] = nil
+    if id ~= active then
+      keep(id)
       discard_empty(id)
     end
   end
@@ -293,8 +302,10 @@ function M.root(key)
 end
 
 local entered
-naive.group("session_view", { clear = true, role = "client" }):on("session.enter", function(event)
-  local key = M.located(event.session)
+naive.scope("session_view", { clear = true, role = "client" }):watch(naive.workspace.active_session, function(id)
+  local session = id and naive.sessions.list({ id = id })[1]
+  if not session then return end
+  local key = M.located(session)
   if key ~= entered and viewing then
     viewing = nil
     naive.ui.redraw()

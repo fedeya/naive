@@ -4,7 +4,8 @@ local pr = api.pull_url
 local bridge = naive.bridge
 
 return function(M)
-  local group = naive.group("github", { clear = true, role = "daemon" })
+  local scans = naive.stream.new({ deferred = true })
+  local group = naive.scope("github", { clear = true, role = "daemon" })
 
   local function tracked(session)
     local urls = {}
@@ -60,7 +61,7 @@ return function(M)
       end
     end
     if #merged > 0 then
-      naive.emit("github.merged", { session = session, urls = merged })
+      M.merged:emit({ session = session, urls = merged })
     end
   end
 
@@ -95,7 +96,7 @@ return function(M)
     end
   end
 
-  naive.group("auto_settle", { clear = true, role = "daemon" }):on("github.merged", function(event)
+  naive.scope("auto_settle", { clear = true, role = "daemon" }):on(M.merged, function(event)
     if naive.g.auto_settle == false then
       return
     end
@@ -189,7 +190,7 @@ return function(M)
   local next_check = next_scan
   local function scan()
     if naive.g.github ~= false then
-      naive.emit("github.scan")
+      scans:emit(true)
     end
   end
 
@@ -215,7 +216,7 @@ return function(M)
       end)
     end
     running = false
-    if naive.g.github == false then
+    if group.closed or naive.g.github == false then
       return
     end
     local now = os.time()
@@ -241,7 +242,7 @@ return function(M)
     naive.defer(delay * 1000, scan, watch)
   end
 
-  group:on("github.scan", function()
+  group:on(scans, function()
     if naive.g.github == false then
       return
     end
@@ -299,7 +300,7 @@ return function(M)
     if not state or state == "unlinked" then
       state = "linked"
       naive.sessions.set_link(ctx.session, url, state)
-      naive.emit("github.link", { session_id = ctx.session, url = url })
+      M.linked:emit({ session_id = ctx.session, url = url })
     end
     return { url = url, state = state }
   end
@@ -329,16 +330,17 @@ return function(M)
     end
   end)
 
-  group:on("github.link", function(event)
+  group:on(M.linked, function(event)
     if naive.g.github ~= false then
       refresh(event.session_id)
     end
   end, { desc = "Verify linked pull request" })
 
-  group:on("session.finish", function(event)
+  group:on(naive.sessions.events.finished, function(event)
     if naive.g.github ~= false then
       refresh(event.session.id)
     end
   end, { desc = "Refresh pull requests" })
+  group:defer(function() naive.cancel_timer(scan) end)
   naive.defer(1000, scan)
 end

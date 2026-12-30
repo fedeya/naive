@@ -1,8 +1,8 @@
 local t = require("test")
 local suggestions = require("naive.suggestions")
 naive.defer = function(_, fn) fn() end
-naive.group("delegation"):clear()
-naive.group("lineage"):clear()
+naive.scope("delegation", { clear = true }):close()
+naive.scope("lineage", { clear = true }):close()
 
 local function session()
   return {
@@ -12,7 +12,7 @@ local function session()
 end
 
 local function offer(s, text)
-  naive.emit("session.signal", { session = s, data = { kind = "prompt_suggestion", text = text } })
+  naive.sessions.events.signal:emit({ session = s, data = { kind = "prompt_suggestion", text = text } })
   return suggestions.for_draft(s)
 end
 
@@ -96,4 +96,35 @@ t.describe("Prompt suggestions", function()
     s.status = "error"
     t.eq(nil, offer(s, "Again"))
   end)
+end)
+
+t.it("redraws only the tracked suggestion and releases it on invalidation or scope clear", function(app)
+  local s, other = session(), session()
+  other.id, other.uuid = 2, "s2"
+  naive.ui.root(function()
+    suggestions.for_draft(s)
+    return naive.ui.text("Draft")
+  end)
+  app:open("/demo")
+  naive.sessions.list = t.session_list({ assert(app:current()) })
+  app:panes(96, 24)
+  local count = 0
+  local stub <close> = t.stub(naive.ui, { redraw = function() count = count + 1 end })
+  offer(other, "Elsewhere")
+  t.eq(0, count)
+  offer(s, "Try it")
+  t.eq(1, count)
+  s.background = 1
+  naive._route("session.background", { session = s })
+  t.eq(nil, suggestions.for_draft(s))
+  t.eq(2, count)
+  s.background = 0
+  naive._route("session.background", { session = s })
+  offer(s, "Another")
+  naive._route("session.backend_changed", { session = s })
+  t.eq(nil, suggestions.for_draft(s))
+  offer(s, "Last")
+  naive.scope("suggestions", { clear = true }):close()
+  t.eq(nil, suggestions.for_draft(s))
+  t.eq(nil, offer(s, "Too late"))
 end)

@@ -105,6 +105,9 @@ local function without_client()
   naive.commands.add = nothing
   naive.commands.open = wrong("naive.commands.open")
   naive.colorscheme = nothing
+  naive.markdown.blocks = {}
+  naive.markdown.register, naive.markdown.clear = nothing, nothing
+  naive.markdown.on_change = ignored
 
   local ui = naive.ui
   ui.root, ui.redraw, ui.float, ui.panel = nothing, nothing, ignored, nothing
@@ -171,6 +174,21 @@ end
 
 ---The host adds the registry of agents just before init.lua.
 function M.install_backends()
+  local ready = naive.state.atom({})
+  naive.backends.options_ready = ready
+  local changed = naive.stream.new({ name = "backends.options_changed" })
+  naive.backends.options_changed = changed
+  function M.options_received(backend)
+    local before = ready:get()
+    if not before[backend] then
+      local next = {}
+      for name in pairs(before) do next[name] = true end
+      next[backend] = true
+      ready:set(next)
+    end
+    changed:emit(backend)
+  end
+  if client then require("naive.defaults.arguments").install() end
   if daemon then
     return
   end

@@ -53,13 +53,17 @@ function M.switching(session)
 end
 
 ---@param session Naive.Session
-function M.agent_label(session)
+local function label_for(session)
   local label = M.agent(session.provider)
   if M.switching(session) then
-    return naive.dispatch("session.agent_label", { session = session, label = label }).label
+    return M.agent_label:run({ session = session, label = label }).label
   end
   return label
 end
+
+---@class Naive.LabelHook: Naive.Hook<Naive.AgentLabel>
+---@overload fun(session: Naive.Session): string
+M.agent_label = naive.hook._callable("conversation.agent_label", label_for)
 
 function M.each_message(turn, visit)
   visit("User", turn.prompt)

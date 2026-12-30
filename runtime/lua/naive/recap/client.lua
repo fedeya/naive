@@ -1,167 +1,102 @@
 local ui = require("naive.ui")
-local group = naive.group("recap", { clear = true, role = "client" })
-local R = {}
+local group = naive.scope("recap", { clear = true, role = "client" })
+local workspace, state = naive.workspace, naive.state
+local R, notes = {}, {}
+local displays = state.atom({})
 
-local notes = {}
-local attached, focused = false, false
-
-local function clear(id)
-  local note = notes[id]
-  if not note then
-    return
-  end
-  notes[id] = nil
-  if note.expire then
-    naive.cancel_timer(note.expire)
-  end
-  if note.shown then
-    ui.redraw()
-  end
-  for _, stop in ipairs(note.listeners) do
-    stop()
-  end
-end
-
-local function away(note)
-  return not focused or not naive.resources.visible(note.resource)
-end
-
-local function generate(note)
-  local id = note.id
-  if notes[id] ~= note then
-    return
-  end
-  if not note.manual and (not attached or not away(note) or naive.g.recap == false) then
-    note.started = false
-    return
-  end
-  local recap, reason = naive.bridge.call("recap.generate", { session = note.uuid, agent = note.agent }, nil, { host = note.host })
-  if notes[id] ~= note then
-    return
-  end
-  if not recap or not recap.text then
-    if note.manual and not (recap and recap.stale) then
-      naive.notify(reason or "No recap available")
-    end
-    return clear(id)
-  end
-  note.text = recap.text
-  note.shown = note.manual or not away(note)
-  if note.shown then
-    ui.redraw()
-  end
-end
-
-local function request(note)
-  if note.started then
-    return
-  end
-  note.started = true
-  naive.defer(0, function()
-    generate(note)
+local function display(id, text)
+  displays:update(function(before)
+    if before[id] == text then return before end
+    local after = {}
+    for key, value in pairs(before) do after[key] = value end
+    after[id] = text
+    return after
   end)
 end
 
-local function update(note)
-  if notes[note.id] ~= note then
-    return
-  end
-  if not note.manual and naive.g.recap == false then
-    return clear(note.id)
-  end
-  if not away(note) then
-    if note.text and not note.shown then
-      note.shown = true
-      ui.redraw()
-    end
-  elseif note.shown then
-    clear(note.id)
-  elseif attached and note.ready then
-    request(note)
-  end
-end
-
-local function track(session)
+local function track(session, requested)
   local id, resource = session.id, session.conversation
-  local note = { id = id, uuid = session.uuid, host = session.host, resource = resource, agent = session.conversation_provider }
+  if notes[id] then notes[id].scope:close() end
+  local scope = naive.resources.scope(resource):child()
+  local remove = group:defer(function() scope:close() end)
+  local live = naive.sessions.state(session)
+  local visible = naive.resources.visibility(resource)
+  local note = { scope = scope, manual = state.atom(requested == true), ready = state.atom(false), text = state.atom(nil) }
   notes[id] = note
-  local function changed()
-    update(note)
+  scope:defer(function()
+    remove()
+    if notes[id] == note then
+      notes[id] = nil
+      display(id, nil)
+    end
+  end)
+  scope:watch(function() return live:get().revision end, function() scope:close() end)
+
+  local away = state.computed(function() return not workspace.focused:get() or not visible:get() end)
+  local function generate()
+    naive.sleep(0)
+    if not note.manual:get() and (not workspace.attached:get() or not away:get() or naive.g.recap == false) then
+      note.started = false
+      return
+    end
+    local s = live:get()
+    local recap, reason = naive.bridge.call("recap.generate", {
+      session = s.uuid, agent = s.conversation_provider,
+    }, nil, { host = s.host })
+    if recap and recap.text then return note.text:set(recap.text) end
+    if note.manual:get() and not (recap and recap.stale) then
+      naive.notify(reason or "No recap available")
+    end
+    scope:close()
   end
-  note.listeners = {
-    resource:on("visible", changed),
-    resource:on("hidden", changed),
-    resource:on("dispose", function()
-      clear(id)
-    end),
-  }
-  return note
+
+  scope:effect(function()
+    local manual, text, hidden = note.manual:get(), note.text:get(), away:get()
+    if not manual and naive.g.recap == false then return scope:close() end
+    if hidden and note.shown then return scope:close() end
+    if text and (manual or not hidden) then
+      note.shown = true
+      display(id, text)
+    elseif not text and (manual or note.ready:get() and workspace.attached:get() and hidden) then
+      if manual then display(id, "Summarizing…") end
+      if not note.started then
+        note.started = true
+        scope:spawn(generate)
+      end
+    end
+  end)
+  return note, scope
 end
 
-group:on("workspace.focus", function(event)
-  attached, focused = event.attached, event.focused
-  for _, note in pairs(notes) do
-    update(note)
-  end
-end)
-
-local function reset(event)
-  clear(event.session.id)
-end
-group:on("session.before_submit", reset)
-group:on("session.start", reset)
-group:on("session.backend_changed", reset)
-group:on("session.finish", function(event)
+group:on(naive.sessions.events.finished, function(event)
   local session = event.session
-  clear(session.id)
-  if event.outcome ~= "completed" or naive.g.recap == false or session.visited == 0 then
-    return
-  end
-  if not naive.agent.providers[session.conversation_provider] then
-    return
-  end
+  if event.outcome ~= "completed" or naive.g.recap == false or session.visited == 0 then return end
+  if not naive.agent.providers[session.conversation_provider] then return end
   local latest = naive.sessions.turns(session.id, { last = 1, items = 0 })
-  if not latest or not latest[1] or latest[1].index < 3 then
-    return
-  end
-  local note = track(session)
-  function note.expire()
-    note.ready = true
-    update(note)
-  end
-  naive.defer(180000, note.expire)
+  if not latest or not latest[1] or latest[1].index < 3 then return end
+  local note, scope = track(session)
+  scope:spawn(function()
+    naive.sleep(180000)
+    note.ready:set(true)
+  end)
 end, { desc = "Prepare a recap while the conversation is out of sight" })
 
 function R.command()
   local session = naive.sessions.list({ active = true })[1]
-  if not session then
-    return
-  end
-  if session.busy then
-    return naive.notify("Wait for this turn to finish")
-  end
+  if not session then return end
+  if session.busy then return naive.notify("Wait for this turn to finish") end
   if not naive.agent.providers[session.conversation_provider] then
     return naive.notify("No recap agent for this session")
   end
-  local note = notes[session.id] or track(session)
-  note.manual = true
-  if note.text then
-    note.shown = true
-    return
-  end
-  return request(note)
+  local note = notes[session.id] or track(session, true)
+  note.manual:set(true)
 end
 
 ---@param ctx Naive.ConversationContext
 function R.render(ctx)
-  local note = notes[ctx.session.id]
-  if not note or not ctx.owns_draft or ctx.height < 5 or ctx.width < 15 then
-    return
-  end
-  local text = note.shown and note.text or note.manual and "Summarizing…"
-  if not text then
-    return
-  end
+  if not ctx.owns_draft or ctx.height < 5 or ctx.width < 15 then return end
+  local text = displays:get()[ctx.session.id]
+  if not text then return end
   local width, lines = ctx.width - 10, {}
   if ctx.height >= 10 then
     lines[1] = {}

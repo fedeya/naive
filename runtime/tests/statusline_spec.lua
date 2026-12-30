@@ -63,12 +63,19 @@ t.it("puts Git next to the mode, activity on the right and the agent in the comp
 end)
 
 t.it("ignores late Git output and counts only numeric unstaged changes", function()
-  local git = require("naive.components.status_git")
+  local segment = require("naive.components.status_git")
+  local function git(cwd, host)
+    local value = naive.ui._track(true, segment, cwd, host)
+    naive.state._finish_demands()
+    return value
+  end
   local timers, calls, redraws = {}, {}, 0
   naive.ui.redraw = function() redraws = redraws + 1 end
   naive.defer = function(ms, callback) timers[ms] = callback end
-  naive.system = function(command, opts, callback)
-    calls[#calls + 1] = { cmd = command[2], cwd = opts.cwd, done = callback }
+  naive.system = function(command, opts)
+    return naive.task.wait(function(done)
+      calls[#calls + 1] = { cmd = command[2], cwd = opts.cwd, done = done }
+    end)
   end
   git("/old")
   timers[0]()
@@ -112,9 +119,10 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   t.eq({ nil, count }, { git("/new").ahead, #calls })
   calls[refresh()].done({ code = 128 })
   t.eq(nil, git("/new").branch)
-  git(nil)
-  timers[0]()
   local last = #calls
+  t.eq({}, git(nil))
+  timers[0]()
+  t.eq(last, #calls)
   timers[30000]()
   t.eq(last, #calls)
 end)
@@ -173,4 +181,43 @@ t.it("opens each tracked PR from its own status span", function()
     if span.on_click then span.on_click() end
   end
   t.eq({ url .. "1", url .. "3" }, opened)
+end)
+
+t.it("releases mounted Git work on detach, narrow layouts and disable", function()
+  local render = require("naive.components.statusline")
+  local session = { id = 1, active = true, provider = "codex", status = "done", options = {}, links = {},
+    cwd = "/tree", host = "studio", ready = true }
+  local calls, stopped, load = 0, 0, nil
+  local timer <close> = t.stub(naive, {
+    defer = function(ms, fn) if ms == 0 then load = fn end end,
+  })
+  local host <close> = t.stub(naive.host, {
+    system = function(_, opts)
+      assert(opts.host == "studio" and opts.cwd == "/tree")
+      calls = calls + 1
+      return naive.task.wait(function() return function() stopped = stopped + 1 end end)
+    end,
+  })
+  local function draw(width)
+    load = nil
+    naive.ui._track(true, render, {
+      active = 1, session = session, sessions = { session }, terminals = {},
+      surfaces = { mode = 1, statusline = 2 }, width = width, height = 24,
+    })
+    naive.state._finish_demands()
+    if load then load() end
+  end
+  draw(120)
+  draw(120)
+  t.eq({1,0}, {calls,stopped})
+  naive.workspace.attached:set(false)
+  t.eq({1,1}, {calls,stopped})
+  naive.workspace.attached:set(true)
+  naive.workspace.focused:set(true)
+  draw(45)
+  t.eq({2,2}, {calls,stopped})
+  draw(120)
+  naive.g.statusline_git = false
+  draw(120)
+  t.eq({3,3}, {calls,stopped})
 end)

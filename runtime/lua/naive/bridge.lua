@@ -1,6 +1,8 @@
 local tasks = require("naive.task")
+local outside = require("naive.events").outside_render
 
 ---@class Naive.Bridge
+---@field connected Naive.Observable<boolean>
 local M = {}
 
 ---@class Naive.BridgeMessage
@@ -13,6 +15,8 @@ local M = {}
 ---@field unhandled? boolean No handler was registered on this peer.
 
 local combined = naive.role == "combined"
+local connection_state = naive.state.atom(combined)
+M.connected = connection_state
 ---@type table<string, function[]>, table<string, function>
 local listeners, handlers = {}, {}
 local daemon = naive.role == "daemon"
@@ -266,17 +270,33 @@ function M.shared(name, changed)
   ---@type table<string|false, table<string|integer, any>> The primary is false.
   local tables = { [false] = {} }
   local S = {}
+  local observed = {}
+  local function publish(key, value, host)
+    local cells = observed[host or false]
+    if cells and cells[key] then cells[key]:set(value) end
+  end
   local remove, mirror, disposed
   function S.get(key, host)
+    if key == nil then return end
     local values = tables[host or false]
-    return values and values[key]
+    if not naive.state._tracking() then return values and values[key] end
+    local cells = observed[host or false]
+    if not cells then
+      cells = setmetatable({}, { __mode = "v" })
+      observed[host or false] = cells
+    end
+    local cell = cells[key] or naive.state.atom(values and values[key])
+    cells[key] = cell
+    return cell:get()
   end
   function S.set(key, value)
+    outside("shared.set")
     assert(not disposed, "disposed " .. name)
     assert(not client, "only the daemon writes " .. name)
     assert(type(key) == "string" or math.type(key) == "integer", "expected a text or integer key")
     local values = tables[false]
     values[key] = plain(value)
+    publish(key, values[key])
     if combined then
       if changed then
         changed(key, values[key])
@@ -294,10 +314,11 @@ function M.shared(name, changed)
       return entries
     end)
   elseif client then
-    local function apply(entry, host)
+    local function apply(entry, host, loading)
       tables[host or false] = tables[host or false] or {}
       tables[host or false][entry.key] = entry.value
-      if changed then
+      publish(entry.key, entry.value, host)
+      if changed and not loading then
         changed(entry.key, entry.value, host)
       end
     end
@@ -310,13 +331,21 @@ function M.shared(name, changed)
           return
         end
         local old = tables[host or false] or {}
-        tables[host or false] = {}
-        for _, entry in ipairs(entries or {}) do
-          apply(entry, host)
-        end
-        for key in pairs(old) do
-          if S.get(key, host) == nil and changed then
-            changed(key, nil, host)
+        naive.state.batch(function()
+          tables[host or false] = {}
+          for _, entry in ipairs(entries or {}) do
+            apply(entry, host, true)
+          end
+          for key in pairs(old) do
+            if tables[host or false][key] == nil then
+              publish(key, nil, host)
+            end
+          end
+        end)
+        if changed then
+          for _, entry in ipairs(entries or {}) do changed(entry.key, entry.value, host) end
+          for key in pairs(old) do
+            if S.get(key, host) == nil then changed(key, nil, host) end
           end
         end
       end, { host = host })
@@ -324,6 +353,11 @@ function M.shared(name, changed)
     function mirror.clear(host)
       local old = tables[host]
       tables[host] = nil
+      if old then
+        naive.state.batch(function()
+          for key in pairs(old) do publish(key, nil, host) end
+        end)
+      end
       if not old or not changed then
         return
       end
@@ -345,6 +379,7 @@ function M.shared(name, changed)
   end
   function S.dispose()
     if disposed then return end
+    outside("shared.dispose")
     disposed = true
     if remove then remove() end
     for i, other in ipairs(mirrors) do
@@ -355,6 +390,11 @@ function M.shared(name, changed)
     end
     local old = tables[false]
     tables = { [false] = {} }
+    naive.state.batch(function()
+      for _, cells in pairs(observed) do
+        for _, cell in pairs(cells) do cell:set(nil) end
+      end
+    end)
     if daemon then
       for key in pairs(old) do
         M.emit(name, { key = key })
@@ -439,17 +479,17 @@ function M._attach(to)
       for _, mirror in ipairs(mirrors) do mirror.clear(host) end
     end
     if send and not daemon then
-      naive.emit("bridge.disconnect")
+      connection_state:set(false)
     end
   end
   local pending = queue or {}
   send, queue = to, nil
   connection = connection + 1
+  connection_state:set(to ~= nil)
   if not to then
     return
   end
   local current = connection
-  if client then naive.emit("bridge.connect") end
   for _, mirror in ipairs(mirrors) do
     mirror.load()
   end

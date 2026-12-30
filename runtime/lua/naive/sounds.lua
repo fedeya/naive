@@ -73,16 +73,16 @@ local function play(kind, sound)
   end
 end
 
-local group = naive.group("sounds", { clear = true, role = "client" })
-group:on("session.request", function()
+local group = naive.scope("sounds", { clear = true, role = "client" })
+group:on(naive.sessions.events.request, function()
   play("request", M.request)
 end, { desc = "Play input alert" })
 
-group:on("session.idle", function(event)
+group:on(naive.sessions.events.idle, function(event)
   if event.announce then play("completed", M.completed) end
 end, { desc = "Play completion alert" })
 
-group:on("terminal.bell", function(event)
+group:on(naive.terminals.bell, function(event)
   if not event.terminal.focused then play("bell", M.bell) end
 end, { desc = "Play terminal bell" })
 

@@ -76,7 +76,7 @@ fn a_session_follows_its_agent_and_keeps_its_project() {
 
 #[test]
 fn clearing_the_group_keeps_sessions_where_they_are() {
-    let mut team = Team::new("naive.group('moves'):clear()");
+    let mut team = Team::new("naive.scope('moves', { clear = true }):close()");
     let run = team.turn;
     assert_eq!(report(&mut team, run, "/trees/own"), []);
     assert_eq!(directory(&team), Path::new("/work"));
@@ -191,10 +191,10 @@ fn a_failed_or_interrupted_move_stays_in_the_project() {
 #[test]
 fn plugins_can_move_a_session_between_turns() {
     let mut team = Team::new(
-        "naive.on('session.finish', function(event)
+        "naive.sessions.events.finished:on(function(event)
            naive.sessions.move(event.session.id, { cwd = '/trees/one' })
          end)
-         naive.on('session.moved', function(event)
+         naive.sessions.events.moved:on(function(event)
            naive.notify(event.from .. ' ' .. tostring(event.followed))
          end)",
     );

@@ -39,7 +39,7 @@ app:lua([[
   local epic = require("naive.epic")
   local path = epic.path(naive.sessions.list()[1].links[epic.links.notes])
   assert(naive.fs.write(path,naive.fs.read(path) .. "\n- Drop /v1? I recommend keeping it\n"))
-  naive.on("session.before_submit", function(event) context = event.context end)
+  naive.sessions.before_submit:add(function(event) context = event.context end)
 ]])
 shows("◆")
 for _, title in ipairs({ "Port tokens", "Test expiry" }) do
@@ -82,8 +82,8 @@ app:feed("j<CR>")
 hides("last")
 
 app:lua([[
-  naive.emit("session.signal", { session = naive.sessions.list({ id = 1 })[1], data = { kind = "token_usage", tokens = 1200 } })
-  naive.emit("session.signal", { session = naive.sessions.list({ id = 2 })[1], data = { kind = "token_usage", tokens = 5000 } })
+  naive.sessions.events.signal:emit({ session = naive.sessions.list({ id = 1 })[1], data = { kind = "token_usage", tokens = 1200 } })
+  naive.sessions.events.signal:emit({ session = naive.sessions.list({ id = 2 })[1], data = { kind = "token_usage", tokens = 5000 } })
 ]])
 app:notify("approval", { session = 3, text = "Run the tests?" })
 app:wait(1100)
@@ -107,7 +107,7 @@ notes:submit("Explain the login")
 notes:notify("reply", { session = 1, text = "It uses cookies" })
 notes:lua([[
   naive.tools.call(naive.sessions.list()[1], nil, "start_epic", { title = "Move login" })
-  naive.on("session.before_submit", function(event) context = event.context end)
+  naive.sessions.before_submit:add(function(event) context = event.context end)
   naive.sessions.create({ parent = 1, background = true, prompt = "Port tokens", title = "Port tokens",
     links = { ["naive:subagent"] = "spawn" } })
 ]])
@@ -289,7 +289,7 @@ outline:lua([[
   doc = naive.buffers.get_or_create(resource, "outline")
   revision = doc.revision
   function tokens()
-    naive.emit("session.signal", { session = naive.sessions.list()[1], data = { kind = "token_usage", tokens = 1200 } })
+    naive.sessions.events.signal:emit({ session = naive.sessions.list()[1], data = { kind = "token_usage", tokens = 1200 } })
   end
   tokens()
 ]])
@@ -487,7 +487,7 @@ do
   app:type("Keep the highlights")
   shows("Keep the highlights")
   app:lua([[
-    stop = naive.on("session.before_submit",function(event)
+    stop = naive.sessions.before_submit:add(function(event)
       attempts = (attempts or 0) + 1
       while not reject do naive.sleep(20) end
       event.cancelled = true

@@ -53,15 +53,15 @@ t.it("stacks UI nodes and clips long labels by cells", function()
 end)
 
 t.it("identifies completed background turns and ignores interruptions", function()
-  naive.group("github"):clear()
+  naive.scope("github", { clear = true }):close()
   naive.sessions.list = function() return {} end
-  naive.group("delegation"):clear()
-  naive.group("schedules"):clear()
-  naive.group("sounds"):clear()
+  naive.scope("delegation", { clear = true }):close()
+  naive.scope("schedules", { clear = true }):close()
+  naive.scope("sounds", { clear = true }):close()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local session = { id = 1, title = "Review parser", active = false }
   for _, outcome in ipairs({ "failed", "interrupted", "completed" }) do
-    naive.emit("session.finish", { session = session, outcome = outcome })
+    naive._route("session.finish", { session = session, outcome = outcome })
   end
   local views = render()
   t.eq(1, #views)
@@ -70,35 +70,35 @@ end)
 
 t.it("waits silently for background work to finish", function()
   naive.sessions.list = function() return {} end
-  naive.group("delegation"):clear()
-  naive.group("schedules"):clear()
-  naive.group("github"):clear()
-  naive.group("sounds"):clear()
+  naive.scope("delegation", { clear = true }):close()
+  naive.scope("schedules", { clear = true }):close()
+  naive.scope("github", { clear = true }):close()
+  naive.scope("sounds", { clear = true }):close()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local session = { id = 1, title = "Review parser", active = false, background = 1 }
-  naive.emit("session.finish", { session = session, outcome = "completed" })
+  naive._route("session.finish", { session = session, outcome = "completed" })
   t.eq(nil, render())
   session.background = 0
-  naive.emit("session.background", { session = session })
+  naive._route("session.background", { session = session })
   t.eq("Agent finished · Review parser", render()[1].view[2].text)
 end)
 
 t.it("keeps subagent results silent even after a report", function()
   naive.sessions.list = function() return {} end
-  naive.group("delegation"):clear()
-  naive.group("schedules"):clear()
-  naive.group("github"):clear()
-  naive.group("sounds"):clear()
+  naive.scope("delegation", { clear = true }):close()
+  naive.scope("schedules", { clear = true }):close()
+  naive.scope("github", { clear = true }):close()
+  naive.scope("sounds", { clear = true }):close()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local delegated = {}
-  naive.group("spec"):on("session.idle", function(event) delegated[#delegated + 1] = event.delegated end)
+  naive.scope("spec"):on(naive.sessions.events.idle, function(event) delegated[#delegated + 1] = event.delegated end)
   local session = { id = 1, title = "Review parser", active = false, background = 0, links = { ["naive:report"] = "pending" } }
-  local function finish() naive.emit("session.finish", { session = session, outcome = "completed" }) end
+  local function finish() naive._route("session.finish", { session = session, outcome = "completed" }) end
   finish()
   session.background = 1
   finish()
   session.links["naive:report"], session.background = "sent", 0
-  naive.emit("session.background", { session = session })
+  naive._route("session.background", { session = session })
   t.eq(nil, render())
   session.parent, session.links["naive:subagent"] = 2, "spawn"
   finish()
@@ -134,11 +134,11 @@ t.it("resolves fractional notification sizes once on resize", function()
 end)
 
 t.it("uses the installed provider for commands and agent completions", function(app)
-  naive.group("github"):clear()
+  naive.scope("github", { clear = true }):close()
   naive.sessions.list = function() return {} end
-  naive.group("delegation"):clear()
-  naive.group("schedules"):clear()
-  naive.group("sounds"):clear()
+  naive.scope("delegation", { clear = true }):close()
+  naive.scope("schedules", { clear = true }):close()
+  naive.scope("sounds", { clear = true }):close()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local seen = {}
   naive.notify = function(content, opts)
@@ -147,7 +147,7 @@ t.it("uses the installed provider for commands and agent completions", function(
   app:feed(":")
   app:filter("sounds")
   app:feed("<CR>")
-  naive.emit("session.finish", { session = { id = 1, active = true }, outcome = "completed" })
+  naive._route("session.finish", { session = { id = 1, active = true }, outcome = "completed" })
   t.eq({ { "Agent sounds off" }, { "Agent finished", "success" } }, seen)
   t.eq(nil, render())
 end)
@@ -168,7 +168,7 @@ end)
 t.it("shows what a background program reports and skips the focused one", function()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local function notify(focused, title, body)
-    naive.emit("terminal.notification", {
+    naive._route("terminal.notification", {
       terminal = { id = 1, visible = true, focused = focused }, title = title, body = body,
     })
   end
@@ -177,4 +177,32 @@ t.it("shows what a background program reports and skips the focused one", functi
   t.eq(nil, render())
   notify(false, "cargo", "Build finished")
   t.eq("cargo · Build finished", render()[1].view[2].text)
+end)
+
+t.it("drops a pending idle announcement on revision change and daemon scope clear", function()
+  for _, name in ipairs { "delegation", "schedules", "github", "sounds", "notifications" } do
+    naive.scope(name, { clear = true }):close()
+  end
+  local session = { id = 1, uuid = "one", background = 1, links = {} }
+  local stub <close> = t.stub(naive.sessions, { list = t.session_list({ session }) })
+  local timers <close> = t.stub(naive, { defer = function(ms, fn) if ms == 0 then fn() end end })
+  local turns = {}
+  naive.sessions.events.idle:on(function(event) turns[#turns + 1] = event.turn_uuid end)
+  local function finish(turn)
+    session.background = 1
+    naive._route("session.finish", { session = session, outcome = "completed", turn_uuid = turn })
+  end
+  local function drain()
+    session.background = 0
+    naive._route("session.background", { session = session })
+  end
+  finish("replaced")
+  naive._route("session.start", { session = session })
+  drain()
+  finish("completed")
+  drain()
+  finish("cleared")
+  naive.scope("idle", { clear = true }):close()
+  drain()
+  t.eq({ "completed" }, turns)
 end)

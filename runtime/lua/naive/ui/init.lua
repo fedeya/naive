@@ -133,7 +133,7 @@ function ui._render_windows(render, visible, peers)
   render = render or default_view
   local nodes = {}
   for i, win in ipairs(visible) do
-    nodes[i] = render(win, peers)
+    nodes[i] = ui._track(false, render, win, peers)
     assert(not win.view, "a split layout must include win:view()")
   end
   return nodes
