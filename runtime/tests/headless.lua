@@ -1167,6 +1167,19 @@ assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 29)
 views:feed("<C-w>s")
 assert(views:screen():find("─┤"), views:screen())
 
+do
+  local app = full_width({ width = 60, height = 18 })
+  app:open("/work/chat")
+  app:feed("<prefix>%")
+  local shell = pane(app, "Terminal")
+  app:feed("<C-a>h<C-h>")
+  assert(pane(app, "Terminal").bounds[3] == 35, app:screen())
+  assert(app:inspect().focused == pane(app, "Transcript").id)
+  app:feed("<C-a>h<C-l>")
+  assert(app:inspect().focused == shell.id)
+  assert(pane(app, "Terminal").bounds[3] == 40)
+end
+
 local function dividers(app)
   local names, colors = {}, {}
   names[app:lua('=naive.ui.highlight.get("window.separator.active").fg'):match("#%x+")] = "active"
@@ -1193,7 +1206,7 @@ do
   app:feed("<C-h>")
   colors = dividers(app)
   for y = 0, 16 do assert(colors["24," .. y] == "idle", app:screen()) end
-  app:feed("i<prefix><C-h><C-h>xhj")
+  app:feed("i<prefix><C-h>hxhj")
   assert(pane(app, "Terminal").bounds[3] == 45)
   assert(app:lua("=naive.sessions.draft(1)") == '"xhj"')
 end

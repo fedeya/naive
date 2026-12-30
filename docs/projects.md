@@ -631,7 +631,7 @@ The [startup loader](../crates/naive-runtime/src/config.rs) reads the user's `in
 
 `naive.g.prefix` defaults to `"<C-a>"`. Set it to another Ctrl letter or to `nil` to disable the global prefix. The prefix cannot be `Ctrl-c`, Tab or Enter. The prefix takes precedence over a standalone shortcut on that chord. Press it twice to pass the chord through once. Use `<prefix>` once at the start of a sequence followed by printable keys. You can include `<leader>` in that suffix. Keep the mode argument `"n"` for both maps. Naive intercepts `<prefix>` before routing input to the prompt, a picker or a running program.
 
-To repeat a one-character global shortcut, set `repeat_ms` in its mapping options. For example, this lets you cycle tabs with `Ctrl-a ] ]`. Each press starts a new interval. During that interval any global key with `repeat_ms` works without its prefix, with or without Ctrl. Other keys end the interval and go to their usual recipient. The default `<prefix>h/j/k/l` resize shortcuts use 500 ms. Replacing a mapping removes its repeat setting unless you supply it again.
+To repeat a one-character global shortcut, set `repeat_ms` in its mapping options. For example, this lets you cycle tabs with `Ctrl-a ] ]`. Each press starts a new interval. You can hold Ctrl for the first key after the prefix. Release Ctrl to repeat any key with `repeat_ms` during the interval. Ctrl chords and other keys end the interval and go to their usual recipient. The default `<prefix>h/j/k/l` resize shortcuts use 500 ms. Replacing a mapping removes its repeat setting unless you supply it again.
 
 ```lua
 naive.keymap.set("n", "<prefix>]", naive.tabs.next, { desc = "Next tab", repeat_ms = 500 })

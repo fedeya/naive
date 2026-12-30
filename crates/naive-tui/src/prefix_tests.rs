@@ -70,6 +70,20 @@ async fn repeatable_prefix_keys_expire_and_forward_the_next_character() {
 }
 
 #[tokio::test]
+async fn control_chord_ends_prefix_repeat_and_runs_its_own_mapping() {
+    let (mut app, _runtime, mut tui, tx) = setup();
+    app.keymap.set("<C-h>", Some("projects.pick")).unwrap();
+    prefix(&tx);
+    press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
+    let first = next(&mut tui, &mut app).await.unwrap();
+    key(&tx, KeyCode::Char('h'));
+    assert_eq!(next(&mut tui, &mut app).await, Some(first));
+    press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Pick));
+    assert!(tui.repeat_until.is_none());
+}
+
+#[tokio::test]
 async fn ctrl_c_cancels_editing_before_running_a_custom_normal_binding() {
     let (mut app, mut runtime, mut tui, tx) = setup();
     app.keymap.set("<C-c>", Some("projects.pick")).unwrap();
