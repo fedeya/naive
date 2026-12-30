@@ -143,6 +143,12 @@ app:lua([[
 ]])
 app:feed("gg<C-w>z")
 app:wait(20)
+
+app:feed("]hjjza")
+app:wait(20)
+contains("return check(token)")
+app:feed("gg")
+app:wait(20)
 contains("src/auth.lua")
 contains("src/cache.lua")
 contains("src/brand_new.lua")

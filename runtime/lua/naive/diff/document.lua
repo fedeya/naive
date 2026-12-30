@@ -559,6 +559,7 @@ function M.build(model, opts)
         open_item = {
           id = chunk_id,
           parent = row.parent,
+          foldable = false,
           folded = false,
           wrap_words = false,
           lines = {},

@@ -562,6 +562,7 @@ t.describe("Local diff", function()
       end
     end
     assert(first_body and #first_body.lines == 5, "expected 5 lines packed in first hunk body")
+    t.eq(false, first_body.foldable)
     local row2 = diff_doc.row_at(doc, { item = first_body.id, line = "2" })
     assert(row2 and row2.old_line == 11 and row2.kind == "removed")
     local exported = render.export_lines(doc, {
