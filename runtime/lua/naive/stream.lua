@@ -41,8 +41,9 @@ end
 
 function Stream:filter(predicate)
   return setmetatable({
+    name = self.name,
     subscribe = function(fn)
-      return self:on(function(value)
+      return events._connect(self, function(value)
         if predicate(value) then
           fn(value)
         end
@@ -53,9 +54,10 @@ end
 
 function Stream:debounce(ms)
   return setmetatable({
+    name = self.name,
     subscribe = function(fn)
       local timer
-      local stop = self:on(function(value)
+      local stop = events._connect(self, function(value)
         if timer then
           naive.cancel_timer(timer)
         end

@@ -145,6 +145,7 @@ scope:on(naive.terminals.notification, function(event)
 end, { desc = "Show notifications from terminal programs" })
 
 if naive.role == "client" then
+  local transport = naive.scope()
   ---@type table<string|false, table<string|integer, table>> The primary is false.
   local shown = {}
   ---@param host? string
@@ -164,10 +165,10 @@ if naive.role == "client" then
     end
     shown[host or false] = nil
   end
-  scope:watch(naive.bridge.connected, function(connected)
+  transport:watch(naive.bridge.connected, function(connected)
     if not connected then dismiss() end
   end)
-  scope:watch(naive.hosts.connections, function(current, previous)
+  transport:watch(naive.hosts.connections, function(current, previous)
     for name in pairs(previous) do
       if not current[name] then dismiss(name) end
     end
@@ -184,8 +185,8 @@ if naive.role == "client" then
       list[id] = nil
     end
   end)
-  scope:defer(notices.dispose)
-  scope:defer(naive.bridge.on("naive.notify", function(notice, host)
+  transport:defer(notices.dispose)
+  transport:defer(naive.bridge.on("naive.notify", function(notice, host)
     local list = toasts(host)
     for id, toast in pairs(list) do
       if toast.closed then list[id] = nil end
@@ -201,7 +202,7 @@ if naive.role == "client" then
     list[notice.id] = nil
     toast:close()
   end, { host = true }))
-  scope:defer(function()
+  transport:defer(function()
     for key in pairs(shown) do dismiss(key or nil) end
   end)
 end

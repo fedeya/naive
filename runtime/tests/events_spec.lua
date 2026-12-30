@@ -248,3 +248,27 @@ t.it("allows a one-shot formatter during render but rejects new handlers", funct
   t.eq({ "New", "Codex" }, labels)
   assert(not hook:has())
 end)
+
+t.it("lists a derived stream once under its source name and owning scope", function()
+  local source = naive.stream.new({ name = "demo.alert" })
+  local scope = naive.scope("alerts")
+  local rows
+  local picker <close> = t.stub(naive.ui, {
+    select = function(entries, opts)
+      rows = {}
+      for _, entry in ipairs(entries) do
+        local name, detail = opts.format_item(entry)
+        if name == "demo.alert" or detail:find("Show alert", 1, true) then
+          rows[#rows + 1] = name .. " " .. detail
+        end
+      end
+    end,
+  })
+  local filtered = source:filter(function(value) return value end)
+  scope:on(filtered:debounce(10), function() end, { desc = "Show alert" })
+  require("naive.events").show()
+  t.eq({ "demo.alert alerts · Show alert" }, rows)
+  scope:close()
+  require("naive.events").show()
+  t.eq({}, rows)
+end)

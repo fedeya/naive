@@ -57,11 +57,10 @@ end
 
 local waiting = setmetatable({}, { __mode = "v" })
 function M.install()
-  naive.scope("arguments", { clear = true }):watch(naive.backends.options_ready, function(ready, previous)
-    for backend, refresh in pairs(waiting) do
-      if ready[backend] and not previous[backend] then refresh() end
-    end
-  end, { name = "backends.options_ready", desc = "Refresh command arguments" })
+  naive.scope("arguments", { clear = true }):on(naive.backends.options_changed, function(backend)
+    local refresh = waiting[backend]
+    if refresh then refresh() end
+  end, { desc = "Refresh command arguments" })
 end
 
 ---@param host string|false

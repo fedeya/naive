@@ -662,3 +662,33 @@ t.it("follows an epic request to its own computer when a copy has the same sessi
     t.eq(case[1].id, replied)
   end
 end)
+
+t.it("keeps daemon toasts when the client clears idle and terminal announcements", function()
+  local receive = client()
+  package.loaded["naive.notifications"] = nil
+  require("naive.notifications")
+  local shown = {}
+  local notices <close> = t.stub(naive, {
+    notify = function(text)
+      shown[#shown + 1] = text
+      return { close = function() end }
+    end,
+  })
+  naive.scope("sounds", { clear = true }):close()
+  local function announce()
+    local idle = { announce = true, session = { id = 1, active = true } }
+    naive.sessions.events.idle:emit(idle)
+    naive._route("terminal.notification", { terminal = { focused = false }, title = "Shell", body = "Done" })
+    flush()
+  end
+  announce()
+  t.eq({ "Agent finished", "Shell · Done" }, shown)
+  naive.scope("notifications", { clear = true }):close()
+  announce()
+  t.eq({ "Agent finished", "Shell · Done" }, shown)
+  receive({ type = "event", topic = "naive.notify", payload = { id = 1, content = "Daemon error" } })
+  t.eq({ "Agent finished", "Shell · Done", "Daemon error" }, shown)
+  local progress = { key = 2, value = { content = "Syncing", opts = { duration = 0 } } }
+  receive({ type = "event", topic = "naive.notify.active", payload = progress })
+  t.eq("Syncing", shown[4])
+end)

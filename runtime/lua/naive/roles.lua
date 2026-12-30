@@ -173,13 +173,17 @@ end
 function M.install_backends()
   local ready = naive.state.atom({})
   naive.backends.options_ready = ready
+  local changed = naive.stream.new({ name = "backends.options_changed" })
+  naive.backends.options_changed = changed
   function M.options_received(backend)
     local before = ready:get()
-    if before[backend] then return end
-    local next = {}
-    for name in pairs(before) do next[name] = true end
-    next[backend] = true
-    ready:set(next)
+    if not before[backend] then
+      local next = {}
+      for name in pairs(before) do next[name] = true end
+      next[backend] = true
+      ready:set(next)
+    end
+    changed:emit(backend)
   end
   if client then require("naive.defaults.arguments").install() end
   if daemon then

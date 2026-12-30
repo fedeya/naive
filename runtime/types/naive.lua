@@ -648,6 +648,7 @@
 
 ---@class Naive.Backends
 ---@field options_ready Naive.Observable<table<string, boolean>>
+---@field options_changed Naive.Stream<string> Backend name on every catalog publication, including the first.
 ---@field register fun(id: string, module: string)
 ---@field list fun(host?: string): string[] Registered IDs in alphabetical order.
 ---@field setup fun(id: string, options: table<string, string|boolean>) Session choice defaults and boolean connection flags. The ID "*" covers every backend.

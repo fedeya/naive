@@ -626,7 +626,7 @@ end)
 
 ### Notifications
 
-Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. An agent that finished shows a check mark and includes the session name for background turns. Subagents and [sessions waiting for work to finish](projects.md#the-sidebar) stay quiet. Call `naive.scope("notifications", { clear = true }):close()` to disable these completion notices independently of sounds.
+Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. An agent that finished shows a check mark and includes the session name for background turns. Subagents and [sessions waiting for work to finish](projects.md#the-sidebar) stay quiet. Call `naive.scope("notifications", { clear = true }):close()` to disable completion and terminal announcements. Sounds and notifications sent by the daemon remain available.
 
 The default provider accepts a string or a view built from the [dialog widgets](#build-your-own-dialog). For example, a command can replace its spinner with two lines of styled content. The bundled `:update` and `:update!` commands also reuse one toast across steps.
 
@@ -2078,7 +2078,7 @@ To build a different switcher, store window keys in Lua and return the selected 
 
 ### Session options
 
-To build a session launcher or agent switcher, call `naive.sessions.connect("claude")` from an action to start the worker if needed. Read `naive.sessions.options("claude", { model = id })` to preview dependent choices for a fresh session. Pass a session ID as the third argument to include remembered settings. An empty list can mean the catalog is pending. Watch `naive.backends.options_ready` to refresh it.
+To build a session launcher or agent switcher, call `naive.sessions.connect("claude")` from an action to start the worker if needed. Read `naive.sessions.options("claude", { model = id })` to preview dependent choices for a fresh session. Pass a session ID as the third argument to include remembered settings. An empty list can mean the catalog is pending. Read `naive.backends.options_ready:get()[name]` for initial readiness. Use `naive.backends.options_changed:on(function(name) ... end)` to refresh on every publication, even when two hosts use the same backend name.
 
 Apply the choices with `naive.sessions.create({ cwd = path, backend = "claude", options = { model = id } })` or `naive.sessions.set_backend("claude", { model = id })`. A child that inherits its directory accepts `options` too. They replace the inherited choices. The host checks all supplied choices together against the latest catalog before applying any of them.
 

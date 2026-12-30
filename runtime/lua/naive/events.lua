@@ -20,14 +20,9 @@ function M.remove(owner)
   entries[owner] = nil
 end
 
-function M.subscribe(source, fn, opts, group)
+function M._connect(source, fn, once)
   M.outside_render("listener registration")
-  assert(type(fn) == "function", "expected a listener")
-  opts = opts or {}
-  assert(opts.once == nil or type(opts.once) == "boolean", "expected a boolean for once")
-  assert(opts.desc == nil or type(opts.desc) == "string", "expected a listener description")
-  local entry = { callback = fn, once = opts.once }
-  M.describe(entry, source.name, opts, group)
+  local entry = { callback = fn, once = once }
   local unsubscribe
   function entry.remove()
     if not entry.callback then
@@ -60,10 +55,21 @@ function M.subscribe(source, fn, opts, group)
   else
     table.insert(source.listeners, entry)
   end
-  return function()
+  local function stop()
     M.outside_render("removing a listener")
     entry.remove()
   end
+  return stop, entry
+end
+
+function M.subscribe(source, fn, opts, group)
+  assert(type(fn) == "function", "expected a listener")
+  opts = opts or {}
+  assert(opts.once == nil or type(opts.once) == "boolean", "expected a boolean for once")
+  assert(opts.desc == nil or type(opts.desc) == "string", "expected a listener description")
+  local stop, entry = M._connect(source, fn, opts.once)
+  M.describe(entry, source.name, opts, group)
+  return stop
 end
 
 function M.local_events()
