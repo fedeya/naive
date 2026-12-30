@@ -690,4 +690,53 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
                 .contains("deep")
         );
     }
+
+    #[test]
+    fn fenced_code_blocks_in_html_and_markdown_expose_shared_metadata() {
+        let github_html = r#"<p>Before</p>
+<section class="js-render-needs-enrichment" data-type="mermaid">
+  <div class="js-render-enrichment-target">
+    <div class="render-plaintext-hidden">
+      <pre lang="mermaid" class="notranslate">flowchart LR
+  A["Lua"] --&gt; B["Rust"]
+</pre>
+    </div>
+  </div>
+  <span class="js-render-enrichment-loader"><svg><circle r="7"/></svg></span>
+</section>
+<p>After</p>"#;
+        let html = html_lines(github_html);
+        assert!(html.rows[0].code_block.is_none());
+        let blocks: Vec<_> = html
+            .rows
+            .iter()
+            .filter_map(|row| row.code_block.as_ref())
+            .collect();
+        assert_eq!(blocks.len(), 2);
+        assert!(std::sync::Arc::ptr_eq(blocks[0], blocks[1]));
+        assert_eq!(&*blocks[0].language, "mermaid");
+        assert_eq!(
+            &*blocks[0].text,
+            "flowchart LR\n  A[\"Lua\"] --> B[\"Rust\"]"
+        );
+        assert!(html.rows.last().unwrap().code_block.is_none());
+
+        let md = "Intro\n\n```Mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```\nplain\n```\n";
+        let rows = TextFormat::markdown_lines(md);
+        let tagged: Vec<_> = rows
+            .iter()
+            .filter_map(|row| row.code_block.as_ref())
+            .collect();
+        assert_eq!(tagged.len(), 2);
+        assert!(std::sync::Arc::ptr_eq(tagged[0], tagged[1]));
+        assert_eq!(&*tagged[0].language, "mermaid");
+        assert_eq!(&*tagged[0].text, "sequenceDiagram\n  A->>B: hi");
+        assert!(
+            rows.iter()
+                .find(|row| row.text.contains("plain"))
+                .unwrap()
+                .code_block
+                .is_none()
+        );
+    }
 }
