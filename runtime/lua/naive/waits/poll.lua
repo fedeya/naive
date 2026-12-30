@@ -14,7 +14,8 @@ end
 ---@param seconds fun(): integer Between rounds of lookups.
 ---@param lookup fun(url: string): string? Return a problem if GitHub gave no answer.
 ---@param wanted? fun(entry: Naive.Schedule): boolean Leave out waits that cannot use an answer now.
-function M.new(kind, seconds, lookup, wanted)
+---@param desc? string Description of the poll in `:events`.
+function M.new(kind, seconds, lookup, wanted, desc)
   ---@type table<string, integer>
   local failures = {}
   local scope = naive.scope("schedules", { role = "daemon" })
@@ -95,11 +96,12 @@ function M.new(kind, seconds, lookup, wanted)
 
   local function scan() wake:emit(nil) end
   local function soon(delay)
+    if not enabled() then return end
     if delay then due = os.time() + delay end
     wake:emit(math.max(1, delay or 1))
   end
-  scope:on("daemon.start", scan)
-  scope:on("session.enter", scan)
+  scope:on("daemon.start", scan, { desc = desc })
+  scope:on("session.enter", scan, { desc = desc })
   return { scan = scan, soon = soon }
 end
 

@@ -399,7 +399,9 @@ local function review(uri)
       projections(model)
       local demand, request = ui.demand()
       model.request_clock, model.clock = request, naive.state.atom(0)
-      scope:latest(function() return model.visible:get() and demand:get() end, function(running)
+      scope:latest(function()
+        return model.visible:get() and naive.workspace.attached:get() and demand:get()
+      end, function(running)
         if not running then return end
         while true do
           naive.sleep(1000)

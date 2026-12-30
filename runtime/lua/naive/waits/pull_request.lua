@@ -38,7 +38,7 @@ local poll = require("naive.waits.poll").new(kind, function() return M.poll_seco
   local pull, err = naive.task.wait(function(done) api.pull(url, done) end)
   if err then return err end
   if pull.state ~= "OPEN" then M.resolved(url, pull.state == "MERGED") end
-end)
+end, nil, "Check the pull requests that schedules wait for")
 
 ---What to pass as the `wait` of a schedule that runs once this pull request
 ---merges or closes.

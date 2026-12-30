@@ -219,7 +219,7 @@ local poll = require("naive.waits.poll").new(kind, function() return M.poll_seco
   end
 end, function(entry)
   return not entry.session.busy
-end)
+end, "Check the pull requests that sessions watch")
 
 ---@param session Naive.SessionId
 ---@param url string

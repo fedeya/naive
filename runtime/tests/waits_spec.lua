@@ -235,3 +235,35 @@ t.it("serializes unique URLs and ignores an outstanding lookup after scope clear
   t.eq(2, #requests)
   assert(pull_request.awaits(session, prefix .. "2"))
 end)
+
+t.it("does not hold the daemon for immediate or delayed wakes while polling is disabled", function()
+  local _, _, _, _, gh = world()
+  local poll = require("naive.waits.poll").new("test", function() return 60 end, function() return nil end)
+  for _, option in ipairs { "github", "schedules" } do
+    local previous = naive.g[option]
+    naive.g[option] = false
+    poll.soon(0)
+    poll.soon(30)
+    assert(not gh.held(), option .. " is disabled")
+    naive.g[option] = previous
+  end
+  poll.soon(30)
+  assert(gh.held())
+end)
+
+t.it("describes both GitHub pollers for startup and session entry in :events", function()
+  local rows = {}
+  local stub <close> = t.stub(naive.ui, {
+    select = function(entries, opts)
+      for _, entry in ipairs(entries) do
+        local name, detail = opts.format_item(entry)
+        rows[name .. " " .. detail] = true
+      end
+    end,
+  })
+  require("naive.events").show()
+  for _, name in ipairs { "daemon.start", "session.enter" } do
+    assert(rows[name .. " schedules · Check the pull requests that schedules wait for"], name)
+    assert(rows[name .. " schedules · Check the pull requests that sessions watch"], name)
+  end
+end)
