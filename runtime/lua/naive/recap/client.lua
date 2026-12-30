@@ -68,7 +68,7 @@ local function track(session, requested)
   return note, scope
 end
 
-group:on("session.finish", function(event)
+group:on(naive.sessions.events.finished, function(event)
   local session = event.session
   if event.outcome ~= "completed" or naive.g.recap == false or session.visited == 0 then return end
   if not naive.agent.providers[session.conversation_provider] then return end

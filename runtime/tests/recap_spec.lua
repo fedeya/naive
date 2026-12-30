@@ -17,7 +17,7 @@ naive.agent.providers[""] = function(question)
 end
 
 local function focus(app, state)
-  naive.emit("workspace.focus", { attached = state ~= nil, focused = state == true })
+  naive._route("workspace.focus", { attached = state ~= nil, focused = state == true })
   app:feed("Z")
 end
 
@@ -144,11 +144,11 @@ end)
 
 t.it("cancels automatic work on backend change and named policy replacement", function(app)
   start(app)
-  naive.emit("session.backend_changed", {session=app:current(), from="test"})
+  naive._route("session.backend_changed", {session=app:current(), from="test"})
   app:feed("Z")
   assert(cancelled[timers[1]])
   turn(app, "Another")
-  naive.group("recap"):clear()
+  naive.scope("recap", { clear = true }):close()
   assert(cancelled[timers[2]])
   focus(app, false)
   timers[2]()
@@ -158,7 +158,7 @@ end)
 
 t.it("replaces an existing note even when the session observer is absent", function(app)
   start(app)
-  naive.group("session_state"):clear()
+  naive.scope("session_state", { clear = true }):close()
   turn(app, "Replacement")
   t.eq(2, #timers)
   assert(cancelled[timers[1]] and not cancelled[timers[2]])

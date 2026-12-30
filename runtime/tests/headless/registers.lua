@@ -124,7 +124,7 @@ for _, keys in ipairs { [["bp]], [["bP]], "p", "3P", [["zp]], "vp<Esc>" } do
 end
 assert(not app:screen():find("Empty register", 1, true), app:screen())
 app:lua([[
-  naive.group("put", { clear = true }):on("put", function(event)
+  naive.scope("put", { clear = true }):hook(naive.registers.put, function(event)
     if not event.value then
       naive.notify("Empty register")
     end
@@ -141,7 +141,7 @@ app:lua([[assert(naive.sessions.draft(1) == "shared\n\nshared\n\nfrom plugin")]]
 press(app, [["zp]])
 assert(app:screen():find("Empty register", 1, true), app:screen())
 app:lua([[
-  naive.group("put", { clear = true }):on("put", function(event) puts[#puts + 1] = event end)
+  naive.scope("put", { clear = true }):hook(naive.registers.put, function(event) puts[#puts + 1] = event end)
 ]])
 press(app, [["b3P]])
 app:lua([[
@@ -149,7 +149,7 @@ app:lua([[
   assert(#puts == 1 and event.value.text == "from plugin" and event.register == "b")
   assert(event.before and event.count == 3 and event.buffer == log and event.session == 1)
   assert(naive.sessions.draft(1) == "shared\n\nshared\n\nfrom plugin")
-  naive.group("clipboard.yank", { clear = true })
+  naive.scope("clipboard.yank", { clear = true })
 ]])
 press(app, "ggyiw")
 app:lua([[yanked(9, "ask")]])

@@ -100,8 +100,12 @@ function M.new(kind, seconds, lookup, wanted, desc)
     if delay then due = os.time() + delay end
     wake:emit(math.max(1, delay or 1))
   end
-  scope:on("daemon.start", scan, { desc = desc })
-  scope:on("session.enter", scan, { desc = desc })
+  scope:watch(naive.workspace.daemon_ready, function(value)
+    if value then scan() end
+  end, { name = "workspace.daemon_ready", immediate = true, desc = desc })
+  scope:watch(naive.workspace.active_session, function(value)
+    if value then scan() end
+  end, { name = "workspace.active_session", immediate = true, desc = desc })
   return { scan = scan, soon = soon }
 end
 

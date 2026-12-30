@@ -342,10 +342,12 @@ assert(chat:screen():find("Wait for the current turn"))
 chat:notify("reply", { session = 1, text = "Check unicode 🍊" })
 chat:lua([[
   calls, submissions, switches = 0, 0, {}
-  naive.on("session.backend_changed", function(event)
-    switches[#switches + 1] = event.from .. "/" .. event.session.provider
+  naive.state.watch(naive.sessions.state(naive.sessions.list({active=true})[1]), function(current, previous)
+    if current.provider ~= previous.provider then
+      switches[#switches + 1] = previous.provider .. "/" .. current.provider
+    end
   end)
-  naive.on("session.before_submit", function(event)
+  naive.sessions.before_submit:add(function(event)
     submissions = submissions + 1
     if event.context then
       calls = calls + 1
@@ -395,14 +397,14 @@ assert(chat:lua("=calls") == "2")
 
 chat:notify("reply", { session = 1, text = "Done" })
 chat:lua([[
-  naive.group("handoff"):clear()
-  naive.on("session.agent_label", function(event)
+  naive.scope("handoff", { clear = true }):close()
+  require("naive.conversation").agent_label:add(function(event)
     event.label = "Selected " .. event.label
   end)
-  naive.on("session.before_backend_change", function(event)
+  naive.sessions.before_backend_change:add(function(event)
     event.cancelled = true
   end, { once = true })
-  naive.on("session.before_submit", function(event)
+  naive.sessions.before_submit:add(function(event)
     assert(not event.context and not event.resume)
     replacement = event.session.provider
     event.context = "Custom project notes"
@@ -452,12 +454,12 @@ assert(sounds:lua("=#played") == "2")
 local lifecycle = naive.headless.new()
 lifecycle:lua([[
   seen = {}
-  local group = naive.group("navigation", { clear = true })
-  group:on("session.create", function(event)
+  local group = naive.scope("navigation", { clear = true })
+  group:on(naive.sessions.events.created, function(event)
     table.insert(seen, "new " .. event.session.project)
   end)
-  group:on("session.enter", function(event)
-    table.insert(seen, "enter " .. event.session.id)
+  group:watch(naive.workspace.active_session, function(id)
+    table.insert(seen, "enter " .. id)
   end)
 ]])
 lifecycle:open("/work/alpha")
@@ -502,7 +504,7 @@ assert(leave_new(project, 'naive.sessions.set_draft(2, "keep")') == "2")
 assert(leave_new(project, 'naive.sessions.create({ parent = 2 })') == "3")
 assert(leave_new(project, 'naive.tabs.rename("review")') == "2")
 assert(leave_new(project, 'naive.sessions.set_stage(2, "review")') == "2")
-assert(leave_new(project, 'naive.group("empty_sessions"):clear()') == "2")
+assert(leave_new(project, 'naive.scope("empty_sessions", { clear = true }):close()') == "2")
 
 for _, shortcut in ipairs({ "t", "%" }) do
   local nav = naive.headless.new({ width = 110, height = 26, projects = { "/work/never-opened" } })
@@ -1667,7 +1669,7 @@ do
 end
 local review = naive.headless.new({ width = 116, height = 24 })
 review:lua([[
-  naive.group("notifications"):clear()
+  naive.scope("notifications", { clear = true }):close()
   naive.keymap.after_setup(function(buffer)
     naive.keymap.set("n", "X", function(ctx)
       at, byte = ctx.cursor.item, ctx.cursor.byte
@@ -2336,8 +2338,8 @@ browser:lua([[
   w, r = naive.windows, naive.resources
   transitions, registrations = {}, 0
   local function count() registrations = registrations + 1 end
-  naive.on("window.open", count)
-  naive.on("window.open", count)
+  naive.windows.opened:on(count)
+  naive.windows.opened:on(count)
   function report()
     return r.get_or_create {
       uri = "tests://package",

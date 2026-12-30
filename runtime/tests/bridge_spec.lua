@@ -16,14 +16,15 @@ end)
 
 t.it("keeps the listeners of both roles in a single process", function()
   local heard = {}
+  local demo = naive.hook.new()
   for _, role in ipairs { "daemon", "client" } do
-    naive.group("demo-" .. role, { role = role }):on("demo", function()
+    naive.scope("demo-" .. role, { role = role }):on(demo, function()
       heard[#heard + 1] = role
     end)
   end
-  naive.dispatch("demo")
+  demo:run({})
   t.eq({ "daemon", "client" }, heard)
-  assert(not pcall(naive.group, "demo", { role = "server" }))
+  assert(not pcall(naive.scope, "demo", { role = "server" }))
 end)
 
 t.it("delivers events in order until a listener stops", function()

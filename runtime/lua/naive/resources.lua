@@ -284,7 +284,7 @@ return function(lent, request)
     end
     if composed then
       naive.state._finish_demands()
-      naive.state._publish(naive.workspace.active_session, session and session.id)
+      naive.workspace._present(session and session.id)
     end
     if session then restart.resume(session) end
   end

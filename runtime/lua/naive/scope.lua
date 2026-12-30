@@ -66,19 +66,38 @@ end
 Scope.clear = Scope.close
 Scope.__close = Scope.close
 
+local named = {}
+
 local function new(name, opts)
   outside("scope creation")
-  local group = name and events.group(name, opts)
-  local scope = setmetatable({ group = group, muted = group and group.muted or false, closed = false }, Scope)
-  if group and not group.muted then
-    events._own(group, scope)
+  assert(name == nil or type(name) == "string" and name ~= "", "expected a scope name")
+  local role = opts and opts.role
+  assert(role == nil or role == "daemon" or role == "client", "expected daemon or client")
+  if name and opts and opts.clear then
+    local closing = {}
+    for scope in pairs(named) do
+      if scope.name == name and (not role or scope.role == role) then
+        closing[#closing + 1] = scope
+      end
+    end
+    for _, scope in ipairs(closing) do
+      scope:close()
+    end
+  end
+  local muted = role ~= nil and naive.role ~= "combined" and role ~= naive.role
+  local scope = setmetatable({ name = name, role = role, muted = muted, closed = false }, Scope)
+  if name and not muted then
+    named[scope] = true
+    scope:defer(function()
+      named[scope] = nil
+    end)
   end
   return scope
 end
 
 function Scope:child()
   local child = new()
-  child.group, child.muted = self.group, self.muted
+  child.name, child.muted = self.name, self.muted
   local remove = own(self, function()
     child:close()
   end)
@@ -99,13 +118,18 @@ function Scope:on(target, fn, opts)
   if self.closed or self.muted then
     return noop
   end
-  if type(target) == "string" then
-    if self.group then
-      return own(self, self.group:on(target, fn, opts))
-    end
-    return own(self, naive.on(target, fn, opts))
+  if target.add then
+    return self:hook(target, fn, opts)
   end
-  return own(self, target:on(fn))
+  return own(self, target:on(fn, opts, self.name))
+end
+
+function Scope:hook(target, fn, opts)
+  outside("scope:hook")
+  if self.closed or self.muted then
+    return noop
+  end
+  return own(self, target:add(fn, opts, self.name))
 end
 
 function Scope:effect(fn)
@@ -121,7 +145,14 @@ function Scope:watch(source, fn, opts)
   if self.closed or self.muted then
     return noop
   end
-  return own(self, naive.state.watch(source, fn, opts))
+  local stop = naive.state.watch(source, fn, opts)
+  if opts and opts.desc then
+    events.describe(stop, opts.name or "Watch", opts, self.name)
+  end
+  return own(self, function()
+    events.remove(stop)
+    stop()
+  end)
 end
 
 function Scope:latest(source, fn, opts)

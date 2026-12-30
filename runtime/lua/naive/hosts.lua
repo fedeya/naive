@@ -9,6 +9,7 @@ local connections = naive.state.atom({}, {equals = naive.state.shallow_equal})
 ---@class Naive.Hosts
 ---@field connections Naive.Observable<table<string, boolean>>
 local M = { connections = connections }
+local errors = {}
 local primary = "local"
 local mounted, pending, requests, catalogs = {}, {}, {}, {}
 
@@ -80,6 +81,12 @@ function M._drain()
   return batch
 end
 
+---@param name string
+---@return string? reason Most recent connection failure, cleared on reconnect.
+function M.last_error(name)
+  return errors[name]
+end
+
 function M._changed(name, label, reason)
   if not label then
     catalogs[name] = nil
@@ -89,10 +96,11 @@ function M._changed(name, label, reason)
   naive.bridge._host(name, label ~= nil)
   naive.defer(0, function()
     local online = {}
-    for host in pairs(mounted) do online[host] = true end
+    for host in pairs(connections:get()) do online[host] = true end
+    online[name] = label and true or nil
+    errors[name] = reason
     connections:set(online)
     naive.ui.redraw()
-    naive.emit("hosts.changed", { name = name, connected = label ~= nil, error = reason })
     if type(done) == "function" then
       done(label ~= nil, reason)
     end

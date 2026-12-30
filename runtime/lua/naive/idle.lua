@@ -52,7 +52,7 @@ end
 local function emit(session, ended)
   local announce = ended.outcome == "completed" and not ended.delegated and not M.subagent(session)
     and not M.waiting(session, M.pending(naive.sessions.list()))
-  naive.emit("session.idle", {
+  naive.sessions.events.idle:emit({
     session = session, turn_uuid = ended.turn_uuid, outcome = ended.outcome,
     delegated = ended.delegated, announce = announce,
   })
@@ -65,19 +65,20 @@ local function emit(session, ended)
 end
 
 if naive.role == "client" then
-  naive.bridge.on("session.idle", function(event, host)
+  local client = naive.scope("idle", { clear = true, role = "client" })
+  client:defer(naive.bridge.on("session.idle", function(event, host)
     for _, session in ipairs(naive.sessions.list({ uuid = event.session })) do
       if session.host == host then
         event.session = session
-        return naive.emit("session.idle", event)
+        return naive.sessions.events.idle:emit(event)
       end
     end
-  end, { host = true })
+  end, { host = true }))
 end
 
 local scope = naive.scope("idle", { clear = true, role = "daemon" })
 local waiting = {}
-scope:on("session.finish", function(event)
+scope:on(naive.sessions.events.finished, function(event)
   local session = event.session
   local id = session.id
   if waiting[id] then

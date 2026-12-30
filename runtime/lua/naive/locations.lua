@@ -400,7 +400,7 @@ function M.navigating()
   return navigating > 0
 end
 
----Record a jump origin by dispatching the `"jump"` event. Defaults to the current location.
+---Record a jump origin with the jump hook. Defaults to the current location.
 ---@param loc? Naive.Location
 ---@return boolean
 function M.mark(loc)
@@ -411,14 +411,14 @@ function M.mark(loc)
   if not loc then
     return false
   end
-  local event = naive.dispatch("jump", { location = loc })
+  local event = M.jump:run({ location = loc })
   return event.cancelled ~= true
 end
 
 ---Navigate to a location, restoring session, tab, window and document position.
 ---@param loc Naive.Location
 ---@return boolean
-function M.jump(loc)
+local function restore(loc)
   if not M.valid(loc) then
     return false
   end
@@ -489,5 +489,7 @@ function M.jump(loc)
   end
   return true
 end
+
+M.jump = naive.hook._callable("locations.jump", restore)
 
 return M

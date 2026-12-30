@@ -2024,9 +2024,9 @@ fn workspace_focus_distinguishes_an_unfocused_client_from_detach() {
     let mut runtime = parse(
         r#"
         changes = ""
-        naive.on("workspace.focus", function(event)
-          changes = changes .. (not event.attached and "-" or event.focused and "F" or "U")
-        end)
+        naive.state.watch(function()
+          return not naive.workspace.attached:get() and "-" or naive.workspace.focused:get() and "F" or "U"
+        end, function(value) changes = changes .. value end)
         naive.defer = function(_, run) run() end
         "#,
     )
@@ -2614,8 +2614,9 @@ fn render_rejects_effects_even_through_saved_functions_and_recovers() {
     for effect in [
         "timer(0, print)",
         "redraw()",
-        "subscribe('session.enter', print)",
-        "naive.group('broken'):on('session.enter', print)",
+        "subscribe(naive.sessions.events.created, print)",
+        "naive.sessions.before_submit:add(print)",
+        "naive.scope('broken'):on(naive.sessions.events.created, print)",
         "stat('/tmp')",
         "io.open('/tmp')",
         "naive.sessions.on_enter(print)",
@@ -2630,7 +2631,7 @@ fn render_rejects_effects_even_through_saved_functions_and_recovers() {
         "naive.net.connect({host = 'localhost', port = 4}, {})",
     ] {
         let mut config = parse(&format!(r#"
-            local timer, redraw, subscribe, stat = naive.defer, naive.ui.redraw, naive.on, naive.fs.stat
+            local timer, redraw, subscribe, stat = naive.defer, naive.ui.redraw, naive.sessions.events.created.on, naive.fs.stat
             local function effect() {effect} end
             require("naive.defaults").setup {{ sidebar = function() effect() end }}
             naive.keymap.set("n", "<leader>b", function()

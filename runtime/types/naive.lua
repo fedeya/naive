@@ -221,6 +221,10 @@
 ---@alias Naive.TurnRelationsCallback fun(relations: Naive.TurnRelation[]?, reason: string?)
 
 ---@class Naive.Sessions
+---@field events Naive.SessionEvents
+---@field before_submit Naive.Hook<Naive.SubmitEvent>
+---@field before_prepare Naive.Hook<Naive.PrepareEvent>
+---@field before_backend_change Naive.Hook<Naive.BackendChange>
 ---@field state fun(session: Naive.Session): Naive.Observable<Naive.SessionState>
 ---@field search fun(query: string, opts?: Naive.SearchOptions|Naive.SearchCallback, done?: Naive.SearchCallback): Naive.SearchPage?, string?
 ---@field relate_turns fun(relation: Naive.NewTurnRelation, done?: Naive.RelateCallback): Naive.TurnRelation?, string? Save a directed relation between two saved local turns.
@@ -336,6 +340,9 @@
 ---@field process? string Name of the foreground program, or nil if the host cannot tell. Reading a new record refreshes it.
 
 ---@class Naive.Terminals
+---@field bell Naive.Topic<Naive.TerminalEvent>
+---@field notification Naive.Topic<Naive.TerminalNotification>
+---@field open_requested Naive.Topic<Naive.TerminalOpenEvent>
 ---@field on_toggle fun(callback: fun(id: integer)): function?
 ---@field title fun(resource: Naive.TerminalResource): string? Read the foreground title during text rendering.
 ---@field list fun(): Naive.Terminal[]
@@ -610,6 +617,8 @@
 ---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
 
 ---@class Naive.Windows
+---@field opened Naive.Topic<{ session: integer, key: string, startup: boolean }>
+---@field closed Naive.Topic<{ session: integer, key: string }>
 ---@field open fun(resource: Naive.WindowResource|Naive.Document, opts?: Naive.OpenWindow)
 ---@field place fun(id: integer, opts: Naive.Placement)
 ---@field set_resource fun(id: integer, resource: Naive.WindowResource|Naive.Document) Rebind a window without changing its ID or taking focus.
@@ -787,6 +796,8 @@
 ---@field update fun(self: Naive.Atom<T>, fn: fun(value: T): T)
 
 ---@class Naive.WatchOptions
+---@field name? string Label for a described scope watch.
+---@field desc? string Show this scope watch in :events.
 ---@field immediate? boolean
 ---@field equals? fun(previous: any, next: any): boolean
 
@@ -800,8 +811,30 @@
 ---@field watch fun(source: Naive.Source, fn: function, opts?: Naive.WatchOptions): fun()
 ---@field batch fun(fn: function): any ...
 
+---@class Naive.SessionEvents
+---@field created Naive.Topic<Naive.SessionEvent>
+---@field started Naive.Topic<Naive.StartEvent>
+---@field finished Naive.Topic<Naive.FinishEvent>
+---@field synced Naive.Topic<Naive.SessionEvent>
+---@field moved Naive.Topic<Naive.MoveEvent>
+---@field directory_requested Naive.Topic<Naive.DirectoryEvent>
+---@field signal Naive.Topic<Naive.SignalEvent>
+---@field request Naive.Topic<Naive.RequestEvent>
+---@field idle Naive.Topic<Naive.IdleEvent>
+
+---@class Naive.Hook<T>
+---@field add fun(self: Naive.Hook<T>, fn: fun(event: T), opts?: Naive.ListenerOptions): fun()
+---@field run fun(self: Naive.Hook<T>, event: T): T
+---@field has fun(self: Naive.Hook<T>): boolean
+
+---@class Naive.Hooks
+---@field new fun(opts?: { name?: string }): Naive.Hook<any>
+
+---@class Naive.JumpHook: Naive.Hook<Naive.JumpEvent>
+---@overload fun(loc: Naive.Location): boolean
+
 ---@class Naive.Stream<T>
----@field on fun(self: Naive.Stream<T>, fn: fun(value: T)): fun()
+---@field on fun(self: Naive.Stream<T>, fn: fun(value: T), opts?: Naive.ListenerOptions): fun()
 ---@field next fun(self: Naive.Stream<T>, predicate?: fun(value: T): boolean): T
 ---@field filter fun(self: Naive.Stream<T>, predicate: fun(value: T): boolean): Naive.Stream<T>
 ---@field debounce fun(self: Naive.Stream<T>, ms: integer): Naive.Stream<T>
@@ -810,14 +843,15 @@
 ---@field emit fun(self: Naive.Topic<T>, value: T)
 
 ---@class Naive.Streams
----@field new fun(): Naive.Topic<any>
+---@field new fun(opts?: { name?: string, deferred?: boolean }): Naive.Topic<any>
 
 ---@class Naive.Lifetime
 ---@field muted boolean
 ---@field closed boolean
 ---@field spawn fun(self: Naive.Lifetime, fn: function): Naive.Task?
 ---@field latest fun(self: Naive.Lifetime, source: Naive.Source|Naive.Stream<any>, fn: function, opts?: Naive.WatchOptions): fun()
----@field on fun(self: Naive.Lifetime, target: string|Naive.Stream<any>, fn: function, opts?: Naive.ListenerOptions): fun()
+---@field hook fun(self: Naive.Lifetime, target: Naive.Hook<any>, fn: function, opts?: Naive.ListenerOptions): fun()
+---@field on fun(self: Naive.Lifetime, target: Naive.Hook<any>|Naive.Stream<any>, fn: function, opts?: Naive.ListenerOptions): fun()
 ---@field effect fun(self: Naive.Lifetime, fn: function): fun()
 ---@field watch fun(self: Naive.Lifetime, source: Naive.Source, fn: function, opts?: Naive.WatchOptions): fun()
 ---@field defer fun(self: Naive.Lifetime, fn: function): fun()
@@ -826,6 +860,9 @@
 ---@field clear fun(self: Naive.Lifetime)
 
 ---@class Naive.WorkspaceState
+---@field storage_ready Naive.Observable<boolean>
+---@field started Naive.Observable<boolean>
+---@field daemon_ready Naive.Observable<boolean>
 ---@field attached Naive.Observable<boolean>
 ---@field focused Naive.Observable<boolean>
 ---@field active_session Naive.Observable<Naive.SessionId?>
@@ -883,6 +920,8 @@
 ---@field [string] any
 
 ---@class Naive.Registers
+---@field put Naive.Hook<Naive.PutEvent>
+---@field yank Naive.Topic<Naive.YankEvent>
 ---@field get fun(name?: string): Naive.Register? Copy of a register from `a` to `z`. The unnamed one by default.
 ---@field set fun(value: Naive.Register, name?: string) Store a copy in the unnamed register and an optional named one.
 
@@ -913,7 +952,7 @@
 ---@field valid fun(loc?: Naive.Location): boolean
 ---@field describe fun(loc: Naive.Location, session?: Naive.Session, win?: Naive.Window): string, string?
 ---@field mark fun(loc?: Naive.Location): boolean Dispatch a `jump` event with this origin (or the current location).
----@field jump fun(loc: Naive.Location): boolean Navigate to a location without triggering re-entrant `jump` events.
+---@field jump Naive.JumpHook Navigate to a location without triggering re-entrant `jump` events.
 ---@field navigating fun(): boolean Whether `jump` is currently restoring a saved location.
 
 ---@class Naive.SelectionEvent
@@ -975,33 +1014,6 @@
 ---@class Naive.AgentLabel: Naive.SessionEvent
 ---@field label string
 
----@alias Naive.Listen
----| (fun(name: "backend.options", callback: fun(event: {backend: string}), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.before_prepare", callback: fun(event: Naive.PrepareEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.before_submit", callback: fun(event: Naive.SubmitEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.before_backend_change", callback: fun(event: Naive.BackendChange), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "storage.ready", callback: fun(), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.create"|"session.enter"|"session.synced", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "terminal.open_requested", callback: fun(event: Naive.TerminalOpenEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "terminal.bell", callback: fun(event: Naive.TerminalEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "yank", callback: fun(event: Naive.YankEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "put", callback: fun(event: Naive.PutEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.start", callback: fun(event: Naive.StartEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "workspace.focus", callback: fun(event: {attached: boolean, focused: boolean}), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.idle", callback: fun(event: Naive.IdleEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.directory", callback: fun(event: Naive.DirectoryEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.signal", callback: fun(event: Naive.SignalEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.moved", callback: fun(event: Naive.MoveEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: string, callback: function, opts?: Naive.ListenerOptions): fun())
-
 ---@class Naive.DraftOptions
 ---@field conceallevel 0|1
 ---@field concealcursor ""|"n"|"i"|"ni"
@@ -1010,6 +1022,7 @@
 ---@field [integer] Naive.DraftOptions
 
 ---@class Naive.Host
+---@field _route fun(name: string, event?: table) Internal host callback.
 ---@field role "daemon"|"client"|"combined" Which side of the workspace this Lua state is. A single process is both.
 ---@field on_daemon fun(fn: fun(): ...): ... Run now if this side has the sessions, agents and tools. Otherwise do nothing.
 ---@field on_client fun(fn: fun(): ...): ... Run now if this side has a screen and a keyboard. Otherwise do nothing.
@@ -1025,6 +1038,7 @@
 ---@field task Naive.Tasks
 ---@field state Naive.State
 ---@field scope fun(name?: string, opts?: {clear?: boolean, role?: "client"|"daemon"}): Naive.Lifetime
+---@field hook Naive.Hooks
 ---@field stream Naive.Streams
 ---@field workspace Naive.WorkspaceState
 ---@field sleep fun(ms: integer) Suspend this action for a delay.
@@ -1070,10 +1084,6 @@
 ---@field socket? string Workspace socket in a running daemon.
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field keeps_agents boolean Whether running turns continue through naive.restart. Set after init.lua.
----@field on Naive.Listen Register a listener and return its unsubscribe function.
----@field group fun(name: string, opts?: {clear?: boolean, role?: "daemon"|"client"}): Naive.EventGroup With a role, its listeners only run on that side.
----@field dispatch fun(name: string, event?: table): table Run listeners in order in the calling task and return the shared event.
----@field emit fun(name: string, event?: table) Schedule each listener as a separate action.
 ---@field on_restart fun(callback: fun(data: string)): function? Handle data passed across a restart.
 ---@field restart fun(opts?: {force?: boolean, data?: string}) Restart the workspace. Force ends active turns, programs and terminals.
 ---@field quit fun() Leave the workspace as with the normal quit key.

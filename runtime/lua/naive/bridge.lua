@@ -479,7 +479,7 @@ function M._attach(to)
       for _, mirror in ipairs(mirrors) do mirror.clear(host) end
     end
     if send and not daemon then
-      naive.emit("bridge.disconnect")
+      connection_state:set(false)
     end
   end
   local pending = queue or {}
@@ -490,7 +490,6 @@ function M._attach(to)
     return
   end
   local current = connection
-  if client then naive.emit("bridge.connect") end
   for _, mirror in ipairs(mirrors) do
     mirror.load()
   end

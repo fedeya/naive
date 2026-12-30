@@ -92,7 +92,7 @@ app:feed("dd")
 app:click(find("All tests"))
 
 app:lua([[
-  naive.group("clipboard", { clear = true }):on("yank", function(event)
+  naive.scope("clipboard", { clear = true }):on(naive.registers.yank, function(event)
     naive.clipboard.write("<" .. event.text .. ">")
   end)
 ]])
@@ -423,12 +423,12 @@ app:lua([[
 app:lua([[
   target = naive.windows.current().id
   naive.windows.focus(previous)
-  local emit = naive.emit
-  naive.emit = function(name, event)
-    if name == "yank" then emitted = naive.windows.current().id end
-    return emit(name, event)
+  local emit = naive.registers.yank.emit
+  naive.registers.yank.emit = function(stream, event)
+    emitted = naive.windows.current().id
+    return emit(stream, event)
   end
-  naive.on("yank", function() delivered = naive.windows.current().id end)
+  naive.registers.yank:on(function() delivered = naive.windows.current().id end)
 ]])
 app:lua("assert(previous ~= target and naive.windows.current().id == previous)")
 local dx, dy = find("Drag here")

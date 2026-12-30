@@ -318,7 +318,10 @@ t.it("says which computer a notice comes from and drops its progress on disconne
   t.eq({ "Fetching", "studio · Fetching" }, shown)
   receive({ type = "event", topic = "naive.notify", payload = { id = 1, close = true } }, nil)
   t.eq({ "Fetching" }, closed)
-  naive.dispatch("hosts.changed", { name = "studio", connected = false })
+  naive.hosts._changed("studio", "Studio")
+  flush()
+  naive.hosts._changed("studio", nil)
+  flush()
   t.eq({ "Fetching", "studio · Fetching" }, closed)
 end)
 
@@ -333,11 +336,9 @@ t.it("reports a finished turn for the session of the computer that sent it", fun
   package.loaded["naive.idle"] = nil
   require("naive.idle")
   local heard = {}
-  naive.emit = function(name, event)
-    if name == "session.idle" then
-      heard[#heard + 1] = event.session.id
-    end
-  end
+  naive.sessions.events.idle:on(function(event)
+    heard[#heard + 1] = event.session.id
+  end)
   local event = { type = "event", topic = "session.idle", payload = { session = "same", outcome = "completed" } }
   receive(event, "studio")
   receive(event)

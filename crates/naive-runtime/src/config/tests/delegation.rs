@@ -25,7 +25,7 @@ impl Team {
     pub fn new(source: &str) -> Self {
         let config = parse(&format!(
             "naive.g.github = false; naive.g.statusline_git = false; naive.g.sounds = false; naive.g.titles = false
-             naive.group('notifications'):clear()
+             naive.scope('notifications', {{ clear = true }}):close()
              {source}"
         ));
         let mut rt = config.unwrap().runtime;

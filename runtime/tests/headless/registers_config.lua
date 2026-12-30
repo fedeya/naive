@@ -85,6 +85,6 @@ map("x", "T", function(ctx)
   picked = ctx.reader:copy()
 end, { buffer = log })
 
-naive.group("yank-history", { clear = true }):on("yank", function(event)
+naive.scope("yank-history", { clear = true }):on(naive.registers.yank, function(event)
   yanks[#yanks + 1] = { event = event, value = naive.registers.get(event.register) }
 end)

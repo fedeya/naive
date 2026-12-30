@@ -1117,8 +1117,8 @@ exec /bin/sh -c "$4"
               assert(#t==2 and t[1].id~=t[2].id and t[1].host=="studio" and not t[2].host)
               naive.notify("two-shells")
             end)
-            naive.on("hosts.changed",function(e)
-              if not e.connected then
+            naive.state.watch(naive.hosts.connections,function(current, previous)
+              if previous.studio and not current.studio then
                 assert(#naive.hosts.list()==1)
                 local t=naive.terminals.list()
                 assert(#t==1 and not t[1].host)
@@ -1741,8 +1741,8 @@ exec /bin/sh -c "$4"
                 br#"
         naive.on_client(function()
           alerts = {}
-          naive.on("terminal.bell", function() table.insert(alerts, "bell") end)
-          naive.on("terminal.notification", function(e)
+          naive.terminals.bell:on(function() table.insert(alerts, "bell") end)
+          naive.terminals.notification:on(function(e)
             table.insert(alerts, e.terminal.visible and "visible" or "hidden")
           end)
         end)
@@ -1867,7 +1867,7 @@ with sqlite3.connect("data/naive.db") as db:
         agent.configure(
             r#"
           naive.on_daemon(function()
-            naive.on("session.before_submit", function(event)
+            naive.sessions.before_submit:add(function(event)
               if event.text == "cancel" then event.cancelled = true end
               if event.text == "fail" then error("hook failed") end
             end)
@@ -1904,7 +1904,7 @@ with sqlite3.connect("data/naive.db") as db:
         agent.configure(r#"
           naive.g.default_tab = "shell"
           naive.on_client(function()
-            naive.on("window.open", function(event)
+            naive.windows.opened:on(function(event)
               naive.defer(0, function()
                 naive.notify(event.startup and naive.tabs.shell_only(event.session) and naive.tabs.count() == 1 and "shell-only" or "extra-tab")
               end)

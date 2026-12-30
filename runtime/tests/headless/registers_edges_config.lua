@@ -48,12 +48,12 @@ end, { buffer = edges })
 map("n", "Z", "yypj", { buffer = edges })
 map("n", "W", '"zpj', { buffer = edges })
 
-naive.group("edges", { clear = true }):on("yank", function(event)
+naive.scope("edges", { clear = true }):on(naive.registers.yank, function(event)
   yanks[#yanks + 1] = event
 end)
 
 function put_in_draft()
-  naive.group("put", { clear = true }):on("put", function(event)
+  naive.scope("put", { clear = true }):hook(naive.registers.put, function(event)
     if event.value then
       naive.sessions.set_draft(1, event.value.text, { undo = true })
     else

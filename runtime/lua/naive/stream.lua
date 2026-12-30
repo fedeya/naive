@@ -1,36 +1,27 @@
-local outside = require("naive.events").outside_render
+local events = require("naive.events")
+local outside = events.outside_render
 local M, Stream = {}, {}
 Stream.__index = Stream
 
-function M.new()
-  return setmetatable({ listeners = {} }, Stream)
+function M.new(opts)
+  return setmetatable({ listeners = {}, name = opts and opts.name, deferred = opts and opts.deferred }, Stream)
 end
 
-function Stream:on(fn)
-  outside("stream:on")
-  if self.subscribe then
-    return self.subscribe(fn)
-  end
-  local entry = { fn = fn }
-  table.insert(self.listeners, entry)
-  return function()
-    outside("removing a stream listener")
-    entry.fn = nil
-    for i, item in ipairs(self.listeners) do
-      if item == entry then
-        table.remove(self.listeners, i)
-        break
-      end
-    end
-  end
-end
+Stream.on = events.subscribe
 
 function Stream:emit(value)
   outside("stream:emit")
   assert(self.listeners, "cannot emit on a derived stream")
   for _, entry in ipairs { table.unpack(self.listeners) } do
-    if entry.fn then
-      entry.fn(value)
+    if not self.deferred then
+      entry.call(value)
+    elseif entry.callback and not entry.queued then
+      if entry.once then
+        entry.queued = true
+      end
+      naive.defer(0, function()
+        entry.call(value)
+      end, true)
     end
   end
 end

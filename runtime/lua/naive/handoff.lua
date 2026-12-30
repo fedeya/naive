@@ -1,8 +1,8 @@
 local conversation = require("naive.conversation")
-local group = naive.group("handoff", { clear = true })
+local group = naive.scope("handoff", { clear = true })
 local M = { max_turns = 32, max_bytes = 48000, resume = true }
 
-group:on("session.before_backend_change", function(event)
+group:hook(naive.sessions.before_backend_change, function(event)
   event.remember = event.session.saved
 end, { desc = "Remember options for each agent" })
 
@@ -33,7 +33,7 @@ local function recent_turns(session, count)
   end
 end
 
-naive.group("handoff", { role = "daemon" }):on("session.before_submit", function(event)
+naive.scope("handoff", { role = "daemon" }):hook(naive.sessions.before_submit, function(event)
   local session = event.session
   local from = session.conversation_provider
   if not conversation.switching(session) then return end

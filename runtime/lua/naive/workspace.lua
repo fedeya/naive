@@ -3,14 +3,10 @@ local M = {
   attached = state.atom(naive.role ~= "daemon"),
   focused = state.atom(false),
   active_session = state.atom(nil),
+  started = state.atom(false),
+  daemon_ready = state.atom(false),
+  storage_ready = state.atom(false),
 }
-
-naive.on("workspace.focus", function(event)
-  state.batch(function()
-    M.attached:set(event.attached)
-    M.focused:set(event.focused)
-  end)
-end)
 
 local sessions = setmetatable({}, { __mode = "v" })
 local function key(session)
@@ -45,7 +41,7 @@ function naive.sessions.state(session)
   return item
 end
 
-local function update(name, event)
+function M._update(name, event)
   local s = event.session
   local item = sessions[key(s)]
   if name == "enter" then
@@ -65,22 +61,41 @@ local function update(name, event)
   item:set(value)
 end
 
-local group = naive.group("session_state")
-for _, name in ipairs {
-  "enter",
-  "synced",
-  "directory",
-  "moved",
-  "before_submit",
-  "start",
-  "backend_changed",
-  "finish",
-  "request",
-  "background",
-} do
-  group:on("session." .. name, function(event)
-    update(name, event)
+local scope = naive.scope("session_state")
+local events = naive.sessions.events
+local function track(stream, name)
+  scope:on(stream, function(event)
+    M._update(name, event)
   end)
+end
+track(events.synced, "synced")
+track(events.directory_requested, "directory")
+track(events.moved, "moved")
+track(events.started, "start")
+track(events.finished, "finish")
+track(events.request, "request")
+scope:hook(naive.sessions.before_submit, function(event)
+  M._update("before_submit", event)
+end)
+
+local pending
+function M._present(id)
+  if pending and pending.id == id then
+    return
+  end
+  if pending then
+    naive.cancel_timer(pending.publish)
+  end
+  pending = nil
+  if M.active_session:get() == id then
+    return
+  end
+  local function publish()
+    pending = nil
+    M.active_session:set(id)
+  end
+  pending = { id = id, publish = publish }
+  naive.defer(0, publish, true)
 end
 
 return M

@@ -56,10 +56,13 @@ local function directories(ctx, query, host)
 end
 
 local waiting = setmetatable({}, { __mode = "v" })
-naive.on("backend.options", function(event)
-  local refresh = waiting[event.backend]
-  if refresh then refresh() end
-end, { desc = "Refresh command arguments" })
+function M.install()
+  naive.scope("arguments", { clear = true }):watch(naive.backends.options_ready, function(ready, previous)
+    for backend, refresh in pairs(waiting) do
+      if ready[backend] and not previous[backend] then refresh() end
+    end
+  end, { name = "backends.options_ready", desc = "Refresh command arguments" })
+end
 
 ---@param host string|false
 ---@param load boolean Start the agent if it has not listed its options. An action can only start one.
