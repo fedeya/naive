@@ -13,6 +13,7 @@ local function fixture(provider, opts)
     conversation_provider = opts.conversation_provider or provider,
     native_id = opts.native_id ~= false and (opts.native_id or "ses_1") or nil,
     previous_conversations = opts.previous_conversations,
+    status = opts.status,
     unseen_turns = opts.unseen_turns,
     cwd = opts.cwd or "/trees/one",
     root = opts.root or "/work",
@@ -147,4 +148,44 @@ t.it("records a stale Claude thread when moving projects while another provider 
   local event = naive.sessions.before_submit:run({ session = session, text = "back to claude" })
   t.eq(false, event.resume)
   assert(event.context:find("This session moved to /pro/app", 1, true), event.context)
+end)
+
+t.it("tracks a project move that happens while the first Claude turn is still sending", function()
+  local session = fixture("claude", {
+    conversation_provider = nil, cwd = "/pro/app", root = "/pro/app", native_id = false, status = "sending",
+  })
+  session.conversation_provider = nil
+  naive.sessions.events.moved:emit({
+    session = session, from = "/data/.naive-scratch-12345678", from_root = "/data/.naive-scratch-12345678", followed = false,
+  })
+  t.eq("pending", session.links[claude_link])
+
+  session.conversation_provider = "claude"
+  session.native_id = "c1"
+  session.status = "working"
+  naive.sessions.events.started:emit({ session = session, turn_uuid = "t2" })
+  t.eq("c1", session.links[claude_link])
+
+  local event = naive.sessions.before_submit:run({ session = session, text = "second turn" })
+  t.eq(false, event.resume)
+  assert(event.context:find("This session moved to /pro/app", 1, true), event.context)
+
+  session.native_id = "c2"
+  naive.sessions.events.started:emit({ session = session, turn_uuid = "t3" })
+  t.eq(nil, session.links[claude_link])
+end)
+
+t.it("clears a pending Claude handoff if the starting turn finishes without starting a thread", function()
+  local session = fixture("claude", {
+    cwd = "/pro/app", root = "/pro/app", native_id = false, status = "sending",
+  })
+  session.conversation_provider = nil
+  naive.sessions.events.moved:emit({
+    session = session, from = "/data/.naive-scratch-12345678", from_root = "/data/.naive-scratch-12345678", followed = false,
+  })
+  t.eq("pending", session.links[claude_link])
+
+  session.status = "error"
+  naive.sessions.events.finished:emit({ session = session, turn_uuid = "t1", outcome = "failed" })
+  t.eq(nil, session.links[claude_link])
 end)

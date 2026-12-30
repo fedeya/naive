@@ -418,3 +418,89 @@ fn moving_projects_on_codex_invalidates_a_previous_claude_thread() {
         back_to_claude.text
     );
 }
+
+#[test]
+fn moving_projects_while_first_claude_turn_is_sending_hands_off_the_next_turn() {
+    let mut rt = parse(
+        "naive.g.github = false; naive.g.statusline_git = false; naive.g.sounds = false; naive.g.titles = false
+         naive.scope('notifications', { clear = true }):close()",
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.default_backend = "claude".into();
+    app.open("/data/.naive-scratch-12345678".into());
+    let options = super::sessions::catalog(&["large"], &["workspace", "full"]);
+    rt.update(&mut app, Msg::BackendOptions("claude".into(), options));
+    rt.update(
+        &mut app,
+        Msg::BackendCapabilities(
+            "claude".into(),
+            naive_client::Capabilities {
+                interrupt: true,
+                steer: false,
+                history: true,
+                respond: false,
+            },
+        ),
+    );
+    let session = app.current().unwrap().id;
+
+    let Effect::Agent(Action::Submit(first)) =
+        super::sessions::composer(&mut rt, &mut app, "First prompt in scratch")
+    else {
+        panic!("expected first Claude turn")
+    };
+    assert_eq!(first.directory, Path::new("/data/.naive-scratch-12345678"));
+
+    let (token, _) = app
+        .relocate(
+            session,
+            "/work/app".into(),
+            naive_client::MoveProject::Directory,
+            false,
+        )
+        .unwrap();
+    rt.update(&mut app, Msg::Resolved(token, Ok("/work/app".into())));
+    super::sessions::settle(&mut rt, &mut app);
+
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::turn(
+            first.run,
+            Change::Started(naive_client::ConversationRef {
+                provider: "claude".into(),
+                native_id: "c1".into(),
+            }),
+        )),
+    );
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::turn(
+            first.run,
+            Change::Item(super::sessions::message("a1", "Scratch answer")),
+        )),
+    );
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::turn(
+            first.run,
+            Change::Finished(Outcome::Completed),
+        )),
+    );
+    super::sessions::settle(&mut rt, &mut app);
+
+    let Effect::Agent(Action::Submit(second)) =
+        super::sessions::composer(&mut rt, &mut app, "Continue in app")
+    else {
+        panic!("expected second Claude turn")
+    };
+    assert_eq!(second.directory, Path::new("/work/app"));
+    assert_eq!(second.conversation, None);
+    assert!(
+        second.text.contains("This session moved to /work/app"),
+        "{}",
+        second.text
+    );
+    assert!(second.text.contains("Scratch answer"), "{}", second.text);
+}

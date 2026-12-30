@@ -2,6 +2,7 @@ local conversation = require("naive.conversation")
 local handoff = require("naive.handoff")
 
 local link = "naive:claude:handoff"
+local pending = "pending"
 local group = naive.scope("claude_moves", { clear = true, role = "daemon" })
 
 ---@param session Naive.Session
@@ -26,12 +27,16 @@ end
 group:on(naive.sessions.events.moved, function(event)
   local session = event.session
   if event.followed then
-    if session.conversation_provider == "claude" and session.links[link] then
+    if session.conversation_provider == "claude" and session.links and session.links[link] then
       naive.sessions.set_link(session.id, link)
     end
     return
   end
   if event.from_root == session.root then
+    return
+  end
+  if session.status == "sending" and session.provider == "claude" then
+    naive.sessions.set_link(session.id, link, pending)
     return
   end
   local claude_id = latest_claude_id(session)
@@ -42,20 +47,36 @@ end, { desc = "Remember when a Claude session changes projects" })
 
 group:on(naive.sessions.events.started, function(event)
   local session = event.session
-  local stale = session.links[link]
-  if stale and session.conversation_provider == "claude" and session.native_id ~= stale then
+  local stale = session.links and session.links[link]
+  if not stale or session.conversation_provider ~= "claude" then
+    return
+  end
+  if stale == pending then
+    if session.native_id then
+      naive.sessions.set_link(session.id, link, session.native_id)
+    end
+  elseif session.native_id ~= stale then
     naive.sessions.set_link(session.id, link)
   end
-end, { desc = "Clear completed Claude project handoffs" })
+end, { desc = "Track and clear Claude project handoffs" })
+
+group:on(naive.sessions.events.finished, function(event)
+  local session = event.session
+  if session.links and session.links[link] == pending then
+    naive.sessions.set_link(session.id, link, latest_claude_id(session))
+  end
+end, { desc = "Resolve pending Claude handoffs if a starting turn fails" })
 
 group:hook(naive.sessions.before_submit, function(event)
   local session = event.session
-  local stale = session.links[link]
+  local stale = session.links and session.links[link]
   if not stale or session.provider ~= "claude" then
     return
   end
-  local same = session.conversation_provider == "claude" and session.native_id == stale
-  local returning = conversation.switching(session) and event.resume == true and latest_claude_id(session) == stale
+  local same = session.conversation_provider == "claude" and (stale == pending or session.native_id == stale)
+  local returning = conversation.switching(session)
+    and event.resume == true
+    and (stale == pending or latest_claude_id(session) == stale)
   if not same and not returning then
     return
   end
