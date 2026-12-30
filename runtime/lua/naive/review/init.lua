@@ -7,6 +7,7 @@ local bind
 local diff = require("naive.review.diff")
 local dialogs = require("naive.review.dialogs")
 local images = require("naive.review.images")
+local markdown = require("naive.markdown")
 local order = require("naive.review.order")
 local M = {}
 local resources, windows = naive.resources, naive.windows
@@ -419,6 +420,16 @@ local function review(uri)
         bind(model, buffer, key)
       end
       document.get(model)
+      scope:defer(markdown.on_change(function(language)
+        local dirty = false
+        for tab, doc in pairs(model.documents) do
+          if not language or doc.fences[language] then
+            model.documents[tab] = nil
+            dirty = true
+          end
+        end
+        if dirty then model.publish() end
+      end))
       scope:watch(model.visible, function(visible)
         if visible and model.expired then refresh(model) end
       end)
@@ -451,7 +462,7 @@ resources.register("github", {
     if not enabled() or not parse(uri) then return end
     for _, tab in ipairs(tabs) do
       if name == tab.name then
-        return { split = "right", collapse_below = 76, state = { tab = name } }
+        return { split = "right", state = { tab = name } }
       end
     end
   end,
@@ -465,7 +476,7 @@ function M.open(url)
   local previous = current()
   local resource = resources.get_or_create { uri = uri }
   windows.open(resource, {
-    split = "right", collapse_below = 76, reuse = true, replace = previous and previous.id,
+    split = "right", reuse = true, replace = previous and previous.id,
   })
   return true
 end
