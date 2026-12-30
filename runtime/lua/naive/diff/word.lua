@@ -3,8 +3,8 @@ local M = {}
 ---@param text string
 ---@return {text: string, start: integer, stop: integer}[]
 local function tokenize(text)
-  local tokens = {}
-  local pos, len = 1, #text
+  local texts, starts, stops = {}, {}, {}
+  local pos, len, n = 1, #text, 0
   while pos <= len do
     local s, e = text:find("^[%w_]+", pos)
     if not s then
@@ -22,10 +22,11 @@ local function tokenize(text)
       end
       s, e = pos, math.min(len, pos + size - 1)
     end
-    tokens[#tokens + 1] = { text = text:sub(s, e), start = s, stop = e }
+    n = n + 1
+    texts[n], starts[n], stops[n] = text:sub(s, e), s, e
     pos = e + 1
   end
-  return tokens
+  return texts, starts, stops, n
 end
 
 ---@param ranges {start: integer, stop: integer}[]
@@ -53,20 +54,19 @@ end
 ---@return {start: integer, stop: integer}[]? old_ranges
 ---@return {start: integer, stop: integer}[]? new_ranges
 function M.diff_lines(old_text, new_text)
-  if old_text == new_text or old_text == "" or new_text == "" then
+  if old_text == new_text or old_text == "" or new_text == "" or #old_text > 512 or #new_text > 512 then
     return nil, nil
   end
-  local a = tokenize(old_text)
-  local b = tokenize(new_text)
-  local na, nb = #a, #b
+  local a_text, a_start, a_stop, na = tokenize(old_text)
+  local b_text, b_start, b_stop, nb = tokenize(new_text)
 
   local prefix = 0
-  while prefix < na and prefix < nb and a[prefix + 1].text == b[prefix + 1].text do
+  while prefix < na and prefix < nb and a_text[prefix + 1] == b_text[prefix + 1] do
     prefix = prefix + 1
   end
 
   local suffix = 0
-  while suffix < (na - prefix) and suffix < (nb - prefix) and a[na - suffix].text == b[nb - suffix].text do
+  while suffix < (na - prefix) and suffix < (nb - prefix) and a_text[na - suffix] == b_text[nb - suffix] do
     suffix = suffix + 1
   end
 
@@ -78,50 +78,50 @@ function M.diff_lines(old_text, new_text)
 
   local kept_a, kept_b = {}, {}
   local function is_word(tok)
-    return tok.text:find("%S") ~= nil
+    return tok:find("%S") ~= nil
   end
   local matched_words = 0
   for idx = 1, prefix do
-    if is_word(a[idx]) then
+    if is_word(a_text[idx]) then
       matched_words = matched_words + 1
     end
   end
   for idx = 0, suffix - 1 do
-    if is_word(a[na - idx]) then
+    if is_word(a_text[na - idx]) then
       matched_words = matched_words + 1
     end
   end
 
   if a_mid > 0 and b_mid > 0 and a_mid <= 64 and b_mid <= 64 then
+    local stride = b_mid + 1
     local dp = {}
-    for i = 0, a_mid do
-      dp[i] = {}
-      for j = 0, b_mid do
-        dp[i][j] = 0
-      end
+    for k = 0, (a_mid + 1) * stride - 1 do
+      dp[k] = 0
     end
     for i = 1, a_mid do
-      local tok_a = a[prefix + i].text
+      local tok_a = a_text[prefix + i]
+      local row_off = i * stride
+      local prev_off = (i - 1) * stride
       for j = 1, b_mid do
-        if tok_a == b[prefix + j].text then
-          dp[i][j] = dp[i - 1][j - 1] + 1
+        if tok_a == b_text[prefix + j] then
+          dp[row_off + j] = dp[prev_off + j - 1] + 1
         else
-          local up, left = dp[i - 1][j], dp[i][j - 1]
-          dp[i][j] = up >= left and up or left
+          local up, left = dp[prev_off + j], dp[row_off + j - 1]
+          dp[row_off + j] = up >= left and up or left
         end
       end
     end
     local i, j = a_mid, b_mid
     while i > 0 and j > 0 do
-      if a[prefix + i].text == b[prefix + j].text then
+      if a_text[prefix + i] == b_text[prefix + j] then
         kept_a[prefix + i] = true
         kept_b[prefix + j] = true
-        if is_word(a[prefix + i]) then
+        if is_word(a_text[prefix + i]) then
           matched_words = matched_words + 1
         end
         i = i - 1
         j = j - 1
-      elseif dp[i - 1][j] >= dp[i][j - 1] then
+      elseif dp[(i - 1) * stride + j] >= dp[i * stride + j - 1] then
         i = i - 1
       else
         j = j - 1
@@ -131,12 +131,12 @@ function M.diff_lines(old_text, new_text)
 
   local words_a, words_b = 0, 0
   for idx = 1, na do
-    if is_word(a[idx]) then
+    if is_word(a_text[idx]) then
       words_a = words_a + 1
     end
   end
   for idx = 1, nb do
-    if is_word(b[idx]) then
+    if is_word(b_text[idx]) then
       words_b = words_b + 1
     end
   end
@@ -148,12 +148,12 @@ function M.diff_lines(old_text, new_text)
   local old_ranges, new_ranges = {}, {}
   for idx = prefix + 1, na - suffix do
     if not kept_a[idx] then
-      old_ranges[#old_ranges + 1] = { start = a[idx].start, stop = a[idx].stop }
+      old_ranges[#old_ranges + 1] = { start = a_start[idx], stop = a_stop[idx] }
     end
   end
   for idx = prefix + 1, nb - suffix do
     if not kept_b[idx] then
-      new_ranges[#new_ranges + 1] = { start = b[idx].start, stop = b[idx].stop }
+      new_ranges[#new_ranges + 1] = { start = b_start[idx], stop = b_stop[idx] }
     end
   end
 

@@ -5,6 +5,9 @@ local M = {}
 local span = ui.span
 
 function M.display(text, sub)
+  if not text:find("[%z\1-\8\10-\31\127\194]") then
+    return text
+  end
   sub = sub or ""
   return (text:gsub("[%z\1-\8\10-\31\127]", sub):gsub("\194[\128-\159]", sub))
 end
@@ -33,10 +36,13 @@ function M.align_row(left, right, total_width)
 end
 
 function M.sanitize_spans(src, sub)
-  local parts = { table.unpack(src) }
-  for j, part in ipairs(parts) do
+  local parts
+  for j, part in ipairs(src) do
     local safe = M.display(part.text or "", sub)
     if safe ~= part.text then
+      if not parts then
+        parts = { table.unpack(src) }
+      end
       parts[j] = {
         text = safe,
         style = part.style,
@@ -46,7 +52,7 @@ function M.sanitize_spans(src, sub)
       }
     end
   end
-  return parts
+  return parts or src
 end
 
 function M.fit_cell_spans(spans, target_width, fill_bg)
@@ -136,6 +142,32 @@ function M.max_digits(hunks)
     end
   end
   return math.max(2, #tostring(max_n))
+end
+
+local generated_names = {
+  ["Cargo.lock"] = true,
+  ["package-lock.json"] = true,
+  ["pnpm-lock.yaml"] = true,
+  ["yarn.lock"] = true,
+  ["bun.lock"] = true,
+  ["bun.lockb"] = true,
+  ["go.sum"] = true,
+  ["poetry.lock"] = true,
+  ["uv.lock"] = true,
+  ["Gemfile.lock"] = true,
+  ["composer.lock"] = true,
+  ["flake.lock"] = true,
+}
+
+---Return whether a path looks like a generated lockfile, bundle or snapshot.
+---@param path string
+---@return boolean
+function M.is_generated(path)
+  local name = path:match("([^/]+)$") or path
+  return generated_names[name] == true
+    or name:match("%.min%.js$") ~= nil
+    or name:match("%.min%.css$") ~= nil
+    or name:match("%.snap$") ~= nil
 end
 
 function M.status_badge(status)
@@ -396,9 +428,25 @@ function M.emit_hunk(file_path, hunk, add, opts)
   end
 end
 
+local function lookup_row(doc, pos)
+  if not doc or not pos then
+    return nil
+  end
+  if type(pos) == "string" then
+    return doc.targets and doc.targets[pos] or nil
+  end
+  if pos.item and pos.line and doc.line_targets then
+    local by_line = doc.line_targets[pos.item]
+    if by_line and by_line[pos.line] then
+      return by_line[pos.line]
+    end
+  end
+  return pos.item and doc.targets and doc.targets[pos.item] or nil
+end
+
 ---Resolve the current hunk as a line range for the `ih` text object.
 function M.hunk_range(ctx, doc)
-  local row = doc and doc.targets[ctx.cursor.item]
+  local row = lookup_row(doc, ctx.cursor)
   local key = row and row.hunk
   if not key then
     return ctx:no_target()
@@ -415,7 +463,7 @@ end
 function M.export_lines(doc, lines)
   local patch, prose = {}, {}
   for _, line in ipairs(lines) do
-    local row = doc.targets[line.item]
+    local row = lookup_row(doc, line)
     if row and row.split_row then
       if row.left_source and row.left_source ~= row.right_source then
         patch[#patch + 1] = row.left_source.raw or row.left_source.text
@@ -436,7 +484,7 @@ end
 ---Compute shared File Rail and Side-by-Side layout metrics for a diff view.
 function M.layout(view, width, file_count)
   local show_rail = file_count > 1 and ((view.rail == true and width >= 76) or (view.rail == nil and width >= 108))
-  local rail_width = show_rail and math.min(28, math.max(22, math.floor(width * 0.22))) or 0
+  local rail_width = show_rail and math.min(32, math.max(22, math.floor(width * 0.24))) or 0
   local doc_width = show_rail and (width - rail_width - 1) or width
   local effective_layout = (view.layout == "split" and doc_width >= 88) and "split" or "unified"
   view.last_width, view.last_doc_width, view.doc_width, view.effective_layout =
@@ -467,54 +515,219 @@ function M.toggle_rail(view)
   ui.redraw()
 end
 
-function M.file_rail(entries, opts)
-  local rail_width, active_index = opts.width, opts.active_index or 1
-  local lines = {
-    { span(" Files", "muted", true), span(" (" .. #entries .. ")", "muted"), background = "panel" },
-  }
-  for i, entry in ipairs(entries) do
-    local selected, reviewed = i == active_index, entry.reviewed == true
-    local badge, badge_style = M.status_badge(entry.status)
-    local adds, dels = entry.additions or 0, entry.deletions or 0
-    local stat = (adds > 0 and ("+" .. adds) or "")
-      .. (adds > 0 and dels > 0 and " " or "")
-      .. (dels > 0 and ("−" .. dels) or "")
-    local dot_w = entry.has_comment and 2 or 0
-    local short = entry.path:match("([^/]+)$") or entry.path
-    local label = naive.str.truncate(M.display(short), math.max(6, rail_width - 5 - naive.str.width(stat) - dot_w))
-    local pad = math.max(1, rail_width - 4 - naive.str.width(label) - naive.str.width(stat) - dot_w)
-    local bg = selected and "selected" or "panel"
-    local row = {
-      span(" ", bg),
-      span(reviewed and "✓" or badge, reviewed and "success" or badge_style, true),
-      span(" "),
-      span(label, reviewed and "muted" or "text", selected),
-      span(string.rep(" ", pad)),
-      background = bg,
-    }
-    if entry.has_comment then
-      row[#row + 1] = span("● ", "warning")
+local function compact_dir_label(label, max_width)
+  if naive.str.width(label) <= max_width then
+    return label
+  end
+  local segs = {}
+  for seg in label:gmatch("[^/]+") do
+    segs[#segs + 1] = seg
+  end
+  for start = 2, #segs do
+    local candidate = "…/" .. table.concat(segs, "/", start)
+    if naive.str.width(candidate) <= max_width then
+      return candidate
     end
+  end
+  return naive.str.truncate(segs[#segs] or label, max_width)
+end
+
+local function compact_dir(node)
+  local label = node.name
+  while #node.files == 0 and #node.dir_order == 1 do
+    local next_name = node.dir_order[1]
+    node = node.dirs[next_name]
+    label = label .. "/" .. next_name
+  end
+  return label, node
+end
+
+local function first_file_index(node)
+  if #node.files > 0 then
+    return node.files[1].index
+  end
+  for _, name in ipairs(node.dir_order) do
+    local idx = first_file_index(node.dirs[name])
+    if idx then
+      return idx
+    end
+  end
+  return nil
+end
+
+---Build a compacted directory tree model for the diff File Rail.
+---@param entries table[]
+---@return {rows: table[], file_to_row: table<integer, integer>, count: integer}
+function M.build_rail_tree(entries)
+  local root = { dirs = {}, dir_order = {}, files = {} }
+  for i, entry in ipairs(entries or {}) do
+    local clean = M.display(entry.path or "")
+    local parts = {}
+    for seg in clean:gmatch("[^/]+") do
+      parts[#parts + 1] = seg
+    end
+    local node = root
+    for d = 1, #parts - 1 do
+      local seg = parts[d]
+      local child = node.dirs[seg]
+      if not child then
+        child = { name = seg, dirs = {}, dir_order = {}, files = {} }
+        node.dirs[seg] = child
+        node.dir_order[#node.dir_order + 1] = seg
+      end
+      node = child
+    end
+    node.files[#node.files + 1] = {
+      index = i,
+      entry = entry,
+      name = parts[#parts] or clean,
+    }
+  end
+
+  local rows, file_to_row = {}, {}
+  local function emit(node, depth, parent_row)
+    for _, f in ipairs(node.files) do
+      rows[#rows + 1] = {
+        kind = "file",
+        depth = depth,
+        index = f.index,
+        entry = f.entry,
+        name = f.name,
+        parent_row = parent_row,
+      }
+      file_to_row[f.index] = #rows
+    end
+    table.sort(node.dir_order)
+    for _, seg in ipairs(node.dir_order) do
+      local label, target = compact_dir(node.dirs[seg])
+      local dir_row = #rows + 1
+      rows[dir_row] = {
+        kind = "dir",
+        depth = depth,
+        label = label,
+        first_index = first_file_index(target),
+      }
+      emit(target, depth + 1, dir_row)
+    end
+  end
+  emit(root, 0, nil)
+  return { rows = rows, file_to_row = file_to_row, count = #(entries or {}) }
+end
+
+local function rail_window_start(tree, active_row, avail)
+  local total = #tree.rows
+  if avail <= 0 or total <= avail then
+    return 1
+  end
+  local max_start = total - avail + 1
+  local target = active_row or 1
+  local row = tree.rows[target]
+  local desired = target - math.floor(avail / 3)
+  if row and row.parent_row and target - row.parent_row < avail and desired > row.parent_row then
+    desired = row.parent_row
+  end
+  return math.max(1, math.min(max_start, desired))
+end
+
+local function attach_click(row, on_select, target_index)
+  if not on_select or not target_index then
+    return row
+  end
+  local click = function()
+    on_select(target_index)
+  end
+  for _, part in ipairs(row) do
+    part.on_click = click
+  end
+  return row
+end
+
+local function render_rail_row(item, rail_width, active_index, on_select)
+  local indent = math.min(6, item.depth * 2)
+  local lead = string.rep(" ", indent + 1)
+  if item.kind == "dir" then
+    local room = math.max(4, rail_width - indent - 4)
+    local label = compact_dir_label(item.label, room)
+    local pad = math.max(0, rail_width - indent - 3 - naive.str.width(label))
+    local row = {
+      span(lead .. "▾ ", "muted"),
+      span(label, "muted"),
+      background = "panel",
+    }
+    if pad > 0 then
+      row[#row + 1] = span(string.rep(" ", pad))
+    end
+    return attach_click(row, on_select, item.first_index)
+  end
+  local entry = item.entry
+  local selected, reviewed = item.index == active_index, entry.reviewed == true
+  local badge, badge_style = M.status_badge(entry.status)
+  local adds, dels = entry.additions or 0, entry.deletions or 0
+  local stat = (adds > 0 and ("+" .. adds) or "")
+    .. (adds > 0 and dels > 0 and " " or "")
+    .. (dels > 0 and ("−" .. dels) or "")
+  local dot_w = entry.has_comment and 2 or 0
+  local stat_w = naive.str.width(stat)
+  local prefix_w = indent + 3
+  local show_stats = stat_w > 0 and (rail_width - prefix_w - stat_w - dot_w - 2) >= 8
+  local right_w = dot_w + (show_stats and stat_w or 0)
+  local name_room = math.max(4, rail_width - prefix_w - right_w - 2)
+  local label = naive.str.truncate(item.name, name_room)
+  local pad = math.max(1, rail_width - prefix_w - naive.str.width(label) - right_w - 1)
+  local bg = selected and "selected" or "panel"
+  local row = {
+    span(lead),
+    span(reviewed and "✓" or badge, reviewed and "success" or badge_style, true),
+    span(" "),
+    span(label, reviewed and "muted" or "text", selected),
+    span(string.rep(" ", pad)),
+    background = bg,
+  }
+  if entry.has_comment then
+    row[#row + 1] = span("● ", "warning")
+  end
+  if show_stats then
     if adds > 0 then
       row[#row + 1] = span("+" .. adds, "success")
     end
     if dels > 0 then
       row[#row + 1] = span((adds > 0 and " " or "") .. "−" .. dels, "removed")
     end
-    row[#row + 1] = span(" ")
-    lines[#lines + 1] = row
   end
-  return ui.text(lines, {
+  row[#row + 1] = span(" ")
+  return attach_click(row, on_select, item.index)
+end
+
+function M.file_rail(entries, opts)
+  local rail_width, active_index = opts.width, opts.active_index or 1
+  local tree = opts.tree or M.build_rail_tree(entries)
+  local active_row = tree.file_to_row[active_index] or 1
+  return ui.text(function(width, height)
+    local w = width or rail_width
+    local h = height or (#tree.rows + 1)
+    local avail = math.max(0, h - 1)
+    local start = rail_window_start(tree, active_row, avail)
+    local left = { span(" Files", "muted", true), span(" (" .. tree.count .. ")", "muted") }
+    local right = (#tree.rows > avail and tree.count > 0)
+        and { span(active_index .. "/" .. tree.count .. " ", "muted") }
+      or {}
+    local head = M.align_row(left, right, w)
+    head.background = "panel"
+    local lines = { head }
+    local stop = math.min(#tree.rows, start + avail - 1)
+    for idx = start, stop do
+      lines[#lines + 1] = render_rail_row(tree.rows[idx], w, active_index, opts.on_select)
+    end
+    local blank = { span(string.rep(" ", w)), background = "panel" }
+    while #lines < h do
+      lines[#lines + 1] = blank
+    end
+    return lines
+  end, {
     key = opts.key or "diff-rail",
     width = rail_width,
     background = "panel",
     dim_with = opts.dim_with,
-    on_click = function(row_index)
-      local idx = row_index - 1
-      if idx >= 1 and idx <= #entries and opts.on_select then
-        opts.on_select(idx)
-      end
-    end,
   })
 end
 
@@ -533,6 +746,7 @@ function M.wrap_rail(layout, entries, doc_node, opts)
     M.file_rail(entries, {
       width = layout.rail_width,
       active_index = opts.active_index,
+      tree = opts.tree,
       key = opts.key,
       dim_with = opts.dim_with,
       on_select = opts.on_select,

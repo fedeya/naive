@@ -124,11 +124,22 @@ local function publish(model, build_opts)
   end
   local prev = model.doc
   local opts = build_opts
-    or (prev and { layout = prev.layout, width = prev.width, dual_numbers = prev.dual_numbers })
-    or nil
-  model.doc, model.revision = nil, model.revision + 1
+  if not opts then
+    if prev and prev.width and prev.file_count == #(model.files or {}) then
+      opts = { layout = prev.layout, width = prev.width, dual_numbers = prev.dual_numbers }
+    elseif model.last_width then
+      local layout = render.layout(
+        { layout = prev and prev.layout or "unified", rail = model.last_rail },
+        model.last_width,
+        #(model.files or {})
+      )
+      opts = { layout = layout.effective_layout, width = layout.doc_width, dual_numbers = layout.dual_numbers }
+    end
+  end
+  model.doc, model.meta, model.revision = nil, nil, model.revision + 1
   if model.buffer then
-    document.build(model, opts)
+    local doc = document.build(model, opts)
+    doc.file_count = #(model.files or {})
   end
   model.snapshot:set(model.revision)
 end
@@ -390,7 +401,9 @@ local function add_comment(view, item, ctx)
   doc.files_ref = model.files
   local selected = {}
   if ctx.mode == "x" and ctx.anchor and ctx.cursor then
-    local a, b = doc.order[ctx.anchor.item], doc.order[ctx.cursor.item]
+    local a_row = document.row_at(doc, ctx.anchor)
+    local b_row = document.row_at(doc, ctx.cursor)
+    local a, b = a_row and doc.order[a_row.id], b_row and doc.order[b_row.id]
     if a and b then
       for i = math.min(a, b), math.max(a, b) do
         selected[#selected + 1] = doc.rows[i]
@@ -910,10 +923,7 @@ local function bind(model, buffer)
     naive.keymap.set(modes, lhs, function(ctx)
       local view = ctx.window and ctx.window.state
       local doc = view and view.model == model and model.doc
-      local item = doc
-        and doc.buffer == buffer
-        and active(view)
-        and doc.targets[ctx.target and ctx.target.item or (ctx.cursor and ctx.cursor.item)]
+      local item = doc and doc.buffer == buffer and active(view) and document.row_at(doc, ctx.target or ctx.cursor)
       if not item then
         return ctx:no_target()
       end
@@ -1019,19 +1029,54 @@ local function bar(view, left, right, width, bg, key)
   return ui.text({ line }, { key = "diff-" .. key, height = 1, dim_with = view.reader })
 end
 
+local function model_meta(model)
+  if model.meta and model.meta.revision == model.revision and model.meta.base == model.base then
+    return model.meta
+  end
+  local open_count, resolved_count = comment_counts(model)
+  local counts, entries = {}, {}
+  for _, c in ipairs(model.comments or {}) do
+    if not c.resolved then
+      counts[c.path] = (counts[c.path] or 0) + 1
+    end
+  end
+  for i, file in ipairs(model.files or {}) do
+    entries[i] = {
+      path = file.path,
+      status = file.status,
+      reviewed = model.reviewed[file.path] == true,
+      has_comment = (counts[file.path] or 0) > 0,
+      additions = file.additions,
+      deletions = file.deletions,
+    }
+  end
+  local meta = {
+    revision = model.revision,
+    base = model.base,
+    spec = git.parse_args(model.base),
+    reviewed = reviewed_count(model),
+    open_comments = open_count,
+    resolved_comments = resolved_count,
+    rail_entries = entries,
+    rail_tree = render.build_rail_tree(entries),
+  }
+  model.meta = meta
+  return meta
+end
+
 local function cursor_row(view)
   local doc = view.model.doc
   if not doc then
     return nil
   end
   local state = naive.ui.document_state(view.id)
-  local id = state and state.cursor and state.cursor.item
-  return (id and doc.targets[id]) or doc.rows[1]
+  return (state and state.cursor and document.row_at(doc, state.cursor)) or doc.rows[1]
 end
 
 local function header(view, width)
   local model = view.model
-  local target = target_label(model.base)
+  local meta = model_meta(model)
+  local target = meta.spec.label
   local left = {
     ui.span("  Diff", "text", true),
     link(width >= 54 and ("  " .. target .. " ▾") or ("  " .. target), "accent", function()
@@ -1053,11 +1098,11 @@ local function header(view, width)
     end
   end
   local right = {}
-  local done_files = reviewed_count(model)
+  local done_files = meta.reviewed
   if file_count > 0 and done_files > 0 and width >= 58 then
     right[#right + 1] = ui.span(("%d/%d reviewed  "):format(done_files, file_count), "success")
   end
-  local open_count, resolved_count = comment_counts(model)
+  local open_count, resolved_count = meta.open_comments, meta.resolved_comments
   if open_count > 0 then
     local badge = width >= 44 and (open_count == 1 and "1 comment" or (open_count .. " comments"))
       or (open_count .. "c")
@@ -1103,29 +1148,10 @@ local function sticky_bar(view, width, active_row, effective_layout)
   return bar(view, left, right, width, "panel", "sticky")
 end
 
-local function rail_entries(model)
-  local counts, entries = {}, {}
-  for _, c in ipairs(model.comments) do
-    if not c.resolved then
-      counts[c.path] = (counts[c.path] or 0) + 1
-    end
-  end
-  for i, file in ipairs(model.files or {}) do
-    entries[i] = {
-      path = file.path,
-      status = file.status,
-      reviewed = model.reviewed[file.path] == true,
-      has_comment = (counts[file.path] or 0) > 0,
-      additions = file.additions,
-      deletions = file.deletions,
-    }
-  end
-  return entries
-end
-
 local function footer(view, width, active_row)
   local model, active_comment = view.model, comment_at(active_row)
-  local stage_verb = git.parse_args(model.base).mode == "staged" and "unstage" or "stage"
+  local meta = model_meta(model)
+  local stage_verb = meta.spec.mode == "staged" and "unstage" or "stage"
   local hint = "  "
   if active_comment and width >= 62 then
     local res = active_comment.resolved and "R reopen" or "R resolve"
@@ -1143,7 +1169,7 @@ local function footer(view, width, active_row)
       request_load(model, { silent = false })
     end),
   }
-  local open_count = comment_counts(model)
+  local open_count = meta.open_comments
   if open_count > 0 then
     local label = width >= 68 and ("   Send to draft (" .. open_count .. ")") or ("   Send (" .. open_count .. ")")
     right[#right + 1] = link(label, "accent", function()
@@ -1233,6 +1259,7 @@ local function open_resource(uri)
       end
       model.snapshot:get()
       local layout = render.layout(view, win.width, #(model.files or {}))
+      model.last_width, model.last_rail = win.width, view.rail
       local doc = model.doc
       if
         model.loaded
@@ -1250,10 +1277,12 @@ local function open_resource(uri)
         })
       end
       local active_row = cursor_row(view)
-      local body = render.wrap_rail(layout, layout.show_rail and rail_entries(model) or {}, document.mount(view), {
+      local meta = model_meta(model)
+      local body = render.wrap_rail(layout, layout.show_rail and meta.rail_entries or {}, document.mount(view), {
         key = "diff-rail",
         dim_with = view.reader,
         active_index = (active_row and active_row.file_index) or 1,
+        tree = layout.show_rail and meta.rail_tree or nil,
         on_select = function(index)
           local file = model.files and model.files[index]
           if file and active(view) then

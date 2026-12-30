@@ -831,7 +831,12 @@ local function footer(pr, width)
   return bar(pr, line, "footer")
 end
 
-local function rail_entries(pr)
+local function rail_data(pr)
+  local model = pr.model or pr
+  local cache = model.rail_cache
+  if cache and cache.files == pr.files and cache.threads == pr.threads then
+    return cache.entries, cache.tree
+  end
   local open, entries = {}, {}
   for _, thread in ipairs(pr.threads or {}) do
     if not thread.isResolved and not thread.isOutdated then open[thread.path] = true end
@@ -842,7 +847,9 @@ local function rail_entries(pr)
       additions = file.additions, deletions = file.deletions,
     }
   end
-  return entries
+  local tree = render.build_rail_tree(entries)
+  model.rail_cache = { files = pr.files, threads = pr.threads, entries = entries, tree = tree }
+  return entries, tree
 end
 
 function M.view(pr, width, height)
@@ -864,10 +871,12 @@ function M.view(pr, width, height)
   if layout.show_rail then
     local state = naive.ui.document_state(pr.id)
     local row = state and state.cursor and pr.document and pr.document.targets[state.cursor.item]
-    body = render.wrap_rail(layout, rail_entries(pr), body, {
+    local entries, tree = rail_data(pr)
+    body = render.wrap_rail(layout, entries, body, {
       key = "review-rail",
       dim_with = pr.reader,
       active_index = (row and row.file) or 1,
+      tree = tree,
       on_select = function(index)
         local file = pr.files and pr.files[index]
         if not file or not active(pr) then return end

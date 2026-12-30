@@ -64,6 +64,7 @@ function M.get(pr)
     data = pr.data,
     layout = layout,
     width = width,
+    needs_decorate = false,
   }
   local items = {}
   for i, row in ipairs(doc.rows) do
@@ -77,6 +78,9 @@ function M.get(pr)
       if image then
         doc.images[image] = true
       end
+    end
+    if row.code_block or row.fit or row.line.clock or row.line.images then
+      doc.needs_decorate = true
     end
     local parts = { table.unpack(row.line) }
     if not row.source and not row.split_row then
@@ -92,9 +96,13 @@ function M.get(pr)
         fold == "Changes"
         or fold:match("^comment:")
         or fold:match("^thread:")
+        or fold:match("^file:")
         or fold:match("^hunk:")
         or fold:match("^step:")
       )
+    if fold and fold:match("^file:") and row.generated and pr.files and #pr.files > 1 then
+      closed = true
+    end
     if fold and row.thread and (fold:match("^thread:") or fold:match("^inline:")) then
       closed = row.hunk ~= nil or row.thread.isResolved or row.thread.isOutdated
     end
@@ -133,6 +141,15 @@ function M.get(pr)
     end
   end
   doc.buffer:replace(items)
+  items = nil
+  if #doc.rows > 1000 then
+    for _, row in ipairs(doc.rows) do
+      if row.line and (row.source or row.split_row) and not row.line.clock and not row.line.images then
+        row.line = nil
+      end
+    end
+    collectgarbage("collect")
+  end
   pr.documents[key] = doc
   return doc
 end
@@ -212,6 +229,24 @@ function M.mount(pr)
     pr.prepare(pr.id, pr)
     return ui.text({ { ui.span("Loading pull request…", "muted") } }, { dim_with = pr.reader })
   end
+  local decorate = (doc.needs_decorate or (pr.tab ~= "Diff" and pr.tab ~= "Reading"))
+      and function(pos, width, cell)
+        local row = doc.targets[pos.item]
+        if row.code_block then
+          markdown.resolve(row.code_block.language, row.code_block.text)
+        end
+        if row.fit then
+          local strips, column = row.fit(width, cell)
+          return { graphics = { { column = column, pixels = strips[pos.row_index].pixels } } }
+        end
+        if row.line and row.line.clock then
+          return { suffix = ui.span("  " .. checks.elapsed(row.line.clock, os.time()), "muted") }
+        end
+        if row.line and row.line.images then
+          pr.gallery.load(row)
+        end
+      end
+    or nil
   return ui.document {
     key = "review",
     title = "Pull request",
@@ -220,25 +255,11 @@ function M.mount(pr)
     activate_on_click = true,
     filter = pr.report_filter,
     navigate = pr.navigation[doc.buffer],
-    decorate = function(pos, width, cell)
-      local row = doc.targets[pos.item]
-      if row.code_block then
-        markdown.resolve(row.code_block.language, row.code_block.text)
-      end
-      if row.fit then
-        local strips, column = row.fit(width, cell)
-        return { graphics = { { column = column, pixels = strips[pos.row_index].pixels } } }
-      end
-      if row.line.clock then
-        return { suffix = ui.span("  " .. checks.elapsed(row.line.clock, os.time()), "muted") }
-      end
-      if row.line.images then
-        pr.gallery.load(row)
-      end
-      if row.line.background then
-        return row.line
-      end
-    end,
+    layout_key = pr.tab == "Diff" and function(cursor)
+      local row = cursor and doc.targets[cursor.item]
+      return row and row.file or 0
+    end or nil,
+    decorate = decorate,
     export_lines = function(lines)
       if pr.documents[M.key(pr)] ~= doc or doc ~= pr.document or not M.same_revision(pr, doc.data) then
         return

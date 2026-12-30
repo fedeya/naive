@@ -200,28 +200,31 @@ t.describe("Local diff", function()
     local found_syntax_on_added = false
     local found_word_bg_with_syntax = false
     local found_comment_box = false
-    for _, row in ipairs(doc.rows) do
-      if row.split_row and row.new_line == 11 then
-        for _, part in ipairs(row.line) do
-          if part.style == "syntax.keyword" and part.background == "diff.added" then
-            found_syntax_on_added = true
-          end
-          if part.style == "syntax.string" and part.background == "diff.added.word" then
-            found_word_bg_with_syntax = true
+    for _, item in ipairs(fake_buf.items) do
+      for _, line in ipairs(item.lines) do
+        local row = diff_doc.row_at(doc, { item = item.id, line = line.id })
+        if row and row.split_row and row.new_line == 11 then
+          for _, part in ipairs(line.spans) do
+            if part.style == "syntax.keyword" and part.background == "diff.added" then
+              found_syntax_on_added = true
+            end
+            if part.style == "syntax.string" and part.background == "diff.added.word" then
+              found_word_bg_with_syntax = true
+            end
           end
         end
-      end
-      if row.id == "comment:1:head" then
-        local texts = {}
-        for _, part in ipairs(row.line) do
-          texts[#texts + 1] = part.text
+        if item.id == "comment:1:head" then
+          local texts = {}
+          for _, part in ipairs(line.spans) do
+            texts[#texts + 1] = part.text
+          end
+          local joined = table.concat(texts)
+          assert(
+            joined:find("│", 1, true) and joined:find("You commented", 1, true) and joined:find("in draft", 1, true),
+            joined
+          )
+          found_comment_box = true
         end
-        local joined = table.concat(texts)
-        assert(
-          joined:find("│", 1, true) and joined:find("You commented", 1, true) and joined:find("in draft", 1, true),
-          joined
-        )
-        found_comment_box = true
       end
     end
     assert(found_syntax_on_added, "expected syntax.keyword preserved on diff.added in split mode")
@@ -450,5 +453,121 @@ t.describe("Local diff", function()
     naive.sessions.events.finished:emit { session = app:current(), outcome = "completed" }
     drain()
     t.eq(before, calls)
+  end)
+
+  t.it("builds a compacted directory tree for the File Rail and windows large file lists", function()
+    local render = require("naive.diff.render")
+    local entries = {
+      { path = "AGENTS.md", status = "modified", additions = 4, deletions = 1 },
+      { path = "crates/naive-runtime/src/workspace.rs", status = "modified", additions = 6, deletions = 2 },
+      { path = "crates/naive-runtime/src/document/reader.rs", status = "modified", additions = 12, deletions = 4 },
+      { path = "runtime/lua/naive/diff/init.lua", status = "modified", additions = 18, deletions = 9 },
+      { path = "runtime/lua/naive/diff/render.lua", status = "modified", additions = 42, deletions = 6 },
+      { path = "runtime/lua/naive/review/init.lua", status = "added", additions = 10, deletions = 0 },
+    }
+    local tree = render.build_rail_tree(entries)
+    t.eq(6, tree.count)
+    local summary = {}
+    for i, row in ipairs(tree.rows) do
+      if row.kind == "dir" then
+        summary[i] = ("d:%d:%s:%d"):format(row.depth, row.label, row.first_index)
+      else
+        summary[i] = ("f:%d:%s:%d"):format(row.depth, row.name, row.index)
+      end
+    end
+    t.eq({
+      "f:0:AGENTS.md:1",
+      "d:0:crates/naive-runtime/src:2",
+      "f:1:workspace.rs:2",
+      "d:1:document:3",
+      "f:2:reader.rs:3",
+      "d:0:runtime/lua/naive:4",
+      "d:1:diff:4",
+      "f:2:init.lua:4",
+      "f:2:render.lua:5",
+      "d:1:review:6",
+      "f:2:init.lua:6",
+    }, summary)
+    t.eq(8, tree.file_to_row[4])
+    t.eq(11, tree.file_to_row[6])
+
+    local many = {}
+    for i = 1, 60 do
+      many[i] = {
+        path = ("pkg/group_%02d/file_%02d.lua"):format(math.ceil(i / 4), i),
+        status = "modified",
+        additions = i,
+        deletions = 1,
+      }
+    end
+    local picked
+    local node = render.file_rail(many, {
+      width = 28,
+      active_index = 45,
+      on_select = function(idx)
+        picked = idx
+      end,
+    })
+    local rendered = node.text(28, 12)
+    t.eq(12, #rendered)
+    local texts = {}
+    for i, line in ipairs(rendered) do
+      local buf = {}
+      for _, part in ipairs(line) do
+        buf[#buf + 1] = part.text
+      end
+      texts[i] = table.concat(buf)
+    end
+    assert(texts[1]:find("Files (60)", 1, true) and texts[1]:find("45/60", 1, true), texts[1])
+    local active_line, dir_line
+    for i = 2, #texts do
+      if texts[i]:find("file_45.lua", 1, true) then
+        active_line = i
+      elseif texts[i]:find("group_12", 1, true) then
+        dir_line = i
+      end
+    end
+    assert(active_line, table.concat(texts, "\n"))
+    assert(dir_line and dir_line < active_line, table.concat(texts, "\n"))
+    rendered[active_line][1].on_click()
+    t.eq(45, picked)
+    picked = nil
+    rendered[dir_line][2].on_click()
+    t.eq(45, picked)
+  end)
+
+  t.it("packs contiguous hunk lines into multi-line items and exports raw patches accurately", function()
+    local diff_doc = require("naive.diff.document")
+    local render = require("naive.diff.render")
+    local parsed = diff.parse(sample_patch)
+    local fake_buf = {
+      replace = function(self, items)
+        self.items = items
+      end,
+    }
+    local model = {
+      buffer = fake_buf,
+      files = parsed.files,
+      loaded = true,
+      revision = 1,
+      comments = {},
+    }
+    local doc = diff_doc.build(model, { layout = "unified", width = 100 })
+    assert(#fake_buf.items < #doc.rows, ("expected packed items (%d < %d)"):format(#fake_buf.items, #doc.rows))
+    local first_body
+    for _, item in ipairs(fake_buf.items) do
+      if item.id:find(":body:1$", 1) then
+        first_body = item
+        break
+      end
+    end
+    assert(first_body and #first_body.lines == 5, "expected 5 lines packed in first hunk body")
+    local row2 = diff_doc.row_at(doc, { item = first_body.id, line = "2" })
+    assert(row2 and row2.old_line == 11 and row2.kind == "removed")
+    local exported = render.export_lines(doc, {
+      { item = first_body.id, line = "2", text = "" },
+      { item = first_body.id, line = "3", text = "" },
+    })
+    t.eq("-    return false\n+    return nil, 'missing token'", exported)
   end)
 end)
