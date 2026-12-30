@@ -2585,29 +2585,31 @@ sys.exit(str(row))
         let workspace = Workspace(dir);
 
         let mut first = Terminal::open(dir, 100);
-        first.wait("alpha");
+        let mut first_grid = screen_with(100);
+        wait_visible(&first, &mut first_grid, "alpha");
         let mut second = Terminal::open(dir, 80);
-        second.wait("beta");
+        let mut second_grid = screen_with(80);
+        wait_visible(&second, &mut second_grid, "beta");
         first.paste("private-filter");
-        first.wait("private-filter");
+        wait_visible(&first, &mut first_grid, "private-filter");
         second.paste("another-filter");
-        let seen = second.wait("another-filter");
-        assert!(!seen.contains("private-filter"));
+        wait_visible(&second, &mut second_grid, "another-filter");
+        assert!(!visible_text(&second_grid).contains("private-filter"));
 
         for _ in 0..2 {
             first.send("\x1b");
             std::thread::sleep(Duration::from_millis(200));
         }
         first.send(" t");
-        first.wait("TERMINAL");
+        wait_visible(&first, &mut first_grid, "TERMINAL");
         first.send("VALUE=kept\r");
-        first.wait("VALUE=kept");
+        wait_visible(&first, &mut first_grid, "VALUE=kept");
         for _ in 0..2 {
             second.send("\x1b");
             std::thread::sleep(Duration::from_millis(200));
         }
         second.send(" t");
-        second.wait("VALUE=kept");
+        wait_visible(&second, &mut second_grid, "VALUE=kept");
         fs::write(
             dir.join("queries.py"),
             r#"import os, re, select, termios, tty
@@ -2626,37 +2628,39 @@ print("query-counts", data.count(b'\x1b[?62;22c'), len(re.findall(rb'\x1b\[\d+;\
         )
         .unwrap();
         second.send("python3 queries.py\r");
-        first.wait("query-counts-1-1");
-        second.wait("query-counts-1-1");
+        wait_visible(&first, &mut first_grid, "query-counts-1-1");
+        wait_visible(&second, &mut second_grid, "query-counts-1-1");
         first.child.kill().unwrap();
         first.child.wait().unwrap();
         second.send("echo is-$VALUE\r");
-        second.wait("is-kept");
+        wait_visible(&second, &mut second_grid, "is-kept");
 
         second.send("\x1b[24~");
-        second.wait("NORMAL");
+        wait_visible(&second, &mut second_grid, "NORMAL");
         second.send(":restart\r");
-        second.wait("Cannot");
+        wait_visible(&second, &mut second_grid, "Cannot");
         second.send("\x01d");
         second.wait("1 terminal still running");
         assert!(second.child.wait().unwrap().success());
         assert!(workspace.stop(false).contains("--force"));
         let mut third = Terminal::open(dir, 90);
-        third.wait("alpha");
+        let mut third_grid = screen_with(90);
+        wait_visible(&third, &mut third_grid, "alpha");
         for _ in 0..2 {
             third.send("\x1b");
             std::thread::sleep(Duration::from_millis(200));
         }
         third.send(" t");
-        third.wait("is-kept");
+        wait_visible(&third, &mut third_grid, "is-kept");
         assert_eq!(workspace.stop(true).trim(), "Naive stopped");
         third.wait("Naive stopped");
         assert!(third.child.wait().unwrap().success());
 
         let mut last = Terminal::open(dir, 90);
-        last.wait("INSERT");
+        let mut last_grid = screen_with(90);
+        wait_visible(&last, &mut last_grid, "INSERT");
         last.send("\x03");
-        last.wait("NORMAL");
+        wait_visible(&last, &mut last_grid, "NORMAL");
         last.send("\x01d");
         assert!(last.child.wait().unwrap().success());
         let deadline = Instant::now() + Duration::from_secs(10);
