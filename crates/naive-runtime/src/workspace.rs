@@ -1440,18 +1440,12 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     Ok(lines)
 }
 
-pub(crate) fn parse_thumbnail(
-    source: &Table,
-    columns: u32,
-    rows: u32,
-) -> Result<naive_ui::Thumbnail> {
+pub(crate) fn parse_thumbnail(source: &Table) -> Result<naive_ui::Thumbnail> {
     let rgba: mlua::LuaString = source.get("rgba")?;
     let mut image = naive_ui::Thumbnail::new(
         &rgba.as_bytes(),
         source.get("columns")?,
         source.get("rows")?,
-        columns,
-        rows,
     )
     .ok_or_else(|| Error::runtime("Invalid image body"))?;
     if let (Ok(w @ 1..), Ok(h @ 1..)) = (source.get("width"), source.get("height")) {
@@ -2218,7 +2212,7 @@ enum Leaf {
         reveal: bool,
         scope: Option<Table>,
         render: Option<Function>,
-        projection: Option<Function>,
+        projection: Option<Value>,
     },
     Document(String, String, Table),
     Text {
@@ -2470,7 +2464,15 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                         reveal: node.get("reveal")?,
                         scope: node.get("scope")?,
                         render: node.get("render")?,
-                        projection: node.get("projection")?,
+                        projection: match node.get::<Value>("projection")? {
+                            Value::Nil => None,
+                            value @ (Value::Function(_) | Value::Table(_)) => Some(value),
+                            _ => {
+                                return Err(Error::runtime(
+                                    "Expected a transcript projection function or table",
+                                ));
+                            }
+                        },
                     }
                 }
                 "document" => Leaf::Document(key, title, node.clone()),

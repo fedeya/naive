@@ -567,7 +567,7 @@ mod tests {
         let pane = Rect::new(40, 0, 20, 6);
         send(&mut program, "a=T,f=32,s=8,v=16,i=1", &[90; 8 * 16 * 4]);
         let frame = |outer: &mut Outer, program: &Terminal| {
-            let samples = naive_ui::Thumbnail::new(b"AAAAAAAAAAA=", 1, 2, 1, 1).unwrap();
+            let samples = naive_ui::Thumbnail::new(b"AAAAAAAAAAA=", 1, 2).unwrap();
             let mut strips = vec![Strip::viewport(
                 reply.clone(),
                 transcript,

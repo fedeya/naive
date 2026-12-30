@@ -239,9 +239,7 @@ function M.render(ctx, render, bar)
   ui.layout_owner = M
   local tree = M.tree()
   walk(tree.root, function(node)
-    if node.kind == "window" then
-      node.min_width, node.min_height = node.min_width or 12, node.min_height or 4
-    elseif node.kind == "split" then
+    if node.kind == "split" then
       node.size = node.size or half_toward_second
     elseif node.kind == "tabs" then
       node.bar = nil
@@ -400,7 +398,7 @@ function workspace.open(resource, opts, primary)
   local leaf = tree:open(resource, {
     target = (opts.split or opts.float) and win and win.group or nil,
     split = opts.split, overlay = opts.float, group = opts.tab and "session" or nil,
-    duplicate = opts.tab, collapse_below = opts.collapse_below, min_width = 12, min_height = 4,
+    duplicate = opts.tab,
   })
   leaf.initial, leaf.primary = opts.state or leaf.initial, primary or leaf.primary
   if opts.tab then workspace.opened(selected, leaf.key, false) end

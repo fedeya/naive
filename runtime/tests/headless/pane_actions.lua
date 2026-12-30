@@ -33,6 +33,25 @@ local function case(name, run)
   end
 end
 
+case("unconfigured panes include the divider in their minimum size", function(app)
+  app:lua([[
+    local function view(key)
+      return {kind="window",key=key,resource=named(key)}
+    end
+    install(pair(view("left"),{kind="split",direction="down",children={view("top"),view("bottom")}}))
+    tree:focus("bottom")
+  ]])
+  local function check(width, height, count)
+    app:resize(width, height)
+    assert(#app:inspect().windows == count, app:screen())
+    app:lua([[assert(wins.current().group=="bottom")]])
+  end
+  check(25, 9, 3)
+  check(24, 9, 2)
+  check(25, 8, 1)
+  check(25, 9, 3)
+end)
+
 case("reject a move before detaching", function(app)
   app:lua([[install(tabs("only",leaf("a")));tree:focus("a")]])
   app:lua([[
@@ -140,22 +159,29 @@ case("overlay returns to the zoomed pane until the split collapses", function(ap
   app:lua([[assert(tree.zoomed==nil and tree.root.key=="a")]])
 end)
 
-case("live thresholds include inactive tabs until they move", function(app)
-  app:resize(90, 24)
+case("resource splits show both windows as soon as they fit", function(app)
+  app:lua([[naive.g.hide_sidebar=true; ui.redraw()]])
+  app:resize(24, 20)
+  app:lua([[base=wins.current().id; wins.open(named("report"),{split="right"})]])
+  app:lua([[report=wins.current().id; assert(report~=base and not wins.get(base).visible)]])
+  app:resize(25, 20)
+  app:lua([[assert(wins.current().id==report and wins.get(base).visible and wins.get(base).width==12 and wins.current().width==12)]])
+end)
+
+case("only the active tab sets the pane minimum", function(app)
+  app:resize(62, 24)
   app:lua([[
-    local pr=leaf("pr")
-    pr.collapse_below=76
-    install(tabs("root",pair(leaf("chat"),tabs("context",pr))))
+    install(tabs("root",pair(leaf("chat"),tabs("context",leaf("pr")))))
     tree:focus("pr")
   ]])
   app:lua([[
-    assert(wins.find{group="chat"}.visible and tree:minima({})==76)
-    goal=tree:open(named("goal"),{group="context",collapse_below=100}).key
+    assert(wins.find{group="chat"}.visible and tree:minima({})==61)
+    goal=tree:open(named("goal"),{group="context",min_width=32}).key
   ]])
-  app:lua([[assert(not wins.find{group="chat"}.visible); tree:focus("pr")]])
-  app:lua([[assert(tree:minima({})==100 and not wins.find{group="chat"}.visible); tree:move(goal,{group="root"})]])
-  app:lua([[tree:focus("pr")]])
-  app:lua([[assert(tree:minima({})==76 and wins.find{group="chat"}.visible)]])
+  app:lua([[assert(tree:minima({})==63 and not wins.find{group="chat"}.visible); tree:focus("pr")]])
+  app:lua([[assert(tree:minima({})==61 and wins.find{group="chat"}.visible); tree:move(goal,{group="root"})]])
+  app:lua([[assert(tree:minima({})==32); tree:focus("pr")]])
+  app:lua([[assert(tree:minima({})==61 and wins.find{group="chat"}.visible)]])
 end)
 
 case("shared conversation draft", function(app)
@@ -231,7 +257,7 @@ case("actual sidebar allocation", function(app)
   check(1)
   app:drag(60, 6, 30, 6)
   check(2)
-  app:lua([[local w,h=tree:minima({width=100,height=24});assert(w==61 and h==1)]])
+  app:lua([[local w,h=tree:minima({width=100,height=24});assert(w==61 and h==4)]])
 end)
 
 case("remember native focus and close in background", function(app)

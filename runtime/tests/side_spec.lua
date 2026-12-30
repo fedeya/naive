@@ -3,11 +3,11 @@ local side = require("naive.side")
 
 ---A child that is active and its parent, with the actions that the module takes.
 local function fixture()
-  local parent = { id = 1, uuid = "p", loaded_turns = 1, has_older = true }
-  local child = { id = 2, uuid = "c", parent = 1, active = true }
+  local parent = { id = 1, uuid = "p", conversation = {}, loaded_turns = 1, has_older = true }
+  local child = { id = 2, uuid = "c", parent = 1, conversation = {}, active = true }
   for _, session in ipairs { parent, child } do
-    session.root, session.project = "/work/atlas", "atlas"
-    session.conversation = { kind = "conversation", session = session.id }
+    session.conversation.kind, session.conversation.session = "conversation", session.id
+    session.root, session.project = "/work", "work"
   end
   local seen = { current = child.conversation }
   naive.sessions.list = t.session_list { parent, child }

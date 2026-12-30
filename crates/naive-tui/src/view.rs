@@ -1684,7 +1684,11 @@ pub(super) mod tests {
         let mut app = App::default();
         app.open("/a".into());
         app.dispatch(Command::Insert);
-        let hits = panel_hits(&mut app, 71);
+        let mut runtime = bundled();
+        runtime
+            .run_action(&mut app, "naive.eval", "run", "naive.g.hide_sidebar = true")
+            .unwrap();
+        let hits = frame_hits(&mut app, 71, &mut runtime);
         for ch in ['h', 'j', 'l'] {
             press(&mut app, &hits, Char(ch), KeyModifiers::CONTROL);
             assert_eq!(

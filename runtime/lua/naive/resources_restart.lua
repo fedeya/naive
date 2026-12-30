@@ -15,12 +15,15 @@ return function(provider_for, specs, views)
     local layout = tree:save(function(leaf)
       local win = groups[leaf.key]
       local state = win and win.state or leaf.initial
+      local primary = win and win.primary or leaf.primary
       local token = leaf.saved
       leaf.initial, leaf.primary, leaf.saved = nil, nil, nil
       if token then return token end
       local uuid = conversations[leaf.resource]
       if uuid then return { conversation = uuid } end
-      return state and save_view(leaf.resource, state) or {}
+      local saved = state and save_view(leaf.resource, state)
+      if saved and primary then saved.primary = primary.key end
+      return saved or {}
     end)
     local function sizes(node)
       if node.kind == "split" then
@@ -77,6 +80,7 @@ return function(provider_for, specs, views)
     local keys = restored_keys(layout, workspace)
     local conversations = {}
     for _, s in ipairs(naive.sessions.list()) do conversations[s.uuid] = s.conversation end
+    local replacement
     local function decode(node)
       local item = node.resource
       if item.conversation then return conversations[item.conversation] end
@@ -85,8 +89,12 @@ return function(provider_for, specs, views)
       if not provider or not provider.restore then return end
       local opts = provider.restore(item.uri, item.state)
       if not opts then return end
+      local resource = naive.resources.get_or_create { uri = item.uri }
+      ---@cast resource Naive.WindowResource
       node.initial, node.saved = opts.state, item
-      return naive.resources.get_or_create { uri = item.uri }
+      if item.primary then node.primary = naive.buffers.get_or_create(resource, item.primary) end
+      if node.key == workspace then replacement = node end
+      return resource
     end
     local function prune(node)
       node.key, node.zoom, node.return_zoom = keys[node.key], keys[node.zoom], keys[node.return_zoom]
@@ -116,6 +124,12 @@ return function(provider_for, specs, views)
     if not tree:get(tree.zoomed) then tree.zoomed = nil end
     local home = tree:get(keys[layout.home])
     if home and home.resource == session.conversation then tree.home = home.key end
+    if replacement then
+      local mounted = naive.windows.find { group = workspace }
+      if mounted then
+        naive.windows.set_resource(mounted.id, replacement.primary or replacement.resource, replacement.initial)
+      end
+    end
     naive.tabs.restore(session.id, tree)
     local target = assert(tree.root)
     while target.children do target = target.children[target.active] end

@@ -275,7 +275,13 @@ end
 stop:feed(":interrupt<CR>")
 assert(stop:screen():find("No interruptible turn in the current session", 1, true))
 
-local pending = naive.headless.new({ width = 60, height = 14 })
+local function full_width(opts)
+  local app = naive.headless.new(opts)
+  app:lua("naive.g.hide_sidebar = true")
+  return app
+end
+
+local pending = full_width({ width = 60, height = 14 })
 pending:lua([[
   require("naive.checkouts").create = function(_, done, report)
     finish_checkout = done
@@ -719,6 +725,7 @@ local function questionnaire(id)
 end
 questionnaire("first")
 for _, size in ipairs({ { 96, 21 }, { 48, 15 } }) do
+  if size[1] == 48 then questions:feed("<prefix>b") end
   questions:resize(size[1], size[2])
   local text = questions:screen()
   assert(text:find("1/3") and text:find("report?", 1, true) and text:find("CSV +JSON +PDF +Markdown"), text)
@@ -751,6 +758,7 @@ questions:feed("<CR>")
 assert(questions:screen():find("Question 2 of 3"))
 questions:type("Equipo de diseño")
 questions:feed("<S-Tab>")
+questions:feed("<prefix>b")
 questions:resize(96, 24)
 local first = questions:screen()
 assert(first:find("› 4  Markdown") and first:find("Easy to edit"), first)
@@ -817,7 +825,7 @@ assert(questions:lua('=submitted == "default"') == "true")
 assert(questions:screen():find("Which theme"))
 questions:feed("<leader>r<CR>")
 
-local approvals = naive.headless.new({ width = 48, height = 15 })
+local approvals = full_width({ width = 48, height = 15 })
 approvals:open("/work/chat")
 approvals:submit("Check the build")
 approvals:lua([[
@@ -857,6 +865,7 @@ printf 'done']], {
   decline,
 })
 assert(approvals:screen():find("Review →") and not approvals:screen():find("Approve"), approvals:screen())
+approvals:lua("naive.g.hide_sidebar = false")
 approvals:resize(96, 24)
 approvals:feed("<leader>r")
 local command = approvals:screen()
@@ -906,7 +915,7 @@ split:feed("<prefix>wz")
 assert(split:screen():find("keep this draft") and split:screen():find("Run tests?"))
 
 do
-  local app = naive.headless.new({ width = 70, height = 30 })
+  local app = full_width({ width = 70, height = 30 })
   app:open("/work/chat")
   app:feed("<Esc>:resize<CR>")
   assert(app:screen():find("No visible split"), app:screen())
@@ -1074,7 +1083,7 @@ do
   assert(check(false) == id)
 end
 
-local views = naive.headless.new({ width = 60, height = 18 })
+local views = full_width({ width = 60, height = 18 })
 views:open("/work/chat")
 views:submit("Inspect")
 views:notify("reply", { session = 1, text = "Hello" })
@@ -1098,7 +1107,7 @@ local function dividers(app)
   return colors
 end
 do
-  local app = naive.headless.new({ width = 60, height = 18 })
+  local app = full_width({ width = 60, height = 18 })
   app:open("/work/chat")
   app:feed("<prefix>%")
   local shell = pane(app, "Terminal")
@@ -1120,7 +1129,7 @@ do
 end
 
 do
-  local app = naive.headless.new({ width = 60, height = 18 })
+  local app = full_width({ width = 60, height = 18 })
   app:open("/work/chat")
   app:feed('<prefix>"')
   local colors = dividers(app)
@@ -1146,7 +1155,7 @@ assert(not views:screen():find("│"), views:screen())
 views:resize(25, 18)
 assert(views:screen():find("─┼─"), views:screen())
 
-local custom = naive.headless.new({ width = 60, height = 20 })
+local custom = full_width({ width = 60, height = 20 })
 custom:open("/work/tool")
 custom:lua([[
   local ui = naive.ui
@@ -1793,7 +1802,7 @@ do
   app:feed("zzz<C-v>")
   assert(app:inspect().dialog == "zzz" and app:inspect().sessions == 1)
 end
-local review = naive.headless.new({ width = 116, height = 24 })
+local review = full_width({ width = 116, height = 24 })
 review:lua([[
   naive.group("notifications"):clear()
   naive.keymap.after_setup(function(buffer)

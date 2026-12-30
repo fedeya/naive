@@ -265,7 +265,6 @@ function Tree:set_resource(key, resource, opts)
       "render",
       "min_width",
       "min_height",
-      "collapse_below",
       "reveal",
     } do
       if opts and opts[field] ~= nil then
@@ -646,7 +645,6 @@ function Tree:open(resource, opts)
       return n.resource == resource
     end, {})
     if hit then
-      hit.collapse_below = placement.collapse_below or hit.collapse_below
       return self:focus(hit.key)
     end
   end
@@ -660,7 +658,6 @@ function Tree:open(resource, opts)
     render = placement.render,
     min_width = placement.min_width,
     min_height = placement.min_height,
-    collapse_below = placement.collapse_below,
   })
   if group and not explicit then
     return insert(self, group, leaf, placement)
@@ -726,8 +723,6 @@ function M.restore(state, decode)
   local tree = M.new(
     state.prefix,
     copy(state.root, function(leaf)
-      leaf.collapse_below = leaf.collapse_below or leaf.split_min_width
-      leaf.split_min_width = nil
       leaf.resource = decode(leaf)
     end)
   )
@@ -755,21 +750,12 @@ local function bar(tree, group)
   end)
 end
 
-local function split_threshold(node)
-  if node.kind == "split" then return 1 end
-  local width = node.collapse_below or 1
-  for _, child in ipairs(node.children or {}) do
-    width = math.max(width, split_threshold(child))
-  end
-  return width
-end
-
 local function measure(node, ctx, opts)
   local plan = { node = node }
   if node.kind == "window" then
     plan.focused = ctx.focused_group == node.key
-    plan.width = math.max(1, node.min_width or 1)
-    plan.height = math.max(1, node.min_height or 1)
+    plan.width = math.max(1, node.min_width or 12)
+    plan.height = math.max(1, node.min_height or 4)
   elseif node.kind == "tabs" then
     local child = measure(node.children[node.active], ctx, opts)
     plan.child, plan.focused = child, child.focused
@@ -787,9 +773,6 @@ local function measure(node, ctx, opts)
     else
       plan.height = a.height + b.height + 1
     end
-  end
-  if node.kind == "split" then
-    plan.width = math.max(plan.width, split_threshold(node.children[1]), split_threshold(node.children[2]))
   end
   plan.width = math.max(plan.width, node.min_width or 1)
   return plan

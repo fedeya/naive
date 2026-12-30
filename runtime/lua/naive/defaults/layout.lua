@@ -76,14 +76,14 @@ return function(ctx, components, window)
       main = ui.column { bar, content }
     end
   end
-  local threshold = 72
-  local minimum = tree and tree:minima(ctx) or 1
-  if minimum > 31 then threshold = math.max(threshold, 2 * minimum + 31) end
-  if not naive.g.hide_sidebar and (not main or (ctx.active and ctx.width >= threshold)) then
+  if not naive.g.hide_sidebar and (not main or (ctx.active and ctx.width >= 3)) then
     local sidebar, width = navigation(ctx, components)
     if sidebar and main then
+      local available = ctx.width - 1
+      local min_sidebar = math.min(12, available // 3)
       main = ui.split {
-        key = "workspace.sessions", size = width or 30, min_first = 12, min_second = 24,
+        key = "workspace.sessions", size = width or 30,
+        min_first = min_sidebar, min_second = math.min(24, available - min_sidebar),
         sidebar, main,
       }
       split = true

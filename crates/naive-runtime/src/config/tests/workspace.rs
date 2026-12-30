@@ -339,19 +339,18 @@ fn conceal_remeasures_a_modal_input_when_the_cursor_enters_a_range() {
             text: text.clone(),
         },
     );
-    let mut height = |cursor| {
-        runtime
-            .compose_with_titles(&mut app, 40, 20, cursor, &mut |_| None)
-            .iter()
-            .find(|pane| pane.input.is_some())
-            .unwrap()
-            .bounds
-            .height
-    };
-    assert_eq!(height(DraftCursor::At(60)), 1);
-    assert_eq!(height(DraftCursor::At(20)), 2);
-    assert_eq!(height(DraftCursor::At(59)), 1);
-    assert_eq!(height(DraftCursor::Selecting(59)), 2);
+    for (width, input_width, expanded_rows) in [(40, 24, 3), (71, 40, 2)] {
+        let mut height = |cursor| {
+            let panes = runtime.compose_with_titles(&mut app, width, 20, cursor, &mut |_| None);
+            let pane = panes.iter().find(|pane| pane.input.is_some()).unwrap();
+            assert_eq!(pane.bounds.width, input_width);
+            pane.bounds.height
+        };
+        assert_eq!(height(DraftCursor::At(60)), 1);
+        assert_eq!(height(DraftCursor::At(20)), expanded_rows);
+        assert_eq!(height(DraftCursor::At(59)), 1);
+        assert_eq!(height(DraftCursor::Selecting(59)), expanded_rows);
+    }
     assert_eq!(app.current().unwrap().draft, text);
 }
 
@@ -2127,11 +2126,22 @@ fn check_grouped_restart(twice: bool) {
 
 #[test]
 fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
+    check_report_restart(false);
+}
+
+#[test]
+fn restart_rebinds_a_replaced_home_window_with_its_saved_state_and_primary_document() {
+    check_report_restart(true);
+}
+
+fn check_report_restart(replace_home: bool) {
     let plugin = r#"
         naive.resources.register("tests", {
           open = function(uri)
             assert(uri == "tests://suite")
             return { render = function(win)
+              rendered = { uri = win.resource.uri, label = win.state.label, group = win.group,
+                primary = win.primary and win.primary.key, secret = win.state.secret }
               local view=require("naive.ui.rows").view(win.resource,"tests")
               return view:document({{id="label",text={naive.ui.span(win.state.label)}}},{key="tests"})
             end }
@@ -2145,11 +2155,23 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
         naive.on_restart(function(data) payload = data end)
         naive.keymap.set("n", "<leader>T", function()
           local report = naive.resources.get_or_create { uri = "tests://suite" }
-          naive.windows.open(report, { state = { label = "Reopened", secret = "omit-me" } })
+          local state = { label = "Reopened", secret = "omit-me" }
+          if replace_home then
+            local buffer = naive.buffers.get_or_create(report, "tests")
+            naive.windows.set_resource(naive.windows.current().id, buffer, state)
+          else
+            naive.windows.open(report, { state = state })
+          end
         end)
         naive.keymap.set("n", "<leader>U", function() naive.restart { data = "update:opaque" } end)
     "#;
     let mut config = parse(plugin).unwrap();
+    config
+        .runtime
+        .lua
+        .globals()
+        .set("replace_home", replace_home)
+        .unwrap();
     let mut app = App::default();
     app.open("/work".into());
     let rt = &mut config.runtime;
@@ -2182,7 +2204,33 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
         rt.lua.globals().get::<String>("restored").unwrap(),
         "Reopened"
     );
-    assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
+    assert_eq!(
+        app.window_leaves().len(),
+        if replace_home { 1 } else { 2 },
+        "{:?}",
+        app.notice()
+    );
+    rt.lua
+        .load(
+            r#"
+        assert(rendered and rendered.uri == "tests://suite", "saved report was not rendered")
+        assert(rendered.label == "Reopened" and rendered.secret == nil)
+    "#,
+        )
+        .exec()
+        .unwrap();
+    if replace_home {
+        rt.lua
+            .load(
+                r#"
+            assert(rendered.group == "workspace:1" and rendered.primary == "tests")
+            assert(naive.tabs.tree():get(rendered.group).resource.uri == rendered.uri)
+        "#,
+            )
+            .exec()
+            .unwrap();
+    }
+    assert_eq!(app.notice(), None);
     assert!(app.panels.get(app.panel()).unwrap().list.is_some());
 }
 

@@ -92,11 +92,11 @@ In normal mode, type `:set verbosity=` to see the available views. A dot marks t
 
 In compact mode, each call joins its group as soon as it starts, including a single call. While the agent works, the last group also shows its latest call. Failed, declined and interrupted calls stay inside and are counted in the header, such as `5 tool calls · 1 edit · 1 failed`. An edit waiting for approval stays below its group so you can review the diff.
 
-Summary mode uses compact mode while the agent is working. After a successful turn, a row like `Worked for 2m 34s · 12 tool calls · 3 edits · 2 errors` counts the work inside that group. Failed commands, tool calls and edits before the final reply count toward both their activity total and the error count. Click the row or press `za` to see each attempt in order. Only the first group shows the duration. Narrow windows keep the error count ahead of other counts and duration.
+Summary mode uses compact mode while the agent is working. After a successful turn, a row like `Worked for 2m 34s · 12 tool calls · 3 edits · 2 errors` folds completed work, intermediate messages, finished MCP calls and recovered failed attempts before the final reply. Click the row or press `za` to see each step in order. Only the first group shows the duration. Narrow windows keep the error count ahead of other counts and duration.
 
-Failures without a completed reply or after the reply stay visible. Follow-up prompts, declined or interrupted calls and custom items separate groups. Failed and interrupted turns show all items. To start in summary mode, set `naive.transcript.render = naive.transcript.views.summary` in `init.lua`.
+Human prompts and follow-up steers, `compaction` markers, pending requests, declined, interrupted or running items, and failures without a completed reply stay outside `Worked`. Failed and interrupted turns show all items. To start in summary mode, set `naive.transcript.render = naive.transcript.views.summary` in `init.lua`.
 
-Consecutive successful agent reports and messages share one row, such as `Worked for 1m 5s · 2 agent updates · 3 tool calls · 1 delegation`. Each automatic turn counts once, even if several agents reported together. The duration adds up the individual turns when all their durations are known. The reply to your own prompt stays visible, along with the last reply in the series. Your next prompt, a scheduled wake-up, a provider change, or a failed report starts a separate turn in the view. A review or decision request ends the group and stays visible.
+Automatic continuations — prompts whose `origin` sets `continues = true`, including agent reports (`naive.results`), agent messages (`naive.messages`) and completed worktree moves (`naive.move`) — fold into one `Worked` row. When a human turn handed off the work that a continuation reports on (matched by `origin.source_turn`, or by matching delegated agent session IDs in older history), its intermediate reply joins that same `Worked` row so only your prompt, `Worked` and the final answer remain visible. If another human question happened in between, its reply stays visible and late results open a separate `Worked` row in chronological order. Each agent update counts once, even if several agents reported together. The row adds the times of the individual turns when each one has timing data. A scheduled wake-up, a provider change, a failed worktree move, or an incomplete or background report starts a separate turn.
 
 The change takes effect immediately across sessions in this client. Windows with their own `render` keep it. The setting lasts until exit and leaves the agent's output and saved history unchanged.
 
@@ -154,28 +154,41 @@ Return an array in display order. Leaving out a source hides it. An empty array 
 - `ui.text({ { ui.span("Tests ", "muted"), ui.span("passed", "accent") } }, { key = "result" })` adds preformatted lines. Pass a nonempty array of strings or span arrays. Each line occupies one row and clips at the transcript gutters. Use this for colored separators or status summaries. These lines support a background and omit links and click actions. Leave `format` and `guide` unset.
 - `ui.fold { key = "activity", summary = "Activity", children = blocks }` adds a collapsed header. The summary accepts a string or a line of spans. Children can include folds, up to 32 levels deep. Click the header or press `za` to toggle it. Use `[i` and `]i` to jump between visible folds and expandable items.
 
-To fold consecutive turns together, return a `ui.fold` as the first block of each participating turn. Give it the same `key` and the same `series` function. The document reader calls `series(turns, view)` for the shared header. It nests each turn’s children and any following blocks under that header, leaving the blocks after the last turn’s fold visible. A different first block ends the series. Set `series_end = true` to end it after this fold and keep any following blocks visible. Each item still belongs to its original turn for navigation and copying.
+To project consecutive turns together, set `naive.transcript.render` to a table with `join(prev, next)` and `render(turns, view)`. The document reader calls `join` across neighboring turns around the viewport to find group boundaries without loading the full history, then calls `render` once with the ordered array of turns in the group. `ui.item(item)` can reference the prompt or any item from any turn in `turns` at most once. Each rendered row still belongs to its original turn for navigation, search, anchors and copying.
 
 For example, a plugin can group successful scheduled checks and keep the latest reply visible.
 
 ```lua
 local ui = naive.ui
-local function checks(turns)
-  return { ui.span(("Checks · %d"):format(#turns), "muted") }
-end
 
-naive.transcript.render = function(turn, view)
+local function is_check(turn)
   local origin = turn.prompt.data and turn.prompt.data.origin
   local reply = turn.items[1]
-  if origin and origin.kind == "ci.check" and turn.status == "done"
-      and #turn.items == 1 and reply.kind == "message" then
-    return {
-      ui.fold { key = "checks", summary = "Check", series = checks, children = { ui.item(turn.prompt) } },
-      ui.item(reply),
-    }
-  end
-  return naive.transcript.views.full(turn, view)
+  return origin and origin.kind == "ci.check" and turn.status == "done"
+    and #turn.items == 1 and reply and reply.kind == "message"
 end
+
+naive.transcript.render = {
+  join = function(prev, next)
+    return is_check(prev) and is_check(next)
+  end,
+  render = function(turns, view)
+    if not is_check(turns[1]) then return naive.transcript.views.full(turns[1], view) end
+    local children = {}
+    for i, turn in ipairs(turns) do
+      children[#children + 1] = ui.item(turn.prompt)
+      if i < #turns then children[#children + 1] = ui.item(turn.items[1]) end
+    end
+    return {
+      ui.fold {
+        key = "checks",
+        summary = { ui.span(("Checks · %d"):format(#turns), "muted") },
+        children = children,
+      },
+      ui.item(turns[#turns].items[1]),
+    }
+  end,
+}
 ```
 
 Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, invalid row, duplicate key or invalid item reference shows a diagnostic and the original turn. Summaries and preformatted spans replace line breaks with spaces and omit click actions. If a lazy body fails to render, its warning appears inside the fold.
@@ -429,7 +442,7 @@ The source refers to the measured file version in this workspace. A missing, rep
 
 The [bundled worker](../runtime/lua/naive/backends/images.lua) uses [`naive.system`](backends.md#processes) to capture the first frame from FFmpeg, then passes the PNG bytes to `naive.thumbnail`. Lua keeps up to eight frames of at most 1 MiB each per worker. A change to the file size or modification time invalidates the cached frame.
 
-A worker can override `naive.message_data(text, cwd, restored)` to change how final replies and restored messages without metadata acquire images. The third argument is true for history. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry supplies a `thumbnail` and can select a reference by `offset` or destination `url`. Conversation appends entries without a selector and entries with no matching reference after the message in their original order. A standalone image with no explicit `value` keeps its Markdown destination while the preview loads, provided links are enabled.
+A worker can override `naive.message_data(text, cwd, restored)` to change how final replies and restored messages without metadata acquire images. The third argument is true for history. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` (and `naive.markdown.links(text)` in the main runtime) returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry supplies a `thumbnail` and can select a reference by `offset` or destination `url`. Conversation appends entries without a selector and entries with no matching reference after the message in their original order. A standalone image with no explicit `value` keeps its Markdown destination while the preview loads, provided links are enabled.
 
 The history renderer limits embedded Markdown previews to 12 rows. It passes the specs into the Markdown worker and paints the resulting `pos.media` slots with `ui.image_rows(image, slot, cell)`, just as it does for a tool's `line.media`. See the [document API](ui.md#media-lines). A video entry also carries the absolute path in `video`, which the bundled renderer uses as the click target. For a video placeholder (`thumbnail.source.video`), the renderer uses `naive.system` with `stdin_path` to supply a seekable file to FFmpeg and passes the resulting PNG bytes to `naive.image.decode`.
 

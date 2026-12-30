@@ -1551,3 +1551,309 @@ async fn relations_follow_queued_turns_and_unknown_ones_keep_the_writer_alive() 
     assert_eq!(local.search.turn_relations(query).await.unwrap(), saved);
     close(local).await;
 }
+
+fn echo(app: &mut App) -> naive_backend::InMemory {
+    let lua = mlua::Lua::new();
+    lua.load(
+        r#"
+        package.preload.echo = function()
+          return { capabilities = {}, connect = function()
+            return { submit = function(run, text, _, native_id)
+              assert((text == "one" and native_id == nil) or native_id == "echo-thread")
+              run:started(native_id or "echo-thread")
+              if text ~= "running" then
+                run:final("reply", "Echo " .. text)
+                run:finish("completed")
+              end
+            end }
+          end }
+        end
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let backend = naive_backend::InMemory::new(lua, "echo".into(), "echo".into()).unwrap();
+    app.update(Msg::BackendCapabilities(
+        "echo".into(),
+        backend.capabilities(),
+    ));
+    backend
+}
+
+fn submit_echo(
+    local: &mut LocalWorkspace,
+    backend: &mut naive_backend::InMemory,
+    id: SessionId,
+    text: &str,
+) {
+    let Effect::Agent(action @ Action::Submit(_)) = local.app.submit_shared(id, text.into(), None)
+    else {
+        panic!("submit blocked")
+    };
+    for event in backend.command("echo", action).unwrap() {
+        let msg = Msg::Agent(event);
+        let runs = boundaries(&local.app, &msg);
+        local.app.update(msg);
+        if !runs.is_empty() {
+            local.saves.record(&local.app, runs);
+        }
+    }
+}
+
+#[tokio::test]
+async fn submit_only_backend_reopens_and_interrupts_without_native_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    local.app.open("/work".into());
+    let id = local.app.current().unwrap().id;
+    local
+        .app
+        .workspace_mut()
+        .set_backend(id, "echo".into(), false);
+    let mut backend = echo(&mut local.app);
+    submit_echo(&mut local, &mut backend, id, "one");
+    submit_echo(&mut local, &mut backend, id, "two");
+    close(local).await;
+
+    let mut local = open(dir.path()).await.unwrap();
+    let mut backend = echo(&mut local.app);
+    let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
+    page(&mut local, &mut Loads::default(), request, &[]).await;
+    let s = local.app.workspace().get(id).unwrap();
+    assert_eq!(s.turns.len(), 2);
+    assert_eq!(s.turns[1].items[0].text, "Echo two");
+    submit_echo(&mut local, &mut backend, id, "three");
+    submit_echo(&mut local, &mut backend, id, "running");
+    close(local).await;
+
+    let mut local = open(dir.path()).await.unwrap();
+    let _backend = echo(&mut local.app);
+    let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
+    page(&mut local, &mut Loads::default(), request, &[]).await;
+    let s = local.app.workspace().get(id).unwrap();
+    assert_eq!(s.history, History::Ready);
+    assert_eq!(s.turns.len(), 4);
+    assert_eq!(s.turns[2].items[0].text, "Echo three");
+    assert_eq!(s.turns[3].status, Status::Finished(Outcome::Interrupted));
+    assert_eq!(
+        sync_external(&mut local, &mut Imports::new(vec![]), id)
+            .await
+            .unwrap_err(),
+        "echo does not support history"
+    );
+    assert!(matches!(local.app.focus_live(id), Effect::None));
+    assert_eq!(local.app.notice(), Some("echo does not support history"));
+    assert_eq!(local.app.workspace().get(id).unwrap().turns.len(), 4);
+    close(local).await;
+}
+
+#[tokio::test]
+async fn backfill_skips_missing_readers_without_consuming_the_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut local = open(dir.path()).await.unwrap();
+    for provider in ["claude", "codex", "removed"] {
+        local
+            .app
+            .create_shared(
+                "/work".into(),
+                NewSession {
+                    conversation: Some(thread(provider)),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+    }
+    local.saves.queue(&local.app);
+    close(local).await;
+    let mut local = open(dir.path()).await.unwrap();
+    let id = local.app.sessions()[0].id;
+    let uuid = local.app.sessions()[0].uuid;
+    let other = local.app.sessions()[1].uuid;
+    std::fs::write(
+        dir.path().join("provider.lua"),
+        r#"
+        return { capabilities = { history = false }, connect = function()
+            return { submit = function() end }
+        end }
+    "#,
+    )
+    .unwrap();
+    let mut imports = provider_readers(dir.path());
+    let loads = Loads::default();
+    assert!(
+        imports
+            .backfill(&local.app, &local.saves, &loads, Some(id))
+            .is_none()
+    );
+    let picked = advance_import(&mut local, &mut imports).await;
+    assert!(
+        imports
+            .handle(&mut local.app, &local.saves, &loads, picked)
+            .is_none()
+    );
+    let read = advance_import(&mut local, &mut imports).await;
+    assert!(matches!(
+        imports.handle(&mut local.app, &local.saves, &loads, read),
+        Some(Msg::Backfilled(Ok(false)))
+    ));
+    assert!(
+        imports
+            .backfill(&local.app, &local.saves, &loads, None)
+            .is_none()
+    );
+    let listed = advance_import(&mut local, &mut imports).await;
+    let Some(Msg::Incomplete(Ok(rows))) =
+        imports.handle(&mut local.app, &local.saves, &loads, listed)
+    else {
+        panic!()
+    };
+    assert_eq!(rows, vec![(other, "codex".into())]);
+    imports.close().await;
+    close(local).await;
+    let mut db = Store::open(dir.path()).await.unwrap();
+    assert!(db.backfill_state(uuid).await.unwrap().is_some());
+}
+
+#[test]
+fn submit_only_backend_without_storage_settles_the_history_request() {
+    let mut app = App::default();
+    let mut backend = echo(&mut app);
+    let (id, Effect::Agent(action)) = app
+        .create_shared(
+            "/work".into(),
+            NewSession {
+                backend: Some("echo".into()),
+                conversation: Some(thread("echo")),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    for event in backend.command("echo", action).unwrap() {
+        app.update(Msg::Agent(event));
+    }
+    assert_eq!(
+        app.workspace().get(id).unwrap().history,
+        History::Failed("Backend does not support history".into())
+    );
+}
+
+#[tokio::test]
+async fn unsupported_legacy_head_allows_submit_and_keeps_the_import_cursor() {
+    for switched in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut initial = App::default();
+        let id = initial.workspace_mut().restore(
+            "/work".into(),
+            naive_core::Record {
+                conversation: Some(thread("echo")),
+                previous_conversations: if switched {
+                    vec![naive_client::Segment {
+                        conversation: thread("codex"),
+                        end: 1,
+                    }]
+                } else {
+                    vec![]
+                },
+                activity: if switched { 2 } else { 1 },
+                ..naive_core::Record::new()
+            },
+        );
+        let uuid = initial.sessions()[id.index()].uuid;
+        let mut db = Store::open(dir.path()).await.unwrap();
+        db.save(&SavedState::default(), &initial.saved_state())
+            .await
+            .unwrap();
+        let (cursor, _) = db.backfill_state(uuid).await.unwrap().unwrap();
+        drop(db);
+
+        let mut local = open(dir.path()).await.unwrap();
+        let mut loads = Loads::default();
+        let mut backend = (!switched).then(|| echo(&mut local.app));
+        let Effect::Agent(action) = local.app.dispatch(Command::Focus(id)) else {
+            panic!()
+        };
+        assert!(matches!(
+            local.saves.read(&local.app, &action),
+            ReadRoute::Queued
+        ));
+        let route = match next(&mut local, &mut loads).await {
+            Route::Provider(action) if switched => {
+                let mut reader = echo(&mut local.app);
+                let event = reader.command("echo", action).unwrap().pop().unwrap();
+                backend = Some(reader);
+                loads.provider(&mut local.app, &local.saves, Msg::Agent(event))
+            }
+            other => other,
+        };
+        let Route::Message(msg) = route else { panic!() };
+        local.app.update(msg);
+        let s = local.app.workspace().get(id).unwrap();
+        assert_eq!(s.history, History::Ready);
+        assert!(s.older_failed && s.has_older() && s.turns.is_empty());
+        assert!(
+            local
+                .app
+                .notice()
+                .unwrap()
+                .contains("does not support history")
+        );
+        let backend = backend.as_mut().unwrap();
+        submit_echo(&mut local, backend, id, "continue");
+        submit_echo(&mut local, backend, id, "more");
+        let action = local.app.workspace_mut().load_older(id).unwrap();
+        assert!(matches!(
+            local.saves.read(&local.app, &action),
+            ReadRoute::Queued
+        ));
+        let Route::Message(msg) = next(&mut local, &mut loads).await else {
+            panic!()
+        };
+        local.app.update(msg);
+        let s = local.app.workspace().get(id).unwrap();
+        assert_eq!(
+            s.turns
+                .iter()
+                .map(|t| t.prompt.as_str())
+                .collect::<Vec<_>>(),
+            ["continue", "more"]
+        );
+        assert!(s.older_failed && s.has_older());
+        let mut db = Store::open(dir.path()).await.unwrap();
+        assert_eq!(db.backfill_state(uuid).await.unwrap().unwrap().0, cursor);
+        let (saved, _) = db.history(uuid, id, i64::MAX, 2).await.unwrap();
+        assert_eq!(saved.turns[1].prompt, "more");
+        assert_eq!(saved.turns[0].prompt, "continue");
+        assert_eq!(saved.turns[0].items[0].text, "Echo continue");
+        drop(db);
+        if !switched {
+            let mut capabilities = backend.capabilities();
+            capabilities.history = true;
+            local
+                .app
+                .update(Msg::BackendCapabilities("echo".into(), capabilities));
+            let action = local.app.workspace_mut().load_older(id).unwrap();
+            page(
+                &mut local,
+                &mut loads,
+                action,
+                &[("echo", None, "old|continue|more", None)],
+            )
+            .await;
+            let s = local.app.workspace().get(id).unwrap();
+            assert_eq!(
+                s.turns
+                    .iter()
+                    .map(|t| t.prompt.as_str())
+                    .collect::<Vec<_>>(),
+                ["old", "continue", "more"]
+            );
+            assert!(!s.has_older());
+        }
+        close(local).await;
+    }
+}

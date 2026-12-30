@@ -142,7 +142,6 @@ end
 function ui.fold(spec)
   return {
     kind = "fold", key = spec.key, summary = spec.summary, children = spec.children,
-    series = spec.series, series_end = spec.series_end,
   }
 end
 

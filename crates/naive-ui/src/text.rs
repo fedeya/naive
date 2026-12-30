@@ -28,9 +28,7 @@ pub use tool::ToolBody;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextFormat {
     #[default]
-    Plain,
     Markdown,
-    Diff,
 }
 
 /// Style names match the ones in Lua. An empty tone is ordinary text.
@@ -73,8 +71,6 @@ pub struct TextRow {
     pub text: String,
     /// End of each styled part. The rest is ordinary text.
     marks: Vec<(usize, TextStyle)>,
-    /// Upper and lower RGBA samples per cell for raster rows.
-    pub pixels: Option<Box<PixelRow>>,
     pub media: Option<Box<MarkdownMedia>>,
     pub background: Option<&'static str>,
     /// The level of the heading this row belongs to.
@@ -410,15 +406,6 @@ impl TextRow {
 }
 
 impl TextFormat {
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "text" => Self::Plain,
-            "markdown" => Self::Markdown,
-            "diff" => Self::Diff,
-            _ => return None,
-        })
-    }
-
     /// A reader supplies its own width, so keep logical lines and their
     /// structural decorations separate until it mounts the document.
     pub fn markdown_lines(text: &str) -> Vec<TextRow> {
@@ -455,8 +442,6 @@ impl TextFormat {
         markdown::rows_tail(text, width.max(1), tail)
     }
 
-    /// Prefer word boundaries in plain conversation text. Tool output
-    /// keeps its fixed columns through the regular plain formatter.
     pub fn message_rows(self, text: &str, width: usize) -> Vec<TextRow> {
         self.message_rows_with_actions(text, width, &[])
     }
@@ -467,43 +452,12 @@ impl TextFormat {
         width: usize,
         actions: &[TextAction],
     ) -> Vec<TextRow> {
-        if self == Self::Markdown {
-            return markdown::rows(text, width.max(1), actions);
-        }
-        if self != Self::Plain {
-            return self.rows(text, width);
-        }
-        let runs = [Run {
-            text: text.into(),
-            source: 0..text.len(),
-            style: TextStyle::default(),
-            added: false,
-            single: false,
-        }];
-        let glyphs = glyphs(&runs);
-        wrap(&glyphs, width.max(1), true)
-            .into_iter()
-            .map(|range| {
-                let start = glyphs.get(range.start).map_or(text.len(), |g| g.source);
-                let join = joined(&glyphs, range.start);
-                let line = &glyphs[range];
-                let mut row = TextRow::plain(start + 1, line.iter().map(|g| g.text).collect());
-                row.join = join;
-                row.tabs = tabs(line, 0);
-                row.map_actions(actions, line, 0);
-                row
-            })
-            .collect()
+        markdown::rows(text, width.max(1), actions)
     }
 
     /// There is always at least one row.
     pub fn rows(self, text: &str, width: usize) -> Vec<TextRow> {
-        let width = width.max(1);
-        let rows = match self {
-            Self::Plain => return plain(text, width),
-            Self::Markdown => markdown::rows(text, width, &[]),
-            Self::Diff => diff::rows(text, width),
-        };
+        let rows = markdown::rows(text, width.max(1), &[]);
         if rows.is_empty() {
             return vec![TextRow::plain(1, String::new())];
         }
@@ -902,16 +856,6 @@ mod tests {
     }
 
     #[test]
-    fn plain_messages_keep_words_together_without_interpreting_markdown() {
-        let text = "try *this* word.\n\n🍊";
-        let rows = TextFormat::Plain.message_rows(text, 15);
-        ordered(&rows);
-        assert_eq!(texts(&rows), ["try *this* ", "word.", "", "🍊"]);
-        assert_eq!(rows[1].offset, text.find("word").unwrap() + 1);
-        assert_eq!(rows[3].offset, text.find('🍊').unwrap() + 1);
-    }
-
-    #[test]
     fn rows_know_which_line_breaks_come_from_wrapping() {
         let joins = |rows: Vec<TextRow>| -> Vec<_> {
             let row = |row: TextRow| (row.inset, row.join);
@@ -920,12 +864,7 @@ mod tests {
         let join = |blanks: &str| Some(blanks.to_owned());
         let text = "one two\nabcdefghi";
         let expected = [(0, None), (0, join(" ")), (0, None), (0, join(""))];
-        assert_eq!(joins(TextFormat::Plain.message_rows(text, 5)), expected);
         assert_eq!(joins(TextFormat::Markdown.rows(text, 5)), expected);
-        assert_eq!(
-            joins(TextFormat::Plain.rows("abc def\ng", 4))[1..],
-            [(0, join(" ")), (0, None)]
-        );
         let list = joins(TextFormat::Markdown.rows("- one two", 12));
         assert_eq!(list, [(0, None)]);
         let list = joins(TextFormat::Markdown.rows("- one two three", 12));
@@ -936,26 +875,15 @@ mod tests {
         assert_eq!(code, [(1, None), (1, join("  "))]);
         let quote = joins(TextFormat::Markdown.rows("> a\n>\n> - b", 12));
         assert_eq!(quote, [(2, None), (2, None), (2, None)]);
-        let text = "\ta\tb\t c";
-        for (rows, blanks, rest) in [
-            (TextFormat::Plain.rows(text, 14), "\t", " c"),
-            (TextFormat::Plain.message_rows(text, 14), "\t ", "c"),
-        ] {
-            assert_eq!(rows[0].tabs, [0, 5, 10]);
-            assert_eq!(rows[1].join, join(blanks));
-            assert_eq!(rows[1].text, rest);
-        }
         let code = TextFormat::Markdown.rows("```\n\ta\n```", 12);
         assert_eq!(code[0].tabs, [1]);
     }
 
     #[test]
     fn plain_text_keeps_graphemes_and_original_offsets() {
-        let rows = TextFormat::Plain.rows("e\u{301}🍊a\r\nb\x1b", 3);
-        assert_eq!(texts(&rows), ["e\u{301}🍊", "a", "b�"]);
+        let rows = plain("e\u{301}🍊a\r\nb\x1b", 3);
+        assert_eq!(texts(&rows), ["e\u{301}🍊", "a", "b\u{FFFD}"]);
         assert_eq!((rows[1].offset, rows[2].offset), (8, 11));
-        for format in [TextFormat::Plain, TextFormat::Markdown, TextFormat::Diff] {
-            assert_eq!(texts(&format.rows("", 10)), [""]);
-        }
+        assert_eq!(texts(&TextFormat::Markdown.rows("", 10)), [""]);
     }
 }

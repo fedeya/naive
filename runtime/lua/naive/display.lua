@@ -23,7 +23,7 @@ end
 
 M.remove_context = M.register(function(req)
   if not req.split and not req.overlay and (req.uri:match("^github://") or req.uri:match("^epic://")) then
-    return { group = "context", direction = "right" }
+    return { group = "context", direction = "right", min_width = req.kind == "epic" and 32 or nil }
   end
 end)
 
