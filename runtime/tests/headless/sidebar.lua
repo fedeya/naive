@@ -140,9 +140,19 @@ local narrow = naive.headless.new({ width = 200, height = 24 })
 narrow:open("/work/alpha")
 narrow:feed("<Esc>")
 narrow:lua([[
-  naive.windows.open(naive.sessions.list()[1].conversation, { split = "right", collapse_below = 80 })
+  naive.windows.open(naive.sessions.list({ active = true })[1].conversation, { split = "right" })
 ]])
+local function check_split(width, transcripts)
+  local windows = narrow:inspect().windows
+  local count = 0
+  for _, pane in ipairs(windows) do
+    if pane.title == "Transcript" then count = count + 1 end
+  end
+  assert(windows[1].bounds[3] == width and count == transcripts, narrow:screen())
+end
 narrow:drag(30, 0, 140, 0)
-assert(narrow:inspect().windows[1].bounds[3] == 140, narrow:screen())
+check_split(140, 2)
+narrow:drag(140, 0, 175, 0)
+check_split(175, 1)
 narrow:feed("<prefix>wrh<Esc>")
-assert(narrow:inspect().windows[1].bounds[3] == 135, narrow:screen())
+check_split(170, 2)

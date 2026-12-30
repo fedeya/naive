@@ -205,7 +205,6 @@
 ---@field windows table<string, Naive.WindowResource> Tab resources by group key.
 ---@field selected table<string, Naive.WindowResource> Selected resource in each tree.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
----@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
 ---@field surfaces {header: integer, mode: integer, statusline: integer, prompt?: integer}
 
 ---@class Naive.KeyContext

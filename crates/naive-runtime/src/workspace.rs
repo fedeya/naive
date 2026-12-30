@@ -2046,16 +2046,13 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     }
     ctx.set("selected", selected)?;
     let splits = lua.create_table()?;
-    let collapse = lua.create_table()?;
     let zoomed = lua.create_table()?;
     for (key, resource) in app.split_groups() {
         splits.set(key, true)?;
-        collapse.set(key, app.collapse_below(key))?;
         if let Some(resource) = resource {
             zoomed.set(key, Resource::get(lua, app, resource)?)?;
         }
     }
-    ctx.set("collapse_below", collapse)?;
     ctx.set("splits", splits)?;
     ctx.set("zoomed", zoomed)?;
     if let Some(id) = app.last_conversation_window()

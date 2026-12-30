@@ -46,13 +46,6 @@ impl App {
         Some(self.view.windows.tabs.get(key)?.root)
     }
 
-    pub fn collapse_below(&self, key: &str) -> u16 {
-        let Some(group) = self.view.windows.tabs.get(key) else {
-            return 0;
-        };
-        group.collapse_below(&self.panels)
-    }
-
     pub fn terminal_windows(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
         self.view.windows.tabs.iter().filter_map(|(key, group)| {
             if !matches!(group.root, ResourceId::Terminal(_)) {
@@ -354,7 +347,6 @@ impl App {
         let focused = self.panels.owner(self.panel()) == id;
         let mut next = ViewState::new(resource, None);
         next.zoomed = view.zoomed;
-        next.collapse_below = view.collapse_below;
         self.panels.retire_children(id);
         *self.panels.window_mut(id).unwrap() = next;
         let tab = self.view.windows.tab_mut(id).unwrap();
@@ -383,7 +375,6 @@ impl App {
         resource: ResourceId,
         tab: bool,
         right: bool,
-        collapse_below: u16,
         replace: Option<u64>,
         placement: Option<&str>,
     ) -> Result<WindowId, &'static str> {
@@ -450,20 +441,16 @@ impl App {
                 .windows
                 .tab_mut(target)
                 .ok_or("Focus a window first")?;
-            let next = if placement.is_some() {
-                group.insert_leaf(&mut self.panels, target, resource, right)
-            } else {
-                group
-                    .split(&mut self.panels, target, resource, right, collapse_below)?
-                    .0
-            };
+            let next = group.insert_leaf(&mut self.panels, target, resource, right);
+            if placement.is_none() {
+                group.reveal_split(target);
+            }
             group.select(next);
             next
         } else {
             self.remember_capture();
             self.open_group(resource, false).1
         };
-        self.panels.window_mut(id).unwrap().collapse_below = collapse_below;
         self.select_window(id);
         if let Some(place) = placement {
             self.place_window(id.get(), place)?;
@@ -713,20 +700,16 @@ mod tests {
     }
 
     #[test]
-    fn collapsible_split_can_open_before_both_windows_fit() {
+    fn resource_split_shows_both_windows_as_soon_as_they_fit() {
         let mut app = App::default();
         app.open("/work".into());
         let first = mount_work(&mut app, 24)[0].0;
         let plugin = ResourceId::Plugin(12, None);
-        assert!(app.open_window(plugin, false, true, 0, None, None).is_err());
-        let id = app
-            .open_window(plugin, false, true, 80, None, None)
-            .unwrap();
+        let id = app.open_window(plugin, false, true, None, None).unwrap();
         let narrow = mount_work(&mut app, 24);
         assert_eq!(narrow.len(), 1);
         assert_eq!(narrow[0].0, id);
-        assert_eq!(mount_work(&mut app, 79).len(), 1);
-        let wide = mount_work(&mut app, 80);
+        let wide = mount_work(&mut app, 25);
         assert_eq!((wide[0].0, wide[1].0), (first, id));
     }
 
@@ -740,7 +723,6 @@ mod tests {
                 ResourceId::Plugin(12, None),
                 false,
                 true,
-                0,
                 None,
                 Some("float"),
             )
@@ -783,10 +765,10 @@ mod tests {
         let base = mount(&mut app)[0].0;
         let plugin = ResourceId::Plugin(2, None);
         assert!(
-            app.open_window(plugin, true, true, 0, None, Some("float"))
+            app.open_window(plugin, true, true, None, Some("float"))
                 .is_err()
         );
-        let left = app.open_window(plugin, false, true, 0, None, None).unwrap();
+        let left = app.open_window(plugin, false, true, None, None).unwrap();
         mount(&mut app);
         app.window_action(WindowAction::Swap).unwrap();
         app.window_action(WindowAction::Resize(20)).unwrap();
@@ -826,7 +808,7 @@ mod tests {
         };
         let left = mount(&mut app).windows[0].0;
         app.reconcile_focus([left].into_iter());
-        let right = app.open_window(first, false, true, 0, None, None).unwrap();
+        let right = app.open_window(first, false, true, None, None).unwrap();
         let layout = mount(&mut app);
         assert_eq!(
             layout.separators,

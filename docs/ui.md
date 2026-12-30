@@ -1551,7 +1551,7 @@ Choose a right split (default), `split = "down"`, `tab = true` or `replace = id`
 | `windows.visible(id)` | Whether this window was visible on the last draw. |
 | `windows.resource(key)` | Root resource of the tree named by the key. |
 
-Use `windows.close(id)` to close a particular view, including a hidden one. This replaces the earlier `close_view(id)` helper for plugins. Closing a replacement in the final workspace slot returns it to the conversation. Set `collapse_below` in columns to show just the selected window when a group gets narrow. Below that width a split can open even if the two windows would not fit side by side. `ctx.collapse_below[key]` reports the largest threshold in each split group.
+Use `windows.close(id)` to close a particular view, including a hidden one. This replaces the earlier `close_view(id)` helper for plugins. Closing a replacement in the final workspace slot returns it to the conversation. Each pane requires at least 12 columns and 4 rows, plus a divider between panes. If the split tree cannot fit, the group shows the selected window until there is room for all panes again.
 
 ### Shared read-only documents
 
