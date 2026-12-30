@@ -282,6 +282,7 @@ impl AgentEvent {
             Self::Background { run, .. }
             | Self::Signal { run, .. }
             | Self::Context { run, .. }
+            | Self::Options { run, .. }
             | Self::Directory { run, .. }
             | Self::Turn { run, .. } => run.session,
         }
@@ -293,6 +294,7 @@ impl AgentEvent {
             Self::Background { run, .. }
             | Self::Signal { run, .. }
             | Self::Context { run, .. }
+            | Self::Options { run, .. }
             | Self::Directory { run, .. }
             | Self::Turn { run, .. } => *run = to,
         }
@@ -366,6 +368,8 @@ impl Session {
             .filter(|_| turn.status == Status::Sending)
             .map(|_| self.local.draft_revision);
         self.background = (Some(run), 0);
+        self.options_run = Some(run);
+        self.dirty_options.clear();
         if let Some((revision, _)) = &mut turn.steering {
             *revision = revision.map(|_| self.local.draft_revision);
         }

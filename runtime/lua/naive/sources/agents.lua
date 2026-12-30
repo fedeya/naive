@@ -5,7 +5,13 @@ local function place(ctx) return ctx.session and ctx.session.host end
 
 local function models(agent, host)
   for _, option in ipairs(naive.sessions.options(agent, nil, nil, { host = host })) do
-    if option.id == "model" then return option.choices end
+    if option.id == "model" then
+      local choices = {}
+      for _, choice in ipairs(option.choices) do
+        if choice.id ~= "current" then choices[#choices + 1] = choice end
+      end
+      return choices
+    end
   end
   return {}
 end

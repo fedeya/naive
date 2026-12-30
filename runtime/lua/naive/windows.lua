@@ -88,7 +88,7 @@ function M.editor_right()
 end
 
 ---@param base? string
-function M.diff_right(base)
+function M.diff_pager(base)
   local diff = [[
     empty="No unstaged changes."
     if [ "$#" -gt 0 ]; then
@@ -121,6 +121,11 @@ function M.diff_right(base)
     esac
   ]]
   naive.terminals.open({ command = { "sh", "-c", diff, "diff", base }, split = "right" })
+end
+
+---@param base? string
+function M.diff_right(base)
+  require("naive.diff").open(base)
 end
 
 return M

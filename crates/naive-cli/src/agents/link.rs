@@ -692,7 +692,8 @@ impl Reader {
                 AgentEvent::Signal { run, .. }
                 | AgentEvent::Background { run, .. }
                 | AgentEvent::Directory { run, .. }
-                | AgentEvent::Context { run, .. } => {
+                | AgentEvent::Context { run, .. }
+                | AgentEvent::Options { run, .. } => {
                     let &(index, there, here) = names.latest.get(&session)?;
                     if (index, there) != (self.index, run.index) {
                         return None;

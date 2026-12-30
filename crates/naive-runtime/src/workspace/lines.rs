@@ -50,6 +50,7 @@ pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
                 out.push(Span {
                     text: clean(display(&span, &source)?.unwrap_or(source)),
                     style: span.raw_get::<Option<String>>("style")?.unwrap_or_default(),
+                    background: span.raw_get::<Option<String>>("background")?,
                     bold: span.raw_get::<Option<bool>>("bold")?.unwrap_or(false),
                     italic: span.raw_get::<Option<bool>>("italic")?.unwrap_or(false),
                 });
