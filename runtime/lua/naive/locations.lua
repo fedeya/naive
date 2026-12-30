@@ -104,7 +104,13 @@ function M.describe(loc, session, win)
   local resource_session = resolve_resource_session(loc)
   win = win or resolve_window(loc)
   local title = loc.label
-  local win_title = win and win.resource and win.resource.kind ~= "conversation" and naive.resources.title(win.resource)
+  local win_title
+  if win and win.resource and win.resource.kind ~= "conversation" then
+    local ok, resolved = pcall(naive.resources.title, win.resource)
+    if ok and type(resolved) == "string" and resolved ~= "" then
+      win_title = resolved
+    end
+  end
   if win_title and win_title ~= "" then
     title = win_title
   elseif resource_session then
@@ -117,7 +123,12 @@ function M.describe(loc, session, win)
   local parts = {}
   local owner = resource_session or session
   if owner then
-    parts[#parts + 1] = projects.on(projects.label(owner), owner.host)
+    if type(owner.root) == "string" then
+      local label = projects.label(owner)
+      if type(label) == "string" and label ~= "" then
+        parts[#parts + 1] = projects.on(label, owner.host)
+      end
+    end
     if win_title and win_title ~= "" then
       local session_title = conversation.title(owner)
       if session_title ~= "" and session_title ~= win_title then

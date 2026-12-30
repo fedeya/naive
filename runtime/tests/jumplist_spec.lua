@@ -215,4 +215,14 @@ t.describe("Jumplist", function()
       t.eq(1, seen.bundled_after)
     end
   )
+
+  t.it("tolerates unregistered resources and partial sessions when describing a window location", function()
+    local label, detail = locations.describe(
+      { label = "Fallback", detail = "mock" },
+      { id = 99, title = "Partial" },
+      { id = 9, resource = {} }
+    )
+    t.eq("Partial", label)
+    t.eq("mock", detail)
+  end)
 end)

@@ -581,6 +581,7 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `<leader>t` | `pickers.shell` | Open an interactive shell. |
 | `<C-^>` / `<C-6>` | `sessions.alternate` | Switch between the current and previous sessions. |
 | `<C-o>` / `<C-i>` | `require("naive.jumplist").back` / `.forward` | Step backward or forward through the jump list (`:jumps`, `:clearjumps`). |
+| `[q` / `]q`, `[Q` / `]Q` | `require("naive.quickfix").previous` / `.next` / `.first` / `.last` | Navigate the quickfix list (`:copen`, `:cclose`, `:colder`, `:cnewer`, `:cc`, `:cdo`, `:cclear`). Press `<C-q>` inside a navigable picker to populate quickfix. |
 | `gt` / `gT` | `naive.tabs.next` / `naive.tabs.previous` | Cycle through tabs in this session. |
 | `gs` (`d` in Sessions/Settled) | `sessions.settle` | [Settle or reopen](#clean-up-the-sidebar) the session highlighted in Sessions, or else the current one. |
 | `gD` (`D` in Sessions/Settled) | `sessions.delete` | Delete that session after confirming. |

@@ -58,6 +58,7 @@ function M.projects()
     format_item = function(session)
       return projects.on(session.project, session.host), short(session.root, session.host), session.active
     end,
+    to_location = function(session) return { session = session.id, uuid = session.uuid } end,
   }, function(session)
     if session then naive.sessions.focus(session.id) end
   end)
@@ -121,6 +122,18 @@ function M.search()
     placeholder = "Search prompts and replies…", expanded = true, search_detail = true,
     empty = "Type to search local history.",
     format_item = function(hit) return hit.label, hit.snippet end,
+    to_location = function(hit)
+      return {
+        session = hit.session,
+        uuid = hit.uuid,
+        label = hit.label,
+        text = hit.snippet,
+        focus = function()
+          open_hit(hit)
+          return true
+        end,
+      }
+    end,
   }
   local function search()
     local request = generation
@@ -238,6 +251,17 @@ function M.smart()
     preview_end = true,
     on_move = function(item) naive.sessions.prefetch(item.session and item.session.id or nil) end,
     on_empty = function() naive.sessions.prefetch(nil) end,
+    to_location = function(item)
+      if item.session then return { session = item.session.id, uuid = item.session.uuid } end
+      local project = item.project
+      return {
+        uri = "project://" .. project.path,
+        focus = function()
+          M.new_session(nil, nil, project.path, project.host)
+          return true
+        end,
+      }
+    end,
   }, function(item)
     if not item then return end
     if item.session then return naive.sessions.focus(item.session.id) end
@@ -259,6 +283,7 @@ function M.choose_session(sessions, header)
     preview_end = true,
     on_move = function(session) naive.sessions.prefetch(session.id) end,
     on_empty = function() naive.sessions.prefetch(nil) end,
+    to_location = function(session) return { session = session.id, uuid = session.uuid } end,
   }, function(session)
     if session then naive.sessions.focus(session.id) end
   end)
@@ -285,6 +310,15 @@ function M.open()
       local name = term.cwd:match("([^/]+)$") or term.cwd
       return projects.on(name .. " · " .. program .. " #" .. term.id, term.host), short(term.cwd, term.host),
         current and current.id == term.id
+    end,
+    to_location = function(term)
+      return {
+        uri = term.resource.uri,
+        focus = function()
+          naive.terminals.open({ resource = term.resource })
+          return true
+        end,
+      }
     end,
   }, function(term)
     if term then naive.terminals.open({ resource = term.resource }) end
@@ -331,6 +365,17 @@ function M.requests()
     preview = function(choice)
       local item = choice.request
       return item.title .. "\n\n" .. item.description
+    end,
+    to_location = function(choice)
+      local item = choice.request
+      if choice.action and item.actions and item.actions[1] ~= choice.action then return end
+      local session = naive.sessions.list({ id = item.session })[1]
+      return {
+        session = item.session,
+        uuid = session and session.uuid,
+        label = item.title,
+        text = item.description,
+      }
     end,
   }, function(choice)
     if not choice then return end

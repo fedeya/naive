@@ -52,6 +52,9 @@ M.actions = {
   preview_up = function(picker) picker:scroll_preview(-math.max(1, picker.preview_page // 2)) end,
 }
 
+---@type {key: string, action: string, desc: string, when?: fun(picker: Naive.Picker): boolean}[]
+M.action_hints = {}
+
 ---@type {n: Naive.PickerKeyMap, i: Naive.PickerKeyMap}
 M.keys = {
   i = {
@@ -278,6 +281,22 @@ function Picker:current()
   return entry and entry.item
 end
 
+---@return Naive.Location[]
+function Picker:locations()
+  local convert = self.opts.to_location
+  if not convert then return {} end
+  local list = {}
+  for _, entry in ipairs(self.matches) do
+    local loc = convert(entry.item, entry)
+    if loc then
+      loc.label = loc.label or entry.label
+      loc.detail = loc.detail or (entry.detail ~= "" and entry.detail or nil)
+      list[#list + 1] = loc
+    end
+  end
+  return list
+end
+
 ---@param index integer
 function Picker:select(index)
   self.selected = math.max(1, math.min(index, #self.matches))
@@ -409,6 +428,12 @@ function Picker:hints(editing)
     if keys[action.key] == action then
       local key = action.key:gsub("^<C%-(.+)>$", "Ctrl-%1")
       hints[#hints + 1] = { key, action.desc }
+    end
+  end
+  for _, hint in ipairs(M.action_hints) do
+    if keys[hint.key] == hint.action and (not hint.when or hint.when(self)) then
+      local key = hint.key:gsub("^<C%-(.+)>$", "Ctrl-%1")
+      hints[#hints + 1] = { key, hint.desc }
     end
   end
   if editing then
