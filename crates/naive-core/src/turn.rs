@@ -391,7 +391,7 @@ pub struct Turn {
 }
 
 #[derive(Deserialize)]
-struct WireTurn {
+pub(crate) struct WireTurn {
     #[serde(default = "crate::Uuid::now_v7")]
     uuid: crate::Uuid,
     #[serde(default)]
@@ -414,63 +414,80 @@ struct WireTurn {
     progress: Option<String>,
     activity: Option<String>,
     #[serde(default)]
+    draft_revision: Option<u64>,
+    #[serde(default)]
     steering_item: Option<String>,
     #[serde(default)]
     steering: Option<(Option<u64>, usize)>,
+}
+
+impl WireTurn {
+    pub(crate) fn into_turn_with_legacy(self) -> Result<(Turn, bool, bool), &'static str> {
+        let legacy_from_draft = self.draft_revision.is_some();
+        let legacy_steer_from_draft = self
+            .steering
+            .as_ref()
+            .is_some_and(|(revision, _)| revision.is_some());
+        let item_index: HashMap<String, usize> = if matches!(self.status, Status::Finished(_)) {
+            HashMap::new()
+        } else {
+            self.items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (item.id.clone(), index))
+                .collect()
+        };
+        let steering_item = match (self.steering_item, self.steering) {
+            (Some(id), _) => {
+                if !self.items.iter().any(|item| item.id == id) {
+                    return Err("invalid steering item");
+                }
+                Some(id)
+            }
+            (None, Some((_, index))) => {
+                let item = self.items.get(index).ok_or("invalid steering index")?;
+                Some(item.id.clone())
+            }
+            (None, None) => None,
+        };
+        Ok((
+            Turn {
+                uuid: self.uuid,
+                native_turn_id: self.native_turn_id,
+                id: self.id,
+                prompt: self.prompt,
+                provider_change: self.provider_change,
+                origin: self.origin,
+                handoff_context: self.handoff_context,
+                prompt_status: self.prompt_status,
+                status: self.status,
+                duration_ms: self.duration_ms,
+                started_at: self.started_at,
+                started: None,
+                items: self.items,
+                item_index,
+                requests: self.requests,
+                notice: self.notice,
+                progress: self.progress,
+                activity: self.activity,
+                key: 0,
+                structure_revision: 0,
+                observed: false,
+                draft_revision: None,
+                steering_item,
+                steer_draft_revision: None,
+            },
+            legacy_from_draft,
+            legacy_steer_from_draft,
+        ))
+    }
 }
 
 impl TryFrom<WireTurn> for Turn {
     type Error = &'static str;
 
     fn try_from(wire: WireTurn) -> Result<Self, Self::Error> {
-        let item_index: HashMap<String, usize> = if matches!(wire.status, Status::Finished(_)) {
-            HashMap::new()
-        } else {
-            wire.items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| (item.id.clone(), index))
-                .collect()
-        };
-        let steering_item = match (wire.steering_item, wire.steering) {
-            (Some(id), _) => {
-                if !wire.items.iter().any(|item| item.id == id) {
-                    return Err("invalid steering item");
-                }
-                Some(id)
-            }
-            (None, Some((_, index))) => {
-                let item = wire.items.get(index).ok_or("invalid steering index")?;
-                Some(item.id.clone())
-            }
-            (None, None) => None,
-        };
-        Ok(Self {
-            uuid: wire.uuid,
-            native_turn_id: wire.native_turn_id,
-            id: wire.id,
-            prompt: wire.prompt,
-            provider_change: wire.provider_change,
-            origin: wire.origin,
-            handoff_context: wire.handoff_context,
-            prompt_status: wire.prompt_status,
-            status: wire.status,
-            duration_ms: wire.duration_ms,
-            started_at: wire.started_at,
-            started: None,
-            items: wire.items,
-            item_index,
-            requests: wire.requests,
-            notice: wire.notice,
-            progress: wire.progress,
-            activity: wire.activity,
-            key: 0,
-            structure_revision: 0,
-            observed: false,
-            draft_revision: None,
-            steering_item,
-            steer_draft_revision: None,
-        })
+        wire.into_turn_with_legacy().map(|(turn, _, _)| turn)
     }
 }
 
@@ -578,6 +595,15 @@ impl Turn {
             key: 0,
             structure_revision: 0,
         }
+    }
+
+    pub(crate) fn rebuild_item_index(&mut self) {
+        self.item_index = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.id.clone(), index))
+            .collect();
     }
 
     pub(crate) fn steer_index(&self) -> Option<usize> {

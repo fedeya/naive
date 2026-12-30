@@ -40,7 +40,7 @@ fn version_two_handshake_and_summary_exclude_private_state() {
     assert_eq!(serde_json::to_value(summary).unwrap(), expected);
     golden::<DaemonEvent>(json!({"SessionUpdated":expected}));
     golden::<DaemonEvent>(json!({"Reply":{"id":1,"result":{"Ok":{"Welcome":{
-        "version":1,"daemon_id":ID,"storage_failed":false,"host_label":"lab","capabilities":["pty"],
+        "version":2,"daemon_id":ID,"storage_failed":false,"host_label":"lab","capabilities":["pty"],
         "providers":[{"name":"p","offline":"missing executable","capabilities":{"history":true,"interrupt":true,
             "respond":true,"steer":true},"options":[]}],
         "sessions":[expected],"terminals":[]
@@ -152,7 +152,14 @@ fn commands_and_host_services() {
         golden::<ClientRequest>(request);
     }
     #[cfg(unix)]
-    golden::<ClientRequest>(json!({"ResolvePath":[47,255]}));
+    {
+        golden::<ClientRequest>(json!({"ResolvePath":[47,255]}));
+        golden::<ClientRequest>(json!({"CreateSession":{
+            "cwd":[47,255],"project":[47,254],"parent_uuid":null,
+            "backend":"p","options":{},"title":null,"stage":null,"links":{},
+            "conversation":null,"prepare":false
+        }}));
+    }
     golden::<DaemonEvent>(json!({"Reply":{"id":7,"result":{"Err":"missing"}}}));
 }
 

@@ -171,5 +171,24 @@ mod tests {
         drop(second);
         assert!(!locks.reserved(uuid));
         assert!(!locks.has_reserved());
+
+        #[cfg(unix)]
+        {
+            let stale_uuid = Uuid::now_v7();
+            let path = dir
+                .path()
+                .join("sessions")
+                .join(format!("{stale_uuid}.turn"));
+            let old = reserve_turn(dir.path(), stale_uuid).unwrap();
+            fs::remove_file(&path).unwrap();
+            let replacement = reserve_turn(dir.path(), stale_uuid).unwrap();
+            drop(old);
+            assert!(path.exists());
+            let observer = Locks::new(dir.path()).unwrap();
+            assert!(observer.reserved(stale_uuid));
+            drop(replacement);
+            assert!(!path.exists());
+            assert!(!observer.reserved(stale_uuid));
+        }
     }
 }

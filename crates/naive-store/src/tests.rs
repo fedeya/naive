@@ -2009,6 +2009,9 @@ async fn turn_relations_are_readable_during_an_open_write() {
 #[tokio::test]
 async fn batched_history_loads_multi_turn_items_and_media_in_order_and_surfaces_corrupt_data_blobs()
 {
+    use std::sync::Mutex;
+    static RESTORED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
     let state = two_projects();
@@ -2017,27 +2020,56 @@ async fn batched_history_loads_multi_turn_items_and_media_in_order_and_surfaces_
     let s = &ws.sessions()[0];
     let thread = s.conversation.clone().unwrap();
 
+    RESTORED.lock().unwrap().clear();
     db.set_media(Media {
         export: |key| Ok(Some(format!("img:{key}").into_bytes())),
-        restore: |_| Ok(()),
+        restore: |bytes| {
+            RESTORED.lock().unwrap().push(bytes.to_vec());
+            Ok(())
+        },
     });
+
+    let (empty_page, _) = db.history(s.uuid, s.id, i64::MAX, 10).await.unwrap();
+    assert!(empty_page.turns.is_empty());
+
+    let backfilled = Turn::stored(
+        RunId::session(s.id),
+        HistoricalTurn {
+            provider_change: None,
+            native_turn_id: Some("bf0".into()),
+            duration_ms: Some(5),
+            prompt: "backfilled".into(),
+            items: vec![ItemSnapshot {
+                id: "bf-i0".into(),
+                info: ItemInfo::message(ItemStatus::Completed),
+                text: Some("older body".into()),
+            }],
+            outcome: Outcome::Completed,
+        },
+        None,
+    );
+    db.backfill(s.uuid, thread.clone(), 0, None, vec![backfilled])
+        .await
+        .unwrap();
 
     let mut turns = Vec::new();
     for t in 0..4 {
         let mut items = Vec::new();
-        for o in 0..3 {
-            let mut info = ItemInfo::message(ItemStatus::Completed);
-            if t == 2 && o == 1 {
-                info.data = serde_json::json!({
-                    "thumbnail": { "graphic": "pic-a", "rgba": "AAAA" }
-                })
-                .into();
+        if t != 1 {
+            for o in 0..3 {
+                let mut info = ItemInfo::message(ItemStatus::Completed);
+                if t == 2 && o == 1 {
+                    info.data = serde_json::json!({
+                        "thumbnail": { "graphic": "pic-a", "rgba": "AAAA" }
+                    })
+                    .into();
+                }
+                items.push(ItemSnapshot {
+                    id: format!("t{t}-i{o}"),
+                    info,
+                    text: Some(format!("turn {t} item {o}")),
+                });
             }
-            items.push(ItemSnapshot {
-                id: format!("t{t}-i{o}"),
-                info,
-                text: Some(format!("turn {t} item {o}")),
-            });
         }
         turns.push(Turn::stored(
             RunId::session(s.id),
@@ -2058,24 +2090,32 @@ async fn batched_history_loads_multi_turn_items_and_media_in_order_and_surfaces_
         .collect();
     db.save_history(&state, &state, changes).await.unwrap();
 
-    let (page, _) = db.history(s.uuid, s.id, i64::MAX, 10).await.unwrap();
-    assert_eq!(page.turns.len(), 4);
-    for (t, turn) in page.turns.iter().enumerate() {
+    let (page, missing) = db.history(s.uuid, s.id, i64::MAX, 10).await.unwrap();
+    assert!(missing.is_none());
+    assert_eq!(page.turns.len(), 5);
+    assert_eq!(page.turns[0].prompt, "backfilled");
+    assert_eq!(page.turns[0].items[0].text, "older body");
+    for (t, turn) in page.turns[1..].iter().enumerate() {
         assert_eq!(turn.prompt, format!("prompt {t}"));
         let texts: Vec<_> = turn.items.iter().map(|i| i.text.as_str()).collect();
-        assert_eq!(
-            texts,
-            [
-                format!("turn {t} item 0"),
-                format!("turn {t} item 1"),
-                format!("turn {t} item 2")
-            ]
-        );
+        if t == 1 {
+            assert!(texts.is_empty());
+        } else {
+            assert_eq!(
+                texts,
+                [
+                    format!("turn {t} item 0"),
+                    format!("turn {t} item 1"),
+                    format!("turn {t} item 2")
+                ]
+            );
+        }
     }
     assert_eq!(
-        page.turns[2].items[1].info.data["thumbnail"]["graphic"],
+        page.turns[3].items[1].info.data["thumbnail"]["graphic"],
         "pic-a"
     );
+    assert_eq!(*RESTORED.lock().unwrap(), vec![b"img:pic-a".to_vec()]);
 
     let data_hash: String = sqlx::query_scalar("SELECT hash FROM blobs WHERE kind='data'")
         .fetch_one(&mut db.connection)
@@ -2103,7 +2143,7 @@ async fn batched_history_loads_multi_turn_items_and_media_in_order_and_surfaces_
 
     fs::remove_file(db.blobs.join(&bad_hash)).unwrap();
     let (missing_ok, _) = db.history(s.uuid, s.id, i64::MAX, 10).await.unwrap();
-    assert!(missing_ok.turns[2].items[1].info.data.is_null());
+    assert!(missing_ok.turns[3].items[1].info.data.is_null());
 }
 
 #[tokio::test]
