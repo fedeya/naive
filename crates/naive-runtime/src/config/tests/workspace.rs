@@ -339,19 +339,18 @@ fn conceal_remeasures_a_modal_input_when_the_cursor_enters_a_range() {
             text: text.clone(),
         },
     );
-    let mut height = |cursor| {
-        runtime
-            .compose_with_titles(&mut app, 40, 20, cursor, &mut |_| None)
-            .iter()
-            .find(|pane| pane.input.is_some())
-            .unwrap()
-            .bounds
-            .height
-    };
-    assert_eq!(height(DraftCursor::At(60)), 1);
-    assert_eq!(height(DraftCursor::At(20)), 2);
-    assert_eq!(height(DraftCursor::At(59)), 1);
-    assert_eq!(height(DraftCursor::Selecting(59)), 2);
+    for (width, input_width, expanded_rows) in [(40, 24, 3), (71, 40, 2)] {
+        let mut height = |cursor| {
+            let panes = runtime.compose_with_titles(&mut app, width, 20, cursor, &mut |_| None);
+            let pane = panes.iter().find(|pane| pane.input.is_some()).unwrap();
+            assert_eq!(pane.bounds.width, input_width);
+            pane.bounds.height
+        };
+        assert_eq!(height(DraftCursor::At(60)), 1);
+        assert_eq!(height(DraftCursor::At(20)), expanded_rows);
+        assert_eq!(height(DraftCursor::At(59)), 1);
+        assert_eq!(height(DraftCursor::Selecting(59)), expanded_rows);
+    }
     assert_eq!(app.current().unwrap().draft, text);
 }
 

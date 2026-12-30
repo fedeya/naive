@@ -844,6 +844,40 @@ mod tests {
     }
 
     #[test]
+    fn retrying_the_first_page_keeps_only_one_copy_of_the_live_turn() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("", Some(reference()));
+        let run = ws.adopt(id, live).unwrap();
+        ws.load_history(id).unwrap();
+        assert!(ws.apply(AgentEvent::History {
+            session: id,
+            conversation: reference(),
+            older: None,
+            result: Err("Not saved yet".into()),
+        }));
+        ws.load_older(id).unwrap();
+        assert!(ws.apply(AgentEvent::History {
+            session: id,
+            conversation: reference(),
+            older: None,
+            result: Ok(vec![
+                past("Before", Outcome::Completed),
+                past("Fix it", Outcome::Interrupted)
+            ]),
+        }));
+        let s = ws.get(id).unwrap();
+        assert_eq!(
+            s.turns
+                .iter()
+                .map(|t| t.prompt.as_str())
+                .collect::<Vec<_>>(),
+            ["Before", "Fix it"]
+        );
+        assert_eq!(s.active_turn().unwrap().id, run);
+        assert!(!s.older_failed);
+    }
+
+    #[test]
     fn a_turn_that_ends_during_the_first_read_is_read_again() {
         let (_, live) = running();
         let (mut ws, id) = restored("", Some(reference()));

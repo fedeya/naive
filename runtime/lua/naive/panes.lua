@@ -251,7 +251,6 @@ function Tree:set_resource(key, resource, opts)
       "render",
       "min_width",
       "min_height",
-      "collapse_below",
       "reveal",
     } do
       if opts and opts[field] ~= nil then
@@ -534,7 +533,6 @@ function Tree:open(resource, opts)
     render = placement.render,
     min_width = placement.min_width,
     min_height = placement.min_height,
-    collapse_below = placement.collapse_below,
   })
   if group and not explicit then
     return insert(self, group, leaf, placement)
@@ -645,8 +643,8 @@ local function measure(node, ctx, opts)
   local plan = { node = node }
   if node.kind == "window" then
     plan.focused = ctx.focused_group == node.key
-    plan.width = math.max(1, node.min_width or 1, node.collapse_below or 1)
-    plan.height = math.max(1, node.min_height or 1)
+    plan.width = math.max(1, node.min_width or 12)
+    plan.height = math.max(1, node.min_height or 4)
   elseif node.kind == "tabs" then
     local child = measure(node.children[node.active], ctx, opts)
     plan.child, plan.focused = child, child.focused

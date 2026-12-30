@@ -700,7 +700,8 @@ exec /bin/sh -c "$4"
               end,
               history = function(_, done)
                 done({ { prompt = "show images", status = "completed",
-                  messages = { { id = "reply", text = "![restored](history.png)" } } } })
+                  items = { { id = "reply", kind = "message", status = "completed",
+                    text = "![restored](history.png)" } } } })
               end,
             } end }
         "#
@@ -2043,6 +2044,128 @@ with sqlite3.connect("data/naive.db") as db:
     }
 
     #[test]
+    fn parent_returns_to_the_turn_a_side_question_came_from() {
+        for standalone in [true, false] {
+            let agent = Agent::new();
+            fs::write(
+                agent.dir().join("lua/shell.lua"),
+                r#"
+              return { connect = function()
+                return { submit = function(run, text)
+                  run:started(text:find("^Why") and "side" or "thread")
+                  local later = ("Progress line\n"):rep(48) .. "Later reply"
+                  run:final("answer", text == "Review storage" and "Archived migration plan" or later)
+                  run:finish("completed")
+                end }
+              end }
+            "#,
+            )
+            .unwrap();
+            let mut client = if standalone {
+                Terminal::with_args(
+                    agent.dir(),
+                    100,
+                    &["--config", "config.lua", "--standalone"],
+                )
+            } else {
+                agent.open()
+            };
+            let mut grid = client.open_project();
+            client.paste("Review storage");
+            client.send("\r");
+            wait_visible(&client, &mut grid, "Archived migration plan");
+            client.paste("/side Why");
+            client.send("\r");
+            wait_visible(&client, &mut grid, "Later reply");
+            client.send("\x1b");
+            wait_visible(&client, &mut grid, "NORMAL");
+            client.send(":lua naive.sessions.follow_up(1, 'another turn')\r");
+            let saved = r#"
+import sqlite3, sys, time
+query = """SELECT group_concat(r.kind), min(f.prompt), min(t.session_id != f.session_id),
+  (SELECT count(*) FROM sessions WHERE links LIKE '%naive:source%'),
+  (SELECT count(*) FROM turns WHERE prompt='another turn' AND status='completed')
+  FROM turn_relations r JOIN turns f ON f.id=r.from_turn_id JOIN turns t ON t.id=r.to_turn_id"""
+for _ in range(100):
+    row = sqlite3.connect("data/naive.db").execute(query).fetchone()
+    if row == ("branched", "Review storage", 1, 0, 1): sys.exit()
+    time.sleep(0.05)
+sys.exit(str(row))
+"#;
+            assert!(
+                Command::new("python3")
+                    .current_dir(agent.dir())
+                    .args(["-c", saved])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            client.send(":parent\r");
+            wait_screen(
+                &client,
+                &mut grid,
+                "the turn that asked the side question",
+                |text| {
+                    text.contains("Archived migration plan")
+                        && text.contains("another turn")
+                        && !text.contains("Later reply")
+                        && !text.contains("Quoted context")
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn submit_only_daemon_restores_the_archive_after_stop_and_force_stop() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+          return { connect = function()
+            return { submit = function(run, text, _, native_id)
+              assert(native_id == "thread" or text == "first")
+              run:started("thread")
+              run:final("reply", "accepted-" .. text)
+              if text ~= "unfinished" then run:finish("completed") end
+            end }
+          end }
+        "#,
+        )
+        .unwrap();
+        let mut client = agent.open();
+        let mut grid = client.open_project();
+        client.paste("first");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "accepted-first");
+        assert_eq!(agent.stop(true).trim(), "Naive stopped");
+        client.child.wait().unwrap();
+
+        let mut client = agent.open();
+        let mut grid = screen();
+        wait_visible(&client, &mut grid, "accepted-first");
+        client.send(":lua naive.sessions.focus(1, { follow = true })\r");
+        wait_visible(&client, &mut grid, "shell does not support history");
+        wait_visible(&client, &mut grid, "accepted-first");
+        client.send("i");
+        wait_visible(&client, &mut grid, "INSERT");
+        client.paste("second");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "accepted-second");
+        client.paste("unfinished");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "accepted-unfinished");
+        assert_eq!(agent.stop(true).trim(), "Naive stopped");
+        client.child.wait().unwrap();
+
+        let mut client = agent.open();
+        let mut grid = screen();
+        wait_visible(&client, &mut grid, "Interrupted");
+        wait_visible(&client, &mut grid, "accepted-second");
+        client.send(":sync\r");
+        wait_visible(&client, &mut grid, "shell does not support history");
+    }
+
+    #[test]
     fn sync_refreshes_attached_transcripts_once() {
         let agent = Agent::new();
         fs::write(agent.dir().join("lua/shell.lua"),r#"
@@ -2056,7 +2179,8 @@ with sqlite3.connect("data/naive.db") as db:
               history = function(_, done)
                 done({
                   { prompt = "local question", status = "completed", items = {} },
-                  { prompt = "outside", status = "completed", messages = {{ id = "two", text = "external reply" }} },
+                  { prompt = "outside", status = "completed",
+                    items = {{ id = "two", kind = "message", status = "completed", text = "external reply" }} },
                 })
               end,
             }

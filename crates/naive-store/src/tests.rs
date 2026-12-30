@@ -1,7 +1,7 @@
 use super::*;
 use naive_client::{
     Action, AgentEvent, Anchor, App, Change, Command, ContextWindow, ConversationRef, Effect,
-    HistoricalTurn, Msg, Outcome, RunId, SavedSession, SavedState,
+    HistoricalTurn, Msg, Outcome, RunId, SavedSession, SavedState, Uuid,
 };
 
 fn reference(provider: &str, native_id: &str) -> ConversationRef {
@@ -1230,7 +1230,7 @@ async fn history_migrates_v16_and_separates_imports_from_new_sessions() {
             .fetch_one(&mut db.connection)
             .await
             .unwrap(),
-        18
+        19
     );
     let before = db.load().await.unwrap();
     let mut after = db.load().await.unwrap();
@@ -2263,4 +2263,332 @@ async fn search_normalizes_indexed_text_and_skips_leading_variation_selectors() 
             assert_eq!(hit.snippet, "⚠️Warning Việt Nam 한국");
         }
     }
+}
+
+fn relation(from: Uuid, to: Uuid, kind: &str) -> naive_client::NewRelation {
+    naive_client::NewRelation {
+        from,
+        to,
+        kind: kind.into(),
+        data: None,
+    }
+}
+
+fn about(sessions: &[Uuid]) -> naive_client::RelationQuery {
+    naive_client::RelationQuery {
+        sessions: sessions.to_vec(),
+        ..Default::default()
+    }
+}
+
+/// Two sessions, with turns 1 and 2 in the first and turn 3 in the second.
+async fn related_store(dir: &Path) -> (Store, SavedState, [Uuid; 3]) {
+    let mut db = Store::open(dir).await.unwrap();
+    let state = two_projects();
+    db.save(&SavedState::default(), &state).await.unwrap();
+    let turns = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+    for (id, uuid) in turns.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO turns(id,uuid,session_id,seq,prompt,status) VALUES(?1,?2,?3,?1,'p','completed')",
+        )
+        .bind(id as i64 + 1)
+        .bind(uuid)
+        .bind(id as i64 / 2)
+        .execute(&mut db.connection)
+        .await
+        .unwrap();
+    }
+    (db, state, turns)
+}
+
+async fn count_relations(db: &mut Store) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM turn_relations")
+        .fetch_one(&mut db.connection)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn turn_relations_migrate_v18_and_keep_saved_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = connect(dir.path()).await;
+    for m in MIGRATOR.iter().take_while(|m| m.version <= 18) {
+        sqlx::raw_sql(m.sql.clone())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    MIGRATOR.skip(&mut conn, Some(18)).await.unwrap();
+    let (session, turn) = (Uuid::now_v7(), Uuid::now_v7());
+    sqlx::query("INSERT INTO sessions(id,directory,draft,uuid) VALUES(0,x'61','',?)")
+        .bind(session)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO turns(id,uuid,session_id,seq,prompt,status) VALUES(1,?,0,1,'kept','completed')")
+        .bind(turn)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut db.connection)
+        .await
+        .unwrap();
+    assert_eq!(version, 19);
+    assert_eq!(db.turn_relations(about(&[session])).await.unwrap(), []);
+    let saved = db.relate_turns(relation(turn, turn, "kept")).await.unwrap();
+    assert_eq!(saved.unwrap().from_session, session);
+}
+
+#[tokio::test]
+async fn turn_relations_round_trip_by_turn_session_direction_and_kind() {
+    use naive_client::{RelationDirection, RelationQuery};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, state, [first, second, third]) = related_store(dir.path()).await;
+    let [one, two] = [state.sessions[0].uuid, state.sessions[1].uuid];
+    let mut made = relation(first, third, "made");
+    made.data = Some(serde_json::json!({"n": [1, "é"]}));
+    let saved = db.relate_turns(made).await.unwrap().unwrap();
+    assert_eq!((saved.from_turn, saved.from_session), (first, one));
+    assert_eq!((saved.to_turn, saved.to_session), (third, two));
+    assert_eq!(saved.data, Some(serde_json::json!({"n": [1, "é"]})));
+    assert!(saved.created_at > 0);
+    let again = db.relate_turns(relation(first, third, "made")).await;
+    assert_eq!(again.unwrap(), Some(saved.clone()), "keeps data and time");
+    let mut replaced = relation(first, third, "made");
+    replaced.data = Some(serde_json::json!(2));
+    let replaced = db.relate_turns(replaced).await.unwrap().unwrap();
+    assert_eq!(replaced.data, Some(serde_json::json!(2)));
+    assert_eq!(replaced.created_at, saved.created_at);
+    db.relate_turns(relation(third, second, "told"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(count_relations(&mut db).await, 2);
+
+    for unknown in [
+        relation(first, Uuid::now_v7(), "made"),
+        relation(Uuid::now_v7(), first, "made"),
+    ] {
+        assert_eq!(db.relate_turns(unknown).await.unwrap(), None);
+    }
+
+    use RelationDirection::*;
+    for (turns, sessions, direction, kind, expected) in [
+        (vec![third], vec![], Both, None, vec!["made", "told"]),
+        (vec![third], vec![], Incoming, None, vec!["made"]),
+        (vec![third], vec![], Outgoing, None, vec!["told"]),
+        (
+            vec![first, second],
+            vec![],
+            Both,
+            None,
+            vec!["made", "told"],
+        ),
+        (vec![], vec![one], Outgoing, None, vec!["made"]),
+        (vec![first], vec![two], Incoming, None, vec!["made"]),
+        (vec![], vec![one, two], Both, Some("told"), vec!["told"]),
+        (vec![], vec![one], Both, Some("other"), vec![]),
+        (vec![], vec![], Both, None, vec![]),
+        (vec![Uuid::now_v7()], vec![], Both, None, vec![]),
+    ] {
+        let query = RelationQuery {
+            turns,
+            sessions,
+            direction,
+            kind: kind.map(Into::into),
+            ..Default::default()
+        };
+        let found = db.turn_relations(query).await.unwrap();
+        let kinds = found.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>();
+        assert_eq!(kinds, expected);
+    }
+
+    sqlx::query("UPDATE turns SET superseded_at=1 WHERE id=3")
+        .execute(&mut db.connection)
+        .await
+        .unwrap();
+    assert_eq!(db.turn_relations(about(&[one])).await.unwrap(), []);
+    let hidden = db.relate_turns(relation(first, third, "made")).await;
+    assert_eq!(hidden.unwrap(), None);
+}
+
+#[tokio::test]
+async fn relations_that_could_not_be_read_back_are_refused_before_the_write() {
+    use naive_client::NewRelation;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, _, [first, _, third]) = related_store(dir.path()).await;
+    let nested =
+        |depth| (0..depth).fold(serde_json::json!(1), |inner, _| serde_json::json!([inner]));
+    let text = |bytes| serde_json::json!("x".repeat(bytes - 2));
+    for data in [nested(NewRelation::MAX_DEPTH), text(NewRelation::MAX_DATA)] {
+        let mut kept = relation(first, third, "kept");
+        kept.data = Some(data.clone());
+        let saved = db.relate_turns(kept).await.unwrap().unwrap();
+        assert_eq!(saved.data, Some(data));
+    }
+    let query = || naive_client::RelationQuery {
+        turns: vec![first],
+        ..Default::default()
+    };
+    let before = db.turn_relations(query()).await.unwrap();
+    for (kind, data) in [
+        ("kept", Some(nested(NewRelation::MAX_DEPTH + 1))),
+        ("kept", Some(nested(130))),
+        ("kept", Some(text(NewRelation::MAX_DATA + 1))),
+        ("", None),
+        (&*"k".repeat(NewRelation::MAX_KIND + 1), None),
+    ] {
+        let mut refused = relation(first, third, kind);
+        refused.data = data;
+        assert!(db.relate_turns(refused).await.is_err());
+        assert_eq!(db.turn_relations(query()).await.unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn turn_relations_come_in_bounded_pages() {
+    use naive_client::RelationQuery;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, state, _) = related_store(dir.path()).await;
+    let total = RelationQuery::MAX_LIMIT + 1;
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?)
+         INSERT INTO turn_relations(from_turn_id,to_turn_id,kind,created_at)
+         SELECT 1,3,'k'||x,x/2 FROM n",
+    )
+    .bind(total as i64)
+    .execute(&mut db.connection)
+    .await
+    .unwrap();
+    let page = async |limit, offset| {
+        let mut query = about(&[state.sessions[0].uuid]);
+        (query.limit, query.offset) = (limit, offset);
+        let found = db.turn_relations(query).await.unwrap();
+        found.into_iter().map(|r| r.kind).collect::<Vec<_>>()
+    };
+    let kinds = |from: usize, to: usize| (from..=to).map(|i| format!("k{i}")).collect::<Vec<_>>();
+    assert_eq!(page(3, 0).await, kinds(1, 3));
+    assert_eq!(page(3, 3).await, kinds(4, 6));
+    assert_eq!(page(usize::MAX, 0).await, kinds(1, total - 1));
+    assert_eq!(page(500, 500).await, kinds(total, total));
+    assert_eq!(page(500, 501).await, kinds(1, 0));
+    let default = db.turn_relations(about(&[state.sessions[0].uuid])).await;
+    assert_eq!(default.unwrap().len(), 200);
+}
+
+#[tokio::test]
+async fn deleting_either_session_removes_its_turn_relations() {
+    for deleted in [0, 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, state, [first, second, third]) = related_store(dir.path()).await;
+        db.relate_turns(relation(first, third, "across"))
+            .await
+            .unwrap();
+        db.relate_turns(relation(first, second, "within"))
+            .await
+            .unwrap();
+        let mut after = two_projects();
+        for (new, old) in after.sessions.iter_mut().zip(&state.sessions) {
+            new.uuid = old.uuid;
+        }
+        after.sessions[deleted].deleted = true;
+        db.save(&state, &after).await.unwrap();
+        assert_eq!(count_relations(&mut db).await, deleted as i64);
+        let gone = db.relate_turns(relation(first, third, "across")).await;
+        assert_eq!(gone.unwrap(), None);
+        let broken = sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&mut db.connection)
+            .await
+            .unwrap();
+        assert!(broken.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn another_client_relates_turns_of_a_session_it_does_not_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut owner, state, [first, _, third]) = related_store(dir.path()).await;
+    let mut other = Store::open(dir.path()).await.unwrap();
+    other.load().await.unwrap();
+    let saved = other.relate_turns(relation(first, third, "seen")).await;
+    assert!(saved.unwrap().is_some());
+    let query = about(&[state.sessions[1].uuid]);
+    assert_eq!(owner.turn_relations(query).await.unwrap().len(), 1);
+    assert_eq!(count_relations(&mut owner).await, 1);
+}
+
+#[tokio::test]
+async fn turn_relations_use_indexes_for_lookups_and_cascades() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, _, [first, _, _]) = related_store(dir.path()).await;
+    sqlx::raw_sql(
+        "WITH RECURSIVE n(x) AS (SELECT 10 UNION ALL SELECT x+1 FROM n WHERE x<20009)
+         INSERT INTO turns(id,uuid,session_id,seq,prompt,status)
+         SELECT x,randomblob(16),x%2,x,'p','completed' FROM n;
+         INSERT INTO turn_relations(from_turn_id,to_turn_id,kind,created_at)
+         SELECT id,id+1,'next',id FROM turns WHERE id BETWEEN 10 AND 20008;",
+    )
+    .execute(&mut db.connection)
+    .await
+    .unwrap();
+    for sql in [
+        "DELETE FROM turn_relations WHERE from_turn_id=1",
+        "DELETE FROM turn_relations WHERE to_turn_id=1",
+        crate::history::FIND,
+    ] {
+        let plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                .fetch_all(&mut db.connection)
+                .await
+                .unwrap();
+        for (.., step) in plan {
+            let table = step.strip_prefix("SCAN ").unwrap_or_default();
+            assert!(
+                !["turn_relations", "r", "p", "turns", "f", "t"]
+                    .contains(&table.split(' ').next().unwrap()),
+                "{step}"
+            );
+        }
+    }
+    db.relate_turns(relation(first, first, "self"))
+        .await
+        .unwrap();
+    let query = naive_client::RelationQuery {
+        turns: vec![first],
+        ..Default::default()
+    };
+    let start = std::time::Instant::now();
+    assert_eq!(db.turn_relations(query).await.unwrap().len(), 1);
+    eprintln!("lookup among 20,000 relations: {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    sqlx::query("DELETE FROM turns WHERE session_id=1")
+        .execute(&mut db.connection)
+        .await
+        .unwrap();
+    eprintln!("cascade over 10,000 turns: {:?}", start.elapsed());
+    assert_eq!(count_relations(&mut db).await, 1);
+}
+
+#[tokio::test]
+async fn turn_relations_are_readable_during_an_open_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, state, [first, _, third]) = related_store(dir.path()).await;
+    db.relate_turns(relation(first, third, "before"))
+        .await
+        .unwrap();
+    let reader = db.search_reader();
+    let mut writing = db.connection.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("UPDATE turn_relations SET kind='after'")
+        .execute(&mut *writing)
+        .await
+        .unwrap();
+    let query = || about(&[state.sessions[0].uuid]);
+    let found = reader.turn_relations(query()).await.unwrap();
+    assert_eq!(found[0].kind, "before");
+    writing.commit().await.unwrap();
+    let found = reader.turn_relations(query()).await.unwrap();
+    assert_eq!(found[0].kind, "after");
 }

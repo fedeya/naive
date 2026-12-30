@@ -193,6 +193,16 @@ headless!(
 headless!(activity, "runtime/tests/headless/activity.lua");
 headless!(selection, "runtime/tests/headless/selection.lua");
 headless!(
+    markdown_overrides,
+    "runtime/tests/headless/markdown_overrides.lua"
+);
+headless!(markdown_media, "runtime/tests/headless/markdown_media.lua");
+headless!(table_media, "runtime/tests/headless/table_media.lua");
+headless!(
+    table_media_refresh,
+    "runtime/tests/headless/table_media_refresh.lua"
+);
+headless!(
     document_tables,
     "runtime/tests/headless/document_tables.lua"
 );
@@ -234,6 +244,7 @@ headless!(
 headless!(document_lists, "runtime/tests/headless/document_lists.lua");
 headless!(rows, "runtime/tests/headless/rows.lua");
 headless!(worktrunk, "runtime/tests/headless/worktrunk.lua");
+headless!(jumplist, "runtime/tests/headless/jumplist.lua");
 headless!(example, "examples/headless.lua");
 
 /// Run a script with the Epic plugin installed.

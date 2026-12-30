@@ -58,11 +58,7 @@ pub(super) async fn drive(
                     ..
                 }
                 | E::TerminalReset(t) => t.len,
-                E::Reply {
-                    result: Ok(R::File { len, .. }),
-                    ..
-                }
-                | E::TerminalOutput { len, .. } => *len,
+                E::TerminalOutput { len, .. } => *len,
                 E::Image(h) => h.png.saturating_add(h.source),
                 _ => 0,
             };

@@ -37,7 +37,9 @@ impl Reply {
         let source = naive_runtime::config::Source::Bundled;
         let config = source.load().unwrap();
         app.keymap = config.keymap;
-        let ui = config.runtime;
+        let mut ui = config.runtime;
+        ui.run_action(&mut app, "naive.eval", "run", "naive.g.hide_sidebar = true")
+            .unwrap();
         Self { app, ui }
     }
 

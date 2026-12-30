@@ -31,8 +31,6 @@ pub enum Binding {
     FirstBlock,
     Follow,
     ToggleFold,
-    PreviousTool,
-    NextTool,
     Panel(Direction),
     Callback(usize),
     /// Chooses another binding when its key is pressed.
@@ -67,8 +65,6 @@ const COMMANDS: &[(&str, Binding)] = &[
     ("sessions.next", Binding::Next),
     ("sessions.alternate", Binding::Alternate),
     ("transcript.toggle_fold", Binding::ToggleFold),
-    ("transcript.previous_tool", Binding::PreviousTool),
-    ("transcript.next_tool", Binding::NextTool),
 ];
 
 const DEFAULTS: &[(&str, Binding)] = &[
@@ -88,8 +84,6 @@ const DEFAULTS: &[(&str, Binding)] = &[
     ("[s", Binding::Previous),
     ("]s", Binding::Next),
     ("za", Binding::ToggleFold),
-    ("[i", Binding::PreviousTool),
-    ("]i", Binding::NextTool),
 ];
 
 impl Binding {
@@ -157,8 +151,8 @@ fn parse_tokens(text: &str, allow_special: bool) -> Result<Vec<Key>, String> {
                 continue;
             }
             if let Some(ctrl) = Keymap::control_chord(token) {
-                if matches!(ctrl, 'i' | 'm') {
-                    return Err("Tab and Enter are reserved".into());
+                if ctrl == 'm' {
+                    return Err("Enter is reserved".into());
                 }
                 out.push(Key::Ctrl(ctrl));
                 rest = &rest[end + 1..];

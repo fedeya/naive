@@ -241,7 +241,7 @@ return function(lent, request)
     end
     request {
       action = "open_resource", resource = resource, tab = opts.tab, right = opts.split ~= "down",
-      collapse_below = opts.collapse_below or 0, replace = opts.replace,
+      replace = opts.replace,
       placement = not opts.split and place or nil,
       mounted = function(id) attach(id, resource, opts.state).primary = primary end,
     }

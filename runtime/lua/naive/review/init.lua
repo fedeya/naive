@@ -438,7 +438,7 @@ resources.register("github", {
     if not enabled() or not parse(uri) then return end
     for _, tab in ipairs(tabs) do
       if name == tab.name then
-        return { split = "right", collapse_below = 76, state = { tab = name } }
+        return { split = "right", state = { tab = name } }
       end
     end
   end,
@@ -452,7 +452,7 @@ function M.open(url)
   local previous = current()
   local resource = resources.get_or_create { uri = uri }
   windows.open(resource, {
-    split = "right", collapse_below = 76, reuse = true, replace = previous and previous.id,
+    split = "right", reuse = true, replace = previous and previous.id,
   })
   return true
 end

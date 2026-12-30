@@ -586,21 +586,42 @@ end)
 - `naive.sessions.create({ parent = id, backend = name, native_id = thread })` attaches an unowned provider conversation to a new child without submitting anything. Creation fails without changing focus if the thread already belongs to a session, including its earlier history. Omit `prompt` and `consume`. Set `background = true` to attach the thread while keeping the current session focused. For inherited sessions you can supply an initial `title` and a string map of `links`.
 - `naive.sessions.create({ cwd = path, prompt = text, background = true }, function(session, reason) ... end)` starts an agent in any directory while the user keeps working. See [Start agents from a plugin](#start-agents-from-a-plugin).
 - `naive.sessions.create({ cwd = path, backend = name, native_id = thread }, function(session, reason) ... end)` attaches a conversation to an independent session in its own directory. It accepts `title`, `links`, `background` and an absolute `project`. To attach several, start the next one from the callback, as the [import picker](projects.md#import-sessions) does.
-- `naive.sessions.focus(id)` switches to a session using its cached history when available. To reconnect to an external task or a subagent, use `naive.sessions.focus(id, { follow = true })`. This asks the provider for a fresh snapshot and can join a running turn without resending the prompt. Sessions with active or queued work, multiple conversation segments, a different selected backend, or another writer keep ordinary focus behavior. Use `conversation_provider` and `native_id` from `naive.sessions.list()` to find the owner before deciding whether to create or focus. A session also owns its `previous_conversations`, a list of `{ provider, native_id }` from before it switched agents.
+- `naive.sessions.focus(id)` switches to a session using its cached history when available. To reconnect to an external task or a subagent, use `naive.sessions.focus(id, { follow = true })`. This requires the backend’s [history handler](backends.md#optional-provider-history), asks the provider for a fresh snapshot and can join a running turn without resending the prompt. Sessions with active or queued work, multiple conversation segments, a different selected backend, or another writer keep ordinary focus behavior. Use `conversation_provider` and `native_id` from `naive.sessions.list()` to find the owner before deciding whether to create or focus. A session also owns its `previous_conversations`, a list of `{ provider, native_id }` from before it switched agents.
 - `naive.sessions.list()` returns every session in creation order, except deleted ones. Each entry has a stable `uuid`, a local numeric `id` and an optional local `parent` ID. The optional `native_id` belongs to `conversation_provider`. The sidebar groups children under parents within each section and sorts siblings by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
 - `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `uuid`, `prompt`, `status`, `items` and pending `requests`. `prompt_item` holds the delivery status and origin of the prompt. Tools leave out their `text` unless you set `output = true`. Use `through = 5` to end the range at loaded turn 5. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
 - `naive.sessions.revision(id)` returns a number that changes with those turns. Use `naive.sessions.revisions(id)` for both the session and history revisions. A conversation window exposes the saved one-based top turn as `win.saved_turn`. A dialog renders in every frame, so compare it before reading and formatting a long conversation again.
 - `naive.sessions.prefetch(id)` loads the history of a session after 150 ms unless another call replaces the request. Pass nil to cancel it. A request made in a dialog lasts until the dialog closes. Call it from a picker's `on_move` or a document's [`on_move`](#shared-read-only-documents).
-- In the daemon, `naive.sessions.incomplete(done)` returns unsorted local sessions with pages left to import. Each entry has `id`, `updated_at`, the next page’s `provider` and `offline`. The callback receives `rows, nil` or `nil, reason`.
-- In the daemon, `naive.sessions.backfill(id, done)` archives one earlier page without claiming the session or changing its open transcript. The callback receives `true` for a saved page, `false` for a busy or complete session, or `nil, reason` on failure. Both daemon calls support waiting in a task. Run one at a time. To replace the [default scheduler](../runtime/lua/naive/backfill.lua), call `naive.group("backfill"):clear()` in your daemon configuration and start your scheduler on `storage.ready`.
+- In the daemon, `naive.sessions.incomplete(done)` returns unsorted local sessions with pages left to import. It skips unregistered providers and readers discovered during backfill to lack history support. Each entry has `id`, `updated_at`, the next page’s `provider` and `offline`. The callback receives `rows, nil` or `nil, reason`.
+- In the daemon, `naive.sessions.backfill(id, done)` archives one earlier page without claiming the session or changing its open transcript. The callback receives `true` for a saved page, `false` for a busy or complete session or a skipped reader, or `nil, reason` on failure. Both daemon calls support waiting in a task. Run one at a time. To replace the [default scheduler](../runtime/lua/naive/backfill.lua), call `naive.group("backfill"):clear()` in your daemon configuration and start your scheduler on `storage.ready`.
 - `naive.sessions.search(query, opts, done)` searches [saved local turns](persistence.md#searching-saved-turns) asynchronously. Use `naive.sessions.search("build plan", function(page, reason) ... end)` for the defaults. In a task, omit the callback to wait. On error the result is `nil, reason`. Optional `opts.sessions` is an array of session IDs or UUIDs (empty means none). `limit` defaults to 20 and caps at 100. `offset` skips results, starting at zero.
 - Search treats the first 64 alphanumeric words as quoted FTS5 prefixes joined by AND. Punctuation separates words, so `src/lib.rs` searches for three prefixes. Operators like `NOT` are ordinary text. An empty or punctuation-only query returns no matches. Queries are normalized to NFC. SQLite's `unicode61` handles case and Latin diacritics. It treats contiguous CJK letters as a single token, so prefixes start at token boundaries.
 - A page has `matches` and `has_more`. Before pagination, matches sort by session activity (`updated_at`), then turn sequence and finally turn ID, all descending. Each match has session `uuid`, numeric `session` if present in the workspace, `turn_uuid`, signed `seq`, `history_complete`, `snippet`, and `match_in` (`"prompt"` or `"body"`). Its `offset` counts newer turns in the session, including a running turn and skipping superseded ones, as in `read_session`. Offsets can change when a new turn arrives. To reopen a hit, match `turn_uuid` against `turn.uuid` in `naive.sessions.turns(id)`, as the [history picker](../runtime/lua/naive/pickers.lua) does.
-- `naive.sessions.sync(id, done)` imports turns appended to the active conversation outside Naive. The session must be saved, local, idle and writable. The callback receives `count, nil` (zero if current) or `nil, reason`. In a task, omit the callback to wait for the same results. This is the operation behind `:sync` and can also refresh sessions selected by a custom importer.
+- `naive.sessions.relate_turns({ from = uuid, to = uuid, kind = "my-plugin.retried", data = { attempt = 2 } }, done)` saves a [directed relation between two turns](persistence.md#relations-between-turns). Take the UUIDs from `naive.sessions.turns(id)`. The turns can belong to different sessions, busy or idle. `kind` is any string of 1 to 256 bytes. `data` is any JSON value of up to 64 KiB with at most 64 nested levels. Prefix the kind with your plugin's name. The callback receives the saved relation, or `nil, reason`. The reason is `"Unknown turn"` if either turn is not saved or its session was deleted, so trying again will not help. Other reasons can be temporary, such as a locked database, or say which limit the relation exceeds. Saving the same `from`, `to` and `kind` again keeps the first time. It replaces `data` only if you pass it.
+- `naive.sessions.turn_relations({ sessions = { id }, direction = "incoming", kind = "my-plugin.retried" }, done)` returns one page of matching relations, oldest first. `limit` defaults to 200 and caps at 500. `offset` skips relations, starting at zero. A page with fewer relations than its limit is the last one. Select turns with `turns` (UUIDs), `sessions` (IDs or UUIDs) or both. `direction` is `"outgoing"`, `"incoming"` or `"both"` (the default), as seen from the selected turns. Each relation has `from_turn_uuid`, `from_session_uuid`, the same two fields with `to_`, `kind`, `data` and `created_at` in Unix milliseconds. `from_session` and `to_session` are numeric IDs if the sessions are in the workspace. Results include writes whose callback already ran.
+
+In a task, omit either callback to wait. One action can stage several of these requests. Agent tools can read relations but not write them, so save from an event listener or `naive.defer`. A query covers every saved local session, whatever its project. A tool that returns relations to an agent must apply its own project filter, for example by checking `from_session` and `to_session` against the sessions that the agent may read. Call them from actions and events, never from a renderer. Mounted sessions and older daemons return `nil, reason`.
+
+For example, a plugin that resends a prompt can remember which turn replaced which:
+
+```lua
+naive.on("session.finish", function(event)
+  local previous
+  for _, turn in ipairs(naive.sessions.turns(event.session.id, { items = 0 }) or {}) do
+    if turn.uuid == event.turn_uuid and event.outcome == "completed" and previous
+      and previous.status == "error" and previous.prompt == turn.prompt then
+      naive.sessions.relate_turns({ from = previous.uuid, to = turn.uuid, kind = "my-plugin.retried" })
+    end
+    previous = turn
+  end
+end)
+```
+
+- `naive.sessions.sync(id, done)` imports turns appended to the active conversation outside Naive. The session must be saved, local, idle and writable, and the active conversation’s backend must support history. The callback receives `count, nil` (zero if current) or `nil, reason`. In a task, omit the callback to wait for the same results. This is the operation behind `:sync` and can also refresh sessions selected by a custom importer.
 - `naive.sessions.load_older(id, limit)` waits for one earlier page of a loaded conversation and returns `loaded, has_older`. A history search or handoff can check `session.has_older` before the first request. Stop when either return value is false.
 - `naive.sessions.load(id, done)` reads the recent turns of a saved conversation without focusing it, then calls `done`, even if that failed.
 - `naive.sessions.set_stage(id, name)` records [where a session is in your workflow](#session-stages). `naive.sessions.delete(id)` forgets a session without asking. One callback can change several sessions. If one is in use by another Naive window or, for a deletion, still working, the callback stops there and the status line says why.
-- Use `naive.ui.document_state(key)` for the cursor and anchor of a published document. `naive.ui.cursor()` exposes the focused mount key in `list` and transient row handles in `id` and `anchor`. These handles can change after reflow. Use logical positions and `ctx.reader:move(position)` for navigation.
+- Use `naive.ui.document_state(key)` for the cursor, anchor, mount `key` and host `window` of a published document. Omit `key` for the focused document, or pass a window ID to inspect that window's presented document. `naive.ui.cursor()` exposes the focused mount key in `list` and transient row handles in `id` and `anchor`. These handles can change after reflow. Use logical positions and `ctx.reader:move(position)` for navigation.
+- Use `naive.locations` (`current()`, `same(a, b)`, `valid(loc)`, `describe(loc)`, `mark(loc?)`, `jump(loc)`, `navigating()`) to capture, mark and restore session, tab, window and document positions. `naive.locations.mark()` dispatches a synchronous `"jump"` event that `require("naive.jumplist")` (`push(loc?)`, `back(count?)`, `forward(count?)`, `goto_index(i)`, `list()`, `clear()`, `pick()`) listens to under `naive.group("jumplist")`. Clear that group with `naive.group("jumplist"):clear()` to replace the bundled jumplist while still receiving every jump from search, history, tabs, subagents and plugins.
 - [`naive.notify(content, opts)`](#notifications) sends text or a view to the installed notification provider.
 
 ### Notifications
@@ -853,7 +874,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
 | `schedules` | Resuming [schedules](#schedules) when you open Naive, and running those that wait for a turn or a merged PR. |
 
-Listeners share a table. Treat the following notifications as read-only. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Loading history emits no turn events.
+Listeners share a table. Treat the following notifications as read-only. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Listeners run after the change, when the session can already be in its next turn. Match `event.turn_uuid` against `turn.uuid` in `naive.sessions.turns(id)` instead of reading the latest turn. Loading history emits no turn events.
 
 | Event | Fields | When it runs |
 |---|---|---|
@@ -865,18 +886,19 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `terminal.notification` | `terminal`, `title`, `body` | A program requests a desktop notification with OSC 9 or OSC 777. Treat both strings as untrusted text. The title can be empty. |
 | `selection.finish` | `text` | The mouse button is released after [dragging over text](#copy-text) outside a shared document. |
 | `yank` | `text`, `kind`, `register`, `partial`, `session`, `buffer` | A [yank](#registers) stored its text in a register. A cancelled yank, a deletion and `naive.registers.set` emit nothing. |
+| `jump` | `location`, `cancelled` | Dispatched synchronously by `naive.locations.mark()` before a navigation jump (search, turn jump, tab switch, subagent or plugin). Set `event.cancelled = true` to stop remaining listeners. |
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
 | `backend.options` | `backend` | The named backend published its option catalog. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
-| `session.start` | `session`, `untitled` | The agent accepted a prompt. `untitled` is true when the session had no title and Naive took one from this prompt. |
+| `session.start` | `session`, `turn_uuid`, `untitled` | The agent accepted a prompt. `untitled` is true when the session had no title and Naive took one from this prompt. |
 | `storage.ready` | | The local history store is open and the daemon can schedule imports. |
 | `session.synced` | `session` | A manual sync finished, including a no-op or failure. Queued work can check the session again. |
-| `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. Work that it started can go on. |
+| `session.finish` | `session`, `turn_uuid`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. Work that it started can go on. |
 | `session.background` | `session` | `session.background` changed. It counts the commands and subagents that the latest turn left running, as far as its [backend reports them](backends.md#turn-events). |
 | `session.directory` | `session`, `cwd` | An agent [reports](backends.md#turn-events) that it works in `cwd` now. The session is still in `session.cwd`. |
 | `session.signal` | `session`, `data` | A backend sent [temporary data](backends.md#turn-events) from the session’s latest run. |
 | `session.moved` | `session`, `from`, `followed` | A session changed its directory from `from` to `session.cwd`. `followed` is true if its agent was already there. |
-| `session.idle` | `session`, `outcome`, `delegated`, `announce` | A turn ended and its backend reports no background work. `delegated` records whether the parent expected a report. Use `event.announce` for completion alerts. It is true for successful results outside subagents with no pending reports or prompts waiting on events. Timers and recurring PR watches can outlive a task and do not delay the alert. |
+| `session.idle` | `session`, `turn_uuid`, `outcome`, `delegated`, `announce` | A turn ended and its backend reports no background work. `delegated` records whether the parent expected a report. Use `event.announce` for completion alerts. It is true for successful results outside subagents with no pending reports or prompts waiting on events. Timers and recurring PR watches can outlive a task and do not delay the alert. |
 | `github.scan` | Empty table | A scheduled PR check is due. |
 | `github.link` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |
 | `github.merged` | `session`, `urls` | A check finds previously open PRs that merged. |
@@ -1022,7 +1044,7 @@ end
 - [`ui.diff(patch, width, opts)`](../runtime/lua/naive/ui/diff.lua) accepts text or those parsed records. Pass `path` for bare hunks, `language` to override detection or `numbers = false` to hide the gutter. With `logical = true`, width can be nil and each line supplies the number and sign in `gutter` separately from the unwrapped source spans. Each styled row keeps its `kind`, coordinates, one-based `source` index and wrap `part`. Use `part == 1` for a cursor target and `last` to append a discussion after a wrapped line.
 - `ui.html(fragment, width, opts)` returns the same styled lines as `ui.markdown` for rendered HTML, such as a GitHub review or a documentation preview. Headings, lists, checklists, quotes, alerts, tables and highlighted code look the same in both. Code takes its language from `lang`, a `language-*` class or the classes that GitHub adds. Links show their labels and images show their alt text. A line containing image labels includes their source URLs in `line.images`. Logical lines also supply the matching labels in `line.image_alts`. Treat these URLs as untrusted input. It does not run scripts, load remote resources or reproduce browser layouts. A fragment without visible content returns no lines. Pass `{ logical = true }` to join soft breaks and keep image metadata on the corresponding logical lines.
   - In a boxed row with images, all wrapped lines share one `line.cells` array. Each cell gives its zero-based `column`, content `width` and `images` (URLs in that cell). The review plugin uses these bounds to fit previews below the captions. Tables with images use the same column widths as tables with the corresponding alt text.
-- `ui.image_rows(thumbnail, columns, rows, cell?)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or a document decoration. Each has a `width` in cells and opaque `pixels` drawn after the text spans. Subtract any prefix width before fitting.
+- `ui.image_rows(thumbnail, columns, rows, cell?)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or a document decoration. Each has a `width` in cells and opaque `pixels` drawn after the text spans. Subtract any prefix width before fitting. With a measured document slot, call `ui.image_rows(thumbnail, slot, cell?)` to sample exactly `slot.width` columns and `slot.height` rows. This avoids a second rounding step.
   - Pass the reader's cell size in pixels, for example `{ width = 10, height = 24 }` or a dialog's `ctx.cell`. Both dimensions must be integers from 1 to 65535. Passing `nil` or omitting the argument always uses the 1:2 text aspect, independent of the active terminal.
   - Reserve `#lines` rows and use those same lines for drawing and hit testing. If you cache the result, include both cell dimensions along with the image and the available columns and rows. A square in 39 columns and 10 rows occupies 24×10 cells at 10×24 pixels and 20×10 at 9×18.
 
@@ -1495,7 +1517,7 @@ Every node has a `kind` and a `key`. The [type definitions](../runtime/types/pan
 
 | Kind | Contents |
 | --- | --- |
-| `window` | A live `resource` and optional `title`, `render`, `projection`, `follow`, `reveal`, `min_width`, `min_height` and `collapse_below` (minimum columns for showing siblings). Open options accept the same view fields. |
+| `window` | A live `resource` and optional `title`, `render`, `projection`, `follow`, `reveal`, `min_width` (default 12 columns) and `min_height` (default 4 rows). Open options accept the same view fields. |
 | `split` | Two subtrees in `children`, with `direction`, `size` and `sizing` as in `ui.split`. |
 | `tabs` | Nonempty `children`, optional unique `name`, one-based `active` and previous index `history`. Give a composite tab a `title` to override its label. Set `bar = false` to hide this group’s bar, `true` to keep it visible, or supply `bar(group, select)` returning a one-row node. Bind clicks to `select(index)` from that callback. |
 | `overlay` | Two subtrees in `children`, base first and front second. |
@@ -1618,7 +1640,7 @@ Choose a right split (default), `split = "down"`, `tab = true` or `replace = id`
 | `windows.visible(id)` | Whether this window was visible on the last draw. |
 | `windows.resource(key)` | Root resource of the tree named by the key. |
 
-Use `windows.close(id)` to close a particular view, including a hidden one. This replaces the earlier `close_view(id)` helper for plugins. Closing a replacement in the final workspace slot returns it to the conversation. Set `collapse_below` in columns to show just the selected window when a group gets narrow. `ctx.collapse_below[key]` reports the largest threshold in each split group.
+Use `windows.close(id)` to close a particular view, including a hidden one. This replaces the earlier `close_view(id)` helper for plugins. Closing a replacement in the final workspace slot returns it to the conversation. Each pane requires at least 12 columns and 4 rows, plus a divider between panes. If the split tree cannot fit, the group shows the selected window until there is room for all panes again.
 
 ### Shared read-only documents
 
@@ -1689,7 +1711,7 @@ For a complete history cache, also set `offsets[turn.run][2]` to `{prompt = turn
 
 `ui.document_state(key).explicit` distinguishes an explicit cursor move from passive scrolling or following. A key action can request that the next `prepare` include an item and call `ctx.reader:jump(item_id)` to land on its first line. For a paged history or log, `search_pages(from, backward, selection)` can return an iterator yielding `items, wrapped, select_page` in search order. Start with the page containing `from`, then visit the other pages, including the starting page again after wrapping. Each page contains complete items with their parents. The reader searches logical text inside folds and calls `select_page(document)` for the winning page. Load the destination there and include the entire range from the origin when `selection` is true. Return nil from `search_pages` when the whole source is mounted.
 
-**Streaming Markdown.** A live report or a conversation can feed UTF-8 chunks to a worker from actions. Keep one stream per growing message. Reserve a unique item ID prefix in the buffer. The worker resolves references across blocks and prepares changed items at the requested width. Call `stream:resize(columns)` from an action before mounting at the new width. Keep polling as for an append. While the worker prepares the new rows, that width uses the previous layout clipped to the viewport. Repeating the current width queues no work. Pass additional widths as an array to `stream:resize(columns, { 44, 60 })` to prepare those readers on the same worker. Set `defer_layout = true` to keep prepared rows even at unrecognized widths while the worker catches up. The optional second and third arguments to `stream:append(delta, actions, offset)` replace action ranges from a zero-based byte offset, with one-based inclusive ranges relative to that suffix. Use `disable_links = true` to disable automatic Markdown targets in streams and snapshots. Stream options `parent` and `gap` nest blocks and space the first block. Each prepared item exposes `code` and the exclusive source offset `end_byte` for styling and interleaving media. For short snapshots, `naive.buffers.markdown_blocks(text, opts)` builds the same patch synchronously. Lists, tasks and quotes keep their indentation and normalized Markdown markers in logical text and yanks. Paragraph spacing and soft wrap indentation stay out of the source. Tables retain cell maps and message-relative `source_byte`.
+**Streaming Markdown.** A live report or a conversation can feed UTF-8 chunks to a worker from actions. Keep one stream per growing message. Reserve a unique item ID prefix in the buffer. The worker resolves references across blocks and prepares changed items at the requested width. Call `stream:resize(columns)` from an action before mounting at the new width. Keep polling as for an append. While the worker prepares the new rows, that width uses the previous layout clipped to the viewport. Repeating the current width queues no work. Pass additional widths as an array to `stream:resize(columns, { 44, 60 })` to prepare those readers on the same worker. Set `defer_layout = true` to keep prepared rows even at unrecognized widths while the worker catches up. The optional second and third arguments to `stream:append(delta, actions, offset)` replace action ranges from a zero-based byte offset, with one-based inclusive ranges relative to that suffix. Use `disable_links = true` to disable automatic Markdown targets in streams and snapshots. Stream options `parent` and `gap` nest blocks and space the first block. Both `ops.inserted[i].item` and `ops.updated[i]` expose `id`, the opaque prepared `block`, `line_count`, `code`, `kind`, `start_byte` and `end_byte`. The kind is `paragraph`, `heading`, `code`, `quote`, `list`, `table`, `rule` or `html`. The range is zero-based and end-exclusive in the complete UTF-8 message. Read it with `text:sub(item.start_byte + 1, item.end_byte)`. Conversation offers [per-kind overrides](transcript.md#override-a-markdown-block). For short snapshots, `naive.buffers.markdown_blocks(text, opts)` builds the same patch synchronously. Lists, tasks and quotes keep their indentation and normalized Markdown markers in logical text and yanks. Paragraph spacing and soft wrap indentation stay out of the source. Tables retain cell maps and message-relative `source_byte`.
 
 ```lua
 local stream = naive.buffers.markdown { prefix = "answer:", width = 80 }
@@ -1732,6 +1754,36 @@ results:replace {
 - Each table row is a logical line. Its ID is a decimal string starting at `"1"` for the header. The alignment rule has no line. `gj` and `gk` move between table rows. `j` and `k` also stop at each wrapped row of a cell and skip borders. `h` and `l` skip the separators between cells.
 - `byte` indexes the clean UTF-8 line used by slices and yanks. Tabs separate cells, including empty ones. A newline separates rows. On a cell character, `source_byte` gives the zero-based byte of that character in the original Markdown block. It stays stable through reflow. The list layout reserves a blank row for the hidden header and retains a header cursor there without painting it over a repeated label.
 - Dragging and characterwise visual selection use the same logical endpoints. Borders, padding, repeated labels and appended link addresses have no source intervals. Dragging entirely on those decorations leaves the clipboard unchanged.
+
+**Images and posters in Markdown.** Pass a `media` array to `naive.buffers.markdown_blocks(text, opts)` or `naive.buffers.markdown(opts)`, or alongside an item's `markdown_table`. A stream uses the same specs for subsequent appends. Match a destination with `url`, or select an exact occurrence with `offset`, the exclusive byte end of the Markdown image or link in the full input. This is the offset returned by the worker's `naive.markdown_links`. When both are present both must match. An exact occurrence takes priority over a URL default. A URL default applies to every occurrence and the first matching spec wins. Unmatched entries add no rows to the Markdown content. Snapshot and stream patches report `unmatched_media[id] = true` for each named spec that has no match anywhere in the input so far. This set replaces the previous set on every patch and is absent when empty. [Conversation](transcript.md#image-previews) uses it to append unplaced attachments.
+
+Use positive integer pixel dimensions. Optional limits range from 1 to 1000 and default to 1000 columns and 10 rows. If supplied, IDs must be unique nonempty strings or integers. The optional `action` covers the fitted image rectangle on every strip. Outside tables, a Markdown preview without an explicit action uses the destination when links are enabled. Lua supplies the pixels and decides what the action does.
+
+```lua
+local images = { chart = chart }
+local ops = naive.buffers.markdown_blocks("- Results\n  ![Sales](chart.png)", {
+  prefix = "report/", width = 80,
+  media = { {
+    id = "chart", url = "chart.png", action = "show-chart",
+    width_px = chart.width, height_px = chart.height, max_rows = 12,
+  } },
+})
+results:patch(results.revision, ops)
+
+local function decorate(pos, width, cell)
+  if not pos.media then return end
+  local graphics = {}
+  for _, slot in ipairs(pos.media) do
+    local rows = ui.image_rows(images[slot.id], slot, cell)
+    graphics[#graphics + 1] = { column = slot.column, pixels = rows[slot.row].pixels }
+  end
+  return { graphics = graphics }
+end
+```
+
+Pass `decorate` and `on_link` to `ui.document`. Each `pos.media` slot carries the optional ID, zero-based inner `column`, fitted `width` and `height` in cells and one-based strip `row`. The same callback handles a [media line](#media-lines) and multiple strips side by side. Cache the sampled rows by image, fitted size and both pixel cell dimensions during a frame.
+
+A standalone image replaces its visible label and keeps the alt text for search and copy. With prose or a link, the preview follows its text line. These extra preview rows have distinct line IDs so loading or removing a thumbnail preserves the IDs of subsequent text lines. Lists indent each preview under its item and quotes continue the bar beside it. Table images stay inside their columns or follow their labels when the table stacks. Even an empty table image label has a cursor stop.
 
 **Styled outlines.** A report can keep one snapshot for readers of different widths. Each reader tracks its own folds. Group lines into items for independent actions and place markers in the gutter to keep them out of copied text.
 
@@ -1813,29 +1865,32 @@ local function panel()
 end
 ```
 
+<a id="media-lines"></a>
+
 **Media lines.** Use one line for each chart, image or thumbnail. A media line has a single position at byte zero. `j` and `k` cross a block that fits in the viewport in one step each way and reveal all of it. In a taller block, each step reveals the next viewport of rows before leaving it, so a 22-row image in a 10-row pane takes three stops. `gj`, `gk` and operators such as `dgj` always treat the block as a single line. The wheel scrolls through its rows. Logical jumps reveal the image up to the viewport height. Clicking any strip targets the same line. The optional single-line UTF-8 `alt` defaults to an empty string. Yanks, selection copies and `export_lines` receive it once. Byte operations such as `slice` see an empty source line.
 
 ```lua
-local media = { width_px = photo.width, height_px = photo.height, max_columns = 48, max_rows = 10, alt = "Valley at sunset" }
+local media = { id = "valley", column = 2, width_px = photo.width, height_px = photo.height, max_columns = 48, max_rows = 10, alt = "Valley at sunset" }
 tests:replace {
   { id = "result", lines = {
     { id = "name", text = "Screenshot" },
-    { id = "photo", media = media },
+    { id = "photo", prefix = ui.span("▎ ", "muted"), continuation = ui.span("▎ ", "muted"), media = media },
     { id = "status", text = "Approved" },
   } },
 }
 local function decorate(pos, width, cell)
-  if pos.row_index then
-    local room = math.min(width, media.max_columns)
-    return ui.image_rows(photo, room, media.max_rows, cell)[pos.row_index]
+  local slot = pos.media and pos.media[1]
+  if slot then
+    local rows = ui.image_rows(photo, slot, cell)
+    return { graphics = { { column = slot.column, pixels = rows[slot.row].pixels } } }
   end
 end
 return ui.document { key = "body", buffer = tests, decorate = decorate }
 ```
 
-Supply positive integer pixel dimensions and a `max_rows` from 1 to 1000. The optional `max_columns` accepts integers from 1 to 1000 and defaults to 1000. Layout fits the aspect ratio like `ui.image_rows`. The optional zero-based `column` defaults to zero. For an inset, use `math.min(media.column, width - 1)` as the graphics column and subtract it from the available width before applying `max_columns`. Pass that same capped width to `ui.image_rows`. Media occupies its own rows without text prefixes, fills or gutters. A cell change at fixed width remeasures media while reusing neighboring text wraps.
+Supply positive integer pixel dimensions and a `max_rows` from 1 to 1000. The optional `max_columns` accepts integers from 1 to 1000 and defaults to 1000. The optional zero-based `column` defaults to zero and clamps to the last available cell. Set `prefix` and `continuation` within that inset. A media line takes the place of text, spans or fill and can appear between ordinary lines of the same item. A change in pixel cell size remeasures media at fixed width.
 
-Decoration receives the one-based `pos.row_index` within the media line, even when the top is clipped. Cache strips by available columns and both pixel dimensions of `cell`, including `nil` for text. Load and decode outside rendering. See [Review](../runtime/lua/naive/review/images.lua) for a bounded cache.
+The optional `media.id` is a nonempty string or integer. The line produces one slot per display row. Existing decorators can still read `pos.row_index`, the one-based strip number even when the top is clipped. Load and decode outside rendering. See [Review](../runtime/lua/naive/review/images.lua) for a bounded cache.
 
 **Text commands.** A document inherits the draft’s text commands without a key handler. A focused reader shows its character cursor from the first frame. Set `cursorline = true` on a mount to highlight the current display row of the focused reader with the background of the `cursorline` group. Conversation history, Epic and Review enable this. Pass the name of another highlight group to use its background instead. Readers without the focus never show the row, so a split has a single active line. The default is false. The reader checks buffer actions for the current mode, then explicit global actions, then its own defaults. For example, a local `gq`, a global `gx` and native `gg` can share a prefix. With `naive.g.mapleader = ","`, a normal mapping for `<leader>g` takes precedence over reverse find. Here is a local visual action.
 
@@ -2601,7 +2656,7 @@ The [status line](../runtime/lua/naive/components/statusline.lua) combines nativ
 
 Click the activity indicator to open sessions or pending requests. The composer shows the agent and its options. The default layout uses one global status line for the focused conversation, including in splits. Terminal tabs and zoomed terminals pass `"workspace"` as the second argument. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout.
 
-The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) starts at 30 cells and appears beside the tab bar and content when space permits (normally 72 columns or wider). Settled stays at the bottom. All tabs and sessions in a client share the sidebar. Use `<leader>b` to toggle it or set `naive.g.hide_sidebar = true` at startup. Zoom, swap and close operate within the tab.
+The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) starts at 30 cells and appears beside the tab bar and content until you hide it. When space is tight, split groups can show just the selected window. Settled stays at the bottom. All tabs and sessions in a client share the sidebar. Use `<prefix>b` to toggle it or set `naive.g.hide_sidebar = true` at startup. Zoom, swap and close operate within the tab.
 
 To open another sessions list as an ordinary window, run this in an action callback. Each view gets its own cursor. Resource renderers can read the workspace snapshot from `win.context` and their own dimensions from `win.width` and `win.height`.
 

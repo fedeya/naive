@@ -195,14 +195,16 @@ impl Vim {
         let insert = app.mode() == Mode::Insert;
         if let Event::Key(k) = event
             && k.kind != KeyEventKind::Release
-            && let Some(c) = crate::input::control_char(*k)
-            && ((insert && hits.controls.contains(&(app.panel(), c)))
-                || (!insert && app.keymap.has_control(c))
-                || (insert
-                    && app
-                        .keymap
-                        .control(c)
-                        .is_some_and(|action| matches!(action, Binding::Panel(_)))))
+            && ((!insert && k.code == Tab && k.modifiers.is_empty() && app.keymap.has_control('i'))
+                || crate::input::control_char(*k).is_some_and(|c| {
+                    (insert && hits.controls.contains(&(app.panel(), c)))
+                        || (!insert && app.keymap.has_control(c))
+                        || (insert
+                            && app
+                                .keymap
+                                .control(c)
+                                .is_some_and(|action| matches!(action, Binding::Panel(_))))
+                }))
         {
             self.cancel();
             return None;

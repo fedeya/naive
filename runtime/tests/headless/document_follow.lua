@@ -346,12 +346,20 @@ for _, follow in ipairs { "false", "true" } do
   end
 end
 
+local function activity_row(app, label)
+  local frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+  for _, y, symbol in app:cells() do
+    if symbol ~= "" and frames:find(symbol, 1, true) then return y end
+  end
+  error(label .. ": activity spinner is out of sight\n" .. app:screen())
+end
+
 app = conversation { width = 110 }
 app:lua("naive.g.hide_sidebar = false")
 app:submit("Start")
 app:notify("append", { text = "Reply" })
 local function shades()
-  local footer = shown(app, "⠋", "activity")
+  local footer = activity_row(app, "footer colors")
   local out = {}
   for column, y, _, _, bg in app:cells() do
     if column == 100 and (y == 3 or y == footer or y == footer + 1) then
@@ -393,7 +401,7 @@ for _, from in ipairs { "tail", "kkkk", "gg" } do
     local first = shown(app, "› first line", label)
     assert(shown(app, "second line", label) == first + 1, app:screen())
     assert(shown(app, "third line", label) == first + 2, app:screen())
-    local footer = shown(app, "⠋", label)
+    local footer = activity_row(app, label)
     assert(footer > first + 3, label .. ": the prompt loses its bottom padding\n" .. app:screen())
     local fill, padding, reply
     for column, y, _, _, bg in app:cells() do

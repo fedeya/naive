@@ -94,7 +94,7 @@ Ask Codex to read a file in your project. The [transcript](transcript.md) shows 
 
 ### Sync a conversation
 
-After continuing a conversation in an external CLI, run `:sync` in its idle local session. Naive checks the active provider conversation and appends new turns without replacing saved replies. Only the window with write access can sync. If Naive cannot identify the saved tail within 64 pages, it reports the problem and leaves the saved turns intact. Providers without stable turn IDs may need to return the entire conversation.
+After continuing a conversation in an external CLI, run `:sync` in its idle local session. Naive checks the active provider conversation and appends new turns without replacing saved replies. Sync requires write access and a backend that supports [provider history](backends.md#optional-provider-history). If Naive cannot identify the saved tail within 64 pages, it reports the problem and leaves the saved turns intact. Providers without stable turn IDs may need to return the entire conversation.
 
 ## Agent sounds
 
@@ -135,7 +135,7 @@ Run `:events` to inspect [event listeners and groups](ui.md#event-listeners). Th
 
 ## Controls
 
-Normal mode follows Neovim conventions: `Ctrl-w` for windows, `Ctrl-^` (or `Ctrl-6`) for the last session, `gt` / `gT` for tabs, `[` / `]` for cycling, `g` for jumps and `ga` for agent controls. `<leader>` (`Space` by default) stays small with five essentials (`Space Space` smart switcher, `Space n`, `Space r`, `Space e`, `Space t`), and you can disable it with `require("naive.defaults").setup { leader = false }`. Pause for 300 ms after any prefix (`Space`, `Ctrl-w`, `g`, `ga`, `[` or `]`) to see the [Lua key preview](ui.md#key-preview). Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus.
+Normal mode follows Neovim conventions: `Ctrl-w` for windows, `Ctrl-^` (or `Ctrl-6`) for the last session, `Ctrl-o` / `Ctrl-i` for the jump list, `gt` / `gT` for tabs, `[` / `]` for cycling, `g` for jumps and `ga` for agent controls. `<leader>` (`Space` by default) stays small with five essentials (`Space Space` smart switcher, `Space n`, `Space r`, `Space e`, `Space t`), and you can disable it with `require("naive.defaults").setup { leader = false }`. Pause for 300 ms after any prefix (`Space`, `Ctrl-w`, `g`, `ga`, `[` or `]`) to see the [Lua key preview](ui.md#key-preview). Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus.
 
 **Use `<prefix>` (default `Ctrl-a`) from any mode**, including a prompt, picker, shell or Neovim. `Ctrl-a` carries the tmux-style global shortcuts independently of `<leader>`. Try `Ctrl-a d` to detach, `Ctrl-a s` to find a session, `Ctrl-a p` for projects, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
 
@@ -154,13 +154,14 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `/spawn <agent[:model]> <task>` | [Start a background task](projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
 | `gas`, `:subagents` | Find [subagents](projects.md#subagents), running tasks first. Use `Enter` in place, `Ctrl-v` on the right, `Ctrl-s` below or `Ctrl-t` in a new tab. |
 | `Enter` on an agent | Open its thread or delegated task. Use `Ctrl-w v` or `Ctrl-w s` on the transcript row to keep the parent visible. |
-| `gu`, `:parent` | Go up one conversation without stopping the child. |
+| `gu`, `:parent` | Go up one conversation, to the turn where the child began, without stopping the child. |
 | `:children`, `:promote` | Pick a child or make the current session independent. |
 | `<leader><leader>`, `:smart` | Switch across sessions and unopened projects in one picker, with live conversation previews. |
 | `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+** in the Sessions heading. |
 | `Ctrl-a s`, `:sessions` | [Find a session](projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `Ctrl-a p`, `:projects` | Return to the last session of an open project. Click the project path in the status line to open the same picker. |
 | `Ctrl-^` / `Ctrl-6`, `Ctrl-a Space` | Switch to the previous session. Click a sidebar row to focus it directly. |
+| `Ctrl-o` / `Ctrl-i` | Jump backward or forward through visited sessions, tabs, windows and document positions. `:jumps` browses the list and `:clearjumps` resets it. |
 | `gs` (or `d` in Sessions) | [Settle the session](projects.md#clean-up-the-sidebar) and open the next one. In **Sessions** and **Settled**, `d` applies to the highlighted row and reopens a settled session. |
 | `gD` (or `D` in Sessions) | Delete the session after confirming. |
 | `[s` / `]s` | Move to the previous or next session row of the [sidebar](projects.md#the-sidebar), skipping what is folded. |
@@ -455,7 +456,7 @@ The monorepo uses a [Cargo workspace](../Cargo.toml) with one executable, `naive
 | [naive-tui](../crates/naive-tui/src/lib.rs) | Renders with Ratatui, emulates [interactive terminals](../crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
 | [naive-cli](../crates/naive-cli/src/main.rs) | Runs the [shared workspace](server.md) and attaches terminals to it, starts Tokio and [plugin processes](../crates/naive-cli/src/process.rs), handles signals, schedules frames, and resolves [local projects](../crates/naive-cli/src/projects.rs). |
 | [naive-mcp](../crates/naive-mcp/src/lib.rs) | Connects agents to workspace tools over MCP. |
-| [naive-store](../crates/naive-store/src/lib.rs) | Stores session metadata, drafts, reading positions, and conversation references in SQLite. |
+| [naive-store](../crates/naive-store/src/lib.rs) | Stores session metadata, conversation history, FTS5 search and turn relations in SQLite and manages compressed blobs. |
 | [naive-backend](../crates/naive-backend/src/lib.rs) | Loads backend modules in separate Lua states and manages their processes, RPC and typed events. |
 
 When you edit a draft, the TUI tracks the cursor and sends the client a `SetDraft` command with the text and session ID. The core updates that session even if focus has moved. Another frontend can reuse the navigation and commands without loading Ratatui, Crossterm, or Tokio.

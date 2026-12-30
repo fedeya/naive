@@ -21,6 +21,7 @@ local function fixture(held, target)
     return list
   end
   naive.sessions.create = function(opts) created = opts end
+  naive.sessions.turns = function() return {} end
   return function(args)
     created = nil
     args.agent = args.agent or "claude"
@@ -178,6 +179,33 @@ t.it("keeps reports pending when the parent history fails to load", function()
   naive.sessions.set_link = function() error("report was not sent") end
   naive.sessions.follow_up = function() error("parent history unavailable") end
   delegation.deliver(1)
+end)
+
+t.it("carries continues and source_turn in delivered task reports", function()
+  local _, sessions = fixture("full", { "full" })
+  sessions[1].status, sessions[1].busy = "done", false
+  sessions[2] = {
+    id = 2, uuid = "child-1", title = "Audit", provider = "codex", parent = 1, cwd = "/repo", status = "done",
+    links = { ["naive:report"] = "pending", ["naive:report_turn"] = "turn-parent" },
+  }
+  naive.sessions.turns = function(id)
+    if id == 2 then
+      return { { uuid = "turn-child", items = { { kind = "message", text = "All clear." } } } }
+    end
+    return { { uuid = "turn-parent", status = "done" } }
+  end
+  local links_set, sent = {}, nil
+  naive.sessions.set_link = function(id, key, value)
+    sessions[id].links[key] = value
+    links_set[key] = value or "cleared"
+  end
+  naive.sessions.follow_up = function(_, _, opts) sent = opts.origin end
+  delegation.deliver(1)
+  t.eq("naive.results", sent.kind)
+  t.eq(true, sent.continues)
+  t.eq("turn-parent", sent.source_turn)
+  t.eq("sent", links_set["naive:report"])
+  t.eq("cleared", links_set["naive:report_turn"])
 end)
 
 t.it("respects native approval rules when delegating to an ACP agent", function()
