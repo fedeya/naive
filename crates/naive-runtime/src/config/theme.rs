@@ -19,6 +19,7 @@ fn block(spec: Table) -> Result<MessageStyle> {
         Span {
             text: span.get::<String>("text")?.replace(char::is_control, " "),
             style: span.get::<Option<String>>("style")?.unwrap_or_default(),
+            background: span.get::<Option<String>>("background")?,
             bold: span.get("bold")?,
             italic: span.get("italic")?,
         }

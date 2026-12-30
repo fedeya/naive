@@ -1,28 +1,8 @@
 local order = require("naive.review.order")
+local render = require("naive.diff.render")
 local M = {}
 
-function M.parse(patch)
-  local lines = naive.diff.parse(patch)
-  if patch:find("\r", 1, true) then
-    local start = 1
-    for _, line in ipairs(lines) do
-      local stop = patch:find("\n", start, true) or #patch + 1
-      line.raw = patch:sub(start, stop - 1)
-      start = stop + 1
-    end
-  end
-  return lines
-end
-
-local function reusable(hunk, old)
-  if not old or not old.highlighted or #old.lines ~= #hunk.lines then return false end
-  for i, line in ipairs(hunk.lines) do
-    local cached = old.lines[i]
-    if cached.text ~= line.text or cached.kind ~= line.kind or cached.new_line ~= line.new_line
-      or cached.old_line ~= line.old_line then return false end
-  end
-  return true
-end
+M.parse = render.parse_lines
 
 function M.index(files, previous)
   local prior = {}
@@ -46,7 +26,9 @@ function M.index(files, previous)
       end
       for _, part in ipairs(file.hunks) do
         local old = prior[part.key]
-        if reusable(part, old) then part.highlighted, part.renderer = old.highlighted, old.renderer end
+        if render.reusable(part, old) then
+          part.highlighted, part.word_ranges, part.renderer = old.highlighted, old.word_ranges, old.renderer
+        end
       end
     end
   end

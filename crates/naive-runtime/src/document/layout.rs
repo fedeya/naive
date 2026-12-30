@@ -384,6 +384,7 @@ impl Part {
                             spans.push(Span {
                                 text: display[drawn..edge].into(),
                                 style: run.style.clone(),
+                                background: run.background.clone(),
                                 bold: run.bold,
                                 italic: run.italic,
                             });

@@ -268,9 +268,15 @@ fn source_span(t: &Table) -> Result<Span> {
         Value::String(s) => s.to_str()?.to_string(),
         _ => return Err(Error::runtime("expected a highlight name")),
     };
+    let background = match t.get::<Value>("background")? {
+        Value::Nil => None,
+        Value::String(s) => Some(s.to_str()?.to_string()),
+        _ => return Err(Error::runtime("expected a highlight name")),
+    };
     Ok(Span {
         text,
         style,
+        background,
         bold: t.get("bold")?,
         italic: t.get("italic")?,
     })
@@ -945,6 +951,46 @@ mod tests {
         ready.set("parent", "build")?;
         ready.set("id", "replacement")?;
         assert!(parse(ready, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn span_background_survives_layout_wrapping() -> Result<()> {
+        let lua = Lua::new();
+        let input: Table = lua
+            .load(
+                r#"return {
+                    id = "diff-row",
+                    lines = {{
+                        id = "text",
+                        spans = {
+                            { text = "return ", style = "syntax.keyword", background = "diff.added" },
+                            { text = "'missing'", style = "syntax.string", background = "diff.added.word" },
+                        },
+                    }},
+                }"#,
+            )
+            .eval()?;
+        let item = parse(input, None)?;
+        assert_eq!(
+            item.lines[0].spans[0].background.as_deref(),
+            Some("diff.added")
+        );
+        assert_eq!(
+            item.lines[0].spans[1].background.as_deref(),
+            Some("diff.added.word")
+        );
+        let part = layout::Part::build(&item, 10, false, false, None, None)?;
+        assert_eq!(part.rows.len(), 2);
+        assert_eq!(
+            part.rows[0].spans[1].background.as_deref(),
+            Some("diff.added.word")
+        );
+        assert_eq!(
+            part.rows[1].spans[0].background.as_deref(),
+            Some("diff.added.word")
+        );
+        assert_eq!(part.rows[1].spans[0].style, "syntax.string");
         Ok(())
     }
 }

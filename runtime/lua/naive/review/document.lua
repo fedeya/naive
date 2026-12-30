@@ -5,7 +5,10 @@ local markdown = require("naive.markdown")
 local checks = require("naive.review.checks")
 local rows = require("naive.review.rows")
 local order = require("naive.review.order")
+local render = require("naive.diff.render")
 local M = {}
+
+M.hunk = render.hunk_range
 
 function M.key(pr)
   return pr.tab == "Diff" and order.shown(pr) and "Reading" or pr.tab
@@ -26,8 +29,14 @@ local function gutter(row, parts)
     local open, closed = ui.span(prefix .. "▾ ", "accent"), ui.span(prefix .. "▸ ", "muted")
     return { open = open, closed = closed }
   end
+  if row.split_row then
+    return nil
+  end
   if row.source then
-    prefix = prefix .. "  " .. row.line.gutter
+    if row.line.prefix_spans then
+      return nil
+    end
+    prefix = prefix .. "  " .. (row.line.gutter or "")
   elseif row.line.indent then
     prefix = prefix .. row.line.indent
     table.remove(parts, 1)
@@ -35,15 +44,13 @@ local function gutter(row, parts)
   return { open = ui.span(prefix, row.line.background or "muted") }
 end
 
-local function display(text)
-  return (text:gsub("[%z\1-\8\10-\31\127]", "�"):gsub("\194[\128-\159]", "�"))
-end
-
 function M.get(pr)
   local key = M.key(pr)
   local input = pr.inputs[key]:get()
+  local layout = (key == "Diff" or key == "Reading") and (pr.effective_layout or "unified") or "unified"
+  local width = layout == "split" and pr.doc_width or nil
   local cached = pr.documents[key]
-  if cached and cached.input == input then
+  if cached and cached.input == input and cached.layout == layout and cached.width == width then
     return cached
   end
   local doc = {
@@ -55,6 +62,8 @@ function M.get(pr)
     targets = {},
     ends = {},
     data = pr.data,
+    layout = layout,
+    width = width,
   }
   local items = {}
   for i, row in ipairs(doc.rows) do
@@ -70,7 +79,7 @@ function M.get(pr)
       end
     end
     local parts = { table.unpack(row.line) }
-    if not row.source then
+    if not row.source and not row.split_row then
       table.remove(parts, 1)
     end
     local marker = gutter(row, parts)
@@ -90,30 +99,16 @@ function M.get(pr)
       closed = row.hunk ~= nil or row.thread.isResolved or row.thread.isOutdated
     end
     local source = row.source and (row.source.raw or row.source.text)
-    if source then
+    if source or row.split_row then
       doc.ends[row.hunk] = row.id
-      local body = row.line.body
-      local text = {}
-      for j, part in ipairs(parts) do
-        text[j] = part.text
-      end
-      if table.concat(text) ~= body then
-        parts = { ui.span(body) }
-      end
     end
-    for j, part in ipairs(parts) do
-      local safe = display(part.text)
-      if safe ~= part.text then
-        parts[j] = ui.span(safe, part.style, part.bold)
-        parts[j].italic = part.italic
-      end
-    end
+    parts = render.sanitize_spans(parts, "\u{fffd}")
     items[i] = {
       id = row.id,
       parent = row.parent,
       folded = closed,
       gutter = marker,
-      wrap_words = not source and not row.line.background,
+      wrap_words = not source and not row.split_row and not row.line.background,
       lines = {
         {
           id = "text",
@@ -121,9 +116,10 @@ function M.get(pr)
           version = source,
           background = row.line.background,
           padding = row.line.prefix ~= nil and row.line.background == "review.code",
-          prefix = row.line.prefix_spans or (row.line.prefix and ui.span(display(row.line.prefix), "muted")),
+          prefix = row.line.prefix_spans
+            or (row.line.prefix and ui.span(render.display(row.line.prefix, "\u{fffd}"), "muted")),
           continuation = row.line.continuation_span
-            or (row.line.continuation and ui.span(display(row.line.continuation), "muted")),
+            or (row.line.continuation and ui.span(render.display(row.line.continuation, "\u{fffd}"), "muted")),
           fill = row.line.rule and ui.span("─", "muted"),
         },
       },
@@ -195,23 +191,6 @@ function M.current(pr, doc, item)
   return true
 end
 
-function M.hunk(ctx, doc)
-  if not doc then
-    return ctx:no_target()
-  end
-  local row = doc.targets[ctx.cursor.item]
-  local key = row and row.hunk
-  if not key then
-    return ctx:no_target()
-  end
-  local first = ctx.document:item_bounds(key)
-  local _, last = ctx.document:item_bounds(doc.ends[key])
-  if not first or not last then
-    return ctx:no_target()
-  end
-  return ctx:range(first, last, "line", "inclusive")
-end
-
 local function report_filter(targets, reports)
   return function(id)
     local row = targets[id]
@@ -264,16 +243,7 @@ function M.mount(pr)
       if pr.documents[M.key(pr)] ~= doc or doc ~= pr.document or not M.same_revision(pr, doc.data) then
         return
       end
-      local patch, prose = {}, {}
-      for _, line in ipairs(lines) do
-        local source = doc.targets[line.item].source
-        if source then
-          patch[#patch + 1] = source.raw or source.text
-        else
-          prose[#prose + 1] = line.text
-        end
-      end
-      return table.concat(#patch > 0 and patch or prose, "\n")
+      return render.export_lines(doc, lines)
     end,
   }
 end
