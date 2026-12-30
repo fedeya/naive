@@ -120,6 +120,15 @@ t.it("keeps active and inactive tabs readable in every scheme", function()
       local ratio = (math.max(a, b) + 0.05) / (math.min(a, b) + 0.05)
       assert(ratio >= 4.5, ("%s %s contrast %.2f"):format(name, group, ratio))
     end
+    for _, group in ipairs({ "syntax.variable", "syntax.operator", "syntax.punctuation" }) do
+      local style = assert(hl.get(group), ("%s missing %s"):format(name, group))
+      for _, surface in ipairs({ "base", "code" }) do
+        local a, b = luminance(style.fg), luminance(hl.get(surface).bg)
+        local ratio = (math.max(a, b) + 0.05) / (math.min(a, b) + 0.05)
+        local floor = (group == "syntax.variable" and surface == "base") and 4.5 or 3.0
+        assert(ratio >= floor, ("%s %s on %s contrast %.2f"):format(name, group, surface, ratio))
+      end
+    end
   end
 end)
 

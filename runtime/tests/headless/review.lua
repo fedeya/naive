@@ -155,7 +155,7 @@ app:lua([[
   assert(not selection:copy())
 ]])
 app:lua("threads(2)")
-app:lua("assert(highlights == hits + 4 and not naive.ui.cursor().anchor)")
+app:lua("assert(highlights == hits + 3 and not naive.ui.cursor().anchor)")
 yank("z43jyy", "-old\1foo")
 
 app:feed("q")

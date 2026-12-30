@@ -571,4 +571,71 @@ t.describe("Local diff", function()
     })
     t.eq("-    return false\n+    return nil, 'missing token'", exported)
   end)
+
+  t.it("preserves multiline syntax across diff hunks without leaking between old and new sides", function()
+    local ui = require("naive.ui")
+    local patch = table.concat({
+      "diff --git a/src/lib.rs b/src/lib.rs",
+      "--- a/src/lib.rs",
+      "+++ b/src/lib.rs",
+      "@@ -1,6 +1,7 @@",
+      " /* open comment",
+      "-   old body",
+      "+   new body e\u{301} 界界界",
+      " */",
+      " let s = r#\"",
+      "+  fn inside_raw()",
+      " \"#;",
+      "@@ -20,2 +21,2 @@",
+      "-/* removed only",
+      "+let live = 1;",
+      " let after = 2;",
+    }, "\n")
+
+    local logical = ui.diff(patch, nil, { logical = true })
+    local by_body = {}
+    for _, row in ipairs(logical) do
+      if row.body then by_body[row.body] = row end
+    end
+    t.eq("syntax.comment", by_body["   old body"][1].style)
+    t.eq("syntax.comment", by_body["   new body e\u{301} 界界界"][1].style)
+    t.eq("syntax.comment", by_body["*/"][1].style)
+    t.eq("syntax.string", by_body["  fn inside_raw()"][1].style)
+    t.eq("syntax.keyword", by_body["let live = 1;"][1].style)
+    t.eq("syntax.keyword", by_body["let after = 2;"][1].style)
+
+    local wrapped = ui.diff(patch, 22)
+    local wrapped_comment = {}
+    for _, row in ipairs(wrapped) do
+      if row.kind == "added" and row.new_line == 2 then
+        local text = ""
+        for i = 3, #row do
+          local s = row[i]
+          if s.text:match("%S") then t.eq("syntax.comment", s.style) end
+          text = text .. s.text
+        end
+        wrapped_comment[#wrapped_comment + 1] = text:gsub("%s+$", "")
+      end
+    end
+    assert(#wrapped_comment >= 2, "expected wide added comment line to wrap")
+    t.eq("   new body e\u{301} 界界界", table.concat(wrapped_comment))
+
+    local special = ui.diff(
+      "diff --git a/Dockerfile b/Dockerfile\n--- a/Dockerfile\n+++ b/Dockerfile\n@@ -1 +1 @@\n-FROM rust:1.79\n+FROM rust:1.80",
+      nil,
+      { logical = true }
+    )
+    t.eq("syntax.keyword", special[5][1].style)
+    t.eq("syntax.keyword", special[6][1].style)
+
+    local flag = ui.diff("+// 🇺🇸x", 5, { language = "rs", numbers = false })
+    t.eq(2, #flag)
+    t.eq("// ", flag[1][2].text)
+    t.eq("syntax.comment", flag[1][2].style)
+    t.eq("🇺🇸x", flag[2][2].text)
+    t.eq("syntax.comment", flag[2][2].style)
+    t.eq(1, flag[1].part)
+    t.eq(2, flag[2].part)
+    t.eq(true, flag[2].last)
+  end)
 end)
