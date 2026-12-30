@@ -146,6 +146,8 @@ For each option, Naive uses the first value the backend offers from this list.
 4. The option's `default`.
 5. The first choice.
 
+The daemon sends attached clients the configured defaults for each model when they connect and whenever the backend updates its choices. The composer and option pickers apply saved session choices on top of those defaults.
+
 Naive suppresses warnings for wildcard options missing from a backend’s catalog. The backend still receives those settings so it can reject restrictions it cannot enforce. A setting for a named backend still warns about unknown options. Both forms warn about unsupported values for an offered option.
 
 For settings such as permissions or a required execution environment, add `strict = true` to the option spec. Naive still lists valid choices in the picker. On submission, it forwards the highest-priority configured or saved value even if that choice is missing. Validate it in `submit` and reject unsupported values before launching the agent. Without `strict`, Naive falls back to an available choice.
