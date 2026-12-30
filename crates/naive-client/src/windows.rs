@@ -246,9 +246,11 @@ impl Tabpage {
         id: WindowId,
         resource: ResourceId,
         side_by_side: bool,
+        collapse_below: u16,
     ) -> Result<(WindowId, Bounds), &'static str> {
         let next = self.insert_leaf(panels, id, resource, side_by_side);
-        if let Err(reason) = self.tree.check_size(self.area) {
+        let collapsed = self.area.width < collapse_below;
+        if !collapsed && let Err(reason) = self.tree.check_size(self.area) {
             self.tree.remove(next);
             panels.retire(next);
             return Err(reason);
@@ -256,6 +258,9 @@ impl Tabpage {
         self.zoom = false;
         if self.overlay == Some(id) {
             self.overlay = None;
+        }
+        if collapsed {
+            return Ok((next, self.area));
         }
         let mut layout = WindowLayout::default();
         self.tree.layout(self.area, &mut layout, &mut Vec::new());
@@ -632,8 +637,13 @@ impl App {
             .windows
             .tab_mut(split.target)
             .ok_or("Focus a window first")?;
-        let (id, bounds) =
-            group.split(&mut self.panels, split.target, resource, split.side_by_side)?;
+        let (id, bounds) = group.split(
+            &mut self.panels,
+            split.target,
+            resource,
+            split.side_by_side,
+            0,
+        )?;
         self.focus_panel(id);
         Ok(Some(bounds))
     }
@@ -858,6 +868,7 @@ impl App {
                             ResourceId::Conversation(session)
                         },
                         action == SplitRight,
+                        0,
                     )?
                     .0;
                 if matches!(resource, ResourceId::Plugin(..)) {

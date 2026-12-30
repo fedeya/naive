@@ -453,7 +453,9 @@ impl App {
             let next = if placement.is_some() {
                 group.insert_leaf(&mut self.panels, target, resource, right)
             } else {
-                group.split(&mut self.panels, target, resource, right)?.0
+                group
+                    .split(&mut self.panels, target, resource, right, collapse_below)?
+                    .0
             };
             group.select(next);
             next
@@ -691,29 +693,48 @@ mod tests {
         assert_eq!(mount(&mut app), moved);
     }
 
+    fn mount_work(app: &mut App, width: u16) -> Vec<(WindowId, Bounds)> {
+        let root = ResourceId::Conversation(app.current().unwrap().id);
+        let layout = app
+            .mount_group(
+                root,
+                "work".into(),
+                String::new(),
+                None,
+                Bounds {
+                    width,
+                    height: 20,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        app.reconcile_focus(layout.windows.iter().map(|(id, _)| *id));
+        layout.windows
+    }
+
+    #[test]
+    fn collapsible_split_can_open_before_both_windows_fit() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let first = mount_work(&mut app, 24)[0].0;
+        let plugin = ResourceId::Plugin(12, None);
+        assert!(app.open_window(plugin, false, true, 0, None, None).is_err());
+        let id = app
+            .open_window(plugin, false, true, 80, None, None)
+            .unwrap();
+        let narrow = mount_work(&mut app, 24);
+        assert_eq!(narrow.len(), 1);
+        assert_eq!(narrow[0].0, id);
+        assert_eq!(mount_work(&mut app, 79).len(), 1);
+        let wide = mount_work(&mut app, 80);
+        assert_eq!((wide[0].0, wide[1].0), (first, id));
+    }
+
     #[test]
     fn overlay_can_open_before_the_tree_has_room_to_dock() {
         let mut app = App::default();
         app.open("/work".into());
-        let root = ResourceId::Conversation(app.current().unwrap().id);
-        let mount = |app: &mut App, width| {
-            let layout = app
-                .mount_group(
-                    root,
-                    "work".into(),
-                    String::new(),
-                    None,
-                    Bounds {
-                        width,
-                        height: 20,
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
-            app.reconcile_focus(layout.windows.iter().map(|(id, _)| *id));
-            layout.windows
-        };
-        let first = mount(&mut app, 24)[0].0;
+        let first = mount_work(&mut app, 24)[0].0;
         let id = app
             .open_window(
                 ResourceId::Plugin(12, None),
@@ -724,16 +745,16 @@ mod tests {
                 Some("float"),
             )
             .unwrap();
-        let overlay = mount(&mut app, 24);
+        let overlay = mount_work(&mut app, 24);
         assert_eq!((overlay[0].0, overlay[1].0), (first, id));
         assert!(overlay[1].1.x > 0 && overlay[1].1.width < overlay[0].1.width);
         app.place_window(id.get(), "right").unwrap();
-        assert_eq!(mount(&mut app, 24)[0].0, id);
-        assert_eq!(mount(&mut app, 90)[1].0, id);
+        assert_eq!(mount_work(&mut app, 24)[0].0, id);
+        assert_eq!(mount_work(&mut app, 90)[1].0, id);
         app.place_window(id.get(), "maximized").unwrap();
-        assert_eq!(mount(&mut app, 90).len(), 1);
+        assert_eq!(mount_work(&mut app, 90).len(), 1);
         app.close_window(id.get()).unwrap();
-        assert_eq!(mount(&mut app, 90)[0].0, first);
+        assert_eq!(mount_work(&mut app, 90)[0].0, first);
         assert!(app.place_window(id.get(), "float").is_err());
     }
 
