@@ -4,19 +4,39 @@ local handoff = require("naive.handoff")
 local link = "naive:claude:handoff"
 local group = naive.scope("claude_moves", { clear = true, role = "daemon" })
 
+---@param session Naive.Session
+---@return string?
+local function latest_claude_id(session)
+  if session.conversation_provider == "claude" and session.native_id then
+    return session.native_id
+  end
+  local previous = session.previous_conversations
+  if not previous then
+    return nil
+  end
+  for i = #previous, 1, -1 do
+    local entry = previous[i]
+    if entry.provider == "claude" and entry.native_id then
+      return entry.native_id
+    end
+  end
+  return nil
+end
+
 group:on(naive.sessions.events.moved, function(event)
   local session = event.session
-  if session.conversation_provider ~= "claude" or not session.native_id then
-    return
-  end
   if event.followed then
-    if session.links[link] then
+    if session.conversation_provider == "claude" and session.links[link] then
       naive.sessions.set_link(session.id, link)
     end
     return
   end
-  if event.from_root ~= session.root then
-    naive.sessions.set_link(session.id, link, session.native_id)
+  if event.from_root == session.root then
+    return
+  end
+  local claude_id = latest_claude_id(session)
+  if claude_id then
+    naive.sessions.set_link(session.id, link, claude_id)
   end
 end, { desc = "Remember when a Claude session changes projects" })
 
@@ -35,7 +55,7 @@ group:hook(naive.sessions.before_submit, function(event)
     return
   end
   local same = session.conversation_provider == "claude" and session.native_id == stale
-  local returning = conversation.switching(session) and event.resume == true
+  local returning = conversation.switching(session) and event.resume == true and latest_claude_id(session) == stale
   if not same and not returning then
     return
   end

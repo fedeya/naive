@@ -12,6 +12,7 @@ local function fixture(provider, opts)
     provider = provider,
     conversation_provider = opts.conversation_provider or provider,
     native_id = opts.native_id ~= false and (opts.native_id or "ses_1") or nil,
+    previous_conversations = opts.previous_conversations,
     unseen_turns = opts.unseen_turns,
     cwd = opts.cwd or "/trees/one",
     root = opts.root or "/work",
@@ -110,9 +111,39 @@ end)
 
 t.it("prevents resuming a stale scratch Claude thread after switching providers and back", function()
   local session = fixture("claude", {
-    conversation_provider = "codex", cwd = "/pro/app", root = "/pro/app", native_id = "x1", unseen_turns = 1,
+    conversation_provider = "codex",
+    previous_conversations = { { provider = "claude", native_id = "c1" } },
+    cwd = "/pro/app",
+    root = "/pro/app",
+    native_id = "x1",
+    unseen_turns = 1,
   })
   session.links[claude_link] = "c1"
+  local event = naive.sessions.before_submit:run({ session = session, text = "back to claude" })
+  t.eq(false, event.resume)
+  assert(event.context:find("This session moved to /pro/app", 1, true), event.context)
+end)
+
+t.it("records a stale Claude thread when moving projects while another provider is active", function()
+  local session = fixture("codex", {
+    conversation_provider = "codex",
+    previous_conversations = { { provider = "claude", native_id = "c1" } },
+    cwd = "/pro/app",
+    root = "/pro/app",
+    native_id = "x1",
+    unseen_turns = 1,
+  })
+  naive.sessions.events.moved:emit({
+    session = session, from = "/pro/old", from_root = "/pro/old", followed = false,
+  })
+  t.eq("c1", session.links[claude_link])
+
+  naive.sessions.events.moved:emit({
+    session = session, from = "/pro/app", from_root = "/pro/app", followed = true,
+  })
+  t.eq("c1", session.links[claude_link])
+
+  session.provider = "claude"
   local event = naive.sessions.before_submit:run({ session = session, text = "back to claude" })
   t.eq(false, event.resume)
   assert(event.context:find("This session moved to /pro/app", 1, true), event.context)

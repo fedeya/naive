@@ -347,3 +347,74 @@ fn claude_project_move_hands_off_to_a_fresh_thread() {
         next.text
     );
 }
+
+#[test]
+fn moving_projects_on_codex_invalidates_a_previous_claude_thread() {
+    let target = tempfile::tempdir().unwrap();
+    let target_path = target.path().to_str().unwrap().to_owned();
+    let mut team = team();
+    let run = team.turn;
+    team.finish(run, "Codex first");
+    assert_eq!(team.settle(), []);
+
+    team.app.dispatch(naive_client::Command::Focus(team.lead));
+    team.app
+        .workspace_mut()
+        .set_backend(team.lead, "claude".into(), false);
+    let Effect::Agent(Action::Submit(claude_turn)) =
+        super::sessions::composer(&mut team.rt, &mut team.app, "Ask Claude")
+    else {
+        panic!("expected Claude turn")
+    };
+    team.start(claude_turn.run);
+    team.finish(claude_turn.run, "Claude reply in old project");
+    assert_eq!(team.settle(), []);
+
+    team.app
+        .workspace_mut()
+        .set_backend(team.lead, "codex".into(), false);
+    let Effect::Agent(Action::Submit(codex_turn)) =
+        super::sessions::composer(&mut team.rt, &mut team.app, "Switch to Codex")
+    else {
+        panic!("expected Codex turn")
+    };
+    team.start(codex_turn.run);
+
+    let reply = team
+        .call(team.lead, "move_to_project", json!({"path": target_path}))
+        .unwrap();
+    assert!(reply.try_recv().unwrap().is_ok());
+    team.finish(codex_turn.run, "Moving while on Codex");
+
+    let effects = team.settle();
+    let mut effects = arrive(&mut team, effects);
+    let Some(Effect::Agent(Action::Submit(continued))) = effects.pop() else {
+        panic!("expected Codex continuation")
+    };
+    assert_eq!(effects, []);
+    assert_eq!(continued.directory, target.path());
+    team.start(continued.run);
+    team.finish(continued.run, "Continued in new project");
+    assert_eq!(team.settle(), []);
+
+    team.app
+        .workspace_mut()
+        .set_backend(team.lead, "claude".into(), false);
+    let Effect::Agent(Action::Submit(back_to_claude)) =
+        super::sessions::composer(&mut team.rt, &mut team.app, "Back to Claude")
+    else {
+        panic!("expected Claude handoff turn")
+    };
+    assert_eq!(back_to_claude.directory, target.path());
+    assert_eq!(back_to_claude.conversation, None);
+    assert!(
+        back_to_claude.text.contains("This session moved to"),
+        "{}",
+        back_to_claude.text
+    );
+    assert!(
+        back_to_claude.text.contains("Claude reply in old project"),
+        "{}",
+        back_to_claude.text
+    );
+}
