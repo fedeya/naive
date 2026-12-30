@@ -1,5 +1,6 @@
 local diff = require("naive.review.diff")
 local order = require("naive.review.order")
+local sections = require("naive.review.sections")
 local ui = require("naive.ui")
 local checks = require("naive.review.checks")
 local markdown = require("naive.markdown")
@@ -353,6 +354,48 @@ local function stack(pr, add)
   end
 end
 
+local function custom_sections(pr, add, buffer)
+  for _, section in ipairs(sections.rendered(pr)) do
+    local key = "section:" .. section.name
+    local has_body = (section.lines and #section.lines > 0) or section.markdown ~= nil
+    add("")
+    local right = section.status and { section.status } or {}
+    local header = join({
+      span(has_body and "▾ " or "• ", "muted"),
+      span(section.title, "info", true),
+    }, right)
+    header.background = "surface"
+    if not has_body then
+      add(header, nil, nil, key)
+    else
+      local row = buffer:fold(key, header, function()
+        if section.lines then
+          for index, line in ipairs(section.lines) do
+            local copy = { background = line.background, indent = "  " }
+            copy[1] = span("  ", "muted")
+            for i, part in ipairs(line) do
+              copy[i + 1] = part
+            end
+            local child = add(copy, nil, nil, key .. ":line:" .. index)
+            child.url = line.url
+            child.file_path = line.file
+          end
+        end
+        if section.markdown then
+          local lines = decorate(ui.markdown(section.markdown, nil, { logical = true }))
+          body(lines, "  ", function(line, suffix, fold)
+            local id = fold and ("fence:" .. key .. ":" .. suffix) or (key .. ":md:" .. suffix)
+            local child = add(line, nil, fold and id or nil, id)
+            child.url = line.url
+            return child
+          end, pr.gallery)
+        end
+      end)
+      row.folded = section.folded
+    end
+  end
+end
+
 local function comments(pr, add)
   local entries, pending = {}, 0
   local function push(item, at, thread)
@@ -653,6 +696,7 @@ return function(pr)
     if pr.errors and pr.errors.stack then
       add(pr.errors.stack, "warning")
     end
+    custom_sections(pr, add, buffer)
     add("")
     local lines = body_rows(data)
     if #lines == 0 then

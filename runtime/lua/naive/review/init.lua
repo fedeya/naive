@@ -10,7 +10,10 @@ local images = require("naive.review.images")
 local markdown = require("naive.markdown")
 local order = require("naive.review.order")
 local render = require("naive.diff.render")
+local sections = require("naive.review.sections")
 local M = {}
+M.register_section = sections.register
+M.invalidate_section = sections.invalidate
 local resources, windows = naive.resources, naive.windows
 local tabs = {
   { name = "Overview", key = "gb", short = "PR" },
@@ -35,6 +38,14 @@ end
 
 local function active(view)
   return windows.visible(view.id) and resources.states(view.resource)[view.id] == view
+end
+
+local function overview_active(model)
+  if not model.resource then return false end
+  for id, view in pairs(resources.states(model.resource)) do
+    if windows.visible(id) and (view.tab or model.tab) == "Overview" then return true end
+  end
+  return false
 end
 
 local function conflicting(pr)
@@ -81,6 +92,7 @@ local function load(pr, resource)
       pr.previous_files = nil
     end
     pr[resource], pr.errors[resource] = items or pr[resource], err
+    if overview_active(pr) then sections.sync(pr, load) end
     pr.publish()
     if request.resume then request.resume() end
   end)
@@ -89,7 +101,10 @@ end
 local function details(pr)
   if pr.tab == "Comments" or pr.tab == "Diff" then load(pr.model, "files") end
   if pr.tab == "Commits" then load(pr.model, "commits") end
-  if pr.tab == "Overview" then load(pr.model, "stack") end
+  if pr.tab == "Overview" then
+    load(pr.model, "stack")
+    sections.sync(pr.model, load)
+  end
   load(pr.model, "threads")
 end
 
@@ -116,7 +131,7 @@ local function projections(model)
   end
   local stats = { "changedFiles", "additions", "deletions" }
   local inputs = {
-    Overview = select_fields(overview_fields, { "stack", "stack_error", "branch_action" }),
+    Overview = select_fields(overview_fields, { "stack", "stack_error", "branch_action", "section_version" }),
     Comments = select_fields({ "comments", "reviews", "reviewDecision" }, { "threads", "threads_error" }),
     Diff = select_fields(stats, { "files", "files_error", "inline" }),
     Reading = select_fields(stats, { "files", "files_error", "inline", "steps" }),
@@ -131,6 +146,7 @@ local function projections(model)
     snapshot:set {
       data = model.data, error = model.error, branch_action = model.branch_action,
       stack = model.stack, stack_error = model.errors.stack,
+      section_version = model.section_version,
       files = model.files, files_error = model.errors.files,
       threads = model.threads, threads_error = model.errors.threads,
       inline = model.threads and #model.threads > 0 and model.threads or nil,
@@ -254,6 +270,7 @@ local function refresh(pr)
         pr.files, pr.threads, pr.pending, pr.errors = nil, nil, {}, {}
         pr.commits, pr.patches = nil, {}
         order.cancel(pr)
+        sections.reset(pr)
         pr.open_threads, pr.guide = nil, nil
         for _, view in pairs(resources.states(pr.resource)) do
           view.last_thread, view.navigation = nil, {}
@@ -274,6 +291,7 @@ local function refresh(pr)
       for _, view in pairs(resources.states(pr.resource)) do
         if view.model and active(view) then details(view) end
       end
+      if overview_active(pr) then sections.sync(pr, load) end
       if not pr.visible:get() then pr.expired = true end
     end
     local queued = waiting(pr)
@@ -387,6 +405,7 @@ local function review(uri)
   model.refresh = function() refresh(model) end
   model.reload = function()
     model.stack_at = nil
+    sections.reset(model)
     refresh(model)
   end
   model.schedule = naive.stream.new()
@@ -431,6 +450,11 @@ local function review(uri)
         end
         if dirty then model.publish() end
       end))
+      scope:defer(sections.on_change(function(name)
+        sections.reset(model, name)
+        if overview_active(model) then sections.sync(model, load) end
+        model.publish()
+      end))
       scope:watch(model.visible, function(visible)
         if visible and model.expired then refresh(model) end
       end)
@@ -439,6 +463,7 @@ local function review(uri)
         local pending = model.pending.threads
         if pending and pending.resume then pending.resume() end
         order.cancel(model)
+        sections.close(model)
         model.gallery.close()
       end)
     end,
@@ -656,10 +681,28 @@ local function commit_patch(pr, oid, reader)
   end)
 end
 
+local function open_file(pr, path)
+  if not pr.files then
+    load(pr.model, "files")
+    if not pr.files then
+      naive.notify(pr.errors.files or "Loading files · retry in a moment")
+      return
+    end
+  end
+  local target, err = diff.reveal_file(pr, path)
+  if not target then
+    naive.notify(err)
+    return
+  end
+  switch(pr, "Diff")
+  return target
+end
+
 local function activate(pr, item, ctx)
   if item.commit then commit_patch(pr, item.commit, ctx.reader)
   elseif item.action then write(pr, item.action)
   elseif item.open_image then item.open_image(ctx.column)
+  elseif item.file_path then return open_file(pr, item.file_path)
   elseif item.url then require("naive.links").open(item.url)
   elseif item.reply then write(pr, "reply", item)
   elseif item.report then

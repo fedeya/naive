@@ -62,6 +62,15 @@ local function reveal(pr, target)
   return target.key
 end
 
+function M.reveal_file(pr, path)
+  for position, file in ipairs(pr.files or {}) do
+    if file.filename == path then
+      return reveal_file(pr, file.key, position)
+    end
+  end
+  return nil, "File not in this pull request"
+end
+
 function M.reveal_thread(pr, thread)
   if thread.isOutdated then return nil, "Outdated thread · no current line" end
   for position, file in ipairs(pr.files or {}) do
