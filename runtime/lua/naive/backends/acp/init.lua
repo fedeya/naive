@@ -23,28 +23,162 @@ local function servers(server)
   return { { name = "naive", command = server.command, args = server.args, env = env } }
 end
 
-local function options(config, keys, agent)
-  local specs = {}
-  for _, option in ipairs(config) do
-    local id = keys[option.id]
-    if id and option.type == "select" then
-      local choices = { { id = "current", label = "Current " .. option.name:lower() } }
-      for _, entry in ipairs(option.options) do
-        for _, value in ipairs(entry.options or { entry }) do
-          table.insert(choices, { id = value.value, label = value.name, detail = value.description })
-        end
-      end
-      table.insert(specs, { id = id, name = option.name, default = "current", choices = choices })
-    end
-  end
-  specs[#specs + 1] = {
+local function permission_spec(agent)
+  return {
     id = "permissions", name = "Permissions", default = "default", strict = true,
     choices = {
       { id = "default", label = "Agent rules", detail = "Show approval requests from " .. agent.name },
       { id = "full", label = "Full access", detail = agent.full_detail },
     },
   }
+end
+
+local function has_choice(choices, id)
+  if type(id) ~= "string" then return false end
+  for _, choice in ipairs(choices) do
+    if choice.id == id then return true end
+  end
+  return false
+end
+
+local function acp_choices(option, with_current)
+  local choices = {}
+  if with_current then
+    choices[1] = { id = "current", label = "Current " .. option.name:lower() }
+  end
+  for _, entry in ipairs(type(option.options) == "table" and option.options or {}) do
+    for _, value in ipairs(entry.options or { entry }) do
+      if type(value.value) == "string" then
+        choices[#choices + 1] = { id = value.value, label = value.name, detail = value.description }
+      end
+    end
+  end
+  return choices
+end
+
+local function catalog_specs(catalog, agent)
+  local specs = {}
+  for _, id in ipairs({ "model", "reasoning", "mode" }) do
+    if catalog[id] then specs[#specs + 1] = catalog[id] end
+  end
+  specs[#specs + 1] = permission_spec(agent)
   return specs
+end
+
+local function merge_discovered(catalog, discovered, keys, agent)
+  if agent.nested_reasoning then
+    for _, spec in ipairs(discovered or {}) do
+      if spec.id and type(spec.choices) == "table" and #spec.choices > 0 then
+        catalog[spec.id] = spec
+      end
+    end
+    return catalog_specs(catalog, agent)
+  end
+  for _, option in ipairs(discovered or {}) do
+    local id = keys[option.id]
+    if id and option.type == "select" then
+      local choices = acp_choices(option, true)
+      if #choices > 0 then
+        catalog[id] = { id = id, name = option.name, default = "current", choices = choices }
+      end
+    end
+  end
+  return catalog_specs(catalog, agent)
+end
+
+local function merge_config(catalog, config, keys, agent, settings)
+  local incoming = {}
+  for _, option in ipairs(config or {}) do
+    local id = keys[option.id]
+    if id and option.type == "select" and type(option.options) == "table" then
+      incoming[id] = option
+    end
+  end
+  if not agent.nested_reasoning then
+    for _, id in ipairs({ "model", "reasoning", "mode" }) do
+      local option = incoming[id]
+      if option then
+        local choices = acp_choices(option, true)
+        if #choices > 0 then
+          catalog[id] = { id = id, name = option.name, default = "current", choices = choices }
+        end
+      end
+    end
+    return catalog_specs(catalog, agent)
+  end
+
+  local model_opt = incoming.model
+  if model_opt then
+    local prev_by_id = {}
+    if catalog.model then
+      for _, choice in ipairs(catalog.model.choices) do prev_by_id[choice.id] = choice end
+    end
+    local choices = acp_choices(model_opt, false)
+    if #choices > 0 then
+      for _, choice in ipairs(choices) do
+        local prev = prev_by_id[choice.id]
+        if prev and prev.options then choice.options = prev.options end
+      end
+      local prev_default = catalog.model and catalog.model.default
+      local default = has_choice(choices, prev_default) and prev_default
+        or has_choice(choices, model_opt.currentValue) and model_opt.currentValue
+        or choices[1].id
+      catalog.model = { id = "model", name = model_opt.name, default = default, choices = choices }
+    end
+  end
+
+  local reasoning_opt = incoming.reasoning
+  local active_model = (model_opt and model_opt.currentValue) or (settings and settings.model)
+  local target
+  if catalog.model and type(active_model) == "string" then
+    for _, choice in ipairs(catalog.model.choices) do
+      if choice.id == active_model then
+        target = choice
+        break
+      end
+    end
+  end
+  if target then
+    if reasoning_opt then
+      local choices = acp_choices(reasoning_opt, false)
+      if #choices > 0 then
+        local prev = target.options and target.options[1]
+        local prev_default = prev and prev.default
+        local default = has_choice(choices, prev_default) and prev_default
+          or has_choice(choices, reasoning_opt.currentValue) and reasoning_opt.currentValue
+          or choices[1].id
+        target.options = {
+          { id = "reasoning", name = reasoning_opt.name, default = default, choices = choices },
+        }
+      end
+    elseif model_opt then
+      target.options = nil
+    end
+    catalog.reasoning = nil
+  elseif reasoning_opt and not catalog.model then
+    local choices = acp_choices(reasoning_opt, false)
+    if #choices > 0 then
+      local prev_default = catalog.reasoning and catalog.reasoning.default
+      local default = has_choice(choices, prev_default) and prev_default
+        or has_choice(choices, reasoning_opt.currentValue) and reasoning_opt.currentValue
+        or choices[1].id
+      catalog.reasoning = { id = "reasoning", name = reasoning_opt.name, default = default, choices = choices }
+    end
+  end
+
+  local mode_opt = incoming.mode
+  if mode_opt then
+    local choices = acp_choices(mode_opt, false)
+    if #choices > 0 then
+      local prev_default = catalog.mode and catalog.mode.default
+      local default = has_choice(choices, prev_default) and prev_default
+        or has_choice(choices, mode_opt.currentValue) and mode_opt.currentValue
+        or choices[1].id
+      catalog.mode = { id = "mode", name = mode_opt.name, default = default, choices = choices }
+    end
+  end
+
+  return catalog_specs(catalog, agent)
 end
 
 local function lowest_reasoning(config, key)
@@ -117,7 +251,7 @@ local function connect(agent, flags)
   local cleanup = agent.cleanup
   local keys = { mode = "mode", model = "model", [agent.reasoning] = "reasoning" }
   local order = { "mode", "model", agent.reasoning }
-  local api, conversations, runs, clock = {}, {}, {}, 0
+  local api, conversations, runs, clock, catalog = {}, {}, {}, 0, {}
   local publish, described, cancel_suggestion
 
   local function retire(limit)
@@ -217,7 +351,7 @@ local function connect(agent, flags)
   function api.options(callback)
     publish = callback
     agent.discover(function(config)
-      if not described then publish(options(config, keys, agent)) end
+      if not described then publish(merge_discovered(catalog, config, keys, agent)) end
     end)
   end
 
@@ -225,12 +359,25 @@ local function connect(agent, flags)
     retire(0)
   end
 
+  local function report_options(conv, run)
+    if not run then return end
+    local values, any = {}, false
+    for acp_key, option_id in pairs(keys) do
+      local value = conv.settings[acp_key]
+      if type(value) == "string" and value:find("%S") then
+        values[option_id] = value
+        any = true
+      end
+    end
+    if any then run:options(values) end
+  end
+
   local function configure(conv, config)
     conv.settings = {}
     for _, option in ipairs(config or {}) do conv.settings[option.id] = option.currentValue end
     if publish and config then
       described = true
-      publish(options(config, keys, agent))
+      publish(merge_config(catalog, config, keys, agent, conv.settings))
     end
   end
 
@@ -374,6 +521,7 @@ local function connect(agent, flags)
         end
       elseif event == "config_option_update" then
         configure(conv, update.configOptions)
+        if not conv.applying and conv.last_run then report_options(conv, conv.last_run) end
       elseif conv.turns then
         transcript.update(conv, update)
       elseif conv.turn and not conv.turn.finished and conv.turn.sent then
@@ -680,9 +828,18 @@ local function connect(agent, flags)
     turn.prompt = prompt
 
     local function apply(index)
-      if conv.closed or turn.cancelled or turn.finished then return end
+      if conv.closed or turn.cancelled or turn.finished then
+        conv.applying = false
+        return
+      end
       local key = order[index]
-      if not key then return prompt(text, nil, true) end
+      if not key then
+        conv.applying = false
+        conv.last_run = turn.run
+        report_options(conv, turn.run)
+        return prompt(text, nil, true)
+      end
+      conv.applying = true
       local wanted = chosen[keys[key]]
       if key == agent.reasoning and not conv.settings[key] then return apply(index + 1) end
       if not wanted or wanted == "current" or conv.settings[key] == wanted then
@@ -691,10 +848,17 @@ local function connect(agent, flags)
       conv.rpc:request("session/set_config_option", {
         sessionId = conv.id, configId = key, value = wanted,
       }, function(result, err)
-        if conv.closed or turn.cancelled or turn.finished then return end
-        if err then return finish("failed", problem(name, err)) end
+        if conv.closed or turn.cancelled or turn.finished then
+          conv.applying = false
+          return
+        end
+        if err then
+          conv.applying = false
+          return finish("failed", problem(name, err))
+        end
         configure(conv, result.configOptions)
         if conv.settings[key] ~= wanted then
+          conv.applying = false
           return finish("failed", name .. " did not accept " .. key .. " · " .. wanted)
         end
         apply(index + 1)

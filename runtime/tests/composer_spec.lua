@@ -159,7 +159,10 @@ t.describe("Agent mentions", function()
     local options = naive.sessions.options
     local catalogs = {
       claude = { { id = "opus", label = "Opus" } },
-      opencode = { { id = "anthropic/claude-opus:latest", label = "Opus" } },
+      opencode = {
+        { id = "current", label = "Current model" },
+        { id = "anthropic/claude-opus:latest", label = "Opus" },
+      },
       codex = { { id = "gpt-astra", label = "Custom" } },
     }
     naive.sessions.options = function(agent)
@@ -169,6 +172,7 @@ t.describe("Agent mentions", function()
     local claude = "@[Opus](model:claude:opus) "
     local open = "@[Opus](model:opencode:anthropic/claude-opus:latest) "
     t.eq({ "@antigravity ", "@claude ", "@codex ", "@opencode " }, completions(app, "@"))
+    t.eq({}, completions(app, "@current"))
     t.eq({ claude, open }, completions(app, "@OPUS"))
     t.eq({ "Ask " .. open }, completions(app, "Ask @opus:OpenCode"))
     t.eq({ open }, completions(app, "@opus:latest"))
@@ -199,10 +203,20 @@ t.describe("Background tasks", function()
     t.eq(false, require("naive.side").submit(1, "/spawned test"))
     local options = naive.sessions.options
     naive.sessions.options = function()
-      return { { id = "model", choices = { { id = "gpt", label = "GPT" }, { id = "mini", label = "Mini" } } } }
+      return {
+        {
+          id = "model",
+          choices = {
+            { id = "current", label = "Current model" },
+            { id = "gpt", label = "GPT" },
+            { id = "mini", label = "Mini" },
+          },
+        },
+      }
     end
     t.eq({ "/spawn codex:gpt ", "/spawn codex:mini " }, completions(app, "/spawn codex:"))
     t.eq({ "/spawn codex:mini " }, completions(app, "/spawn codex:MI"))
+    t.eq({}, completions(app, "/spawn codex:curr"))
     naive.sessions.options = options
   end)
 

@@ -91,12 +91,20 @@ fn late_subscribers_see_setup_and_activity_without_acknowledging_new_results() {
     let context = naive_core::ContextWindow { used: 3, limit: 10 };
     ws.apply(AgentEvent::turn(run, Change::Started(conversation.clone())));
     ws.apply(AgentEvent::Context { run, context });
+    ws.apply(AgentEvent::Options {
+        run,
+        options: [("model".into(), "gemini".into())].into_iter().collect(),
+    });
     ws.apply(AgentEvent::Background { run, count: 2 });
     ws.apply(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
     let summary = SessionSummary::from_session(&ws, ws.get(id).unwrap());
     assert_eq!(summary.conversation, Some(conversation));
     assert_eq!(summary.background, 2);
     assert_eq!(summary.context, Some(context));
+    assert_eq!(
+        summary.options.get("model").map(String::as_str),
+        Some("gemini")
+    );
     assert!(summary.completed_at > 0);
     ws.mark_read(id, summary.completed_at - 1);
     assert!(ws.get(id).unwrap().summary.unread());

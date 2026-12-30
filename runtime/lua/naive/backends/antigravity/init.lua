@@ -2,9 +2,18 @@ local acp = require("naive.backends.acp")
 local history = require("naive.backends.antigravity.history")
 local worker = naive --[[@as Naive.Worker]]
 
+local level_order = { "none", "low", "medium", "high", "xhigh", "max" }
+local level_labels = {
+  none = "None",
+  low = "Low",
+  medium = "Medium",
+  high = "High",
+  xhigh = "Extra",
+  max = "Max",
+}
+
 local function discover(publish)
-  local levels = { none = true, low = true, medium = true, high = true, xhigh = true, max = true }
-  local models, seen = {}, {}
+  local models, by_id = {}, {}
   worker
     .spawn({ "agy", "models" }, {
       cwd = os.getenv("HOME"),
@@ -15,29 +24,58 @@ local function discover(publish)
         end
         local base, level = id:match("^(.+)%-(%w+)$")
         local title, suffix = label:match("^(.+) %((%w+)%)$")
-        if suffix and suffix:lower() == level and levels[level] then
-          id, label = base, title
+        local thinking
+        if suffix and suffix:lower() == level and level_labels[level] then
+          id, label, thinking = base, title, level
         end
-        if not seen[id] then
-          seen[id] = true
-          table.insert(models, { value = id, name = label })
+        local entry = by_id[id]
+        if not entry then
+          entry = { id = id, label = label, levels = {} }
+          by_id[id] = entry
+          models[#models + 1] = entry
+        end
+        if thinking and not entry.levels[thinking] then
+          entry.levels[thinking] = level_labels[thinking]
+          entry.default_level = entry.default_level or thinking
         end
       end,
       on_exit = function(exit)
         if exit.code ~= 0 or #models == 0 then
           return publish {}
         end
+        local choices = {}
+        for _, entry in ipairs(models) do
+          local levels = {}
+          for _, level in ipairs(level_order) do
+            local title = entry.levels[level]
+            if title then
+              levels[#levels + 1] = { id = level, label = title }
+            end
+          end
+          choices[#choices + 1] = {
+            id = entry.id,
+            label = entry.label,
+            options = #levels > 0 and {
+              {
+                id = "reasoning",
+                name = "Thinking Level",
+                default = entry.default_level,
+                choices = levels,
+              },
+            } or nil,
+          }
+        end
         publish {
-          { id = "model", name = "Model", type = "select", options = models },
+          { id = "model", name = "Model", default = choices[1].id, choices = choices },
           {
             id = "mode",
             name = "Mode",
-            type = "select",
-            options = {
-              { value = "default", name = "Default" },
-              { value = "plan", name = "Plan" },
-              { value = "accept-edits", name = "Accept edits" },
-              { value = "auto", name = "Auto" },
+            default = "default",
+            choices = {
+              { id = "default", label = "Default" },
+              { id = "accept-edits", label = "Accept edits" },
+              { id = "auto", label = "Auto" },
+              { id = "plan", label = "Plan" },
             },
           },
         }
@@ -67,6 +105,7 @@ return acp {
   full_flag = "--dangerously-skip-permissions",
   full_detail = "Skip tool permission prompts",
   reasoning = "thought_level",
+  nested_reasoning = true,
   steering = "prompt",
   discover = discover,
   history = history.load,

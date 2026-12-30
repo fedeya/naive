@@ -1010,6 +1010,98 @@ async fn context_use_follows_the_conversation_across_clients_and_restarts() {
 }
 
 #[tokio::test]
+async fn reported_session_options_persist_and_respect_user_edits_and_backend_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = Client::open(dir.path()).await;
+    owner.app.open("/app".into());
+    let id = owner.app.current().unwrap().id;
+    let submit = |owner: &mut Client| {
+        owner.edit(0, "work");
+        let Effect::Agent(Action::Submit(task)) = owner.app.dispatch(Command::Submit) else {
+            panic!("expected submission")
+        };
+        owner.agent(task.run, Change::Started(reference("antigravity", "s1")));
+        task.run
+    };
+    let report = |owner: &mut Client, run, pairs: &[(&str, &str)]| {
+        let options = pairs
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect();
+        owner
+            .app
+            .update(Msg::Agent(AgentEvent::Options { run, options }))
+    };
+
+    let first = submit(&mut owner);
+    owner
+        .app
+        .workspace_mut()
+        .set_option(id, "model".into(), "claude".into());
+    let update = report(
+        &mut owner,
+        first,
+        &[
+            ("model", "gemini"),
+            ("reasoning", "high"),
+            ("mode", "default"),
+        ],
+    );
+    assert!(update.redraw && update.persist);
+    assert_eq!(
+        owner.app.sessions()[0]
+            .options
+            .get("model")
+            .map(String::as_str),
+        Some("claude"),
+        "user edit during the turn wins over the backend report"
+    );
+    assert_eq!(
+        owner.app.sessions()[0]
+            .options
+            .get("reasoning")
+            .map(String::as_str),
+        Some("high")
+    );
+    let duplicate = report(&mut owner, first, &[("reasoning", "high")]);
+    assert!(!duplicate.redraw && !duplicate.persist);
+
+    owner.agent(first, Change::Finished(Outcome::Completed));
+    let late = report(&mut owner, first, &[("mode", "plan")]);
+    assert!(late.redraw && late.persist);
+    owner.save().await;
+
+    let reloaded = Client::open(dir.path()).await;
+    assert_eq!(
+        reloaded.app.sessions()[0]
+            .options
+            .get("reasoning")
+            .map(String::as_str),
+        Some("high")
+    );
+    assert_eq!(
+        reloaded.app.sessions()[0]
+            .options
+            .get("mode")
+            .map(String::as_str),
+        Some("plan")
+    );
+
+    let second = submit(&mut owner);
+    assert!(!report(&mut owner, first, &[("mode", "auto")]).persist);
+    assert!(report(&mut owner, second, &[("mode", "auto")]).persist);
+    owner.agent(second, Change::Finished(Outcome::Completed));
+
+    assert!(
+        owner
+            .app
+            .workspace_mut()
+            .set_backend(id, "codex".into(), true)
+    );
+    assert!(!report(&mut owner, second, &[("mode", "default")]).persist);
+}
+
+#[tokio::test]
 async fn session_uuids_link_children_across_client_orders_promotion_and_deletion() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = Client::open(dir.path()).await;

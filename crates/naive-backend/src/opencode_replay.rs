@@ -141,6 +141,9 @@ fn apply(ws: &mut Workspace, output: Vec<Output>) -> Vec<Value> {
                 messages.push(json!({"directory": path}));
             }
             Output::Event(AgentEvent::Signal { .. }) => {}
+            Output::Event(event @ AgentEvent::Options { .. }) => {
+                ws.apply(event);
+            }
             Output::Event(event) => assert!(ws.apply(event)),
             Output::Process(process::Request::Send(_, message)) => messages.push(message),
             Output::Process(process::Request::Start(_, spec)) => {
@@ -229,9 +232,23 @@ fn antigravity_uses_base_models_and_acp_thinking_levels() {
         panic!("{catalog:?}")
     };
     check_permissions(specs);
-    assert_eq!(specs[0].choices.len(), 3);
-    assert_eq!(specs[0].choices[1].id, "m");
-    assert_eq!(specs[0].choices[2].id, "o-neon");
+    assert_eq!(specs[0].id, "model");
+    assert_eq!(specs[0].default, "m");
+    assert_eq!(specs[0].choices.len(), 2);
+    assert_eq!(specs[0].choices[0].id, "m");
+    assert_eq!(specs[0].choices[0].options.len(), 1);
+    assert_eq!(specs[0].choices[0].options[0].id, "reasoning");
+    assert_eq!(specs[0].choices[0].options[0].default, "high");
+    let levels: Vec<&str> = specs[0].choices[0].options[0]
+        .choices
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(levels, ["low", "high"]);
+    assert_eq!(specs[0].choices[1].id, "o-neon");
+    assert!(specs[0].choices[1].options.is_empty());
+    assert_eq!(specs[1].id, "mode");
+    assert_eq!(specs[1].default, "default");
 
     let mut ws = Workspace::default();
     let id = ws.open("/project".into());
@@ -240,8 +257,12 @@ fn antigravity_uses_base_models_and_acp_thinking_levels() {
     submission.options.insert("reasoning".into(), "high".into());
     let new = p.begin(Action::Submit(submission), false, &mut ws);
     assert_eq!(new["method"], "session/new");
-    let mut config = json!([{"id":"thought_level","name":"Thinking Level","type":"select",
-        "currentValue":"low","options":[{"value":"high","name":"High"}]}]);
+    let mut config = json!([
+        {"id":"model","name":"Model","type":"select","currentValue":"m",
+         "options":[{"value":"m","name":"M"},{"value":"o-neon","name":"O (Neon)"}]},
+        {"id":"thought_level","name":"Thinking Level","type":"select",
+         "currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}
+    ]);
     let output = p
         .receive(json!({"id":new["id"],"result":{"sessionId":"s","configOptions":config}}))
         .unwrap();
@@ -253,19 +274,32 @@ fn antigravity_uses_base_models_and_acp_thinking_levels() {
         panic!("{output:?}")
     };
     check_permissions(specs);
-    assert_eq!(specs[0].id, "reasoning");
+    assert_eq!(specs[0].id, "model");
+    assert_eq!(specs[0].choices[0].options[0].id, "reasoning");
     assert_eq!(set["method"], "session/set_config_option");
     assert_eq!(
         set["params"],
         json!({"sessionId":"s","configId":"thought_level","value":"high"})
     );
-    config[0]["currentValue"] = json!("high");
+    config[1]["currentValue"] = json!("high");
     let mut output = p
         .receive(json!({"id":set["id"],"result":{"configOptions":config}}))
         .unwrap();
     assert!(matches!(output.remove(0), Output::Options(_)));
     let prompt = send(&mut ws, output);
     assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(
+        ws.get(id).unwrap().options.get("model").map(String::as_str),
+        Some("m")
+    );
+    assert_eq!(
+        ws.get(id)
+            .unwrap()
+            .options
+            .get("reasoning")
+            .map(String::as_str),
+        Some("high")
+    );
     update(
         &mut p,
         &mut ws,
@@ -2271,4 +2305,140 @@ fn antigravity_interrupt_with_outstanding_steer_closes_connection() {
     let resume = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
     assert_eq!(resume["method"], "session/resume");
     assert_ne!(p.process, first_process);
+}
+
+#[test]
+fn antigravity_preserves_per_model_thinking_levels_and_syncs_config_updates() {
+    let mut p = Agent::antigravity();
+    let output = p.protocol.describe().unwrap();
+    let Output::Process(process::Request::Start(proc_id, _)) = &output[0] else {
+        panic!()
+    };
+    p.process = *proc_id;
+    for line in [
+        "gemini-neon-high\tGemini Neon (High)",
+        "gemini-neon-xhigh\tGemini Neon (XHigh)",
+        "gemini-neon-low\tGemini Neon (Low)",
+        "orchestrator\tOrchestrator",
+    ] {
+        p.receive(json!(line)).unwrap();
+    }
+    let catalog = p
+        .protocol
+        .process(
+            *proc_id,
+            process::Event::Exited(process::Exit {
+                code: Some(0),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let [Output::Options(specs)] = &catalog[..] else {
+        panic!("{catalog:?}")
+    };
+    assert_eq!(specs[0].default, "gemini-neon");
+    let neon_levels: Vec<(&str, &str)> = specs[0].choices[0].options[0]
+        .choices
+        .iter()
+        .map(|c| (c.id.as_str(), c.label.as_str()))
+        .collect();
+    assert_eq!(
+        neon_levels,
+        [("low", "Low"), ("high", "High"), ("xhigh", "Extra")]
+    );
+    assert_eq!(specs[0].choices[0].options[0].default, "high");
+    assert!(specs[0].choices[1].options.is_empty());
+
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_option(id, "model".into(), "orchestrator".into());
+    ws.set_option(id, "mode".into(), "plan".into());
+    ws.set_draft(id, "hello".into());
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    let config = json!([
+        {"id":"model","name":"Model","type":"select","currentValue":"orchestrator",
+         "options":[{"value":"gemini-neon","name":"Gemini Neon"},{"value":"orchestrator","name":"Orchestrator"}]},
+        {"id":"mode","name":"Mode","type":"select","currentValue":"plan",
+         "options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}
+    ]);
+    let mut output = p
+        .receive(json!({"id":new["id"],"result":{"sessionId":"s","configOptions":config}}))
+        .unwrap();
+    let Output::Options(merged) = output.remove(0) else {
+        panic!("expected updated catalog")
+    };
+    assert_eq!(merged[0].choices[0].id, "gemini-neon");
+    assert_eq!(merged[0].choices[0].options[0].choices.len(), 3);
+    assert!(merged[0].choices[1].options.is_empty());
+    let prompt = send(&mut ws, output);
+    assert_eq!(prompt["method"], "session/prompt");
+
+    let exited_plan = json!([
+        {"id":"model","name":"Model","type":"select","currentValue":"orchestrator",
+         "options":[{"value":"gemini-neon","name":"Gemini Neon"},{"value":"orchestrator","name":"Orchestrator"}]},
+        {"id":"mode","name":"Mode","type":"select","currentValue":"default",
+         "options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}
+    ]);
+    let mut update_out = p
+        .receive(json!({
+            "method":"session/update",
+            "params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":exited_plan}}
+        }))
+        .unwrap();
+    assert!(matches!(update_out.remove(0), Output::Options(_)));
+    assert!(apply(&mut ws, update_out).is_empty());
+    assert_eq!(
+        ws.get(id).unwrap().options.get("mode").map(String::as_str),
+        Some("default")
+    );
+}
+
+#[test]
+fn opencode_syncs_session_options_without_overwriting_global_defaults() {
+    let mut p = Agent::new();
+    let desc = p.protocol.describe().unwrap();
+    let Output::Process(process::Request::Start(proc_id, _)) = &desc[0] else {
+        panic!()
+    };
+    p.process = *proc_id;
+    p.receive(json!("anthropic/opus")).unwrap();
+    p.protocol
+        .process(
+            *proc_id,
+            process::Event::Exited(process::Exit {
+                code: Some(0),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "hello".into());
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
+    let config = json!([
+        {"id":"model","name":"Model","type":"select","currentValue":"anthropic/opus",
+         "options":[{"value":"anthropic/opus","name":"Opus"}]},
+        {"id":"mode","name":"Mode","type":"select","currentValue":"build",
+         "options":[{"value":"build","name":"Build"},{"value":"plan","name":"Plan"}]},
+        {"id":"effort","name":"Reasoning","type":"select","currentValue":"high",
+         "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}
+    ]);
+    let mut output = p
+        .receive(json!({"id":new["id"],"result":{"sessionId":"s","configOptions":config}}))
+        .unwrap();
+    let Output::Options(specs) = output.remove(0) else {
+        panic!("expected catalog")
+    };
+    assert_eq!(specs[0].default, "current");
+    assert_eq!(specs[1].default, "current");
+    assert_eq!(specs[2].default, "current");
+    let prompt = send(&mut ws, output);
+    assert_eq!(prompt["method"], "session/prompt");
+    let options = &ws.get(id).unwrap().options;
+    assert_eq!(
+        options.get("model").map(String::as_str),
+        Some("anthropic/opus")
+    );
+    assert_eq!(options.get("mode").map(String::as_str), Some("build"));
+    assert_eq!(options.get("reasoning").map(String::as_str), Some("high"));
 }
