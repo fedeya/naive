@@ -1003,6 +1003,7 @@ impl Client {
                         | AgentEvent::Signal { run, .. }
                         | AgentEvent::Background { run, .. }
                         | AgentEvent::Context { run, .. }
+                        | AgentEvent::Options { run, .. }
                         | AgentEvent::Directory { run, .. } => {
                             if self.runs.get(&uuid) != Some(&run.index) {
                                 return Ok(Msg::Wake);

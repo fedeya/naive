@@ -108,6 +108,7 @@ impl Agents {
                 if let AgentEvent::Turn { run, .. }
                 | AgentEvent::Background { run, .. }
                 | AgentEvent::Context { run, .. }
+                | AgentEvent::Options { run, .. }
                 | AgentEvent::Directory { run, .. }
                 | AgentEvent::Signal { run, .. } = &mut event
                     && let Some(s) = app.workspace().get(run.session)

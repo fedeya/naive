@@ -32,6 +32,7 @@ fn line(id: String, row: TextRow) -> SourceLine {
         let span = |s: &str| Span {
             text: s.into(),
             style: style.tone.into(),
+            background: None,
             bold: style.bold,
             italic: style.italic,
         };

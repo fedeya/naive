@@ -316,6 +316,8 @@ pub struct Session {
     /// Choices made for this session. The rest follow the defaults.
     pub options: Settings,
     pub options_revision: u64,
+    options_run: Option<RunId>,
+    dirty_options: std::collections::BTreeSet<String>,
     /// Selected provider for the next submission, including a pending switch.
     pub backend: Option<String>,
     /// Where the session is in the user's workflow. Lua chooses the names and
@@ -392,6 +394,8 @@ impl Session {
             revision: 0,
             options,
             options_revision: 0,
+            options_run: None,
+            dirty_options: std::collections::BTreeSet::new(),
             backend,
             stage,
             parent,
@@ -1083,6 +1087,7 @@ impl Workspace {
 
     pub fn set_option(&mut self, id: SessionId, option: String, value: String) {
         if let Some(session) = self.sessions.get_mut(id.0) {
+            session.dirty_options.insert(option.clone());
             session.options.insert(option, value);
             session.options_revision += 1;
         }
@@ -1113,6 +1118,8 @@ impl Workspace {
             }
             session.local.send_failed = false;
             session.backend = Some(backend);
+            session.options_run = None;
+            session.dirty_options.clear();
             session.options_revision += 1;
         }
         true
@@ -1389,6 +1396,23 @@ impl Workspace {
                 .filter(|s| s.background.0 == Some(run) && s.context != Some(context))
                 .map(|s| s.context = Some(context))
                 .is_some(),
+            AgentEvent::Options { run, options } => self
+                .sessions
+                .get_mut(run.session.0)
+                .filter(|s| !s.deleted && s.options_run == Some(run))
+                .is_some_and(|s| {
+                    let mut changed = false;
+                    for (key, value) in options {
+                        if !s.dirty_options.contains(&key) && s.options.get(&key) != Some(&value) {
+                            s.options.insert(key, value);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        s.options_revision += 1;
+                    }
+                    changed
+                }),
             AgentEvent::History {
                 session,
                 conversation,

@@ -87,11 +87,27 @@ The function takes no arguments and runs before the key goes anywhere. Keep it f
 
 ## Review a Git diff
 
-Press `gd` or run `:diff` to open `git diff` on the right in the session's working directory. This shows unstaged changes to tracked files.
+Press `gd` or run `:diff` to open a native diff review split on the right for the session's working directory. Typing `:diff ` completes built-in scopes and recent Git branches:
 
-Run `:diff main` to review changes since your branch diverged from `main`. This includes committed, staged and unstaged changes to tracked files. You can also use another branch, a remote-tracking branch like `origin/main`, a tag or a commit.
+- `:diff` — unstaged changes plus untracked files
+- `:diff staged` (or `--staged`) — staged index changes
+- `:diff all` (or `HEAD`) — all uncommitted changes (staged + unstaged + untracked)
+- `:diff last` — the latest commit (`HEAD~1..HEAD`), or any commit SHA / range such as `:diff HEAD~2..HEAD`
+- `:diff main` (or `origin/main`) — branch changes since the merge base
+- `:diff -- src/auth.lua` or `:diff main -- runtime/lua/` — restrict any scope to specific files or directories
 
-Git uses your configured pager, including `delta`. If paging is disabled, Naive uses `less` to keep the split open. In `less`, use `j` and `k` to scroll, `/` to search and `q` to close. To see newer changes, quit with `q` and open the diff again.
+Inside the diff view:
+
+- `]h` / `[h` jump between hunks, `]f` / `[f` jump between files, `]c` / `[c` jump between inline comments, `f` opens a quick file picker, and `F` toggles the file sidebar (shown automatically on wide windows). Jumps record in the [jump list](guide.md#shortcuts).
+- `t` (or clicking the scope label in the header) switches between working tree (`unstaged` + untracked), `staged`, branch vs. default branch, or a custom Git ref without closing the viewer.
+- `a` stages or unstages the current hunk (or untracked file), and `A` stages or unstages the whole file.
+- `m` marks the current file as reviewed (`✓`), collapses it, and jumps to the next unreviewed file. Generated lockfiles start collapsed.
+- `s` toggles synchronized side-by-side vs. unified layout (on wide or zoomed windows), and `U` / `u` expand or shrink surrounding context lines (`3` → `12` → `40` → full file).
+- `c` opens a multiline comment composer (`Ctrl-n` inserts a newline, `Ctrl-s` inserts a `suggestion` code block) on the current line, hunk, file, or Visual (`v` / `V`) selection. `e` edits, `R` resolves or reopens, and `d` deletes a comment; `C` clears all comments.
+- `S` formats all unresolved inline comments with file paths, line ranges, and code excerpts into the session's draft without auto-sending. When the agent finishes a turn, the diff refreshes automatically, flags sent comments whose lines changed as `updated`, and keeps comments and reviewed state across close and reopen.
+- `gf` opens the file at the current diff line in your editor, `x` reverts an unstaged hunk after confirmation, `Q` exports comments or hunks when a `naive.quickfix` plugin is installed, `ih` selects a patch hunk (`yih` copies it), `Tab` / `z1`–`z3` manage folds, `r` refreshes manually, and `q` closes the split.
+
+To open Git's external terminal pager (`delta` or `less`) instead, run `:diffpager [base]` or set `naive.g.diff_viewer = "pager"` in `init.lua`.
 
 ## Navigate between Neovim and Naive
 

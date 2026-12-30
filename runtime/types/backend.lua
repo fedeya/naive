@@ -88,6 +88,7 @@
 ---@field directory fun(self: Naive.Run, path: string) Report the absolute directory where the agent works now, even after finish.
 ---@field background fun(self: Naive.Run, count: integer) Report work that outlives the turn, even after finish.
 ---@field context fun(self: Naive.Run, used: integer, limit: integer) Report the tokens in the conversation and in the model's window.
+---@field options fun(self: Naive.Run, values: table<string, string>) Report active session option values from the backend, even after finish.
 
 ---@class Naive.HistoricalTurn
 ---@field native_turn_id? string Stable ID within the native conversation.

@@ -242,6 +242,7 @@ impl TableBlock {
                     .map(|(text, s)| Span {
                         text: text.into(),
                         style: s.tone.into(),
+                        background: None,
                         bold: s.bold,
                         italic: s.italic,
                     })
