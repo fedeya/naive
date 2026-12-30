@@ -69,23 +69,19 @@ pub enum TerminalCommand {
 }
 enum Endpoint {
     Local(PtyHost),
-    Shared(
-        u64,
-        mpsc::UnboundedSender<TerminalCommand>,
-        RefCell<Option<String>>,
-    ),
+    Shared(u64, mpsc::UnboundedSender<TerminalCommand>),
 }
 impl Endpoint {
     fn foreground_process(&self) -> Option<String> {
         match self {
             Self::Local(p) => p.foreground_process(),
-            Self::Shared(_, _, name) => name.borrow().clone(),
+            Self::Shared(..) => None,
         }
     }
     fn write(&self, bytes: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
         match self {
             Self::Local(p) => p.write(bytes),
-            Self::Shared(id, tx, _) => tx
+            Self::Shared(id, tx) => tx
                 .send(TerminalCommand::Write(*id, bytes))
                 .map_err(|_| TrySendError::Disconnected(vec![])),
         }
@@ -294,7 +290,7 @@ impl Terminal {
         drain(&mut emulator);
         let hold = hold(&mut emulator).map_err(io::Error::other)?;
         Ok(Self {
-            pty: Rc::new(Endpoint::Shared(id, tx, RefCell::default())),
+            pty: Rc::new(Endpoint::Shared(id, tx)),
             proposed: None,
             emulator,
             hold,
@@ -309,11 +305,6 @@ impl Terminal {
             last_bell: None,
             started: Instant::now(),
         })
-    }
-    pub(super) fn set_process(&self, name: Option<String>) {
-        if let Endpoint::Shared(_, _, process) = &*self.pty {
-            process.replace(name);
-        }
     }
     pub(super) fn viewport_offset(&self) -> Option<u64> {
         if self.emulator.is_viewport_active().unwrap_or(true) {
@@ -506,7 +497,7 @@ impl Terminal {
     }
 
     fn resize(&mut self, size: PtySize) -> io::Result<()> {
-        if let Endpoint::Shared(id, tx, _) = &*self.pty {
+        if let Endpoint::Shared(id, tx) = &*self.pty {
             if self.proposed != Some(size) {
                 tx.send(TerminalCommand::Resize(*id, size))
                     .map_err(io::Error::other)?;

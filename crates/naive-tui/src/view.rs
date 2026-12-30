@@ -33,6 +33,7 @@ pub fn render(
     options: Options,
     layout: &mut impl Workspace,
     children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
+    titles: &std::collections::HashMap<naive_client::ResourceId, crate::SharedTitle>,
 ) -> Hits {
     let palette = &Palette(layout.theme());
     let appearance = options.appearance;
@@ -52,7 +53,7 @@ pub fn render(
         return hits;
     }
 
-    workspace(frame, app, layout, editors, children, &mut hits);
+    workspace(frame, app, layout, editors, children, titles, &mut hits);
     hits.report(app);
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance, &hits) {
         hits = Hits {
@@ -332,6 +333,7 @@ fn workspace(
     layout: &mut impl Workspace,
     editors: &mut Editors,
     children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
+    titles: &std::collections::HashMap<naive_client::ResourceId, crate::SharedTitle>,
     hits: &mut Hits,
 ) {
     let palette = &Palette(layout.theme());
@@ -346,10 +348,15 @@ fn workspace(
     };
     let mut polls_local_titles = false;
     let panes = layout.compose_with_titles(app, body.width, body.height, cursor, &mut |id| {
-        children.get(&id).map(|term| {
+        let shared = titles.get(&id);
+        if let Some(process) = shared.and_then(|title| title.process.as_ref()) {
+            return Some(process.clone());
+        }
+        if let Some(term) = children.get(&id) {
             polls_local_titles |= term.is_local();
-            term.title()
-        })
+            return Some(term.title());
+        }
+        shared.map(|title| title.detached_osc.clone())
     });
     if polls_local_titles {
         hits.redraw_after(std::time::Duration::from_secs(1));
@@ -993,6 +1000,7 @@ pub(super) mod tests {
             },
             runtime,
             &mut Default::default(),
+            &Default::default(),
         )
     }
 
@@ -1087,6 +1095,7 @@ pub(super) mod tests {
                         Options::default(),
                         &mut runtime,
                         &mut Default::default(),
+                        &Default::default(),
                     );
                 })
                 .unwrap();
@@ -1645,6 +1654,7 @@ pub(super) mod tests {
                         Options::default(),
                         &mut config.runtime,
                         &mut Default::default(),
+                        &Default::default(),
                     );
                 })
                 .unwrap();

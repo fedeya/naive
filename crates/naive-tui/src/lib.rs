@@ -49,6 +49,12 @@ enum PrefixInput {
     Run(Binding),
 }
 
+#[derive(Default)]
+struct SharedTitle {
+    process: Option<String>,
+    detached_osc: String,
+}
+
 pub struct Tui {
     pub appearance: Appearance,
     screen: screen::Screen,
@@ -61,6 +67,7 @@ pub struct Tui {
     children: HashMap<ResourceId, terminal::Terminal>,
     attaching: HashMap<ResourceId, Vec<Event>>,
     terminal_scroll: HashMap<ResourceId, u64>,
+    terminal_titles: HashMap<ResourceId, SharedTitle>,
     /// The terminal where a mouse button went down.
     dragging: Option<naive_client::PanelId>,
     divider: Option<naive_client::Divider>,
@@ -90,6 +97,7 @@ impl Tui {
             children: HashMap::new(),
             attaching: HashMap::new(),
             terminal_scroll: HashMap::new(),
+            terminal_titles: HashMap::new(),
             dragging: None,
             divider: None,
             press: None,
@@ -196,9 +204,7 @@ impl Tui {
     pub fn terminal_process(&mut self, app: &mut App, id: u64, title: String) {
         let resource = ResourceId::Terminal(id);
         let name = (!title.is_empty()).then_some(title);
-        if let Some(child) = self.children.get(&resource) {
-            child.set_process(name.clone());
-        }
+        self.terminal_titles.entry(resource).or_default().process = name.clone();
         app.set_foreground(
             resource,
             naive_client::Foreground::new(move || name.clone()),
@@ -219,6 +225,8 @@ impl Tui {
         let resource = ResourceId::Terminal(id);
         self.attaching.remove(&resource);
         if let Some(child) = self.children.remove(&resource) {
+            let title = self.terminal_titles.entry(resource).or_default();
+            child.osc_title().clone_into(&mut title.detached_osc);
             if let Some(offset) = child.viewport_offset() {
                 self.terminal_scroll.insert(resource, offset);
             } else {
@@ -239,6 +247,9 @@ impl Tui {
         let resource = ResourceId::Terminal(id);
         let input = self.attaching.remove(&resource).unwrap_or_default();
         let mut child = terminal::Terminal::shared(id, size, tx, bytes)?;
+        if let Some(title) = self.terminal_titles.get_mut(&resource) {
+            title.detached_osc.clear();
+        }
         let saved = self.terminal_scroll.remove(&resource);
         if let Some(old) = self.children.get(&resource) {
             child.resume_view(old);
@@ -267,6 +278,7 @@ impl Tui {
             self.attaching.remove(&resource);
             self.children.remove(&resource);
             self.terminal_scroll.remove(&resource);
+            self.terminal_titles.remove(&resource);
             app.terminal_exited(resource);
             if active {
                 app.notify("Terminal closed".into());
@@ -455,6 +467,7 @@ impl Tui {
                 },
                 workspace,
                 &mut self.children,
+                &self.terminal_titles,
             );
             self.pending.cancel_unfocused(app.panel());
             self.editors.cancel_unfocused(app, self.hits.vim);
@@ -1134,11 +1147,9 @@ mod prefetch_tests {
         }
     }
 
-    #[tokio::test]
-    async fn title_queries_only_schedule_redraw_for_local_terminals() {
+    async fn shared_terminal() -> (App, Tui, TitleLayout) {
         let mut app = App::default();
         app.open("/work".into());
-        let conversation = ResourceId::Conversation(app.current().unwrap().id);
         let (tx, rx) = mpsc::channel(1);
         let mut tui = Tui::new(rx);
         let (close, _closed) = tokio::sync::oneshot::channel();
@@ -1157,13 +1168,6 @@ mod prefetch_tests {
         .unwrap();
         assert_eq!(tui.next_command(&mut app).await, None);
 
-        let mut layout = TitleLayout {
-            resource: conversation,
-            panes: vec![],
-        };
-        tui.draw(&mut app, &mut layout);
-        assert!(tui.hits.redraw_at.is_none());
-
         app.register_terminal(
             7,
             TerminalSpec {
@@ -1175,6 +1179,97 @@ mod prefetch_tests {
         let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
         tui.attach_terminal(7, naive_pty::PtySize::default(), cmd_tx, &[])
             .unwrap();
+        let layout = TitleLayout {
+            resource: ResourceId::Terminal(7),
+            panes: vec![],
+        };
+        (app, tui, layout)
+    }
+
+    impl TitleLayout {
+        fn label(&mut self, app: &mut App, tui: &mut Tui) -> &str {
+            tui.draw(app, self);
+            assert!(tui.hits.redraw_at.is_none());
+            &self.panes[0].text.as_ref().unwrap().lines[0].spans[0].text
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_terminal_title_tracks_process_across_detach_and_reattach() {
+        let (mut app, mut tui, mut layout) = shared_terminal().await;
+        tui.terminal_process(&mut app, 7, "vim".into());
+        assert_eq!(layout.label(&mut app, &mut tui), "vim");
+        tui.detach_terminal(7);
+        assert_eq!(layout.label(&mut app, &mut tui), "vim");
+
+        tui.terminal_process(&mut app, 7, "cargo".into());
+        assert_eq!(app.terminals()[0].process().as_deref(), Some("cargo"));
+        assert_eq!(layout.label(&mut app, &mut tui), "cargo");
+        tui.attach_terminal(7, tui.terminal_size(), mpsc::unbounded_channel().0, &[])
+            .unwrap();
+        assert_eq!(layout.label(&mut app, &mut tui), "cargo");
+        tui.feed_terminal(&mut app, 7, vec![]);
+        assert!(app.terminals().is_empty());
+        assert_eq!(layout.label(&mut app, &mut tui), "");
+    }
+
+    #[tokio::test]
+    async fn shared_terminal_clears_osc_title_on_empty_snapshot() {
+        let (mut app, mut tui, mut layout) = shared_terminal().await;
+        let size = tui.terminal_size();
+        let mut responder = Responder::new(size).unwrap();
+        let title = b"\x1b]2;build\x07";
+        responder.process(title);
+        tui.feed_terminal(&mut app, 7, title.to_vec());
+        assert_eq!(layout.label(&mut app, &mut tui), "build");
+        tui.detach_terminal(7);
+        responder.process(b"\x1b]2;\x07");
+        assert_eq!(layout.label(&mut app, &mut tui), "build");
+
+        let snapshot = responder.snapshot(64 << 20).unwrap();
+        tui.attach_terminal(7, size, mpsc::unbounded_channel().0, &snapshot)
+            .unwrap();
+        assert_eq!(layout.label(&mut app, &mut tui), "");
+        tui.detach_terminal(7);
+        assert_eq!(layout.label(&mut app, &mut tui), "");
+    }
+
+    #[tokio::test]
+    async fn shared_terminal_keeps_osc_title_under_process_until_exit() {
+        let (mut app, mut tui, mut layout) = shared_terminal().await;
+        tui.feed_terminal(&mut app, 7, b"\x1b]2;  build  \x07".to_vec());
+        assert_eq!(layout.label(&mut app, &mut tui), "build");
+        tui.terminal_process(&mut app, 7, "make".into());
+        assert_eq!(layout.label(&mut app, &mut tui), "make");
+        tui.detach_terminal(7);
+        tui.terminal_process(&mut app, 7, String::new());
+        assert_eq!(app.terminals()[0].process(), None);
+        assert_eq!(layout.label(&mut app, &mut tui), "build");
+        let size = tui.terminal_size();
+        let mut responder = Responder::new(size).unwrap();
+        responder.process(b"\x1b]2;build\x07");
+        let snapshot = responder.snapshot(64 << 20).unwrap();
+        tui.attach_terminal(7, size, mpsc::unbounded_channel().0, &snapshot)
+            .unwrap();
+        assert_eq!(layout.label(&mut app, &mut tui), "build");
+        tui.feed_terminal(&mut app, 7, b"\x1b]2;test\x07".to_vec());
+        assert_eq!(layout.label(&mut app, &mut tui), "test");
+        tui.feed_terminal(&mut app, 7, b"\x1b]2;\x07".to_vec());
+        assert_eq!(layout.label(&mut app, &mut tui), "");
+        tui.feed_terminal(&mut app, 7, b"\x1b]2;done\x07".to_vec());
+        tui.detach_terminal(7);
+        assert_eq!(layout.label(&mut app, &mut tui), "done");
+        tui.feed_terminal(&mut app, 7, vec![]);
+        assert_eq!(layout.label(&mut app, &mut tui), "");
+    }
+
+    #[tokio::test]
+    async fn title_queries_only_schedule_redraw_for_local_terminals() {
+        let (mut app, mut tui, mut layout) = shared_terminal().await;
+        layout.resource = ResourceId::Conversation(app.current().unwrap().id);
+        tui.draw(&mut app, &mut layout);
+        assert!(tui.hits.redraw_at.is_none());
+
         layout.resource = ResourceId::Terminal(7);
         tui.draw(&mut app, &mut layout);
         assert!(tui.hits.redraw_at.is_none());

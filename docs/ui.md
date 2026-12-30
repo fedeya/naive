@@ -2188,7 +2188,7 @@ ui.root(function(ctx)
 end)
 ```
 
-For labels that depend on available space, pass `ui.text(function(width, height) ... end, opts)`. The function receives the measured size in cells and returns an array of lines. During that call `naive.terminals.title(resource)` looks up a foreground title and requests periodic redraws for quiet programs. Outside text rendering this function returns `nil`. See the [bundled tab labels](../runtime/lua/naive/components/tabs.lua). Scrolling workspace text still requires a string.
+For labels that depend on available space, pass `ui.text(function(width, height) ... end, opts)`. The function receives the measured size in cells and returns an array of lines. During that call `naive.terminals.title(resource)` returns the foreground process name or falls back to the terminal’s OSC title. Shared terminals keep receiving process changes while hidden and retain the last known OSC title. Reattaching uses the restored OSC title even when it is empty. Only local terminals request periodic redraws for title updates. Outside text rendering this function returns `nil`. See the [bundled tab labels](../runtime/lua/naive/components/tabs.lua). Scrolling workspace text still requires a string.
 
 ### Choosing windows in Lua
 
