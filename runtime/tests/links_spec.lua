@@ -1,5 +1,15 @@
 local t = require("test")
 
+local pending
+naive.keymap.set("n", "Z", function()
+  pending()
+end)
+
+local function act(app, fn)
+  pending = fn
+  app:feed("Z")
+end
+
 local function reply(text)
   naive.sessions.turns = function() return { { items = { { kind = "message", text = text } } } } end
 end
@@ -205,4 +215,70 @@ t.it("stops a remote link from falling through to a local opener when focus chan
   naive.terminals.open = function() error("unexpected local editor") end
   t.eq(true, editor.open_link("/work/main.lua", {}))
   t.eq(nil, host)
+end)
+
+t.it("uses the window resource session host when opening a link with gx", function(app)
+  naive.g.hide_sidebar = true
+  app:open("/work/local")
+  app:panes(120, 30)
+  app:turn("Check /work/local/main.rs", "Done")
+  local remote_id = app:mount("studio", { { cwd = "/remote/work", title = "Remote" } })[1]
+  act(app, function()
+    naive.sessions.focus(remote_id)
+  end)
+  app:turn("Check /remote/work/main.rs", "Done")
+  act(app, function()
+    naive.sessions.focus(1)
+  end)
+  app:panes(120, 30)
+  local seen = {}
+  local links = require("naive.links")
+  local remove = links.register(function(link, _, host)
+    seen[#seen + 1] = { link = link, host = host }
+    return true
+  end)
+  act(app, function()
+    local remote = assert(naive.sessions.list({ id = remote_id })[1])
+    naive.windows.open(remote.conversation, { split = "right" })
+  end)
+  app:panes(120, 30)
+  act(app, function()
+    local remote = assert(naive.sessions.list({ id = remote_id })[1])
+    local win = assert(naive.windows.find { resource = remote.conversation, visible = true })
+    t.eq(remote_id, win.resource.session)
+    assert(naive.ui.document_action("@window:" .. win.id .. ":naive.history", function(ctx)
+      local pos = assert(ctx.document:item_bounds("1/item/0:"))
+      ctx.reader:move { item = pos.item, line = pos.line, byte = 6 }
+    end))
+  end)
+  app:panes(120, 30)
+  act(app, function()
+    local remote = assert(naive.sessions.list({ id = remote_id })[1])
+    local win = assert(naive.windows.find { resource = remote.conversation, visible = true })
+    assert(naive.ui.document_action("@window:" .. win.id .. ":naive.history", function(ctx)
+      links.open_at(ctx)
+    end))
+  end)
+  act(app, function()
+    local local_session = assert(naive.sessions.list({ id = 1 })[1])
+    local win = assert(naive.windows.find { resource = local_session.conversation, visible = true })
+    t.eq(1, win.resource.session)
+    assert(naive.ui.document_action("@window:" .. win.id .. ":naive.history", function(ctx)
+      local pos = assert(ctx.document:item_bounds("1/item/0:"))
+      ctx.reader:move { item = pos.item, line = pos.line, byte = 6 }
+    end))
+  end)
+  app:panes(120, 30)
+  act(app, function()
+    local local_session = assert(naive.sessions.list({ id = 1 })[1])
+    local win = assert(naive.windows.find { resource = local_session.conversation, visible = true })
+    assert(naive.ui.document_action("@window:" .. win.id .. ":naive.history", function(ctx)
+      links.open_at(ctx)
+    end))
+  end)
+  remove()
+  t.eq({
+    { link = "/remote/work/main.rs", host = "studio" },
+    { link = "/work/local/main.rs", host = false },
+  }, seen)
 end)

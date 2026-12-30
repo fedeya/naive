@@ -1,6 +1,5 @@
 //! Unified diffs with line numbers. Counts in each hunk header tell its lines
 //! apart from file headers, which can start with the same characters.
-use super::{MUTED, Run, TextRow, TextStyle, Writer, glyphs, wrap};
 
 struct Hunk {
     old: usize,
@@ -27,11 +26,6 @@ impl Hunk {
             new_left,
         })
     }
-
-    fn last(&self) -> usize {
-        let old = self.old.saturating_add(self.old_left);
-        old.max(self.new.saturating_add(self.new_left))
-    }
 }
 
 /// One source line before any wrapping, highlighting or gutter layout.
@@ -41,17 +35,12 @@ pub struct DiffLine<'a> {
     pub old_line: Option<usize>,
     pub new_line: Option<usize>,
     pub path: Option<&'a str>,
-    start: usize,
-    in_hunk: bool,
 }
 
 pub fn parse_diff(text: &str) -> impl Iterator<Item = DiffLine<'_>> {
     let mut hunk: Option<Hunk> = None;
     let mut path = None;
-    let mut offset = 0;
     text.split_inclusive('\n').map(move |raw| {
-        let start = offset;
-        offset += raw.len();
         let line = raw.trim_end_matches(['\n', '\r']);
         hunk = hunk.take().filter(|h| h.old_left != 0 || h.new_left != 0);
         let mut row = DiffLine {
@@ -60,8 +49,6 @@ pub fn parse_diff(text: &str) -> impl Iterator<Item = DiffLine<'_>> {
             old_line: None,
             new_line: None,
             path,
-            start,
-            in_hunk: false,
         };
         if let Some(next) = Hunk::parse(line) {
             hunk = Some(next);
@@ -69,8 +56,7 @@ pub fn parse_diff(text: &str) -> impl Iterator<Item = DiffLine<'_>> {
             return row;
         }
         let sign = line.chars().next().unwrap_or(' ');
-        if let Some(h) = &mut hunk {
-            row.in_hunk = true;
+        let in_hunk = if let Some(h) = &mut hunk {
             if !matches!(sign, '+' | '\\') && h.old_left > 0 {
                 row.old_line = Some(h.old);
                 h.old = h.old.saturating_add(1);
@@ -81,9 +67,12 @@ pub fn parse_diff(text: &str) -> impl Iterator<Item = DiffLine<'_>> {
                 h.new = h.new.saturating_add(1);
                 h.new_left -= 1;
             }
-        }
+            true
+        } else {
+            false
+        };
         row.kind = match sign {
-            _ if !row.in_hunk
+            _ if !in_hunk
                 && ["+++ ", "--- ", "diff ", "index "]
                     .iter()
                     .any(|h| line.starts_with(h)) =>
@@ -94,7 +83,7 @@ pub fn parse_diff(text: &str) -> impl Iterator<Item = DiffLine<'_>> {
             '-' => "removed",
             '\\' => "note",
             ' ' => "context",
-            _ if !row.in_hunk => "file",
+            _ if !in_hunk => "file",
             _ => "context",
         };
         let name = match row.kind {
@@ -124,208 +113,9 @@ pub fn parse_diff(text: &str) -> impl Iterator<Item = DiffLine<'_>> {
     })
 }
 
-const ADDED: TextStyle = TextStyle::tone("diff.added");
-const REMOVED: TextStyle = TextStyle::tone("diff.removed");
-const FILE: TextStyle = TextStyle {
-    tone: "info",
-    bold: true,
-    italic: false,
-};
-
-pub(super) fn rows(text: &str, width: usize) -> Vec<TextRow> {
-    let last = text.lines().filter_map(Hunk::parse).map(|h| h.last()).max();
-    let digits = last.map_or(0, |n| n.to_string().len());
-    let digits = if width < digits + 16 { 0 } else { digits };
-    let blank_gutter = if digits > 0 {
-        " ".repeat(digits + 1)
-    } else {
-        String::new()
-    };
-    let registry = limn::lang::all();
-    let mut cached_ext: Option<&str> = None;
-    let mut cached_grammar: Option<&limn::Grammar> = None;
-    let mut writer = Writer::default();
-    for row in parse_diff(text) {
-        let (style, background) = match row.kind {
-            "added" => (ADDED, Some("diff.added")),
-            "removed" => (REMOVED, Some("diff.removed")),
-            "file" => (FILE, None),
-            "context" => (TextStyle::default(), None),
-            _ => (MUTED, None),
-        };
-        let number = row.new_line.or(row.old_line);
-        let gutter = (digits > 0 && row.in_hunk).then(|| match number {
-            Some(n) => format!("{n:>digits$} "),
-            None => blank_gutter.clone(),
-        });
-        let language = row
-            .path
-            .filter(|_| number.is_some())
-            .and_then(|path| path.rsplit_once('.'))
-            .map_or("", |(_, ext)| ext);
-        let grammar = if language.is_empty() {
-            None
-        } else {
-            if cached_ext != Some(language) {
-                cached_ext = Some(language);
-                cached_grammar = registry.lookup(language);
-            }
-            cached_grammar
-        };
-        content(
-            &mut writer,
-            row.text,
-            row.start,
-            width,
-            gutter.as_deref(),
-            &blank_gutter,
-            (style, background),
-            language,
-            grammar,
-            registry,
-        );
-    }
-    writer.rows
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Each diff line borrows its text and styles from the current hunk"
-)]
-fn content(
-    writer: &mut Writer,
-    line: &str,
-    start: usize,
-    width: usize,
-    gutter: Option<&str>,
-    blank_gutter: &str,
-    (style, background): (TextStyle, Option<&'static str>),
-    language: &str,
-    grammar: Option<&limn::Grammar>,
-    registry: &limn::Registry,
-) {
-    let sign = usize::from(background.is_some());
-    let rest = if background.is_some() {
-        TextStyle::default()
-    } else {
-        style
-    };
-    let part = |from: usize, to: usize, style| Run {
-        text: line[from..to].into(),
-        source: start + from..start + to,
-        style,
-        added: false,
-        single: false,
-    };
-    let runs = [part(0, sign, style), part(sign, line.len(), rest)];
-    let mut glyphs = glyphs(&runs);
-    if let Some(grammar) = grammar
-        && !glyphs.is_empty()
-    {
-        super::syntax::highlight_with_grammar(&mut glyphs[1..], language, grammar, registry);
-    }
-    let gutter_len = gutter.map_or(0, str::len);
-    for (index, range) in wrap(&glyphs, width.saturating_sub(gutter_len).max(1), false)
-        .into_iter()
-        .enumerate()
-    {
-        let prefix = if index == 0 {
-            gutter.unwrap_or("")
-        } else if gutter_len > 0 {
-            &blank_gutter[..gutter_len]
-        } else {
-            ""
-        };
-        let source = glyphs.get(range.start).map_or(start, |g| g.source);
-        let join = super::joined(&glyphs, range.start);
-        let tabs = super::tabs(&glyphs[range.clone()], gutter_len);
-        let line = glyphs[range].iter().map(|g| (g.text, g.style));
-        let parts = [(prefix, MUTED)].into_iter().chain(line);
-        writer.push(source, parts, background);
-        let row = writer.rows.last_mut().unwrap();
-        (row.inset, row.join, row.tabs) = (gutter_len, join, tabs);
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        TextFormat,
-        tests::{ordered, texts},
-    };
     use super::parse_diff;
-
-    #[test]
-    fn syntax_follows_the_file_and_leaves_gutters_and_signs_alone() {
-        let diff = "/app/a.rs\n@@ -1 +1 @@\n-let x = 1;\n+let x = 2;\n--- a/b.py\n+++ b/b.py\n@@ -0,0 +1 @@\n+def run():\n/app/c.unknown\n@@ -0,0 +1 @@\n+def run():";
-        let rows = TextFormat::Diff.rows(diff, 30);
-        ordered(&rows);
-        for (row, sign, tone) in [
-            (&rows[2], "-", "diff.removed"),
-            (&rows[3], "+", "diff.added"),
-        ] {
-            let spans: Vec<_> = row.spans().map(|(s, style)| (s, style.tone)).collect();
-            assert_eq!(
-                &spans[..3],
-                &[("1 ", "muted"), (sign, tone), ("let", "syntax.keyword")]
-            );
-        }
-        assert!(
-            rows[7]
-                .spans()
-                .any(|(s, style)| s == "def" && style.tone == "syntax.keyword")
-        );
-        assert!(
-            rows[10]
-                .spans()
-                .any(|(s, style)| s == "def run():" && style.tone.is_empty())
-        );
-    }
-
-    #[test]
-    fn hunk_counts_separate_changes_from_file_headers() {
-        let diff = "/app/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -9,3 +9,3 @@ fn main\n same\n--- old\n+++ new\n end\n/app/b.rs\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file";
-        let rows = TextFormat::Diff.rows(diff, 60);
-        ordered(&rows);
-        assert_eq!(
-            texts(&rows),
-            [
-                "/app/main.rs",
-                "--- a/main.rs",
-                "+++ b/main.rs",
-                "@@ -9,3 +9,3 @@ fn main",
-                " 9  same",
-                "10 --- old",
-                "10 +++ new",
-                "11  end",
-                "/app/b.rs",
-                "@@ -0,0 +1 @@",
-                " 1 +x",
-                "\\ No newline at end of file",
-            ]
-        );
-        let backgrounds: Vec<_> = rows.iter().filter_map(|r| r.background).collect();
-        assert_eq!(backgrounds, ["diff.removed", "diff.added", "diff.added"]);
-        let signs: Vec<_> = rows[5].spans().map(|(t, s)| (t, s.tone)).collect();
-        assert_eq!(
-            signs,
-            [("10 ", "muted"), ("-", "diff.removed"), ("-- old", "")]
-        );
-    }
-
-    #[test]
-    fn long_lines_wrap_beside_their_number() {
-        let rows = TextFormat::Diff.rows("@@ -1 +1 @@\n-a\n+0123456789012345678901", 20);
-        ordered(&rows);
-        let wrapped = ["1 +01234567890123456", "  78901"];
-        assert_eq!(texts(&rows)[2..], wrapped);
-        assert_eq!(rows[3].background, Some("diff.added"));
-        assert_eq!(
-            texts(&TextFormat::Diff.rows("@@ -1 +1 @@\n-a", 11))[1],
-            "-a"
-        );
-        assert_eq!(texts(&TextFormat::Diff.rows("-a\n+b", 30)), ["-a", "+b"]);
-    }
 
     #[test]
     fn parse_coordinates_before_layout() {
@@ -343,6 +133,33 @@ mod tests {
                 (Some(9), Some(2)),
                 (None, None),
                 (None, Some(4))
+            ]
+        );
+    }
+
+    #[test]
+    fn hunk_counts_separate_changes_from_file_headers() {
+        let diff = "/app/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -9,3 +9,3 @@ fn main\n same\n--- old\n+++ new\n end\n/app/b.rs\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file";
+        let rows: Vec<_> = parse_diff(diff).collect();
+        let summary: Vec<_> = rows
+            .iter()
+            .map(|r| (r.kind, r.old_line, r.new_line, r.path))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("file", None, None, Some("/app/main.rs")),
+                ("header", None, None, Some("main.rs")),
+                ("header", None, None, Some("main.rs")),
+                ("hunk", None, None, Some("main.rs")),
+                ("context", Some(9), Some(9), Some("main.rs")),
+                ("removed", Some(10), None, Some("main.rs")),
+                ("added", None, Some(10), Some("main.rs")),
+                ("context", Some(11), Some(11), Some("main.rs")),
+                ("file", None, None, Some("/app/b.rs")),
+                ("hunk", None, None, Some("/app/b.rs")),
+                ("added", None, Some(1), Some("/app/b.rs")),
+                ("note", None, None, Some("/app/b.rs")),
             ]
         );
     }

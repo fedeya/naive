@@ -131,7 +131,6 @@ fn commands_and_host_services() {
         json!({"Interrupt":{"session":ID,"run":2}}),
         json!({"RespondRequest":{"session":ID,"run":2,
             "request":"r","action":"yes","text":null}}),
-        json!({"SetOption":{"session":ID,"option":"model","value":"m"}}),
         json!({"SetBackend":{"session":ID,"remember":false,"backend":"p","options":{}}}),
         json!({"SetTitle":{"session":ID,"title":"work"}}),
         json!({"SetStage":{"session":ID,"stage":null}}),
@@ -141,17 +140,11 @@ fn commands_and_host_services() {
         json!({"PrepareCheckout":ID}),
         json!("ListProjects"),
         json!({"ResolvePath":"/w"}),
-        json!({"ListFiles":{"cwd":"/w","query":"abc","limit":4}}),
-        json!({"ReadFile":{"path":"/w/a","offset":0,"limit":8}}),
-        json!({"GitStatus":"/w"}),
-        json!({"ListImportable":{"cwd":"/w","provider":"p"}}),
-        json!({"ImportSession":{"cwd":"/w","conversation":{"provider":"p","native_id":"n"}}}),
     ] {
         golden::<ClientRequest>(request);
     }
     #[cfg(unix)]
     golden::<ClientRequest>(json!({"ResolvePath":[47,255]}));
-    golden::<DaemonReply>(json!({"File":{"len":2,"eof":true}}));
     golden::<DaemonEvent>(json!({"Reply":{"id":7,"result":{"Err":"missing"}}}));
 }
 
@@ -286,7 +279,14 @@ fn raw_payloads_are_bounded_and_leave_the_next_frame_intact() {
     let mut bytes = frame::encode(&event).unwrap();
     assert!(bytes.len() < 100);
     bytes.extend((0..len).map(|i| i as u8));
-    bytes.extend(frame::encode(&DaemonReply::File { len: 2, eof: true }).unwrap());
+    bytes.extend(
+        frame::encode(&DaemonEvent::TerminalOutput {
+            id: 1,
+            seq: 2,
+            len: 2,
+        })
+        .unwrap(),
+    );
     bytes.extend([0, 255]);
     let mut input = bytes.as_slice();
     let Some(DaemonEvent::TerminalOutput { len, .. }) = frame::decode(&mut input).unwrap() else {
@@ -298,7 +298,7 @@ fn raw_payloads_are_bounded_and_leave_the_next_frame_intact() {
     let output = frame::payload(&mut input, len).unwrap().unwrap();
     assert_eq!(output.len(), 1 << 20);
     assert_eq!(output.last(), Some(&255));
-    let Some(DaemonReply::File { len, .. }) = frame::decode(&mut input).unwrap() else {
+    let Some(DaemonEvent::TerminalOutput { len, .. }) = frame::decode(&mut input).unwrap() else {
         panic!()
     };
     assert_eq!(

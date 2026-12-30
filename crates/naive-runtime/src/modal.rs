@@ -109,7 +109,6 @@ pub(crate) struct Grammar {
     bindings: Rc<Bindings>,
     text: Table,
     reader: Table,
-    reader_bindings: Bindings,
     pub lent: RefCell<Option<Table>>,
     layers: RefCell<HashMap<(bool, String, String), Table>>,
     serial: Cell<u64>,
@@ -234,7 +233,6 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
         bindings,
         text,
         reader: lua.create_table()?,
-        reader_bindings: Bindings::default(),
         lent: Default::default(),
         layers: Default::default(),
         serial: Default::default(),
@@ -253,7 +251,7 @@ impl Grammar {
 
     pub fn reader_command(&self, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
         Parser {
-            bindings: &self.reader_bindings,
+            bindings: None,
             scope: Scope::Draft,
             spec: &self.reader,
         }
@@ -317,7 +315,7 @@ impl Grammar {
 
     fn parser(&self, scope: Scope) -> Parser<'_> {
         Parser {
-            bindings: &self.bindings,
+            bindings: Some(&self.bindings),
             scope,
             spec: &self.text,
         }
