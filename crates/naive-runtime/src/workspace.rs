@@ -2121,7 +2121,7 @@ enum Leaf {
         follow: Option<bool>,
         reveal: bool,
         render: Option<Function>,
-        projection: Option<Function>,
+        projection: Option<Value>,
     },
     Document(String, String, Table),
     Text {
@@ -2340,7 +2340,15 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                         follow: node.get("follow")?,
                         reveal: node.get("reveal")?,
                         render: node.get("render")?,
-                        projection: node.get("projection")?,
+                        projection: match node.get::<Value>("projection")? {
+                            Value::Nil => None,
+                            value @ (Value::Function(_) | Value::Table(_)) => Some(value),
+                            _ => {
+                                return Err(Error::runtime(
+                                    "Expected a transcript projection function or table",
+                                ));
+                            }
+                        },
                     }
                 }
                 "document" => Leaf::Document(key, title, node.clone()),

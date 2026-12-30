@@ -2553,6 +2553,26 @@ fn windows_find_the_links_of_a_message_once_per_change() {
 }
 
 #[test]
+fn windows_accept_a_group_projection_table() {
+    let mut screen = linked_screen("right.projection = naive.transcript.views.summary");
+    let run = screen.start("Look");
+    add_call(&mut screen, run, "alpha");
+    screen.delta(run, "reply", "Final answer");
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::turn(
+            run,
+            Change::Finished(naive_client::Outcome::Completed),
+        )),
+    );
+    let (_, lines) = screen.render(120);
+    let text = lines.join("\n");
+    assert!(text.contains("Read alpha"), "{text}");
+    assert!(text.contains("Worked"), "{text}");
+    assert!(text.contains("Final answer"), "{text}");
+}
+
+#[test]
 fn equal_messages_and_other_projections_find_their_own_links() {
     let mut screen = linked_screen("");
     let run = screen.start("Look");

@@ -598,13 +598,12 @@ function ui.select(items, opts, choose) end
 ---@field frames Naive.Line[] A single frame stays still.
 
 ---@class Naive.Fold
----@field key string Unique within a turn.
----@field series_end? boolean Keep this turn’s trailing blocks visible and end the series.
----@field series? fun(turns: Naive.TranscriptTurn[], view: {window: integer, width: integer}): Naive.Line Summary for consecutive turns starting with this fold.
+---@field key string Unique within a turn or group.
 ---@field summary Naive.Line
 ---@field children Naive.Node[]
 
 ---@class Naive.TranscriptTurn
+---@field uuid? string Stable UUID for a saved turn.
 ---@field notice? string
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field session Naive.SessionId
@@ -617,7 +616,11 @@ function ui.select(items, opts, choose) end
 ---@field activity? string Temporary activity key during a running turn.
 ---@field error? string
 
----@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
+---@class Naive.TranscriptGroupProjection
+---@field join fun(prev: Naive.TranscriptTurn, next: Naive.TranscriptTurn): boolean
+---@field render fun(turns: Naive.TranscriptTurn[], view: {window: integer, width: integer}): Naive.Node[]
+
+---@alias Naive.TranscriptProjection (fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[])|Naive.TranscriptGroupProjection
 
 ---@class Naive.TranscriptFooterContext
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
