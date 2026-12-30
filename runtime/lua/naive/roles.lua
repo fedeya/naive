@@ -105,6 +105,9 @@ local function without_client()
   naive.commands.add = nothing
   naive.commands.open = wrong("naive.commands.open")
   naive.colorscheme = nothing
+  naive.markdown.blocks = {}
+  naive.markdown.register, naive.markdown.clear = nothing, nothing
+  naive.markdown.on_change = ignored
 
   local ui = naive.ui
   ui.root, ui.redraw, ui.float, ui.panel = nothing, nothing, ignored, nothing

@@ -1,6 +1,7 @@
 local api = require("naive.review.api")
 local ui = require("naive.ui")
 local images = require("naive.review.images")
+local markdown = require("naive.markdown")
 local checks = require("naive.review.checks")
 local rows = require("naive.review.rows")
 local order = require("naive.review.order")
@@ -13,6 +14,10 @@ end
 local function gutter(row, parts)
   local prefix = " "
   if row.fold then
+    if row.line.indent then
+      prefix = prefix .. row.line.indent
+      table.remove(parts, 1)
+    end
     local space, rest = parts[1].text:match("^(%s*)▾ (.*)$")
     if space then
       prefix = prefix .. space
@@ -40,10 +45,22 @@ function M.get(pr)
   if cached then
     return cached
   end
-  local doc = { buffer = pr.buffers[key], rows = rows(pr), images = {}, targets = {}, ends = {}, data = pr.data }
+  local doc = {
+    buffer = pr.buffers[key],
+    rows = rows(pr),
+    images = {},
+    fences = {},
+    targets = {},
+    ends = {},
+    data = pr.data,
+  }
   local items = {}
   for i, row in ipairs(doc.rows) do
     doc.targets[row.id] = row
+    local block = row.code_block or (row.line and row.line.code_block)
+    if block then
+      doc.fences[block.language] = true
+    end
     for _, url in ipairs(row.line.images or {}) do
       local image = images.source(url)
       if image then
@@ -67,7 +84,7 @@ function M.get(pr)
         or fold:match("^hunk:")
         or fold:match("^step:")
       )
-    if fold and row.thread then
+    if fold and row.thread and (fold:match("^thread:") or fold:match("^inline:")) then
       closed = row.hunk ~= nil or row.thread.isResolved or row.thread.isOutdated
     end
     local source = row.source and (row.source.raw or row.source.text)
@@ -196,7 +213,7 @@ end
 local function report_filter(targets, reports)
   return function(id)
     local row = targets[id]
-    return row.full == nil or row.full == (reports[row.parent] == true)
+    return row.full == nil or row.full == (reports[row.report_owner or row.parent] == true)
   end
 end
 
@@ -224,6 +241,9 @@ function M.mount(pr)
     navigate = pr.navigation[doc.buffer],
     decorate = function(pos, width, cell)
       local row = doc.targets[pos.item]
+      if row.code_block then
+        markdown.resolve(row.code_block.language, row.code_block.text)
+      end
       if row.fit then
         local strips, column = row.fit(width, cell)
         return { graphics = { { column = column, pixels = strips[pos.row_index].pixels } } }

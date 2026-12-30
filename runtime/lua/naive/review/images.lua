@@ -12,7 +12,7 @@ local hosts = {
 local function source(url)
   if #url > 8192 or url:find('[%c%s"\\]') then return end
   local host, path = url:match("^https://([%w.-]+)(/[^?#]+)")
-  if not host or path:lower():match("%.svg$") then return end
+  if not host then return end
   if hosts[host] then
     if host ~= "raw.githubusercontent.com" then return host .. path end
     return url
@@ -80,26 +80,35 @@ function M.new(changed)
   end
 
   function gallery.insert(items)
-    if count == 0 then return items end
+    local has_rendered = false
+    for _, item in ipairs(items) do
+      if item.rendered_image then
+        has_rendered = true
+        break
+      end
+    end
+    if count == 0 and not has_rendered then return items end
     local rows, images, positions = {}, {}, {}
 
-    local function preview(url)
-      local key = source(url)
-      local image = cache[key] and cache[key].image
+    local function register(key, image)
       if not image then return end
-      local index = positions[key]
+      local index = key and positions[key]
       if not index then
         images[#images + 1] = image
         index = #images
-        positions[key] = index
+        if key then positions[key] = index end
       end
       return image, function() viewer.show(images, index) end
     end
 
-    local function append(item, n, image, open)
+    local function preview(url)
+      local key = source(url)
+      return register(key, cache[key] and cache[key].image)
+    end
+
+    local function append(item, id, image, open, alt)
       local indent = 1 + naive.str.width(item.line.indent or "")
-      local alt = item.line.image_alts and item.line.image_alts[n] or "Image"
-      local media = { width_px = image.width, height_px = image.height, column = indent, max_rows = M.height, alt = alt }
+      local media = { width_px = image.width, height_px = image.height, column = indent, max_rows = M.height, alt = alt or "Image" }
       local sizes = {}
       local function fit(width, cell)
         local w, h = cell and cell.width, cell and cell.height
@@ -114,19 +123,26 @@ function M.new(changed)
         return lines, column
       end
       rows[#rows + 1] = {
-        id = "image:" .. item.id .. ":" .. n,
+        id = id,
         line = {}, thread = item.thread, parent = item.parent, full = item.full, file = item.file, hunk = item.hunk,
-        open_image = open, image = image, fit = fit, media = media,
+        code_block = item.code_block, open_image = open, image = image, fit = fit, media = media,
       }
     end
 
     for _, item in ipairs(items) do
-      rows[#rows + 1] = item
-      for n, url in ipairs(item.line.images or {}) do
-        local image, open = preview(url)
-        if image then
-          if not item.open_image then item.open_image, item.image = open, image end
-          append(item, n, image, open)
+      if item.rendered_image then
+        local spec = item.rendered_image
+        local image, open = register(spec.image.graphic, spec.image)
+        if image then append(item, item.id, image, open, spec.alt) end
+      else
+        rows[#rows + 1] = item
+        for n, url in ipairs(item.line.images or {}) do
+          local image, open = preview(url)
+          if image then
+            if not item.open_image then item.open_image, item.image = open, image end
+            local alt = item.line.image_alts and item.line.image_alts[n] or "Image"
+            append(item, "image:" .. item.id .. ":" .. n, image, open, alt)
+          end
         end
       end
     end

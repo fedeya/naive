@@ -51,6 +51,13 @@ impl TextStyle {
 
 const MUTED: TextStyle = TextStyle::tone("muted");
 
+/// Metadata shared across the rendered rows of a language-tagged code block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeBlock {
+    pub language: Arc<str>,
+    pub text: Arc<str>,
+}
+
 /// Source bytes before layout, terminal columns on a rendered row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextAction {
@@ -87,6 +94,8 @@ pub struct TextRow {
     pub join: Option<String>,
     /// Where this row draws the cells of a table.
     pub cells: Option<Box<Cells>>,
+    /// The fenced code block this row belongs to, when tagged with a language.
+    pub code_block: Option<Arc<CodeBlock>>,
 }
 
 /// The cells that a row of a table shows on one row of the screen.
