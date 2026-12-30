@@ -243,6 +243,7 @@ headless!(document_lists, "runtime/tests/headless/document_lists.lua");
 headless!(rows, "runtime/tests/headless/rows.lua");
 headless!(worktrunk, "runtime/tests/headless/worktrunk.lua");
 headless!(jumplist, "runtime/tests/headless/jumplist.lua");
+headless!(local_diff, "runtime/tests/headless/local_diff.lua");
 headless!(example, "examples/headless.lua");
 
 /// Run a script with the Epic plugin installed.

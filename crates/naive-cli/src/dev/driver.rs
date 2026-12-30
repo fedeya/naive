@@ -144,6 +144,9 @@ impl Preview {
             p.app.default_backend.clone(),
             p.backend.capabilities(),
         ))?;
+        for options in p.backend.options()? {
+            p.update(Msg::BackendOptions(p.app.default_backend.clone(), options))?;
+        }
         if let (Some(first), Some(recording)) = (first, recording) {
             p.command(first)?;
             let scratch = p

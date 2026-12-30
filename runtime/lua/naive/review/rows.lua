@@ -5,6 +5,7 @@ local checks = require("naive.review.checks")
 local markdown = require("naive.markdown")
 local timestamp = require("naive.timestamp")
 local compact = require("naive.review.bots")
+local render = require("naive.diff.render")
 local span = ui.span
 
 local function text(value, fallback)
@@ -33,7 +34,7 @@ local function join(left, right)
 end
 
 local function stats(file)
-  return { span("+" .. file.additions, "accent"), span("  −" .. file.deletions, "removed") }
+  return { span("+" .. file.additions, "success"), span("  −" .. file.deletions, "removed") }
 end
 
 local function decorate(lines)
@@ -405,42 +406,37 @@ local function attach(buffer, row, threads)
   end
 end
 
-local function highlighted(file, part)
-  if not part.highlighted or part.renderer ~= ui.diff then
-    part.highlighted = ui.diff(part.lines, nil, { path = file.filename, logical = true })
-    part.renderer = ui.diff
+local function attach_discussions(buffer, row, anchors, old_line, new_line, add, hunk, gallery)
+  if not anchors then return end
+  local left = old_line and anchors["LEFT" .. old_line]
+  local right = new_line and anchors["RIGHT" .. new_line]
+  local discussions = left or right
+  if left and right then
+    discussions = { table.unpack(left) }
+    for _, thread in ipairs(right) do discussions[#discussions + 1] = thread end
   end
-  return part.highlighted
+  attach(buffer, row, discussions)
+  for _, thread in ipairs(discussions or {}) do discussion(thread, add, hunk, gallery) end
 end
 
-local function patch_rows(file, hunk, add, anchors, buffer, gallery)
-  local lines = highlighted(file, hunk)
-  for index, line in ipairs(lines) do
-    local first = index == 1
-    local side = line.new_line and "R" .. line.new_line or line.old_line and "L" .. line.old_line
-    local id = first and hunk.key or "patch:" .. (side or "note" .. index) .. ":" .. hunk.key
-    local row = add(line, nil, first and hunk.key or nil, id)
-    if not first then
-      row.parent = hunk.key
-    end
-    row.file, row.hunk = hunk.position, hunk.key
-    row.source = hunk.lines[line.source]
-    if anchors then
-      local left = line.old_line and anchors["LEFT" .. line.old_line]
-      local right = line.new_line and anchors["RIGHT" .. line.new_line]
-      local discussions = left or right
-      if left and right then
-        discussions = { table.unpack(left) }
-        for _, thread in ipairs(right) do
-          discussions[#discussions + 1] = thread
-        end
-      end
-      attach(buffer, row, discussions)
-      for _, thread in ipairs(discussions or {}) do
-        discussion(thread, add, hunk, gallery)
-      end
-    end
-  end
+local function patch_rows(file, hunk, add, anchors, buffer, pr)
+  local split = pr and pr.effective_layout == "split" and pr.doc_width and pr.doc_width >= 88
+  render.emit_hunk(file.filename, hunk, function(line, fold, id)
+    return add(line, nil, fold, id)
+  end, {
+    layout = pr and pr.effective_layout,
+    width = pr and pr.doc_width,
+    header_width = split and pr.doc_width or nil,
+    fallback_raw = true,
+    lead = "  ",
+    on_header = function(hrow)
+      hrow.file = hunk.position
+    end,
+    on_row = function(row)
+      row.file = hunk.position
+      attach_discussions(buffer, row, anchors, row.old_line, row.new_line, add, hunk, pr and pr.gallery)
+    end,
+  })
 end
 
 local function files(pr, add, buffer)
@@ -466,22 +462,20 @@ local function files(pr, add, buffer)
     local changes = stats(file)
     local label = path:gsub("%c", " ")
     local dir, name = label:match("^(.-)([^/]+)$")
-    local header = buffer:fold(
-      file.key,
-      join({
-        span("   ▾  ", "accent"),
-        span(dir or "", "muted"),
-        span(name or label, "accent", true),
-      }, changes),
-      function()
-        if #file.hunks == 0 then
-          add("    No patch available · open on GitHub", "muted")
-        end
-        for _, hunk in ipairs(file.hunks) do
-          patch_rows(file, hunk, add, anchors[path], buffer, pr.gallery)
-        end
+    local file_header = join({
+      span("   ▾  ", "accent"),
+      span(dir or "", "muted"),
+      span(name or label, "text", true),
+    }, changes)
+    file_header.background = "diff.file"
+    local header = buffer:fold(file.key, file_header, function()
+      if #file.hunks == 0 then
+        add("    No patch available · open on GitHub", "muted")
       end
-    )
+      for _, hunk in ipairs(file.hunks) do
+        patch_rows(file, hunk, add, anchors[path], buffer, pr)
+      end
+    end)
     header.file = position
     attach(buffer, header, anchors[path] and anchors[path].file)
   end
@@ -537,16 +531,23 @@ local function commits(pr, add, buffer)
       else
         for _, file in ipairs(patch.files) do
           local key = row.id .. ":file:" .. file.filename
-          add(join({ span(file.filename, "info", true) }, stats(file)), nil, nil, key)
+          local fhead = join({ span(file.filename, "text", true) }, stats(file))
+          fhead.background = "diff.file"
+          add(fhead, nil, nil, key)
           if type(file.patch) == "string" then
             file.lines = file.lines or diff.parse(file.patch)
+            local lines, ranges = render.highlight(file.filename, file)
+            local digits = render.max_digits({ file })
             local hunk
-            for index, line in ipairs(highlighted(file, file)) do
-              local patch = add(line, nil, nil, "commit-patch:" .. index .. ":" .. key)
+            for index, line in ipairs(lines) do
+              local styled = line.kind == "hunk"
+                  and render.hunk_header({ lines = { file.lines[line.source] } }, { fallback_raw = true })
+                or render.unified_line(line, ranges, { digits = digits, lead = "  " })
+              local patch_row = add(styled, nil, nil, "commit-patch:" .. index .. ":" .. key)
               if index == 1 or line.kind == "hunk" then
-                hunk = patch.id
+                hunk = patch_row.id
               end
-              patch.source, patch.hunk = file.lines[line.source], hunk
+              patch_row.source, patch_row.hunk = file.lines[line.source], hunk
             end
           else
             add("Patch unavailable on GitHub", "muted")
@@ -668,7 +669,7 @@ return function(pr)
     if item.line.images or item.rendered_image then
       illustrated = true
     end
-    if not item.source and not item.rendered_image then
+    if not item.source and not item.split_row and not item.rendered_image then
       table.insert(item.line, 1, span(" "))
     end
   end

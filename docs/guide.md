@@ -207,7 +207,7 @@ To edit next to the agent, focus the transcript and press `Ctrl-w e`. Neovim rec
 | Default keys | Action in a window group |
 |---|---|
 | `Ctrl-w e` / `Ctrl-w t` | Open Neovim on the right or a shell below. |
-| `gd` | [View unstaged changes](terminal.md#review-a-git-diff) on the right. Press `q` to close. |
+| `gd` | [Review local changes](terminal.md#review-a-git-diff) with inline comments on the right (`:diff [base]`). |
 | `Ctrl-w v` / `Ctrl-w s` | Open a live conversation view to the right or below. |
 | `Ctrl-w x` | Swap the focused window with its sibling. |
 | `Ctrl-w h/j/k/l` | Move focus left, down, up or right. |

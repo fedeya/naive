@@ -266,6 +266,7 @@ pub struct SourceRow {
 pub struct Span {
     pub text: String,
     pub style: String,
+    pub background: Option<String>,
     pub bold: bool,
     pub italic: bool,
 }
