@@ -29,7 +29,7 @@ end
 
 M.remove_context = M.register(function(req)
   if not req.split and not req.overlay and (req.uri:match("^github://") or req.uri:match("^epic://")) then
-    return { group = "context", direction = "right" }
+    return { group = "context", direction = "right", min_width = req.kind == "epic" and 32 or nil }
   end
 end)
 
@@ -411,12 +411,10 @@ function M.open(resource, opts, primary)
   local leaf = tree:open(resource, {
     target = (opts.split or opts.float) and win and win.group or nil,
     split = opts.split, overlay = opts.float, group = opts.tab and "session" or nil,
-    duplicate = opts.tab, min_width = 12, min_height = 4,
+    duplicate = opts.tab,
   })
   leaf.initial, leaf.primary = opts.state or leaf.initial, primary or leaf.primary
   if opts.tab then M.opened(selected, leaf.key, false) end
-  local split = tree:parent(leaf.key, "split")
-  if split and opts.collapse_below then split.min_width = math.max(split.min_width or 0, opts.collapse_below) end
   if opts.maximized then tree.zoomed = leaf.key end
   if zoom and opts.float then
     local overlay = tree:parent(leaf.key)

@@ -605,7 +605,7 @@ local resource = {
     return true
   end,
   restore = function()
-    return { split = "right", collapse_below = 100 }
+    return { split = "right" }
   end,
 }
 
@@ -685,10 +685,16 @@ local function show()
         if not notes then
           return naive.notify(reason or "Notes not found")
         end
-        return naive.windows.open(
-          naive.resources.get_or_create { uri = "epic://" .. id },
-          { reuse = true, collapse_below = 100 }
-        )
+        local uri = "epic://" .. id
+        local tree = naive.tabs.bundled() and naive.tabs.tree()
+        if tree then
+          for _, win in ipairs(naive.windows.list()) do
+            if win.uri == uri and tree:get(win.group) then
+              return naive.windows.focus(win.id)
+            end
+          end
+        end
+        return naive.windows.open(naive.resources.get_or_create { uri = uri }, { reuse = true })
       end
     end
     if session.links[link] then

@@ -41,7 +41,7 @@ app:lua([[
   tree:register(function(req)
     assert(req.session==1 and req.source.group=="chat" and req.kind=="sample")
     table.insert(calls,req.uri)
-    return {group="context",size=45,min_width=20,collapse_below=24,min_height=4}
+    return {group="context",size=45,min_width=24,min_height=4}
   end)
   naive.keymap.set("n","Q",function() open(goal) end)
   naive.keymap.set("n","W",function() open(b,"right") end)

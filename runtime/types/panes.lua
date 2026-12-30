@@ -5,7 +5,6 @@
 ---@field title? string
 ---@field min_width? integer
 ---@field min_height? integer
----@field collapse_below? integer
 ---@field reveal? boolean
 ---@field follow? boolean
 ---@field projection? Naive.TranscriptProjection

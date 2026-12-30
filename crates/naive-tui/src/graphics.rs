@@ -1103,7 +1103,7 @@ mod tests {
             data: "".into(),
         });
         let bounds = Rect::new(3, 4, 101, 40);
-        let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap();
+        let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1).unwrap();
         thumbnail.size = (400, 400);
         let strip = Strip::viewport(
             image,
@@ -1140,7 +1140,7 @@ mod tests {
                 height,
                 ..Default::default()
             });
-            let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap();
+            let mut thumbnail = Thumbnail::new(b"AAAAAA==", 1, 1).unwrap();
             thumbnail.size = (1600, 1601);
             Strip::viewport(
                 graphic,
@@ -1192,7 +1192,7 @@ mod tests {
             let bounds = Rect::new(0, 0, 80, 24);
             let mut buffer = Buffer::empty(bounds);
             let rgba = STANDARD.encode(vec![255; (side * side * 4) as usize]);
-            let samples = Arc::new(Thumbnail::new(rgba.as_bytes(), side, side, 1, 1).unwrap());
+            let samples = Arc::new(Thumbnail::new(rgba.as_bytes(), side, side).unwrap());
             let image = Arc::new(Graphic {
                 key: "icon".into(),
                 width: side,
@@ -1252,7 +1252,7 @@ mod tests {
             data: "A".repeat(8192).into(),
             ..Default::default()
         });
-        let samples = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap());
+        let samples = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1).unwrap());
         for zoom in [0.5, 0.75, 1.0, 2.0, 0.25] {
             let view = Viewport {
                 size: (1600, 960),
@@ -1298,7 +1298,7 @@ mod tests {
         };
         let bounds = Rect::new(1, 1, 100, 40);
         let place = |image, zoom, screen, cell| {
-            let thumbnail = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1, 1, 1).unwrap());
+            let thumbnail = Arc::new(Thumbnail::new(b"AAAAAA==", 1, 1).unwrap());
             let strip = Strip::viewport(
                 image,
                 bounds,

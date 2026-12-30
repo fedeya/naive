@@ -199,7 +199,7 @@ end, { desc = "files" })
 - **Images.** With an outer terminal that draws them, the PTY and the emulator learn the size of a cell in pixels, and Ghostty stores the images a program sends. Each frame, the [image reader](../crates/naive-tui/src/terminal/images.rs) copies the placements in view and the [painter](../crates/naive-tui/src/graphics.rs) of each attached terminal draws them as its own images. See [how the pixels travel](#images-and-the-kitty-graphics-protocol).
 - **Capabilities.** The child sees `xterm-256color` and true color. Naive disables host clipboard writes and image transfers from files outside the temporary directory. It reports pixel sizes only with an outer terminal that draws images. It does not advertise the clipboard to programs that ask. Only the attached client writes to stdout.
 
-The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. The [engine evaluation](../spikes/terminal-engine/README.md) includes the macOS override for 1.1.0. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
+The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
 
 ## Lua shortcuts available today
 

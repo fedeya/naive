@@ -1171,11 +1171,6 @@ end
 function naive.sessions.create(opts, done)
   assert(done == nil or type(done) == "function", "expected a creation callback")
   local parent = opts.parent and session_id(opts.parent)
-  assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
-  assert(not (opts.tab and opts.split), "choose a window or a split")
-  if opts.resource and not opts.tab and not opts.fresh then
-    return request("open", { resource = opts.resource, split = opts.split })
-  end
   local host = opts.host
   if parent then
     local source = assert(naive.sessions.list({ id = parent })[1], "unknown parent")

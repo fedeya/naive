@@ -425,8 +425,6 @@ pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Comman
         ),
         Binding::ToggleFold
         | Binding::FirstBlock
-        | Binding::PreviousTool
-        | Binding::NextTool
         | Binding::ScrollUp
         | Binding::ScrollDown
         | Binding::PageUp

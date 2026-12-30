@@ -502,6 +502,7 @@ impl Runtime {
                 }
             })?,
         )?;
+        markdown.set("links", lua.create_function(naive_backend::markdown_links)?)?;
         api.set("markdown", markdown)?;
         ui.set(
             "cursor",
@@ -1593,47 +1594,6 @@ impl Runtime {
         self.call(app, callback, args)
     }
 
-    pub fn list_importable(
-        &mut self,
-        app: &mut App,
-        cwd: PathBuf,
-        provider: String,
-        done: impl Fn(Result<Vec<naive_protocol::Importable>, String>) + 'static,
-    ) -> mlua::Result<()> {
-        let imports: Table = self
-            .lua
-            .globals()
-            .get::<Function>("require")?
-            .call("naive.import")?;
-        let callback = self.lua.create_function(move |_, items: Vec<Table>| {
-            let collect = || -> mlua::Result<_> {
-                let mut matches = vec![];
-                for item in items {
-                    if item.get::<String>("backend")? != provider
-                        || item.get::<PathBuf>("cwd")? != cwd
-                    {
-                        continue;
-                    }
-                    matches.push(naive_protocol::Importable {
-                        conversation: naive_client::ConversationRef {
-                            provider: provider.clone(),
-                            native_id: item.get("id")?,
-                        },
-                        cwd: naive_protocol::HostPath(cwd.clone()),
-                        title: item.get("title")?,
-                        updated_at: item.get::<Option<f64>>("updated")?.unwrap_or_default() as i64,
-                    });
-                }
-                Ok(matches)
-            };
-            done(collect().map_err(|e| e.to_string()));
-            Ok(())
-        })?;
-        let effect = self.call(app, imports.get("list")?, callback)?;
-        self.enqueue(effect);
-        Ok(())
-    }
-
     pub fn prepare(&mut self, app: &mut App, id: SessionId) -> mlua::Result<Effect> {
         let project = app.sessions()[id.index()].project().to_owned();
         let callback = self.checkouts.get("prepare")?;
@@ -2446,7 +2406,6 @@ impl Runtime {
                         resource,
                         spec.get("tab")?,
                         spec.get("right")?,
-                        spec.get("collapse_below")?,
                         spec.get("replace")?,
                         spec.get::<Option<String>>("placement")?.as_deref(),
                     )
@@ -3096,7 +3055,10 @@ fn image_rows(
     } else {
         (u32::from_lua(bounds, lua)?, u32::from_lua(rows, lua)?, cell)
     };
-    let mut image = crate::workspace::parse_thumbnail(&source, columns, rows)?;
+    if columns == 0 || rows == 0 {
+        return Err(mlua::Error::runtime("Invalid image body"));
+    }
+    let mut image = crate::workspace::parse_thumbnail(&source)?;
     if let Some(cell) = cell {
         let dimension = |name: &str| {
             cell.get::<Value>(name)?

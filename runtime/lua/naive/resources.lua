@@ -252,7 +252,7 @@ return function(lent, request, layout)
       if naive.tabs.bundled() and naive.tabs.open(resource, opts, primary) then return end
       request {
         action = "open_resource", resource = resource, tab = opts.tab, right = opts.split ~= "down",
-        collapse_below = opts.collapse_below or 0, replace = opts.replace,
+        replace = opts.replace,
         placement = not opts.split and place or nil,
         mounted = function(id) attach(id, resource, opts.state).primary = primary end,
       }
