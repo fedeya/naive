@@ -317,7 +317,7 @@
 
 ---@class Naive.Display
 ---@field register fun(rule: Naive.DisplayRule, opts?: Naive.DisplayOptions): fun() Newest rule runs first. Return nil to delegate. Call the returned function to unregister early.
----@field remove_context fun() Disable the default PR and Goal placement rule.
+---@field remove_context fun() Disable the default right-hand context group for PRs, Goals and local diffs.
 
 ---@class Naive.Tabs
 ---@field tree fun(id?: integer): Naive.PaneTree?

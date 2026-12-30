@@ -87,7 +87,7 @@ The function takes no arguments and runs before the key goes anywhere. Keep it f
 
 ## Review a Git diff
 
-Press `gd` or run `:diff` to open a native diff review split on the right for the session's working directory. Typing `:diff ` completes built-in scopes and recent Git branches:
+Press `gd` or run `:diff` to review changes in the session's working directory. By default, local diffs share the right-hand `context` tab group with PRs and Goals. Use `gt` and `gT` to switch tabs in the focused group. Typing `:diff ` completes built-in scopes and recent Git branches:
 
 - `:diff` — unstaged changes plus untracked files
 - `:diff staged` (or `--staged`) — staged index changes

@@ -103,19 +103,31 @@ local function active(view)
   return windows.visible(view.id) and resources.states(view.resource)[view.id] == view
 end
 
+local function find_diff(include_context)
+  local visible, hidden
+  for _, win in ipairs(windows.list()) do
+    if win.state and win.state.kind == diff_kind then
+      if win.visible then
+        if win.focused then
+          return win.state
+        end
+        visible = visible or win.state
+      elseif include_context then
+        local tree = naive.tabs.tree()
+        local parent = tree and tree:parent(win.group)
+        if parent and parent.name == "context" then
+          hidden = hidden or win.state
+        end
+      end
+    end
+  end
+  return visible or hidden
+end
+
 ---Return the focused or first visible local diff view.
 ---@return table?
 function M.current()
-  local first
-  for _, win in ipairs(windows.list()) do
-    if win.visible and win.state and win.state.kind == diff_kind then
-      if win.focused then
-        return win.state
-      end
-      first = first or win.state
-    end
-  end
-  return first
+  return find_diff(false)
 end
 
 local function publish(model, build_opts)
@@ -1320,12 +1332,14 @@ function M.open(base, opts)
     return naive.notify("Open a session before viewing a git diff")
   end
   opts = opts or {}
-  local previous = M.current()
+  local previous
+  if not opts.tab and not opts.split then
+    previous = find_diff(true)
+  end
   local resource = resources.get_or_create { uri = build_uri(base) }
   windows.open(resource, {
-    split = opts.tab and nil or (opts.split or "right"),
+    split = not opts.tab and opts.split or nil,
     tab = opts.tab or nil,
-    reuse = true,
     replace = previous and previous.id,
   })
   local model = models[resource]

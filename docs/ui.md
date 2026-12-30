@@ -1486,7 +1486,7 @@ Call `windows.focus_group(key)` from an action such as `toggle_log`. It requests
 
 ### Nested panes and display rules
 
-The bundled workspace owns a `require("naive.panes")` tree per session. Its root holds session tabs. Opening a PR or an existing Goal (`:epic`) adds a tab in the right-hand `context` group. Opening the same resource again selects its live view. Explicit `split = "right"` or `"down"` targets the focused leaf. Single tabs have no bar. Use `naive.tabs.tree()` to inspect the current tree and `tree:parent(win.group, "tabs")` to find the enclosing group and child index.
+The bundled workspace owns a `require("naive.panes")` tree per session. Its root holds session tabs. Opening a PR, an existing Goal (`:epic`) or a local diff (`:diff` or `gd`) adds a tab in the right-hand `context` group. Opening the same resource again selects its live view. Explicit `split = "right"` or `"down"` targets the focused leaf. Single tabs have no bar. Use `naive.tabs.tree()` to inspect the current tree and `tree:parent(win.group, "tabs")` to find the enclosing group and child index.
 
 The numbered bar shows root windows. The unnumbered bar belongs to its pane. Clicking a tab selects it in that bar.
 
@@ -1499,7 +1499,7 @@ The numbered bar shows root windows. The unnumbered bar belongs to its pane. Cli
 
 `:totab` moves a live split or overlay to its enclosing tab group. `:toright`, `:tobelow` and `:tofloat` move it beside or over its sibling. From a tab they use the previous tab as the destination. For example, select PR #141, then PR #155, and run `:toright` to compare them. Lua can call `naive.windows.move("right")`, `"down"`, `"float"` or `"tab"`. Moving keeps the reader, folds and selection.
 
-`naive.display.register(rule, opts)` runs rules newest first in every bundled tree. The first placement wins. Return nil to try the next rule. A rule in `init.lua` can override the bundled `context` placement for individual PRs or Goals. Call `naive.display.remove_context()` only to disable that fallback entirely.
+`naive.display.register(rule, opts)` runs rules newest first in every bundled tree. The first placement wins. Return nil to try the next rule. A rule in `init.lua` can override the bundled `context` placement for individual PRs, Goals or local diffs. Call `naive.display.remove_context()` only to disable that fallback entirely.
 
 Pass a [scope](state.md) to remove the rule on `scope:close()`, `scope:clear()` or a named reload. The returned function also removes just this rule. This plugin sends reports to the shared pane and respects explicit splits and overlays.
 
