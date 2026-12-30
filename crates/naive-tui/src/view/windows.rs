@@ -58,13 +58,17 @@ impl Screen {
     }
 
     fn render(&mut self, width: u16) -> (Hits, Vec<String>) {
+        self.render_with_editors(width, &mut Editors::default())
+    }
+
+    fn render_with_editors(&mut self, width: u16, editors: &mut Editors) -> (Hits, Vec<String>) {
         let mut term = Terminal::new(TestBackend::new(width, 18)).unwrap();
         let mut hits = Hits::default();
         term.draw(|frame| {
             hits = render(
                 frame,
                 &mut self.app,
-                &mut Editors::default(),
+                editors,
                 Options::default(),
                 &mut self.runtime,
                 &mut Default::default(),
@@ -148,6 +152,42 @@ impl Screen {
                 }),
             )),
         );
+    }
+}
+
+#[test]
+fn secondary_split_draft_reports_its_vim_mode_to_lua() {
+    let mut screen = Screen::without_sidebar();
+    screen.app.open("/second".into());
+    let other = screen.app.current().unwrap().id;
+    screen.render(120);
+    screen.lua(
+        "naive.windows.open(naive.sessions.list({ id = 1 })[1].conversation, { split = 'right' })",
+    );
+    let (hits, _) = screen.render(120);
+    let app = &mut screen.app;
+    let session = app.current().unwrap().id;
+    assert_ne!(session, other);
+    let draft = app.panels.prompt();
+    app.dispatch(Command::SetDraft {
+        session,
+        text: "hello".into(),
+    });
+    for (key, label) in [('v', " VISUAL "), ('R', " REPLACE ")] {
+        let app = &mut screen.app;
+        app.dispatch(Command::Normal);
+        app.panels.select_draft(other);
+        app.dispatch(Command::FocusPanel(draft));
+        assert_eq!(app.panel(), draft);
+        assert_ne!(draft, app.panels.prompt());
+        let mut editors = Editors::default();
+        let event = Event::Key(KeyEvent::from(KeyCode::Char(key)));
+        let editor = editors.vim_for(app, draft).unwrap();
+        if let Some(crate::editor::Edit::Changed(command)) = editor.handle(app, &hits, &event) {
+            app.dispatch(command);
+        }
+        let (_, lines) = screen.render_with_editors(120, &mut editors);
+        assert!(lines.last().unwrap().starts_with(label), "{lines:?}");
     }
 }
 

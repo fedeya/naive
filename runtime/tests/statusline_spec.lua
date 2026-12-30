@@ -35,6 +35,15 @@ t.it("renders live modes, Home and notices from the same node", function()
   assert(text:find("Quit? Confirm", 1, true) and not text:find("Home") and not text:find("Terminals"))
 end)
 
+t.it("falls back to normal for missing or unknown modes", function()
+  local mode
+  naive.mode = function() return mode end
+  local node = statusline(context())
+  t.eq(" NORMAL ", draw(node, 8))
+  mode = "unknown"
+  t.eq(" NORMAL ", draw(node, 8))
+end)
+
 t.it("allows plugins to replace, insert and prioritize measured variants", function()
   t.eq(naive.statusline, bar)
   local show = true
@@ -57,6 +66,10 @@ t.it("allows plugins to replace, insert and prioritize measured variants", funct
   local edges = draw(statusline(context()), 40)
   assert(edges:find("NORMAL ›") and edges:find("‹ new"), edges)
   t.eq(40, naive.str.width(edges))
+  bar.setup({ left = { "mode" }, center = {}, right = { "custom" }, separators = { right = "‹" } })
+  node = statusline(context())
+  t.eq(" NORMAL " .. string.rep(" ", 66) .. "‹ new ", draw(node, 80))
+  t.eq(" NORMAL  ‹ new ", draw(node, 15))
   bar.setup({ separators = "none" })
   assert(draw(statusline(context()), 60):find("NORMAL"))
 end)

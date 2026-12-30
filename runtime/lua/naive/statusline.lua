@@ -103,10 +103,13 @@ local function arrange(items, sep, line, fill)
       else
         close_section(item.zone)
         if item.zone == "right" and (not previous or previous.zone ~= "right") then
+          if previous then append(sep.gap) end
           append(fill)
-          append(sep.right, "muted")
-        end
-        if previous and (previous.section ~= "mode" or not background) then
+          if sep.right and sep.right ~= "" then
+            append(sep.right, "muted")
+            append(" ")
+          end
+        elseif previous and (previous.section ~= "mode" or not background) then
           append(previous.section == "mode" and "  " or sep.gap)
         end
         if background then

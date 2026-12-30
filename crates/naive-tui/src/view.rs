@@ -339,18 +339,26 @@ fn workspace(
     let palette = &Palette(layout.theme());
     let body = frame.area();
     let mode = naive_ui::EffectiveMode::current(app);
+    let panel = app.panel();
+    let prompt = panel == app.panels.prompt();
     let (cursor, mode) = if let Some(float) = app.float() {
         (
             naive_ui::DraftCursor::Inactive,
             editors.float(float).effective_mode(mode),
         )
-    } else if app.panel() == app.panels.prompt()
-        && let Some(editor) = editors.vim(app)
+    } else if (prompt
+        || app
+            .panels
+            .get(panel)
+            .is_some_and(|p| matches!(p.input, Some(naive_client::InputBuffer::Draft(_)))))
+        && let Some(editor) = editors.vim_for(app, panel)
     {
-        (
-            editor.draft_cursor(Some(app.mode())),
-            editor.effective_mode(mode),
-        )
+        let cursor = if prompt {
+            editor.draft_cursor(Some(app.mode()))
+        } else {
+            naive_ui::DraftCursor::Inactive
+        };
+        (cursor, editor.effective_mode(mode))
     } else {
         (naive_ui::DraftCursor::Inactive, mode)
     };

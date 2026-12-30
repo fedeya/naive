@@ -23,7 +23,7 @@ local modes = {
 }
 
 function M.mode()
-  local mode = modes[naive.mode()]
+  local mode = modes[naive.mode()] or modes.normal
   local function badge(label)
     return { ui.span(" " .. label .. " ", "statusline." .. mode[2], true) }
   end
