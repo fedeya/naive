@@ -3,8 +3,8 @@
 ---@class Naive.PaneView
 ---@field label? string Optional tab label.
 ---@field title? string
----@field min_width? integer
----@field min_height? integer
+---@field min_width? integer Defaults to 12 columns.
+---@field min_height? integer Defaults to 4 rows.
 ---@field reveal? boolean
 ---@field follow? boolean
 ---@field projection? Naive.TranscriptProjection

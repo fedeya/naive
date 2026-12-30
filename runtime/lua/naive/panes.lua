@@ -689,8 +689,8 @@ local function measure(node, ctx, opts)
   local plan = { node = node }
   if node.kind == "window" then
     plan.focused = ctx.focused_group == node.key
-    plan.width = math.max(1, node.min_width or 1)
-    plan.height = math.max(1, node.min_height or 1)
+    plan.width = math.max(1, node.min_width or 12)
+    plan.height = math.max(1, node.min_height or 4)
   elseif node.kind == "tabs" then
     local child = measure(node.children[node.active], ctx, opts)
     plan.child, plan.focused = child, child.focused

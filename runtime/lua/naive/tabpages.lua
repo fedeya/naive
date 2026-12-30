@@ -263,9 +263,7 @@ end
 function M.render(ctx, render, bar)
   local tree = M.tree()
   walk(tree.root, function(node)
-    if node.kind == "window" then
-      node.min_width, node.min_height = node.min_width or 12, node.min_height or 4
-    elseif node.kind == "split" then
+    if node.kind == "split" then
       node.size = node.size or half_toward_second
     elseif node.kind == "tabs" then
       node.bar = nil

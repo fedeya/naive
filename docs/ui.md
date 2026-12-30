@@ -1531,7 +1531,7 @@ Every node has a `kind` and a `key`. The [type definitions](../runtime/types/pan
 
 | Kind | Contents |
 | --- | --- |
-| `window` | A live `resource` and optional `title`, `render`, `projection`, `follow`, `reveal`, `min_width` and `min_height`. Open options accept the same view fields. |
+| `window` | A live `resource` and optional `title`, `render`, `projection`, `follow`, `reveal`, `min_width` (default 12 columns) and `min_height` (default 4 rows). Open options accept the same view fields. |
 | `split` | Two subtrees in `children`, with `direction`, `size` and `sizing` as in `ui.split`. |
 | `tabs` | Nonempty `children`, optional unique `name`, one-based `active` and previous index `history`. Give a composite tab a `title` to override its label. Set `bar = false` to hide this group’s bar, `true` to keep it visible, or supply `bar(group, select)` returning a one-row node. Bind clicks to `select(index)` from that callback. |
 | `overlay` | Two subtrees in `children`, base first and front second. |

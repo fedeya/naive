@@ -33,6 +33,25 @@ local function case(name, run)
   end
 end
 
+case("unconfigured panes include the divider in their minimum size", function(app)
+  app:lua([[
+    local function view(key)
+      return {kind="window",key=key,resource=named(key)}
+    end
+    install(pair(view("left"),{kind="split",direction="down",children={view("top"),view("bottom")}}))
+    tree:focus("bottom")
+  ]])
+  local function check(width, height, count)
+    app:resize(width, height)
+    assert(#app:inspect().windows == count, app:screen())
+    app:lua([[assert(wins.current().group=="bottom")]])
+  end
+  check(25, 9, 3)
+  check(24, 9, 2)
+  check(25, 8, 1)
+  check(25, 9, 3)
+end)
+
 case("reject a move before detaching", function(app)
   app:lua([[install(tabs("only",leaf("a")));tree:focus("a")]])
   app:lua([[
@@ -163,7 +182,7 @@ case("actual sidebar allocation", function(app)
   check(1)
   app:drag(60, 6, 30, 6)
   check(2)
-  app:lua([[local w,h=tree:minima({width=100,height=24});assert(w==61 and h==1)]])
+  app:lua([[local w,h=tree:minima({width=100,height=24});assert(w==61 and h==4)]])
 end)
 
 case("remember native focus and close in background", function(app)
