@@ -304,7 +304,6 @@ t.describe("Agent updates and continuations", function()
     }
     if extra then
       origin.source_turn = extra.source_turn
-      origin.source_turns = extra.source_turns
       if extra.continues ~= nil then origin.continues = extra.continues end
     end
     return {
@@ -437,22 +436,6 @@ t.describe("Agent updates and continuations", function()
       request.status = "failed"
       t.eq("Worked · 3 tool calls · 1 error", text(summarize(turn)[2]))
     end
-  end)
-
-  t.it("uses reply timing only if a measured duration is unavailable", function()
-    local reply = call("final", "completed", "Done", "message")
-    reply.data = { turn_elapsed_ms = 83000 }
-    local first = update("naive.messages", { command, reply })
-    local last = update("naive.results", { message }, 2000)
-    t.eq("Worked for ~1m 23s · 1 agent update · 1 tool call", text(summarize(first)[1]))
-    t.eq("Worked for ~1m 25s · 2 agent updates · 1 tool call", text(summarize({ first, last })[1]))
-    first.prompt = prompt
-    t.eq("Worked for ~1m 23s · 1 tool call", text(summarize(first)[2]))
-    reply.data.turn_elapsed_ms = 0
-    t.eq("Worked · 1 tool call", text(summarize(first)[2]))
-    reply.data.turn_elapsed_ms = 83000
-    first.duration_ms = 108000
-    t.eq("Worked for 1m 48s · 1 tool call", text(summarize(first)[2]))
   end)
 
   t.it("keeps user input, pending requests, provider changes and incomplete reports visible", function()

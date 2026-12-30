@@ -140,8 +140,7 @@
 ---@class Naive.Origin
 ---@field kind string Such as `my-plugin.build`.
 ---@field continues? boolean Whether this prompt continues earlier work automatically.
----@field source_turn? string Turn UUID that started the work this prompt continues.
----@field source_turns? string[] Turn UUIDs when one prompt combines several continuations.
+---@field source_turn? string|string[] Turn UUID(s) that started the work this prompt continues.
 ---@field data? any JSON value.
 
 ---@class Naive.TurnItem: Naive.TranscriptItem

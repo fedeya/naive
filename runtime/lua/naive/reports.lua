@@ -15,16 +15,19 @@ local M = {}
 ---@field text string
 ---@field origin Naive.Origin
 
-local function collect_sources(list)
-  local seen, turns = {}, {}
-  for _, value in ipairs(list) do
-    if type(value) == "string" and not seen[value] then
-      seen[value] = true
-      turns[#turns + 1] = value
-    end
+local function add_source(current, value)
+  if type(value) == "table" then
+    for _, item in ipairs(value) do current = add_source(current, item) end
+    return current
   end
-  if #turns == 1 then return turns[1], nil end
-  if #turns > 1 then return nil, turns end
+  if type(value) ~= "string" or current == value then return current end
+  if not current then return value end
+  if type(current) == "string" then return { current, value } end
+  for _, existing in ipairs(current) do
+    if existing == value then return current end
+  end
+  current[#current + 1] = value
+  return current
 end
 
 ---@param tasks Naive.TaskReport[]
@@ -32,7 +35,7 @@ end
 function M.results(tasks)
   local text = "Naive: " .. (#tasks == 1 and "a delegated task has" or #tasks .. " delegated tasks have")
     .. " finished. The quoted text was written by the agents, not by the user."
-  local agents, sources = {}, {}
+  local agents, source_turn = {}, nil
   for i, task in ipairs(tasks) do
     text = ("%s\n\n%s (%s, session_id %s) %s%s%s:\n"):format(text, task.title, task.agent, task.session, task.status,
       task.cwd and " in " .. task.cwd or "", task.background and ", with background work still running" or "")
@@ -42,15 +45,11 @@ function M.results(tasks)
       title = task.title, agent = task.agent, session = task.session, turn = task.turn, status = task.status,
       cwd = task.cwd, background = task.background or nil, first = first, last = #text,
     }
-    if task.source_turn then sources[#sources + 1] = task.source_turn end
+    source_turn = add_source(source_turn, task.source_turn)
   end
-  local source_turn, source_turns = collect_sources(sources)
   return {
     text = text,
-    origin = {
-      kind = "naive.results", continues = true, source_turn = source_turn, source_turns = source_turns,
-      data = { agents = agents },
-    },
+    origin = { kind = "naive.results", continues = true, source_turn = source_turn, data = { agents = agents } },
   }
 end
 
@@ -72,7 +71,7 @@ end
 ---@param messages Naive.AgentPrompt[]
 ---@return Naive.AgentPrompt
 function M.join(messages)
-  local text, agents, sources = "", {}, {}
+  local text, agents, source_turn = "", {}, nil
   for i, message in ipairs(messages) do
     if i > 1 then text = text .. "\n\n" end
     for _, agent in ipairs(message.origin.data.agents) do
@@ -81,17 +80,12 @@ function M.join(messages)
       moved.first, moved.last = agent.first + #text, agent.last + #text
       agents[#agents + 1] = moved
     end
-    if message.origin.source_turn then sources[#sources + 1] = message.origin.source_turn end
-    for _, turn in ipairs(message.origin.source_turns or {}) do sources[#sources + 1] = turn end
+    source_turn = add_source(source_turn, message.origin.source_turn)
     text = text .. message.text
   end
-  local source_turn, source_turns = collect_sources(sources)
   return {
     text = text,
-    origin = {
-      kind = "naive.messages", continues = true, source_turn = source_turn, source_turns = source_turns,
-      data = { agents = agents },
-    },
+    origin = { kind = "naive.messages", continues = true, source_turn = source_turn, data = { agents = agents } },
   }
 end
 

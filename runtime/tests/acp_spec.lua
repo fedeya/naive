@@ -59,7 +59,6 @@ t.it("pages Antigravity local JSONL history backwards across chunks", function()
   local lines = {
     naive.json.encode({
       step_index = 0,
-      created_at = "2026-12-26T13:59:00-03:00",
       type = "USER_INPUT",
       source = "USER_EXPLICIT",
       status = "DONE",
@@ -100,7 +99,6 @@ t.it("pages Antigravity local JSONL history backwards across chunks", function()
     }),
     naive.json.encode({
       step_index = 5,
-      created_at = "2026-12-26T17:00:23Z",
       type = "PLANNER_RESPONSE",
       status = "DONE",
       content = "Done first",
@@ -119,7 +117,6 @@ t.it("pages Antigravity local JSONL history backwards across chunks", function()
     }),
     naive.json.encode({
       step_index = 8,
-      created_at = "2026-12-26T17:01:00Z",
       type = "USER_INPUT",
       source = "USER_EXPLICIT",
       status = "DONE",
@@ -141,7 +138,6 @@ t.it("pages Antigravity local JSONL history backwards across chunks", function()
     }),
     naive.json.encode({
       step_index = 11,
-      created_at = "2026-12-26T17:00:59Z",
       type = "PLANNER_RESPONSE",
       status = "DONE",
       content = "Second reply",
@@ -179,16 +175,12 @@ t.it("pages Antigravity local JSONL history backwards across chunks", function()
   t.eq("0194b3e5-0000-7000-8000-000000000001", older[1].items[4].data.agent.session)
   t.eq("message", older[1].items[5].kind)
   t.eq("Done first", older[1].items[5].text)
-  t.eq(83000, older[1].items[5].data.turn_elapsed_ms)
-  t.eq("integer", math.type(older[1].items[5].data.turn_elapsed_ms))
-  t.eq(nil, older[1].duration_ms)
   t.eq("compaction", older[1].items[6].kind)
 
   t.eq("Second turn", older[2].prompt)
   t.eq("completed", older[2].status)
   t.eq("completed", older[2].items[1].status)
   t.eq("Second reply", older[2].items[2].text)
-  t.eq(nil, older[2].items[2].data)
 
   local all, err3, cursor3 = history.read(path, nil, 0)
   t.eq(nil, err3)

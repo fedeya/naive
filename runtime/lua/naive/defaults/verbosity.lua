@@ -5,8 +5,6 @@ local active = { queued = true, sending = true, working = true }
 local problems = { { "failed", "removed" }, { "declined", "warning" }, { "interrupted", "warning" } }
 local legacy_continuations = { ["naive.results"] = true, ["naive.messages"] = true, ["naive.move"] = true }
 
----@param count integer
----@param noun string
 local function plural(count, noun)
   return ("%d %s%s"):format(count, noun, count == 1 and "" or "s")
 end
@@ -16,10 +14,6 @@ local function add_counts(parts, calls, edits)
   if edits > 0 then parts[#parts + 1] = plural(edits, "edit") end
 end
 
----@param items Naive.TranscriptItem[]
----@param live boolean
----@param view {window: integer, width: integer}
----@return Naive.Line
 local function summary(items, live, view)
   local calls, edits, statuses, current = 0, 0, {}, nil
   for _, item in ipairs(items) do
@@ -49,8 +43,6 @@ local function summary(items, live, view)
   return line
 end
 
----@param turn Naive.TranscriptTurn
----@param item Naive.TranscriptItem
 local function in_review(turn, item)
   if item.kind ~= "edit" or item.status ~= "running" then return false end
   for _, request in ipairs(turn.requests or {}) do
@@ -92,7 +84,6 @@ local function compact(turn, view)
   return blocks
 end
 
----@param ms integer
 local function duration(ms)
   local seconds = ms // 1000
   if seconds == 0 then return "<1s" end
@@ -101,48 +92,25 @@ local function duration(ms)
   return ("%dh %dm"):format(seconds // 3600, seconds // 60 % 60)
 end
 
----@param item Naive.TranscriptItem
----@return Naive.Origin?
-local function prompt_origin(item)
+local function continuation(item)
+  if item.status ~= "completed" then return nil end
   local data = type(item.data) == "table" and item.data
-  if not data or data.previous_provider then return nil end
-  local origin = data.origin
-  return type(origin) == "table" and origin or nil
-end
-
----@param item Naive.TranscriptItem
-local function continuation_prompt(item)
-  if item.status ~= "completed" then return false end
-  local origin = prompt_origin(item)
-  if not origin then return false end
-  local continues = origin.continues == true or (origin.continues == nil and legacy_continuations[origin.kind] == true)
-  if not continues then return false end
-  local data = type(origin.data) == "table" and origin.data or nil
-  if origin.kind == "naive.move" and data and data.failed then return false end
-  local agents = data and data.agents
-  if origin.kind == "naive.results" then
-    if type(agents) ~= "table" or #agents == 0 then return false end
-    for _, agent in ipairs(agents) do
-      if type(agent) ~= "table" or agent.background or agent.status ~= "completed" then return false end
-    end
-  elseif type(agents) == "table" then
-    for _, agent in ipairs(agents) do
-      if type(agent) == "table" and agent.background then return false end
+  local origin = data and not data.previous_provider and type(data.origin) == "table" and data.origin
+  if not origin or not (origin.continues == true or (origin.continues == nil and legacy_continuations[origin.kind])) then
+    return nil
+  end
+  local odata = type(origin.data) == "table" and origin.data or nil
+  if origin.kind == "naive.move" and odata and odata.failed then return nil end
+  local agents = odata and odata.agents
+  if origin.kind == "naive.results" and (type(agents) ~= "table" or #agents == 0) then return nil end
+  for _, agent in ipairs(type(agents) == "table" and agents or {}) do
+    if type(agent) ~= "table" or agent.background or (origin.kind == "naive.results" and agent.status ~= "completed") then
+      return nil
     end
   end
-  return true
+  return origin
 end
 
----@param item Naive.TranscriptItem
-local function agent_update(item)
-  local origin = prompt_origin(item)
-  if not origin then return false end
-  if origin.kind == "naive.results" or origin.kind == "naive.messages" then return true end
-  local agents = type(origin.data) == "table" and origin.data.agents
-  return type(agents) == "table" and #agents > 0
-end
-
----@param turn Naive.TranscriptTurn
 local function clean_turn(turn)
   return turn.status == "done"
     and not turn.error
@@ -151,38 +119,31 @@ local function clean_turn(turn)
     and not (turn.requests and #turn.requests > 0)
 end
 
----@param item Naive.TranscriptItem
-local function human_steer(item)
-  return item.kind == "prompt" and not continuation_prompt(item)
+local function has_source(source, uuid)
+  if type(uuid) ~= "string" or uuid == "" then return false end
+  if source == uuid then return true end
+  if type(source) ~= "table" then return false end
+  for _, value in ipairs(source) do
+    if value == uuid then return true end
+  end
+  return false
 end
 
----@param turn Naive.TranscriptTurn
 local function last_human_steer(turn)
   for i = #turn.items, 1, -1 do
-    if human_steer(turn.items[i]) then return i end
+    if turn.items[i].kind == "prompt" and not continuation(turn.items[i]) then return i end
   end
 end
 
----@param prev Naive.TranscriptTurn
----@param next_turn Naive.TranscriptTurn
-local function yielded(prev, next_turn)
-  local origin = prompt_origin(next_turn.prompt)
-  if not origin then return false end
+local function yielded(prev, origin)
   local steer = last_human_steer(prev)
-  if not steer and type(prev.uuid) == "string" and prev.uuid ~= "" then
-    if origin.source_turn == prev.uuid then return true end
-    for _, uuid in ipairs(type(origin.source_turns) == "table" and origin.source_turns or {}) do
-      if uuid == prev.uuid then return true end
-    end
-  end
+  if not steer and has_source(origin.source_turn, prev.uuid) then return true end
   local sessions
   local agents = type(origin.data) == "table" and origin.data.agents
-  if type(agents) == "table" then
-    for _, agent in ipairs(agents) do
-      if type(agent) == "table" and type(agent.session) == "string" then
-        sessions = sessions or {}
-        sessions[agent.session] = true
-      end
+  for _, agent in ipairs(type(agents) == "table" and agents or {}) do
+    if type(agent) == "table" and type(agent.session) == "string" then
+      sessions = sessions or {}
+      sessions[agent.session] = true
     end
   end
   for i = (steer or 0) + 1, #prev.items do
@@ -196,45 +157,24 @@ local function yielded(prev, next_turn)
   return false
 end
 
----@param prev Naive.TranscriptTurn
----@param next_turn Naive.TranscriptTurn
 local function join_summary(prev, next_turn)
-  if not clean_turn(prev) or not clean_turn(next_turn) then return false end
-  if not continuation_prompt(next_turn.prompt) or #next_turn.items == 0 then return false end
-  if continuation_prompt(prev.prompt) and not last_human_steer(prev) then return #prev.items > 0 end
-  return yielded(prev, next_turn)
+  local origin = clean_turn(prev) and clean_turn(next_turn) and #next_turn.items > 0 and continuation(next_turn.prompt)
+  if not origin then return false end
+  if continuation(prev.prompt) and not last_human_steer(prev) then return #prev.items > 0 end
+  return yielded(prev, origin)
 end
 
----@param item Naive.TranscriptItem
-local function hard_barrier(item)
-  if item.kind == "compaction" or human_steer(item) then return true end
-  return item.status ~= "completed" and item.status ~= "failed"
-end
-
----@param counts table
----@param item Naive.TranscriptItem
----@param is_update? boolean
-local function totals(counts, item, is_update)
-  if is_update then
-    counts.updates = (counts.updates or 0) + 1
-    return
-  end
-  if item.status == "failed" then counts.errors = (counts.errors or 0) + 1 end
-  if item.kind == "edit" then
-    counts.edits = counts.edits + 1
-  elseif item.kind == "agent" then
-    counts.agents = counts.agents + 1
-  elseif item.kind ~= "thinking" and item.kind ~= "message" and item.kind ~= "prompt" then
-    counts.calls = counts.calls + 1
-  end
+local function is_agent_update(origin)
+  return origin
+    and (
+      origin.kind == "naive.results"
+      or origin.kind == "naive.messages"
+      or (type(origin.data) == "table" and type(origin.data.agents) == "table" and #origin.data.agents > 0)
+    )
 end
 
 local function worked_line(counts, width)
-  local label = "Worked"
-  if counts.ms and (not counts.estimated or counts.ms > 0) then
-    label = "Worked for " .. (counts.estimated and "~" or "") .. duration(counts.ms)
-  end
-  local parts = { label }
+  local parts = { counts.ms and "Worked for " .. duration(counts.ms) or "Worked" }
   if counts.updates and counts.updates > 0 then parts[#parts + 1] = plural(counts.updates, "agent update") end
   add_counts(parts, counts.calls, counts.edits)
   if counts.agents > 0 then parts[#parts + 1] = plural(counts.agents, "delegation") end
@@ -254,52 +194,30 @@ local function worked_line(counts, width)
   return { ui.span(#parts[1] > room and "Worked" or table.concat(parts, " · "), "muted"), warning }
 end
 
-local function last_answer(turn)
-  for i = #turn.items, 1, -1 do
-    if turn.items[i].kind == "message" then return i end
-  end
-end
-
-local function add_time(counts, turn, reply)
-  if not counts.ms then return end
-  local ms = turn.duration_ms
-  if not ms and reply and type(reply.data) == "table" then
-    local elapsed = reply.data.turn_elapsed_ms
-    if math.type(elapsed) == "integer" and elapsed >= 0 then
-      ms, counts.estimated = elapsed, true
-    end
-  end
-  counts.ms = ms and counts.ms + ms
-end
-
----@param turns Naive.TranscriptTurn[]
----@param view {window: integer, width: integer}
----@return Naive.Node[]
 local function render_summary(turns, view)
   if #turns == 1 then
     if active[turns[1].status] then return compact(turns[1], view) end
     if turns[1].status ~= "done" then return naive.transcript.views.full(turns[1], view) end
   end
 
-  local timing = { ms = 0 }
-  local entries = {}
+  local ms, entries = 0, {}
   for index, turn in ipairs(turns) do
-    local reply = last_answer(turn)
-    add_time(timing, turn, reply and turn.items[reply].status == "completed" and not turn.error and turn.items[reply])
-    local prompt = turn.prompt
-    local fold_prompt = clean_turn(turn) and continuation_prompt(prompt) and (#turns > 1 or #turn.items > 0)
-    if index == 1 and not fold_prompt then
-      entries[#entries + 1] = { item = prompt, split = true }
+    ms = ms and turn.duration_ms and ms + turn.duration_ms
+    local origin = clean_turn(turn) and (#turns > 1 or #turn.items > 0) and continuation(turn.prompt)
+    if index == 1 and not origin then
+      entries[#entries + 1] = { item = turn.prompt, split = true }
     else
-      entries[#entries + 1] = { item = prompt, update = agent_update(prompt) }
+      entries[#entries + 1] = { item = turn.prompt, update = is_agent_update(origin) }
     end
     for _, item in ipairs(turn.items) do
-      if item.kind == "prompt" and continuation_prompt(item) then
-        entries[#entries + 1] = { item = item, update = agent_update(item) }
-      elseif human_steer(item) then
-        entries[#entries + 1] = { item = item, split = true }
+      if item.kind == "prompt" then
+        local steer_origin = continuation(item)
+        entries[#entries + 1] = steer_origin
+          and { item = item, update = is_agent_update(steer_origin) }
+          or { item = item, split = true }
       else
-        entries[#entries + 1] = { item = item, barrier = hard_barrier(item) }
+        local barrier = item.kind == "compaction" or (item.status ~= "completed" and item.status ~= "failed")
+        entries[#entries + 1] = { item = item, barrier = barrier }
       end
     end
   end
@@ -315,21 +233,12 @@ local function render_summary(turns, view)
       end
     end
     local replied = answer and entries[answer].item.status == "completed" and not turns[#turns].error
-    local children = {}
-    local counts = {
-      calls = 0, edits = 0, agents = 0,
-      ms = not folded and timing.ms or nil,
-      estimated = not folded and timing.estimated or nil,
-    }
+    local children, counts = {}, { calls = 0, edits = 0, agents = 0, ms = not folded and ms or nil }
     local function flush()
       if #children == 0 then return end
       local id = children[1].source.id
       local key = folded and ("worked:" .. (id ~= "" and id or tostring(#blocks + 1))) or "worked"
-      blocks[#blocks + 1] = ui.fold {
-        key = key,
-        summary = worked_line(counts, view.width),
-        children = children,
-      }
+      blocks[#blocks + 1] = ui.fold { key = key, summary = worked_line(counts, view.width), children = children }
       folded = true
       children, counts = {}, { calls = 0, edits = 0, agents = 0 }
     end
@@ -341,7 +250,18 @@ local function render_summary(turns, view)
         and (item.status == "completed" or (item.status == "failed" and replied and i < answer))
       if foldable then
         children[#children + 1] = ui.item(item)
-        totals(counts, item, entry.update)
+        if entry.update then
+          counts.updates = (counts.updates or 0) + 1
+        else
+          if item.status == "failed" then counts.errors = (counts.errors or 0) + 1 end
+          if item.kind == "edit" then
+            counts.edits = counts.edits + 1
+          elseif item.kind == "agent" then
+            counts.agents = counts.agents + 1
+          elseif item.kind ~= "thinking" and item.kind ~= "message" and item.kind ~= "prompt" then
+            counts.calls = counts.calls + 1
+          end
+        end
       else
         flush()
         blocks[#blocks + 1] = ui.item(item)
@@ -363,10 +283,7 @@ local function render_summary(turns, view)
 end
 
 ---@type Naive.TranscriptGroupProjection
-local turn_summary = {
-  join = join_summary,
-  render = render_summary,
-}
+local turn_summary = { join = join_summary, render = render_summary }
 
 ---@type Naive.TranscriptProjection
 local function minimal(turn)
