@@ -1970,6 +1970,120 @@ fn restart_keeps_a_hidden_replacement_when_the_next_shell_reuses_its_native_key(
 }
 
 #[test]
+fn restart_preserves_session_owners_of_same_uri_in_one_workspace() {
+    let source = r#"
+        local W, R = naive.windows, naive.resources
+        local uri = "reports://suite"
+        reports = {}
+        R.register("reports", {
+          open = function()
+            local owner = W.session()
+            return { render = function(win)
+              local name = win.state.name
+              reports[name] = {resource=win.resource, opened=owner, restored=win.state.restored}
+              return require("naive.ui.rows").view(win.resource, "label"):document(
+                {{id="row",text={naive.ui.span(name)}}}, {key="report"})
+            end }
+          end,
+          save = function(state) return state.name end,
+          restore = function(_, name)
+            return {state={name=name, restored=W.session()}}
+          end,
+        })
+        naive.keymap.set("n", "<leader>A", function()
+          home = W.current().id
+          W.open(R.get_or_create {uri=uri}, {split="right", state={name="parent"}})
+        end)
+        naive.keymap.set("n", "<leader>B", function()
+          W.open(naive.sessions.list({id=1})[1].conversation, {split="down"})
+        end)
+        naive.keymap.set("n", "<leader>C", function()
+          assert(W.session()==1)
+          W.open(R.get_or_create {uri=uri}, {split="right", state={name="child"}})
+        end)
+        naive.keymap.set("n", "<leader>D", function()
+          W.open(R.get_or_create {uri="reports://shared", scope="client"}, {split="down", state={name="shared"}})
+        end)
+        naive.keymap.set("n", "<leader>H", function() W.focus(home) end)
+        naive.keymap.set("n", "<leader>T", function() W.open(W.current().resource, {tab=true}) end)
+        naive.keymap.set("n", "<leader>U", function() naive.restart() end)
+    "#;
+    let config = parse(source).unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/child".into());
+    app.open("/parent".into());
+    rt.compose(&mut app, 200, 48);
+    for key in ['A', 'B', 'C', 'D', 'H', 'T'] {
+        run(&mut rt, &mut app, leader_callback(&config.keymap, key));
+        rt.compose(&mut app, 200, 48);
+        assert_eq!(app.notice(), None);
+    }
+    rt.lua
+        .load("assert(reports.parent.resource.session==2 and reports.child.resource.session==1)")
+        .exec()
+        .unwrap();
+    let restart = |rt: &mut Runtime, app: &mut App| {
+        let Effect::Restart {
+            data: Some(data), ..
+        } = run(rt, app, leader_callback(&config.keymap, 'U'))
+        else {
+            panic!("{:?}", app.notice());
+        };
+        assert_eq!(data.matches("reports://suite").count(), 2, "{data}");
+        data
+    };
+    let restore = |saved, data| {
+        let (mut restored, first) = App::restore(saved);
+        let mut fresh = parse(source).unwrap().runtime;
+        fresh.restarted(data).unwrap();
+        run(&mut fresh, &mut restored, first);
+        for _ in 0..6 {
+            fresh.update(&mut restored, Msg::Timer);
+            fresh.compose(&mut restored, 200, 48);
+        }
+        assert_eq!(restored.notice(), None);
+        (fresh, restored)
+    };
+    let data = restart(&mut rt, &mut app);
+    let (mut rt, mut app) = restore(app.saved_state(), data);
+    rt.lua.load("assert(next(reports) == nil)").exec().unwrap();
+    for deleted in [false, true] {
+        let data = restart(&mut rt, &mut app);
+        let mut saved = app.saved_state();
+        saved.sessions.swap(0, 1);
+        saved.sessions[1].deleted = deleted;
+        saved.active = Some(0);
+        let (mut fresh, mut restored) = restore(saved, data);
+        run(
+            &mut fresh,
+            &mut restored,
+            window_key(&config.keymap, "<prefix>1"),
+        );
+        fresh.compose(&mut restored, 200, 48);
+        assert_eq!(restored.notice(), None);
+        fresh.lua.globals().set("deleted", deleted).unwrap();
+        fresh
+            .lua
+            .load(
+                r#"
+          local a, b = reports.parent, reports.child
+          assert(reports.shared and not reports.shared.resource.session)
+          assert(a and a.resource.session==1 and a.opened==1 and a.restored==1)
+          if deleted then
+            assert(not b, "missing owner was reassigned")
+          else
+            assert(b and b.resource~=a.resource, "session-specific views shared a resource")
+            assert(b.resource.session==2 and b.opened==2 and b.restored==2)
+          end
+        "#,
+            )
+            .exec()
+            .unwrap();
+    }
+}
+
+#[test]
 fn restart_keeps_grouped_views_and_divider_and_skips_an_unavailable_tab() {
     check_grouped_restart(false);
 }
