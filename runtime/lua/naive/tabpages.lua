@@ -151,11 +151,20 @@ windows.on_open(function(id, key, startup, target, direction)
   ui.redraw()
 end)
 
-local function repair_zoom(tree)
+local function remember_zoom(tree)
+  tree.root.children[tree.root.active].zoom = tree.zoomed
+end
+
+local function repair_zoom(tree, parent)
+  if not tree.root then return end
   if tree.zoomed and not tree:parent(tree.zoomed, "split") then tree.zoomed = nil end
-  for _, item in ipairs(tree.root and tree.root.children or {}) do
+  for _, item in ipairs(tree.root.children) do
+    if parent and item.zoom == parent.key then item.zoom = parent.return_zoom end
     if item.zoom and not tree:parent(item.zoom, "split") then item.zoom = nil end
   end
+  local item = tree.root.children[tree.root.active]
+  tree.zoomed = tree.zoomed or item.zoom
+  item.zoom = tree.zoomed
 end
 
 windows.on_close(function(_, key)
@@ -239,9 +248,9 @@ local function compose(ctx)
     local key = ctx.focused_group
     if tree:get(key) then
       if tree.zoomed then tree.zoomed = nil else tree.zoomed = key end
-      tree.root.children[tree.root.active].zoom = tree.zoomed
     end
   end
+  remember_zoom(tree)
   local key = M.key()
   walk(tree.root, function(node)
     if node.kind ~= "window" then return end
@@ -424,6 +433,7 @@ function M.open(resource, opts, primary)
     overlay.return_zoom = zoom
     tree.zoomed = overlay.key
   end
+  remember_zoom(tree)
   return true
 end
 
@@ -437,8 +447,7 @@ function M.close_window(id)
   if parent == tree.root and #parent.children == 1 and win.group == home_key(owner)
       and win.resource.kind == "conversation" then return false end
   tree:close(win.group)
-  repair_zoom(tree)
-  if parent.return_zoom and tree:get(parent.return_zoom) then tree.zoomed = parent.return_zoom end
+  repair_zoom(tree, parent)
   if not tree.root then state(owner) end
   return true
 end
@@ -456,7 +465,7 @@ function M.action(action, moving)
       return true
     end
     tree:zoom(win.group)
-    tree.root.children[tree.root.active].zoom = tree.zoomed
+    remember_zoom(tree)
   end
   return true
 end
@@ -477,6 +486,7 @@ function M.place(id, mode)
     tree.zoomed = nil
     tree:move(win.group, { target = target.key, overlay = mode == "float", split = mode ~= "float" and mode or nil })
   end
+  remember_zoom(tree)
   return true
 end
 
@@ -486,6 +496,7 @@ function M.move(mode)
   if mode == "tab" then
     local set = assert(group())
     tree.zoomed = nil
+    remember_zoom(tree)
     return tree:move(win.group, { group = set.name })
   end
   if not M.place(win.id, mode) then naive.notify("No sibling to move beside") end
