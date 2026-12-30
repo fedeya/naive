@@ -170,7 +170,7 @@ local function connect(_, flags)
 
   local function retire()
     idle.retire(conversations, function(conversation)
-      return conversation.process and not conversation.turn and #conversation.tasks == 0
+      return conversation.process ~= nil and not conversation.turn and #conversation.tasks == 0
         and not conversation.woken
     end, function(conversation)
       conversation.process:close()

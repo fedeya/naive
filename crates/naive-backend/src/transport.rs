@@ -238,7 +238,8 @@ async fn run(
         group.disarm();
     } else {
         group.kill();
-        let _ = child.kill().await;
+        group.disarm();
+        let _ = child.start_kill();
         let _ = timeout(Duration::from_secs(1), child.wait()).await;
     }
     result

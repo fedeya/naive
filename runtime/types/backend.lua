@@ -131,10 +131,6 @@
 ---@field close fun(self: Naive.WorkerProcess) End its input and let it exit.
 ---@field kill fun(self: Naive.WorkerProcess) Stop it with its descendants. `on_exit` still runs.
 
----@class Naive.Worker
----@field after fun(ms: integer, callback: fun()): fun() Run callback once after a delay in milliseconds. Returns a cancel function.
----@field uuid fun(): string Generate a lowercase hyphenated UUIDv7 string.
-
 ---@class Naive.Backend
 ---@field program? string What `naive doctor` looks for. Defaults to the first word of `command`.
 ---@field command? string[]

@@ -28,15 +28,21 @@ fn collect(dir: &Path, prefix: &str, sources: &mut String) {
         .collect();
     paths.sort();
     for file in paths {
-        let stem = file.file_stem().unwrap().to_str().unwrap();
-        let name = if stem == "init" {
-            prefix.to_owned()
-        } else {
-            format!("{prefix}.{stem}")
+        let Some(file_name) = file.file_name().and_then(|name| name.to_str()) else {
+            continue;
         };
+        if file_name.starts_with('.') {
+            continue;
+        }
         if file.is_dir() {
-            collect(&file, &name, sources);
+            collect(&file, &format!("{prefix}.{file_name}"), sources);
         } else if file.extension().is_some_and(|ext| ext == "lua") {
+            let stem = file.file_stem().unwrap().to_str().unwrap();
+            let name = if stem == "init" {
+                prefix.to_owned()
+            } else {
+                format!("{prefix}.{stem}")
+            };
             println!("cargo::rerun-if-changed={}", file.display());
             entry(&name, file.to_str().unwrap(), sources);
         }

@@ -262,6 +262,9 @@ pub(super) fn capture(
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| io::Error::other("Empty command"))?;
+    let end = std::time::Instant::now()
+        .checked_add(deadline)
+        .ok_or_else(|| io::Error::other("Command timeout out of range"))?;
     let stdin = match input {
         Some(path) => open_file_stdin(Path::new(&path))?,
         None => Stdio::null(),
@@ -277,22 +280,23 @@ pub(super) fn capture(
     let mut group = Group::new(Some(child.id()));
     let mut stdout_pipe = Some(child.stdout.take().expect("piped stdout"));
     let mut stderr_pipe = Some(child.stderr.take().expect("piped stderr"));
-    set_nonblocking(stdout_pipe.as_ref().unwrap())?;
-    set_nonblocking(stderr_pipe.as_ref().unwrap())?;
 
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let end = std::time::Instant::now() + deadline;
+    let result = (|| -> io::Result<std::process::Output> {
+        set_nonblocking(stdout_pipe.as_ref().unwrap())?;
+        set_nonblocking(stderr_pipe.as_ref().unwrap())?;
 
-    let read_result = (|| -> io::Result<()> {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
         while stdout_pipe.is_some() || stderr_pipe.is_some() {
             let remaining = end.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
+            let slice = remaining.min(Duration::from_secs(60));
             let ts = Timespec {
-                tv_sec: remaining.as_secs().min(i64::MAX as u64) as _,
-                tv_nsec: remaining.subsec_nanos() as _,
+                tv_sec: slice.as_secs() as _,
+                tv_nsec: slice.subsec_nanos() as _,
             };
             let poll_result = match (&stdout_pipe, &stderr_pipe) {
                 (Some(out), Some(err)) => {
@@ -327,33 +331,36 @@ pub(super) fn capture(
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(())
+
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(std::process::Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            let remaining = end.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(5)));
+        }
     })();
 
-    if let Err(error) = read_result {
-        drop(stdout_pipe);
-        drop(stderr_pipe);
-        drop(group);
-        let _ = child.wait();
-        return Err(error);
-    }
-
-    loop {
-        if let Some(status) = child.try_wait()? {
+    match result {
+        Ok(output) => {
             group.disarm();
-            return Ok(std::process::Output {
-                status,
-                stdout,
-                stderr,
-            });
+            Ok(output)
         }
-        let remaining = end.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            drop(group);
+        Err(error) => {
+            drop(stdout_pipe);
+            drop(stderr_pipe);
+            group.kill();
+            group.disarm();
             let _ = child.wait();
-            return Err(io::ErrorKind::TimedOut.into());
+            Err(error)
         }
-        std::thread::sleep(remaining.min(Duration::from_millis(5)));
     }
 }
 
@@ -524,4 +531,23 @@ fn capture_drains_large_concurrent_stdout_and_stderr_without_deadlock() {
     assert_eq!(output.stderr.len(), 131072);
     assert!(output.stdout.iter().all(|&b| b == b'a'));
     assert!(output.stderr.iter().all(|&b| b == b'b'));
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn capture_handles_huge_and_overflowing_timeouts() {
+    let error = capture(vec!["true".into()], None, Duration::MAX).unwrap_err();
+    assert!(error.to_string().contains("timeout out of range"));
+
+    match capture(
+        vec!["sh".into(), "-c".into(), "sleep 0.02; printf ok".into()],
+        None,
+        Duration::from_millis(u64::MAX),
+    ) {
+        Ok(output) => {
+            assert_eq!(output.status.code(), Some(0));
+            assert_eq!(output.stdout, b"ok");
+        }
+        Err(error) => assert!(error.to_string().contains("timeout out of range")),
+    }
 }

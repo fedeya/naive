@@ -316,12 +316,19 @@ async fn json_rpc_child_shutdown_terminates_grandchildren() {
     timeout(Duration::from_secs(5), host.shutdown())
         .await
         .expect("host shutdown timed out");
-    let alive = std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success();
+    let mut alive = true;
+    for _ in 0..20 {
+        alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert!(!alive, "grandchild pid {pid} survived shutdown");
 }
 
