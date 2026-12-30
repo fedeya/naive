@@ -40,13 +40,17 @@ end
 ---registered for the other side or for both.
 function Group:clear()
   M.outside_render("clearing listeners")
+  local closing = {}
   for scope, group in pairs(scopes) do
-    if group.name == self.name and (not self.role or group.role == self.role) then scope:close() end
+    if group.name == self.name and (not self.role or group.role == self.role) then
+      closing[#closing + 1] = scope
+    end
   end
   for i = #listeners, 1, -1 do
     local entry = listeners[i]
     if entry.group == self.name and (not self.role or entry.role == self.role) then remove(listeners, i, by_name) end
   end
+  for _, scope in ipairs(closing) do scope:close() end
 end
 
 ---@param name string

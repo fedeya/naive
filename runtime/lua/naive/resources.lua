@@ -282,7 +282,10 @@ return function(lent, request)
         entry.events.emit("dispose", { resource = resource })
       end
     end
-    if composed then naive.state._publish(naive.workspace.active_session, session and session.id) end
+    if composed then
+      naive.state._finish_demands()
+      naive.state._publish(naive.workspace.active_session, session and session.id)
+    end
     if session then restart.resume(session) end
   end
 

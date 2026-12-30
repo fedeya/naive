@@ -69,7 +69,7 @@ Scope.__close = Scope.close
 local function new(name, opts)
   outside("scope creation")
   local group = name and events.group(name, opts)
-  local scope = setmetatable({ muted = group and group.muted or false, closed = false }, Scope)
+  local scope = setmetatable({ group = group, muted = group and group.muted or false, closed = false }, Scope)
   if group and not group.muted then
     events._own(group, scope)
   end
@@ -78,7 +78,7 @@ end
 
 function Scope:child()
   local child = new()
-  child.muted = self.muted
+  child.group, child.muted = self.group, self.muted
   local remove = own(self, function()
     child:close()
   end)
@@ -100,6 +100,9 @@ function Scope:on(target, fn, opts)
     return noop
   end
   if type(target) == "string" then
+    if self.group then
+      return own(self, self.group:on(target, fn, opts))
+    end
     return own(self, naive.on(target, fn, opts))
   end
   return own(self, target:on(fn))

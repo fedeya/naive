@@ -41,6 +41,7 @@ scope:latest(function() return attached:get() and target:get() or nil end, funct
 end)
 
 return function(cwd, host)
+  if not cwd then return {} end
   request({ cwd = cwd, host = host })
   local repo = snapshot:get()
   if repo and repo.cwd == cwd and repo.host == host then return repo end

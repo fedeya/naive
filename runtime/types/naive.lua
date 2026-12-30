@@ -840,6 +840,7 @@
 ---@field conversation_provider? string
 ---@field status Naive.Status
 ---@field busy boolean
+---@field background integer
 ---@field visited integer
 ---@field revision integer Advances on submit, start, backend change and finish.
 

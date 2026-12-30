@@ -179,3 +179,34 @@ t.it("cancels the losing wait and distinguishes timeout from cancellation", func
   assert(cancelled[timers[90]])
   t.eq("task timed out", result)
 end)
+
+t.it("reports unobserved failures next tick and leaves handled outcomes silent", function()
+  local queue, errors = {}, {}
+  local stub <close> = t.stub(naive, {
+    defer = function(ms, fn)
+      t.eq(0, ms)
+      table.insert(queue, fn)
+    end,
+  })
+  local scope <close> = naive.scope()
+  local topic = naive.stream.new()
+  tasks.spawn(function() error("unjoined", 0) end)
+  scope:spawn(function() naive.sleep(0) error("managed", 0) end)
+  scope:latest(topic, function() error("latest", 0) end)
+  topic:emit(true)
+  local joined = tasks.spawn(function() error("joined", 0) end)
+  local cancelled = tasks.spawn(function() tasks.wait(function() end) end)
+  cancelled:cancel()
+  tasks.spawn(function() cancelled:join() end)
+  local function fail() error("handled", 0) end
+  tasks._invoke(function()
+    assert(not pcall(joined.join, joined))
+    assert(not pcall(tasks.all, { fail }))
+    assert(not pcall(tasks.race, { fail }))
+  end)
+  while #queue > 0 do
+    local ok, err = pcall(table.remove(queue, 1))
+    if not ok then table.insert(errors, err) end
+  end
+  t.eq({ "unjoined", "latest", "managed" }, errors)
+end)

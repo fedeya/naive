@@ -16,16 +16,19 @@ end
 
 local function track(session, requested)
   local id, resource = session.id, session.conversation
+  if notes[id] then notes[id].scope:close() end
   local scope = naive.resources.scope(resource):child()
   local remove = group:defer(function() scope:close() end)
   local live = naive.sessions.state(session)
   local visible = naive.resources.visibility(resource)
-  local note = { manual = state.atom(requested == true), ready = state.atom(false), text = state.atom(nil) }
+  local note = { scope = scope, manual = state.atom(requested == true), ready = state.atom(false), text = state.atom(nil) }
   notes[id] = note
   scope:defer(function()
     remove()
-    notes[id] = nil
-    display(id, nil)
+    if notes[id] == note then
+      notes[id] = nil
+      display(id, nil)
+    end
   end)
   scope:watch(function() return live:get().revision end, function() scope:close() end)
 

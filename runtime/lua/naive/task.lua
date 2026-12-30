@@ -13,6 +13,7 @@ local function running()
 end
 
 local function result(task)
+  task.observed = true
   local values = task.values
   if not values[1] then error(values[2], 0) end
   return table.unpack(values, 2, values.n)
@@ -40,6 +41,11 @@ local function resume(task, ...)
   if not values[1] then coroutine.close(task.thread) end
   finish(task, values)
   if task.action then return result(task) end
+  if not values[1] and not task.observed and not M.is_cancelled(values[2]) then
+    naive.defer(0, function()
+      if not task.observed then error(values[2], 0) end
+    end, true)
+  end
 end
 
 local function new(fn)
@@ -159,6 +165,7 @@ local function group(functions, race)
     for i, task in ipairs(tasks) do
       local function complete(completed)
         if settled then return end
+        completed.observed = true
         remaining = remaining - 1
         results[i] = completed.values[2]
         if race or not completed.values[1] or remaining == 0 then

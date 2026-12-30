@@ -386,3 +386,126 @@ t.it("publishes visibility and closes a resource scope at disposal", function(ap
   drain()
   t.eq({ false, true, 1 }, { visibility:get(), scope.closed, closed })
 end)
+
+t.it("recovers a failed branch when its newly read input is fixed", function()
+  local branch, input = state.atom(false), state.atom(0)
+  local value = state.computed(function()
+    if not branch:get() then
+      return 1
+    end
+    local n = input:get()
+    assert(n > 0, "bad input")
+    return n
+  end)
+  local seen = {}
+  local stop = state.watch(value, function(v)
+    table.insert(seen, v)
+  end)
+  local ok, err = pcall(branch.set, branch, true)
+  assert(not ok and tostring(err):find("bad input"))
+  assert(not pcall(value.get, value))
+  input:set(7)
+  stop()
+  t.eq({ 7 }, seen)
+end)
+
+t.it("keeps false demand across identical root compositions without another timer", function(app)
+  app:open("/demo")
+  naive.g.statusline_git = false
+  local root = naive.ui.root()
+  local target, request = naive.ui.demand()
+  local enabled = true
+  naive.ui.root(function(ctx)
+    if enabled then
+      request(false)
+    end
+    return root(ctx)
+  end)
+  local queue = {}
+  local stub <close> = t.stub(naive, {
+    defer = function(ms, fn)
+      if ms == 0 then
+        table.insert(queue, fn)
+      end
+    end,
+  })
+  app:panes(100, 24)
+  for _, fn in ipairs(queue) do
+    fn()
+  end
+  t.eq(false, target:get())
+  queue = {}
+  app:panes(101, 24)
+  t.eq(0, #queue)
+  enabled = false
+  app:panes(100, 24)
+  for _, fn in ipairs(queue) do
+    fn()
+  end
+  t.eq(nil, target:get())
+end)
+
+t.it("keeps window demand until the last window omits it", function(app)
+  naive.g.statusline_git = false
+  app:open("/demo")
+  app:panes(120, 24)
+  local target, request = naive.ui.demand()
+  local queue, draws = {}, 0
+  local stub <close> = t.stub(naive, {
+    defer = function(ms, fn)
+      if ms == 0 then
+        table.insert(queue, fn)
+      end
+    end,
+  })
+  open_resource = naive.resources.create {
+    render = function(win)
+      draws = draws + 1
+      request("visible")
+      local node = naive.ui.input { key = win:key("demand"), on_submit = function() end }
+      assert(type(node) == "table")
+      return node
+    end,
+  }
+  app:feed("Z")
+  app:panes(120, 24)
+  for _, fn in ipairs(queue) do
+    fn()
+  end
+  t.eq("visible", target:get())
+  local before = draws
+  queue = {}
+  app:panes(121, 24)
+  assert(draws > before)
+  t.eq(0, #queue)
+  open_resource = nil
+  app:feed("Z")
+  app:panes(120, 24)
+  for _, fn in ipairs(queue) do
+    fn()
+  end
+  t.eq(nil, target:get())
+end)
+
+t.it("updates requests and background without resetting revisions or mixing UUIDs", function(app)
+  app:open("/demo")
+  local s = assert(app:current())
+  local live = naive.sessions.state(s)
+  local revision = live:get().revision
+  naive.group("sounds"):clear()
+  naive.group("notifications"):clear()
+  naive.group("idle"):clear()
+  s.status = "needs_input"
+  naive.dispatch("session.request", { session = s, request_id = "approve" })
+  t.eq({ "needs_input", revision }, { live:get().status, live:get().revision })
+  s.background = 3
+  naive.dispatch("session.background", { session = s })
+  t.eq({ 3, revision }, { live:get().background, live:get().revision })
+  local replacement = assert(app:current())
+  replacement.uuid = "replacement"
+  local second = naive.sessions.state(replacement)
+  assert(second ~= live)
+  naive.dispatch("session.request", { session = s, request_id = "late" })
+  t.eq("replacement", second:get().uuid)
+  t.eq(replacement.status, second:get().status)
+end)

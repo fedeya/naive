@@ -14,7 +14,8 @@ end)
 
 local sessions = setmetatable({}, { __mode = "v" })
 local function key(session)
-  return session.id .. ":" .. (session.host or "")
+  local host = session.host or ""
+  return session.id .. ":" .. #host .. ":" .. host .. (session.uuid or "")
 end
 
 local function summary(s, revision)
@@ -28,6 +29,7 @@ local function summary(s, revision)
     conversation_provider = s.conversation_provider,
     status = s.status,
     busy = s.busy,
+    background = s.background,
     visited = s.visited,
     revision = revision,
   }
@@ -64,7 +66,18 @@ local function update(name, event)
 end
 
 local group = naive.group("session_state")
-for _, name in ipairs { "enter", "synced", "directory", "moved", "before_submit", "start", "backend_changed", "finish" } do
+for _, name in ipairs {
+  "enter",
+  "synced",
+  "directory",
+  "moved",
+  "before_submit",
+  "start",
+  "backend_changed",
+  "finish",
+  "request",
+  "background",
+} do
   group:on("session." .. name, function(event)
     update(name, event)
   end)

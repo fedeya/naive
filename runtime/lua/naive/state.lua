@@ -83,14 +83,17 @@ local function changed(observer)
 end
 
 local function evaluate(c)
-  if changed(c) then
+  if c.failed or changed(c) then
     local deps = {}
-    local value = collect(deps, c.read)
-    if not c.deps or not c.equals(c.value, value) then
+    local ok, value = pcall(collect, deps, c.read)
+    link(c, deps)
+    if not ok then
+      error(value, 0)
+    end
+    if c.version == 0 or not c.equals(c.value, value) then
       c.version = c.version + 1
       c.value = value
     end
-    link(c, deps)
   end
   c.dirty = false
 end
@@ -277,7 +280,7 @@ function M.watch(source, fn, opts)
   end)
 end
 
-local demands = {}
+local demands, staged = {}, nil
 local frame
 function M._render(load, root, render, ...)
   local saved = frame
@@ -291,22 +294,32 @@ function M._render(load, root, render, ...)
   load(function()
     if root then
       link(screen, {})
-      for request in pairs(demands) do
-        if not requests[request] then
-          request("target", nil)
-        end
-      end
-      demands = {}
+      staged = {}
     end
     for dep, version in pairs(deps) do
       screen.deps[dep], dep.users[screen] = version, true
     end
     for request, value in pairs(requests) do
-      demands[request] = true
-      request("target", value)
+      staged[request] = value
     end
   end)
   return result
+end
+
+function M._finish_demands()
+  if not staged then
+    return
+  end
+  local previous = demands
+  demands, staged = staged, nil
+  for request in pairs(previous) do
+    if demands[request] == nil then
+      request("target", nil)
+    end
+  end
+  for request, value in pairs(demands) do
+    request("target", value)
+  end
 end
 
 function M._demand(opts)
