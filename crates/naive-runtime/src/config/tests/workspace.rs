@@ -3877,7 +3877,7 @@ fn zoom_ignores_drag_input_from_a_hidden_divider() {
     let mut rt = parse("").unwrap().runtime;
     let mut app = App::default();
     app.open("/work".into());
-    rt.compose(&mut app, 61, 24);
+    rt.compose(&mut app, 92, 24);
     rt.run_action(
         &mut app,
         "naive.eval",
@@ -3885,23 +3885,25 @@ fn zoom_ignores_drag_input_from_a_hidden_divider() {
         "naive.windows.split('right')",
     )
     .unwrap();
-    rt.compose(&mut app, 61, 24);
-    let x = 30;
+    rt.compose(&mut app, 92, 24);
+    let sidebar = app.divider_at(30, 3).unwrap();
+    let x = 61;
     let handle = app.divider_at(x, 3).unwrap();
     rt.try_window_action(&mut app, DragDivider(handle, x + 5, 3))
         .unwrap();
-    rt.compose(&mut app, 61, 24);
+    rt.compose(&mut app, 92, 24);
     assert_eq!(app.divider_at(x + 5, 3), Some(handle));
     rt.run_action(&mut app, "naive.eval", "run", "naive.windows.zoom()")
         .unwrap();
-    rt.compose(&mut app, 61, 24);
+    rt.compose(&mut app, 92, 24);
     assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 1);
+    assert_eq!(app.divider_at(30, 3), Some(sidebar));
     assert!(app.divider_at(x + 5, 3).is_none());
     rt.try_window_action(&mut app, DragDivider(handle, x - 5, 3))
         .unwrap();
     rt.run_action(&mut app, "naive.eval", "run", "naive.windows.zoom()")
         .unwrap();
-    rt.compose(&mut app, 61, 24);
+    rt.compose(&mut app, 92, 24);
     assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 2);
     assert!(app.divider_at(x + 5, 3).is_some());
     assert!(app.divider_at(x - 5, 3).is_none());
