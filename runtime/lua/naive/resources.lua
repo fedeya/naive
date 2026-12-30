@@ -282,7 +282,16 @@ return function(lent, request, layout)
     return win ~= nil and win.visible
   end
 
-  local restart = require("naive.resources_restart")(provider_for, specs, views)
+  local function enter_owner(owner)
+    if owner.id == lent.session then return end
+    local session, conversation = lent.session, lent.conversation
+    lent.session, lent.conversation = owner.id, owner.conversation
+    return setmetatable({}, { __close = function()
+      lent.session, lent.conversation = session, conversation
+    end })
+  end
+
+  local restart = require("naive.resources_restart")(provider_for, specs, views, enter_owner)
   M._pack, M._unpack = restart.pack, restart.unpack
 
   function ui._finish_windows(live, retained, session, drawn, frames, composed)

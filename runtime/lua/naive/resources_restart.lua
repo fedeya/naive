@@ -1,4 +1,4 @@
-return function(provider_for, specs, views)
+return function(provider_for, specs, views, enter_owner)
   local M, pending = {}, {}
   local prefix = "naive:views:1:"
   local queued
@@ -11,7 +11,7 @@ return function(provider_for, specs, views)
     if ok and saved ~= nil then return { uri = entry.uri, state = saved } end
   end
 
-  local function save_tree(tree, groups, conversations)
+  local function save_tree(tree, groups, conversations, owners)
     local layout = tree:save(function(leaf)
       local win = groups[leaf.key]
       local state = win and win.state or leaf.initial
@@ -22,8 +22,16 @@ return function(provider_for, specs, views)
       local uuid = conversations[leaf.resource]
       if uuid then return { conversation = uuid } end
       local saved = state and save_view(leaf.resource, state)
-      if saved and primary then saved.primary = primary.key end
-      return saved or {}
+      if not saved then return {} end
+      local owner = specs[leaf.resource].session
+      if owner then
+        saved.session = owners[owner]
+        if not saved.session then return {} end
+      else
+        saved.scope = "client"
+      end
+      if primary then saved.primary = primary.key end
+      return saved
     end)
     local function sizes(node)
       if node.kind == "split" then
@@ -78,22 +86,31 @@ return function(provider_for, specs, views)
   local function restore_tree(session, layout)
     local workspace = "workspace:" .. session.id
     local keys = restored_keys(layout, workspace)
-    local conversations = {}
-    for _, s in ipairs(naive.sessions.list()) do conversations[s.uuid] = s.conversation end
-    local replacement
+    local sessions = {}
+    for _, s in ipairs(naive.sessions.list()) do sessions[s.uuid] = s end
+    local replacement, replacement_owner
     local function decode(node)
       local item = node.resource
-      if item.conversation then return conversations[item.conversation] end
+      if item.conversation then
+        local target = sessions[item.conversation]
+        return target and target.conversation
+      end
       if not item.uri then return end
       local provider = provider_for(item.uri)
       if not provider or not provider.restore then return end
+      local owner = session
+      if item.session ~= nil then
+        owner = sessions[item.session]
+        if not owner then return end
+      end
+      local guard <close> = enter_owner(owner)
       local opts = provider.restore(item.uri, item.state)
       if not opts then return end
-      local resource = naive.resources.get_or_create { uri = item.uri }
+      local resource = naive.resources.get_or_create { uri = item.uri, scope = item.scope }
       ---@cast resource Naive.WindowResource
       node.initial, node.saved = opts.state, item
       if item.primary then node.primary = naive.buffers.get_or_create(resource, item.primary) end
-      if node.key == workspace then replacement = node end
+      if node.key == workspace then replacement, replacement_owner = node, owner end
       return resource
     end
     local function prune(node)
@@ -127,6 +144,7 @@ return function(provider_for, specs, views)
     if replacement then
       local mounted = naive.windows.find { group = workspace }
       if mounted then
+        local guard <close> = enter_owner(replacement_owner)
         naive.windows.set_resource(mounted.id, replacement.primary or replacement.resource, replacement.initial)
       end
     end
@@ -137,37 +155,40 @@ return function(provider_for, specs, views)
   end
 
   function M.pack(data)
-    local sessions, records = {}, {}
-    local groups, conversations = {}, {}
+    local records = {}
+    local groups, conversations, owners = {}, {}, {}
     local bundled = naive.role ~= "daemon" and naive.tabs.bundled()
     if bundled then
       for _, win in ipairs(naive.windows.list()) do groups[win.group] = win end
     end
     local all = naive.sessions.list()
-    for _, session in ipairs(all) do conversations[session.conversation] = session.uuid end
+    for _, session in ipairs(all) do
+      conversations[session.conversation] = session.uuid
+      owners[session.id] = session.uuid
+    end
     for _, session in ipairs(all) do
       local tree = bundled and naive.tabs.tree(session.id)
       if tree and tree.root then
         local tabs = assert(tree.root.children)
         if not pending[session.uuid] and (#tabs > 1 or tabs[1].kind ~= "window"
             or tabs[1].label or tabs[1].resource ~= session.conversation) then
-          records[#records + 1] = { session = session.uuid, layout = save_tree(tree, groups, conversations) }
+          records[#records + 1] = { session = session.uuid, layout = save_tree(tree, groups, conversations, owners) }
         end
-      else
-        sessions[session.id] = session.uuid
       end
       for _, item in ipairs(pending[session.uuid] or {}) do records[#records + 1] = item end
     end
-    local ids = {}
-    for id in pairs(views) do ids[#ids + 1] = id end
-    table.sort(ids)
-    for _, id in ipairs(ids) do
-      local view = views[id]
-      local uuid = sessions[specs[view.resource].session]
-      local saved = uuid and save_view(view.resource, view.state)
-      if saved then
-        saved.session = uuid
-        records[#records + 1] = saved
+    if not bundled then
+      local ids = {}
+      for id in pairs(views) do ids[#ids + 1] = id end
+      table.sort(ids)
+      for _, id in ipairs(ids) do
+        local view = views[id]
+        local uuid = owners[specs[view.resource].session]
+        local saved = uuid and save_view(view.resource, view.state)
+        if saved then
+          saved.session = uuid
+          records[#records + 1] = saved
+        end
       end
     end
     if #records == 0 and (not data or data:sub(1, #prefix) ~= prefix) then return data end
