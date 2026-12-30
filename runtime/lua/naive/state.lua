@@ -99,7 +99,7 @@ local function evaluate(c)
 end
 
 function refresh(c)
-  if not c.read or c.deps and not c.dirty then
+  if not c.read or c.deps and not c.dirty and not c.failed then
     return
   end
   assert(not c.evaluating, "reactive dependency cycle")

@@ -387,6 +387,25 @@ t.it("publishes visibility and closes a resource scope at disposal", function(ap
   t.eq({ false, true, 1 }, { visibility:get(), scope.closed, closed })
 end)
 
+t.it("retries an initially failed computed on every read until it recovers", function()
+  local input, calls = state.atom(0), 0
+  local value = state.computed(function()
+    calls = calls + 1
+    local n = input:get()
+    assert(n > 0, "positive input required")
+    return n * 2
+  end)
+  for attempt = 1, 2 do
+    local ok, err = pcall(value.get, value)
+    assert(not ok and tostring(err):find("positive input required"), "expected failure on read " .. attempt)
+  end
+  t.eq(2, calls)
+  input:set(3)
+  t.eq(6, value:get())
+  t.eq(6, value:get())
+  t.eq(3, calls)
+end)
+
 t.it("recovers a failed branch when its newly read input is fixed", function()
   local branch, input = state.atom(false), state.atom(0)
   local value = state.computed(function()
