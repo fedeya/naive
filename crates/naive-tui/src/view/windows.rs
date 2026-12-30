@@ -3399,3 +3399,186 @@ fn history_reload_behind_live_turn_keeps_streaming_without_offset_error() {
     );
     assert!(rendered.contains("first answer"), "{rendered}");
 }
+
+#[test]
+fn layout_overlay_routes_clicks_and_wheel_only_to_the_top_layer_below_dialogs() {
+    let mut screen = Screen::new();
+    screen.lua(
+        r#"
+        local ui=naive.ui
+        local function list(key)
+          return ui.text((key.."\n"):rep(60), {key=key, scroll=true})
+        end
+        ui.root(function()
+          return ui.overlay {list("base"),ui.overlay {list("middle"),list("front")}}
+        end)
+    "#,
+    );
+    let (hits, lines) = screen.render(100);
+    assert!(
+        lines[0].contains("base") && lines[1].contains("middle") && lines[2].contains("front"),
+        "{lines:?}"
+    );
+    let event = |column, row, kind| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let click = MouseEventKind::Down(MouseButton::Left);
+    let wheel = MouseEventKind::ScrollDown;
+    let front = hits.panel_at((20, 3).into()).unwrap();
+    assert_eq!(
+        screen.app.panels.get(front).unwrap().local_key(),
+        Some("front")
+    );
+    assert_eq!(
+        input::command(
+            &screen.app,
+            &hits,
+            &mut PendingKeys::default(),
+            &event(20, 3, click)
+        ),
+        Some(Command::FocusPanel(front))
+    );
+    assert!(
+        matches!(hits.wheel(&event(20,3,wheel)).unwrap().first(),Some(Command::ScrollPanel{panel,..}) if *panel==front)
+    );
+    for kind in [click, wheel] {
+        assert!(
+            input::command(
+                &screen.app,
+                &hits,
+                &mut PendingKeys::default(),
+                &event(17, 3, kind)
+            )
+            .is_none()
+        );
+    }
+    screen.lua(r#"naive.ui.select({"One","Two"},{prompt="Choose"},function() end)"#);
+    let (modal, lines) = screen.render(100);
+    assert!(modal.dialog.is_some() && lines.join("").contains("Choose"));
+    assert!(modal.panel_at((20, 3).into()).is_none());
+    assert!(modal.wheel(&event(20, 3, wheel)).is_none());
+}
+
+#[test]
+fn layout_overlay_hides_only_covered_terminal_cursors() {
+    let mut screen = Screen::new();
+    screen
+        .app
+        .show_terminal(
+            naive_client::TerminalSpec {
+                host: None,
+                cwd: "/work".into(),
+                argv: vec![],
+            },
+            naive_client::TerminalPlacement::Reuse,
+        )
+        .unwrap();
+    screen.lua(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.overlay {
+            ui.windows { key = "shell", resource = ctx.terminals[1].resource },
+            ui.text("Front") }
+        end)
+        naive.windows.focus_group("shell")
+    "#,
+    );
+    let resource = screen.app.terminals()[0].resource;
+    let grid = crate::terminal::content_size(ratatui::layout::Size::new(80, 20), false, None);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let child = crate::terminal::Terminal::shared(1, grid, tx, &[]).unwrap();
+    let mut children = std::collections::HashMap::from([(resource, child)]);
+    let mut tui = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    for (column, visible) in [(7, true), (9, false), (8, false), (75, true)] {
+        children
+            .get_mut(&resource)
+            .unwrap()
+            .process(format!("\x1b[5;{column}H\x1b[6 q").as_bytes(), true);
+        let mut hits = Hits::default();
+        tui.draw(|frame| {
+            hits = render(
+                frame,
+                &mut screen.app,
+                &mut Editors::default(),
+                Options::default(),
+                &mut screen.runtime,
+                &mut children,
+            );
+        })
+        .unwrap();
+        assert_eq!(screen.app.mode(), Mode::Terminal);
+        assert_eq!(hits.overlays.len(), 1);
+        assert_eq!(tui.backend().cursor_visible(), visible, "column {column}");
+        assert_eq!(hits.cursor_shape.is_some(), visible);
+        if visible {
+            tui.backend_mut().assert_cursor_position((column - 1, 4));
+        }
+    }
+}
+
+fn check_overlay_input_cursor(vim: bool) {
+    let mut screen = Screen::new();
+    screen.lua(&format!("use_vim = {vim}"));
+    screen.lua(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          local base = ui.input { key = "draft", buffer = ctx.draft, vim = use_vim,
+            top = 4, on_submit = function() end }
+          return ui.overlay { base, ui.text("Front") }
+        end)
+    "#,
+    );
+    let mut tui = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    let mut editors = Editors::default();
+    screen.runtime.compose(&mut screen.app, 80, 20);
+    let panel = screen.app.panels.prompt();
+    screen.app.dispatch(Command::EditField(panel));
+    let session = screen.app.current().unwrap().id;
+    for (column, visible) in [(6, true), (8, false), (7, false), (74, true)] {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Command(Command::SetDraft {
+                session,
+                text: "x".repeat(column),
+            }),
+        );
+        tui.draw(|frame| {
+            let hits = render(
+                frame,
+                &mut screen.app,
+                &mut editors,
+                Options::default(),
+                &mut screen.runtime,
+                &mut Default::default(),
+            );
+            assert_eq!(hits.overlays.len(), 1);
+            assert_eq!(hits.vim, vim.then_some(panel));
+        })
+        .unwrap();
+        assert_eq!(
+            (screen.app.panel(), screen.app.mode()),
+            (panel, Mode::Insert)
+        );
+        assert_eq!(tui.backend().cursor_visible(), visible, "column {column}");
+        if visible {
+            tui.backend_mut().assert_cursor_position((column as u16, 4));
+        }
+    }
+}
+
+#[test]
+fn layout_overlay_hides_only_covered_field_cursors() {
+    check_overlay_input_cursor(false);
+}
+
+#[test]
+fn layout_overlay_hides_only_covered_vim_cursors() {
+    check_overlay_input_cursor(true);
+}

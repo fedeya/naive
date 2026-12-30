@@ -24,7 +24,7 @@ use naive_client::{TerminalAlert, TerminalScroll, TerminalSpec};
 use naive_pty::{PtyEvent, PtyHost, PtySize, PtySpec};
 use ratatui::{
     Frame,
-    layout::{Rect, Size},
+    layout::{Position, Rect, Size},
     style::Color,
 };
 use tokio::sync::mpsc;
@@ -544,7 +544,7 @@ impl Terminal {
         &mut self,
         frame: &mut Frame,
         area: Rect,
-        cursor: bool,
+        cursor: impl FnOnce(Position) -> bool,
         palette: &crate::palette::Palette,
     ) -> Drawn {
         let bar = self.warning.is_some();
@@ -568,7 +568,7 @@ impl Terminal {
         &mut self,
         frame: &mut Frame,
         area: Rect,
-        cursor: bool,
+        cursor: impl FnOnce(Position) -> bool,
         drawn: &mut Drawn,
     ) -> ghostty_vt::error::Result<()> {
         let now = self.started.elapsed();
@@ -949,7 +949,7 @@ mod tests {
             let mut shape = None;
             tui.draw(|frame| {
                 let shot = renderer.capture(&term).unwrap();
-                shape = shot.draw(frame, area, captured, &mut Vec::new());
+                shape = shot.draw(frame, area, |_| captured, &mut Vec::new());
             })
             .unwrap();
             shape
@@ -980,7 +980,7 @@ mod tests {
             let backend = ratatui::backend::TestBackend::new(10, 2);
             let mut tui = ratatui::Terminal::new(backend).unwrap();
             tui.draw(|frame| {
-                shot.draw(frame, frame.area(), true, &mut Vec::new());
+                shot.draw(frame, frame.area(), |_| true, &mut Vec::new());
             })
             .unwrap();
             let row = tui.backend().buffer().content[..10].iter();

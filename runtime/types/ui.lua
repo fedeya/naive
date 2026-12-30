@@ -79,7 +79,7 @@
 ---@field resource? Naive.WindowResource
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
----@field kind "row"|"column"|"text"|"surface"|"document"|"input"|"split"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
+---@field kind "row"|"column"|"text"|"surface"|"document"|"input"|"split"|"overlay"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
 ---@field key? string
 ---@field title? string
 
@@ -89,6 +89,7 @@
 ---@class Naive.LayoutSplit: Naive.Children
 ---@field key string
 ---@field direction? Naive.Split
+---@field sizing? "cells"|"ratio" How to retain a resized divider.
 ---@field size? number First child's initial size in cells or a fraction.
 ---@field min_first? integer
 ---@field min_second? integer
@@ -504,6 +505,7 @@
 ---@field color Naive.Color
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
+---@field overlay fun(spec: Naive.Children): Naive.Node Base and floating child in paint order.
 ---@field split fun(spec: Naive.LayoutSplit): Naive.Node
 ---@field row fun(spec: Naive.Children): Naive.Node
 ---@field column fun(spec: Naive.Children): Naive.Node

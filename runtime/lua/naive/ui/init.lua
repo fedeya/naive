@@ -15,7 +15,7 @@ function ui.root(render)
   root = render
 end
 
----@param kind "row"|"column"|"input"|"split"|"windows"|"frame"|"field"|"image"
+---@param kind "row"|"column"|"input"|"split"|"overlay"|"windows"|"frame"|"field"|"image"
 ---@return fun(spec: table): Naive.Node
 local function constructor(kind)
   return function(spec)
@@ -95,6 +95,7 @@ function ui.input(spec, initial, opts)
   return input(spec)
 end
 
+ui.overlay = constructor("overlay")
 ui.split = constructor("split")
 ui.windows = constructor("windows")
 ui.window_separators = require("naive.ui.separators")
