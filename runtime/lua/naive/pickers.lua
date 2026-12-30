@@ -9,16 +9,7 @@ local turns = require("naive.turns")
 ---@field session_order? fun(a: Naive.Session, b: Naive.Session): boolean
 local M = {}
 
----@param path string
----@param host? string
----@return string
-local function short(path, host)
-  local home = not host and os.getenv("HOME")
-  if home and home ~= "" and (path == home or path:sub(1, #home + 1) == home .. "/") then
-    return "~" .. path:sub(#home + 1)
-  end
-  return path
-end
+local short = projects.short
 
 ---@param host? string
 local function standalone(host) return { name = "No project", path = "", host = host, standalone = true } end
@@ -273,23 +264,8 @@ function M.editor(cwd)
   editor.project(cwd)
 end
 
-function M.open()
-  local live = naive.terminals.list()
-  if #live == 0 then return naive.notify("No running terminals") end
-  local current = naive.terminals.current()
-  naive.ui.select(live, {
-    preset = "dropdown", prompt = "Running terminals", action = "resume", search_detail = true,
-    placeholder = "Search by program or path…", empty = "No matching terminals.",
-    format_item = function(term)
-      local program = editor.shared(term) and "nvim" or term.process or term.command[1] or "shell"
-      local name = term.cwd:match("([^/]+)$") or term.cwd
-      return projects.on(name .. " · " .. program .. " #" .. term.id, term.host), short(term.cwd, term.host),
-        current and current.id == term.id
-    end,
-  }, function(term)
-    if term then naive.terminals.open({ resource = term.resource }) end
-  end)
-end
+M.terminals = require("naive.terminals").pick
+M.open = M.terminals
 
 ---@return Naive.Session?
 local function current()

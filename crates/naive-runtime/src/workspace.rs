@@ -1789,6 +1789,44 @@ pub(super) fn lend<R>(
         )?;
         lent.set("sessions", sessions)?;
         lent.set(
+            "terminal_id",
+            scope.create_function(|_, resource: mlua::AnyUserData| {
+                let id = resource.borrow::<Resource>()?.id;
+                Ok(match id {
+                    ResourceId::Terminal(n) if app.terminals().iter().any(|t| t.resource == id) => {
+                        Some(n)
+                    }
+                    _ => None,
+                })
+            })?,
+        )?;
+        lent.set(
+            "terminal_text",
+            scope.create_function(
+                |lua, (resource, limit): (mlua::AnyUserData, Option<usize>)| {
+                    let id = resource.borrow::<Resource>()?.id;
+                    let Some(text) = app
+                        .terminals()
+                        .iter()
+                        .find(|t| t.resource == id)
+                        .and_then(LiveTerminal::text)
+                    else {
+                        return Ok(None);
+                    };
+                    let text = text.trim_end();
+                    let tail = match limit {
+                        Some(0) => "",
+                        Some(n) => text
+                            .rmatch_indices('\n')
+                            .nth(n - 1)
+                            .map_or(text, |(i, _)| &text[i + 1..]),
+                        None => text,
+                    };
+                    lua.create_string(tail).map(Some)
+                },
+            )?,
+        )?;
+        lent.set(
             "options",
             scope.create_function(
                 |lua,
@@ -1928,6 +1966,8 @@ pub(super) fn lend<R>(
         )?;
         let result = call();
         lent.set("sessions", Value::Nil)?;
+        lent.set("terminal_id", Value::Nil)?;
+        lent.set("terminal_text", Value::Nil)?;
         lent.set("options", Value::Nil)?;
         lent.set("draft", Value::Nil)?;
         lent.set("conversation", Value::Nil)?;

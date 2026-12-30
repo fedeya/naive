@@ -174,7 +174,10 @@ end
 
 function M.terminals(ctx)
   if not ctx.notice and #ctx.terminals > 0 then
-    return { link("Terminals · " .. #ctx.terminals, "info", pickers.open) }
+    return {
+      { link("Terminals · " .. #ctx.terminals, "info", pickers.terminals) },
+      { link(">_ " .. #ctx.terminals, "info", pickers.terminals) },
+    }
   end
 end
 

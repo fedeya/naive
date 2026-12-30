@@ -364,6 +364,8 @@
 ---@field notification Naive.Topic<Naive.TerminalNotification>
 ---@field open_requested Naive.Topic<Naive.TerminalOpenEvent>
 ---@field on_toggle fun(callback: fun(id: integer)): function?
+---@field text fun(resource: Naive.TerminalResource, opts?: {lines?: integer}): string? Trimmed active screen, or nil without a live emulator. Read from an action or picker preview.
+---@field close fun(resource: Naive.TerminalResource): boolean Request process shutdown from an action. False for an expired handle.
 ---@field title fun(resource: Naive.TerminalResource): string? Read the foreground title during text rendering.
 ---@field list fun(): Naive.Terminal[]
 ---@field current fun(): Naive.Terminal? The terminal in the focused window.

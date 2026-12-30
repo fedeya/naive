@@ -5,10 +5,12 @@ local schedules = require("naive.schedules")
 local organize = require("naive.sessions")
 local projects = require("naive.projects")
 local rows = require("naive.session_rows")
+local terminals = require("naive.terminals")
 
 ---@param session Naive.Session
+---@param count? integer
 ---@return Naive.Span[]
-local function details(session)
+local function details(session, count)
   local spans = {}
   for _, entry in ipairs(github.pull_requests(session)) do
     if entry.state == "open" or entry.state == "linked" then
@@ -18,6 +20,9 @@ local function details(session)
   end
   local waits = schedules.label(session)
   if waits ~= "" then spans[#spans + 1] = ui.span((#spans > 0 and "  " or "") .. waits, "sidebar.detail") end
+  if count and count > 0 then
+    spans[#spans + 1] = ui.span((#spans > 0 and "  " or "") .. ">_ " .. count, "sidebar.detail")
+  end
   return spans
 end
 
@@ -51,7 +56,8 @@ end
 ---@param closed boolean
 ---@param indent string
 ---@param sessions Naive.Session[]
-local function append(list, project, closed, indent, sessions)
+---@param counts table<integer, integer>
+local function append(list, project, closed, indent, sessions, counts)
   for _, group in ipairs(project.groups) do
     local folded = closed or organize.folded(group.section)
     if not closed then
@@ -66,7 +72,9 @@ local function append(list, project, closed, indent, sessions)
     end
     for _, session in ipairs(group.sessions) do
       if session.active or not folded then
-        local row = rows.session(session, { indent = indent, right = details(session), sessions = sessions })
+        local count = counts[session.id]
+        local row = rows.session(session, { indent = indent, right = details(session, count), sessions = sessions })
+        if count and count > 0 and #row.right == 1 then row.min_text = 4 end
         row.project = project.key
         list[#list + 1] = row
       end
@@ -76,12 +84,13 @@ end
 
 ---@param ctx Naive.Context
 ---@param outline Naive.SessionOutline
+---@param counts table<integer, integer>
 ---@return Naive.SessionRow[]
 ---@return integer open
-local function rooted(ctx, outline)
+local function rooted(ctx, outline, counts)
   local root, others = outline.root, {}
   local list = { rooted = true, root = root and root.key }
-  if root then append(list, root, false, "", ctx.sessions) end
+  if root then append(list, root, false, "", ctx.sessions, counts) end
   for _, project in ipairs(outline.projects) do
     if project ~= root then others[#others + 1] = project end
   end
@@ -92,15 +101,16 @@ local function rooted(ctx, outline)
       on_activate = rows.leave_root,
     }
   end
-  for _, project in ipairs(others) do append(list, project, true, "", ctx.sessions) end
+  for _, project in ipairs(others) do append(list, project, true, "", ctx.sessions, counts) end
   return list, root and #root.sessions or 0
 end
 
 ---@param ctx Naive.Context
 ---@param outline Naive.SessionOutline
+---@param counts table<integer, integer>
 ---@return Naive.SessionRow[]
 ---@return integer open
-local function everything(ctx, outline)
+local function everything(ctx, outline, counts)
   local list, open = {}, 0
   for _, host in ipairs(organize.computers(outline) or { { projects = outline.projects } }) do
     local hidden = false
@@ -120,7 +130,7 @@ local function everything(ctx, outline)
         row.first = project.groups[1] and section_id(project, project.groups[1])
         list[#list + 1] = row
       end
-      append(list, project, hidden or organize.folded(project), "  ", ctx.sessions)
+      append(list, project, hidden or organize.folded(project), "  ", ctx.sessions, counts)
     end
   end
   return list, open
@@ -131,7 +141,8 @@ end
 return function(ctx)
   local outline = organize.sidebar_outline(ctx)
   local root = outline.root
-  local list, open = (outline.rooted and rooted or everything)(ctx, outline)
+  local counts = terminals.counts(ctx)
+  local list, open = (outline.rooted and rooted or everything)(ctx, outline, counts)
   local document, reader = rows.mount(ctx, "sessions", list, { title = "Sessions" })
   local heading = ("  %s  %d"):format(root and projects.on(root.label, root.host) or "Sessions", open)
   local button = ui.span(" + ", "info")

@@ -782,3 +782,34 @@ fn plugin_frames_follow_queued_edits_without_consuming_request_slots() {
     viewer.client.acknowledge(2).unwrap();
     assert!(matches!(viewer.request(), C::SetLink { key, .. } if key == "last"));
 }
+
+#[test]
+fn terminal_close_uses_wire_id_and_waits_for_exit() {
+    let mut v = Viewer::new();
+    v.app.open("/work".into());
+    v.app
+        .show_new_terminal(
+            7,
+            TerminalSpec {
+                host: None,
+                cwd: "/work".into(),
+                argv: vec![],
+            },
+            TerminalPlacement::Window,
+        )
+        .unwrap();
+    v.client.ids.wire.insert(7, 81);
+    v.client
+        .effect(&mut v.app, &mut v.tui, Effect::CloseTerminal(7))
+        .unwrap();
+    assert!(matches!(v.request(), C::CloseTerminal(81)));
+    assert_eq!(v.app.terminals().len(), 1);
+    assert_eq!(v.app.terminal_windows().count(), 1);
+    v.receive(E::TerminalExited {
+        id: 7,
+        seq: 1,
+        status: None,
+    });
+    assert!(v.app.terminals().is_empty());
+    assert_eq!(v.app.terminal_windows().count(), 0);
+}

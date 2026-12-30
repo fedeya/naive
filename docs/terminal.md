@@ -43,7 +43,9 @@ Tab commands under `<prefix>` (default `Ctrl-a`) and `F12` always target numbere
 
 Opening a second tab shows the tab bar beside the sidebar, above the main windows. Drag the sidebar divider to resize it for all tabs in this client. Zooming a split fills the main area and keeps the sidebar visible. On macOS and Linux the automatic title follows the focused pane's foreground process when available. Each terminal uses its entire pane, including the last row. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
 
-Use `Ctrl-a t` for a shell or `Ctrl-a e` for Neovim. Both focus a matching window or open a tab. `Ctrl-a o` searches running terminals by program or launch directory. Resuming an existing window takes you to its session and tab, including a split beside a conversation. A process with no remaining window opens in a tab in the current session.
+Use `Ctrl-a t` for a shell or `Ctrl-a e` for Neovim. Both focus a matching window or open a tab. Run `:terminals`, `:open` or `Ctrl-a o` to search by program, session, location or launch directory. The picker shows the current screen when available. A dot marks the focused terminal and `detached` means the process has no window. Press Enter to resume it. **Ctrl-X ends the selected process**, including in other clients, and can discard unsaved work. Closing a window with `Ctrl-a X` leaves its process running.
+
+The sidebar shows `>_ N` for each session with mounted terminals. Click `Terminals · N` (or `>_ N` in a narrow status line) to see all running terminals, including detached ones. Resuming an existing window takes you to its session and tab, including a split beside a conversation. A process with no remaining window opens in a tab in the current session.
 
 `F12` uses the same per-session history as `Ctrl-a L`. If there is only one tab, it stays selected. Use `Ctrl-a z` to zoom a split and `Ctrl-\` followed by `Ctrl-n` for normal mode in the focused pane.
 
@@ -243,7 +245,11 @@ The [Lua tab plugin](../runtime/lua/naive/tabpages.lua) owns per-session state. 
 
 The bundled [tab actions](../runtime/lua/naive/tabs.lua) use the public terminal API. In an action callback, use `naive.tabs.current()` and `naive.tabs.count()` to read the selected number and total. Use `naive.tabs.is_terminal()` to check the tab type and `naive.tabs.agent()` to open the prompt. The same namespace provides `select(2)`, `last()`, `next()`, `previous()`, `rename("server")`, `close()` and `toggle_bar()`. To hide the sidebar at startup set `naive.g.hide_sidebar = true`.
 
-Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command`, the foreground `process` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
+Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command`, the foreground `process` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/terminals.lua).
+
+Read `naive.terminals.text(resource, { lines = 10 })` in an action or picker preview to get up to ten trailing rows of plain text. Omit the options to read the active screen. Soft-wrapped lines are joined before applying the limit. Trailing spaces and empty rows are trimmed. Scrollback is excluded. An empty screen returns `""`. An expired handle or missing emulator returns `nil`, including when a shared terminal is hidden.
+
+From an action, `naive.terminals.close(resource)` requests shutdown and returns whether the request was queued. It returns false for an expired handle or a duplicate request in the same action. When the process exits, Naive retires its windows and removes it from the live list.
 
 A custom layout can also [mount an existing terminal](ui.md#terminal-windows) through `ui.windows`. The resource handle lasts until the child exits. Launching the same command again after exit creates a new resource.
 

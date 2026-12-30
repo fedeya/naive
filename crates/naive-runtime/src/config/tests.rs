@@ -1070,3 +1070,60 @@ fn key_preview_delay_accepts_zero_and_rejects_negative_values() {
     assert!(config.appearance.key_preview_delay.is_zero());
     assert!(parse("naive.g.which_key_delay = -1").is_err());
 }
+
+#[test]
+fn terminal_snapshots_and_close_requests_follow_the_live_resource() {
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    rt.compose(&mut app, 120, 24);
+    app.show_new_terminal(
+        42,
+        naive_client::TerminalSpec {
+            host: None,
+            cwd: "/work".into(),
+            argv: vec!["test".into()],
+        },
+        naive_client::TerminalPlacement::Window,
+    )
+    .unwrap();
+    rt.compose(&mut app, 120, 24);
+    let resource = app.terminals()[0].resource;
+    let eval = |rt: &mut Runtime, app: &mut App, code: &str| {
+        rt.run_action(app, "naive.eval", "run", code)
+            .unwrap()
+            .0
+            .effect
+    };
+    eval(
+        &mut rt,
+        &mut app,
+        "saved_term = naive.terminals.list()[1].resource; assert(naive.terminals.text(saved_term) == nil)",
+    );
+    app.set_terminal_text(resource, || Some("one\n  two\n界  \n\n".into()));
+    let effect = eval(
+        &mut rt,
+        &mut app,
+        r#"
+        local t = naive.terminals
+        assert(t.text(saved_term) == "one\n  two\n界")
+        assert(t.text(saved_term, {lines = 2}) == "  two\n界")
+        assert(t.text(saved_term, {lines = 0}) == "")
+        assert(t.text(saved_term, {lines = 400}) == t.text(saved_term))
+        assert(t.close(saved_term) and not t.close(saved_term))
+    "#,
+    );
+    assert_eq!(effect, Effect::CloseTerminal(42));
+    assert_eq!(app.terminal_windows().count(), 1);
+    app.terminal_exited(resource);
+    rt.compose(&mut app, 120, 24);
+    assert_eq!(app.terminal_windows().count(), 0);
+    assert_eq!(
+        eval(
+            &mut rt,
+            &mut app,
+            "assert(#naive.terminals.list() == 0 and not naive.terminals.close(saved_term) and naive.terminals.text(saved_term) == nil)"
+        ),
+        Effect::None
+    );
+}

@@ -35,6 +35,10 @@ impl TestApp {
                     .map_err(Error::runtime)?;
                 Ok(None)
             }
+            Effect::CloseTerminal(id) => {
+                self.app.terminal_exited(ResourceId::Terminal(id));
+                Ok(None)
+            }
             Effect::Quit => Ok(Some("quit")),
             _ => Err(Error::runtime(format!("unhandled effect: {effect:?}"))),
         }

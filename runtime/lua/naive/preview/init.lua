@@ -42,6 +42,8 @@ M.register("keys", { "keys" }, "Press keys such as <leader>s, <Esc> or <CR>.",
   function(app, a) app:feed(a.keys) end)
 M.register("type", { "text" }, "Type literal text into the preview.",
   function(app, a) app:type(a.text) end)
+M.register("terminal", { "id", "text" }, "Feed output to a simulated terminal.",
+  function(app, a) app:terminal(tonumber(a.id), a.text) end)
 M.register("resize", { "size" }, "Resize to WIDTHxHEIGHT.",
   function(app, a) app:resize(dimensions(a.size)) end)
 M.register("click", { "x", "y" }, "Click a zero-based preview cell.",

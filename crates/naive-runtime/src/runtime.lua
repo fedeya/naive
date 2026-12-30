@@ -10,6 +10,8 @@
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
 ---@field title? fun(resource: Naive.TerminalResource): string?
+---@field terminal_text? fun(resource: Naive.TerminalResource, lines?: integer): string?
+---@field terminal_id? fun(resource: Naive.TerminalResource): integer?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
 ---@field option_snapshot fun(template: Naive.SessionOption[]): table
@@ -107,6 +109,7 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@field relations? table[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
+---@field close_terminals? integer[]
 ---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
@@ -630,6 +633,26 @@ end
 ---@param resource Naive.TerminalResource
 function naive.terminals.title(resource)
   return lent.title and lent.title(resource)
+end
+
+---@param resource Naive.TerminalResource
+---@param opts? {lines?: integer}
+function naive.terminals.text(resource, opts)
+  return lent.terminal_text and lent.terminal_text(resource, opts and opts.lines)
+end
+
+---@param resource Naive.TerminalResource
+function naive.terminals.close(resource)
+  outside("naive.terminals.close")
+  assert(pending, "call this function from an action callback")
+  local id = assert(lent.terminal_id, "call this function from an action callback")(resource)
+  if not id then return false end
+  pending.close_terminals = pending.close_terminals or {}
+  for _, item in ipairs(pending.close_terminals) do
+    if item == id then return false end
+  end
+  table.insert(pending.close_terminals, id)
+  return true
 end
 
 ---@param opts? Naive.TerminalOptions

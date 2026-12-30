@@ -3,6 +3,17 @@
 
 local M = {}
 
+---@param path string
+---@param host? string
+---@return string
+function M.short(path, host)
+  local home = not host and os.getenv("HOME")
+  if home and home ~= "" and (path == home or path:sub(1, #home + 1) == home .. "/") then
+    return "~" .. path:sub(#home + 1)
+  end
+  return path
+end
+
 ---@type integer Milliseconds to wait for the projects of a mounted computer.
 M.timeout = 3000
 

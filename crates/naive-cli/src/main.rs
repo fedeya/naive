@@ -675,6 +675,7 @@ async fn event_loop(
                 app.notify("Live terminals · quit again within 3s to stop them".into());
             }
             Effect::Quit => return Ok(Ending::Stop),
+            Effect::CloseTerminal(id) => tui.close_terminal(id),
             Effect::Terminal(spec, placement) => tui.open_terminal(
                 app,
                 spec,

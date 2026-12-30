@@ -68,7 +68,7 @@ pub enum TerminalCommand {
     Resize(u64, PtySize),
 }
 enum Endpoint {
-    Local(PtyHost),
+    Local(std::sync::Arc<PtyHost>),
     Shared(u64, mpsc::UnboundedSender<TerminalCommand>),
 }
 impl Endpoint {
@@ -196,6 +196,7 @@ impl io::Write for Checkpoint {
 
 pub(super) struct Terminal {
     pty: Rc<Endpoint>,
+    pub(super) screen_read: bool,
     proposed: Option<PtySize>,
     emulator: Emulator,
     hold: Rc<RefCell<Hold>>,
@@ -292,6 +293,7 @@ impl Terminal {
         Ok(Self {
             pty: Rc::new(Endpoint::Shared(id, tx)),
             proposed: None,
+            screen_read: false,
             emulator,
             hold,
             input: input::Input::new().map_err(io::Error::other)?,
@@ -332,6 +334,52 @@ impl Terminal {
             self.restore_viewport(offset);
         }
     }
+    pub fn close(&self) {
+        if let Endpoint::Local(host) = &*self.pty {
+            let host = std::sync::Arc::clone(host);
+            tokio::task::spawn_blocking(move || host.close());
+        }
+    }
+
+    pub fn bind(
+        self,
+        app: &mut naive_client::App,
+        resource: naive_client::ResourceId,
+    ) -> crate::Child {
+        let child = Rc::new(RefCell::new(self));
+        let weak = Rc::downgrade(&child);
+        app.set_terminal_text(resource, move || {
+            weak.upgrade()?.try_borrow_mut().ok()?.text()
+        });
+        child
+    }
+
+    fn text(&mut self) -> Option<String> {
+        use ghostty_vt::{
+            fmt::{Formatter, FormatterOptions},
+            selection::Selection,
+            terminal::{Point, PointCoordinate},
+        };
+        self.screen_read = true;
+        let term = &self.emulator;
+        let point = |x, y| term.grid_ref(Point::Active(PointCoordinate { x, y })).ok();
+        let end = point(
+            term.cols().ok()?.checked_sub(1)?,
+            u32::from(term.rows().ok()?.checked_sub(1)?),
+        )?;
+        let selection = Selection::new(point(0, 0)?, end, false);
+        let options = FormatterOptions::new()
+            .with_trim(true)
+            .with_unwrap(true)
+            .with_selection(&selection);
+        let mut bytes = Vec::new();
+        Formatter::new(term, options)
+            .ok()?
+            .format_to(&mut bytes)
+            .ok()?;
+        String::from_utf8(bytes).ok()
+    }
+
     pub fn spawn(
         spec: &TerminalSpec,
         area: Size,
@@ -358,8 +406,9 @@ impl Terminal {
             let _ = output.blocking_send(TerminalOutput { id, bytes });
         })?;
         Ok(Self {
-            pty: Rc::new(Endpoint::Local(pty)),
+            pty: Rc::new(Endpoint::Local(std::sync::Arc::new(pty))),
             proposed: None,
+            screen_read: false,
             emulator,
             hold,
             input,
@@ -1209,14 +1258,17 @@ mod tests {
         }
         let mut tui = crate::Tui::new(mpsc::channel(1).1);
         let (tx, _) = mpsc::unbounded_channel();
+        let mut app = naive_client::App::default();
         let bytes = responder.snapshot(64 << 20).unwrap();
-        tui.attach_terminal(7, grid, tx.clone(), &bytes).unwrap();
+        tui.attach_terminal(&mut app, 7, grid, tx.clone(), &bytes)
+            .unwrap();
         let resource = naive_client::ResourceId::Terminal(7);
-        let child = tui.children.get_mut(&resource).unwrap();
+        let mut child = tui.children[&resource].borrow_mut();
         child.scroll(TerminalScroll::Rows(-20));
         let offset = child.viewport_offset().unwrap();
         let visible_before = child.emulator.scrollbar().unwrap();
         assert_eq!(visible_before.offset, offset);
+        drop(child);
 
         tui.detach_terminal(7);
         assert!(!tui.children.contains_key(&resource));
@@ -1224,16 +1276,19 @@ mod tests {
             responder.process(format!("line-{i:02}\r\n").as_bytes());
         }
         let updated = responder.snapshot(64 << 20).unwrap();
-        tui.attach_terminal(7, grid, tx.clone(), &updated).unwrap();
-        let restored = tui.children.get_mut(&resource).unwrap();
+        tui.attach_terminal(&mut app, 7, grid, tx.clone(), &updated)
+            .unwrap();
+        let mut restored = tui.children[&resource].borrow_mut();
         assert_eq!(restored.viewport_offset(), Some(offset));
         assert!(!restored.emulator.is_viewport_active().unwrap());
 
         restored.scroll(TerminalScroll::Bottom);
         assert_eq!(restored.viewport_offset(), None);
+        drop(restored);
         tui.detach_terminal(7);
-        tui.attach_terminal(7, grid, tx, &updated).unwrap();
-        let live = tui.children.get(&resource).unwrap();
+        tui.attach_terminal(&mut app, 7, grid, tx, &updated)
+            .unwrap();
+        let live = tui.children[&resource].borrow();
         assert_eq!(live.viewport_offset(), None);
         assert!(live.emulator.is_viewport_active().unwrap());
     }

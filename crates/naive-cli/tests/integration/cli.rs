@@ -1873,6 +1873,27 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn terminal_picker_previews_and_ends_a_shared_shell() {
+        let agent = Agent::new();
+        let mut viewer = agent.open();
+        let mut grid = viewer.open_project();
+        viewer.send("\x1b");
+        wait_visible(&viewer, &mut grid, "NORMAL");
+        viewer.send(" t");
+        wait_visible(&viewer, &mut grid, "TERMINAL");
+        viewer.send("echo $((723000 + 45))\r");
+        wait_visible(&viewer, &mut grid, "723045");
+        viewer.send("\x01o");
+        wait_visible(&viewer, &mut grid, "^x kill");
+        wait_visible(&viewer, &mut grid, "723045");
+        viewer.send("\x18");
+        wait_hidden(&viewer, &mut grid, "^x kill");
+        wait_visible(&viewer, &mut grid, "Write a message");
+        viewer.send("\x01o");
+        wait_visible(&viewer, &mut grid, "No running terminals");
+    }
+
+    #[test]
     fn hiding_an_alternate_screen_preserves_shell_output_and_scrollback() {
         let agent = Agent::new();
         let mut viewer = agent.open();

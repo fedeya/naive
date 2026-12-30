@@ -28,14 +28,28 @@ impl fmt::Debug for Foreground {
     }
 }
 
+#[derive(Clone)]
+struct ScreenText(Rc<dyn Fn() -> Option<String>>);
+
+impl fmt::Debug for ScreenText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ScreenText")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LiveTerminal {
     pub resource: ResourceId,
     pub spec: TerminalSpec,
     foreground: Option<Foreground>,
+    screen: Option<ScreenText>,
 }
 
 impl LiveTerminal {
+    pub fn text(&self) -> Option<String> {
+        (self.screen.as_ref()?.0)()
+    }
+
     /// The program running in the terminal right now, if the host can tell.
     pub fn process(&self) -> Option<String> {
         (self.foreground.as_ref()?.0)()
@@ -93,6 +107,7 @@ impl App {
                 resource,
                 spec,
                 foreground: None,
+                screen: None,
             });
             self.terminal_revision = self.terminal_revision.max(id) + 1;
         }
@@ -107,6 +122,16 @@ impl App {
 
     pub fn focused_terminal(&self) -> Option<&LiveTerminal> {
         self.window_terminal(self.panels.owner(self.panel()))
+    }
+
+    pub fn set_terminal_text(
+        &mut self,
+        resource: ResourceId,
+        read: impl Fn() -> Option<String> + 'static,
+    ) {
+        if let Some(live) = self.terminals.iter_mut().find(|t| t.resource == resource) {
+            live.screen = Some(ScreenText(Rc::new(read)));
+        }
     }
 
     pub fn set_foreground(&mut self, resource: ResourceId, foreground: Foreground) {
@@ -297,15 +322,15 @@ impl App {
         };
         self.close_float();
         self.terminal_revision += 1;
-        let foreground = existing.and_then(|i| self.terminals.remove(i).foreground);
-        self.terminals.insert(
-            0,
-            LiveTerminal {
+        let live = existing
+            .map(|i| self.terminals.remove(i))
+            .unwrap_or(LiveTerminal {
                 resource,
                 spec,
-                foreground,
-            },
-        );
+                foreground: None,
+                screen: None,
+            });
+        self.terminals.insert(0, live);
         Ok(bounds)
     }
 

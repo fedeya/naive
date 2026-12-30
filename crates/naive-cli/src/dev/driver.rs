@@ -12,7 +12,7 @@ use naive_client::{
     ProcessEvent, ProcessRequest, ProcessResult, ResourceId,
 };
 use naive_runtime::Runtime;
-use naive_tui::{Input, Painter, Picture, Tui, View};
+use naive_tui::{Input, Painter, Picture, TerminalCommand, Tui, View};
 use ratatui::layout::Size;
 use serde_json::{Value, json};
 use std::{
@@ -27,6 +27,8 @@ pub(super) struct Preview {
     app: App,
     runtime: Runtime,
     tui: Tui,
+    terminal_tx: mpsc::UnboundedSender<TerminalCommand>,
+    terminal_rx: mpsc::UnboundedReceiver<TerminalCommand>,
     input: mpsc::Sender<Input>,
     projects: Vec<PathBuf>,
     backend: InMemory,
@@ -110,7 +112,10 @@ impl Preview {
             .as_ref()
             .map(|_| tempfile::tempdir_in(naive_store::data_dir()?))
             .transpose()?;
+        let (terminal_tx, terminal_rx) = mpsc::unbounded_channel();
         let mut p = Self {
+            terminal_tx,
+            terminal_rx,
             app,
             runtime: config.runtime,
             tui,
@@ -233,6 +238,10 @@ impl Preview {
                     id,
                     Ok(self.tui.directory().unwrap().join(path)),
                 )),
+                Effect::CloseTerminal(id) => {
+                    self.tui.feed_terminal(&mut self.app, id, Vec::new());
+                    queue.push_back(Msg::Wake);
+                }
                 Effect::Terminal(spec, placement) => {
                     let program = spec.argv.first().map_or("sh", String::as_str);
                     let name = Path::new(program).file_name().unwrap_or_default();
@@ -282,6 +291,18 @@ impl Preview {
 
     fn draw(&mut self) -> Result<()> {
         self.tui.draw(&mut self.app, &mut self.runtime);
+        let mut resized = false;
+        while let Ok(command) = self.terminal_rx.try_recv() {
+            if let TerminalCommand::Resize(id, size) = command {
+                self.tui
+                    .resize_terminal(id, size)
+                    .map_err(Error::external)?;
+                resized = true;
+            }
+        }
+        if resized {
+            self.tui.draw(&mut self.app, &mut self.runtime);
+        }
         if let Some(err) = self.app.notice().filter(|s| s.starts_with("Lua · ")) {
             return Err(Error::runtime(err.to_owned()));
         }
@@ -400,6 +421,32 @@ impl UserData for Preview {
             p.drive(update.effect)?;
             p.draw()?;
             Ok(output)
+        });
+        m.add_method_mut("terminal", |_, p, (id, bytes): (u64, mlua::LuaString)| {
+            if bytes.as_bytes().is_empty()
+                || !p
+                    .app
+                    .terminals()
+                    .iter()
+                    .any(|t| t.resource == ResourceId::Terminal(id))
+            {
+                return Err(Error::runtime("Expected output for a running terminal"));
+            }
+            if !p.tui.terminal_attached(id) {
+                p.tui
+                    .attach_terminal(
+                        &mut p.app,
+                        id,
+                        p.tui.terminal_size(),
+                        p.terminal_tx.clone(),
+                        &[],
+                    )
+                    .map_err(Error::external)?;
+                p.draw()?;
+            }
+            p.tui
+                .feed_terminal(&mut p.app, id, bytes.as_bytes().to_vec());
+            p.draw()
         });
         m.add_method_mut("open", |_, p, path: PathBuf| {
             let effect = p.app.resolve(path, naive_client::OpenIntent::Resume);
