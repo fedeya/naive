@@ -502,6 +502,7 @@ impl Runtime {
                 }
             })?,
         )?;
+        markdown.set("links", lua.create_function(naive_backend::markdown_links)?)?;
         api.set("markdown", markdown)?;
         ui.set(
             "cursor",

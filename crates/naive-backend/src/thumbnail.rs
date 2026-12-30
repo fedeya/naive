@@ -209,17 +209,23 @@ pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
             );
         }
         let path = source.get::<std::path::PathBuf>("path")?;
-        let key = source.get::<String>("key")?;
+        let key = source.get::<Option<String>>("key")?;
         return enqueue(
             lua,
             move || (path, key),
             |(path, key)| {
                 let file = open(&path)?;
-                if file_key(&file)? != key {
+                if let Some(key) = key.as_deref()
+                    && file_key(&file)? != key
+                {
                     return None;
                 }
                 let bytes = read(&file)?;
-                (file_key(&file)? == key).then_some(())?;
+                if let Some(key) = key.as_deref()
+                    && file_key(&file)? != key
+                {
+                    return None;
+                }
                 preview(&bytes)
             },
             |lua, entry| preview_table(lua, &entry),
@@ -624,7 +630,7 @@ fn encode(image: &DynamicImage) -> Option<Graphic> {
     })
 }
 
-pub(super) fn markdown_links(lua: &Lua, text: mlua::LuaString) -> Result<Table> {
+pub fn markdown_links(lua: &Lua, text: mlua::LuaString) -> Result<Table> {
     use pulldown_cmark::{Event, Parser, Tag};
     let links = lua.create_table()?;
     let text = text.to_str()?;

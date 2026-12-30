@@ -527,4 +527,78 @@ t.describe("Image previews", function()
     transcript.formats.tool = "text"
     t.eq(nil, transcript.bodies.tool(item, view))
   end)
+
+  t.it("recovers persisted message image sources from path, video, and legacy offsets", function()
+    local images = require("naive.images")
+    local video = require("naive.video")
+    local orig_frame = video.frame
+    local orig_sessions_list = naive.sessions.list
+    local orig_cached = naive.image.cached
+    local orig_decode = naive.image.decode
+    local orig_defer = naive.defer
+    local pending, decoded, frames = {}, {}, {}
+
+    naive.defer = function(_, run) pending[#pending + 1] = run end
+    naive.sessions.list = function(filter)
+      t.eq(7, filter.id)
+      return { { id = 7, cwd = "/work/project" } }
+    end
+    naive.image.cached = function() return false, false end
+    naive.image.decode = function(input)
+      decoded[#decoded + 1] = input
+      return type(input) == "table" and { graphic = input.path } or { graphic = input }
+    end
+    video.frame = function(path, key)
+      frames[#frames + 1] = { path = path, key = key }
+      return "frame:" .. path
+    end
+
+    local text = "![Video](clip.mp4) ![Saved](/abs/saved.png) ![Legacy](media/legacy%20shot.jpg)"
+      .. " ![Esc](foo\\(bar\\).png) ![Ang1](<foo(bar.png>) ![Ang2](<foo)bar.png>) ![Ent](a&amp;b.png)"
+    local links = naive.markdown.links(text)
+    t.eq(7, #links)
+    local item = {
+      kind = "message",
+      data = {
+        images = {
+          { offset = links[1].offset, thumbnail = { graphic = "g-vid" }, video = "/work/project/clip.mp4" },
+          { offset = links[2].offset, path = "/abs/saved.png", thumbnail = { graphic = "g-saved" } },
+          { offset = links[3].offset, thumbnail = { graphic = "g-legacy" } },
+          { offset = links[4].offset, thumbnail = { graphic = "g-esc" } },
+          { offset = links[5].offset, thumbnail = { graphic = "g-ang1" } },
+          { offset = links[6].offset, thumbnail = { graphic = "g-ang2" } },
+          { offset = links[7].offset, thumbnail = { graphic = "g-ent" } },
+          { offset = 1.5, thumbnail = { graphic = "g-frac" } },
+        },
+      },
+    }
+    local body = transcript.bodies.message(item, {
+      session = 7,
+      text = function() return text end,
+    })
+    t.eq(8, #body.images)
+    naive.image.on_missing {}
+    for _, key in ipairs { "g-vid", "g-saved", "g-legacy", "g-esc", "g-ang1", "g-ang2", "g-ent" } do
+      naive.image.on_missing { [key] = true }
+      t.eq(1, #pending)
+      table.remove(pending, 1)()
+    end
+    naive.image.on_missing { ["g-frac"] = true }
+    t.eq(0, #pending)
+    t.eq({ { path = "/work/project/clip.mp4", key = nil } }, frames)
+    t.eq("frame:/work/project/clip.mp4", decoded[1])
+    t.eq({ path = "/abs/saved.png" }, decoded[2])
+    t.eq({ path = "/work/project/media/legacy shot.jpg" }, decoded[3])
+    t.eq({ path = "/work/project/foo(bar).png" }, decoded[4])
+    t.eq({ path = "/work/project/foo(bar.png" }, decoded[5])
+    t.eq({ path = "/work/project/foo)bar.png" }, decoded[6])
+    t.eq({ path = "/work/project/a&b.png" }, decoded[7])
+
+    video.frame = orig_frame
+    naive.sessions.list = orig_sessions_list
+    naive.image.cached = orig_cached
+    naive.image.decode = orig_decode
+    naive.defer = orig_defer
+    naive.image.on_missing {}
+  end)
 end)

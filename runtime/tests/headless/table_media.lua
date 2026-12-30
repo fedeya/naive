@@ -137,3 +137,45 @@ reply("Invalid offsets\n\n" .. md)
 local custom = app:screen()
 local start = assert(custom:find("Invalid offsets", 1, true), custom)
 assert(count(custom:sub(start), "▀") == 2 * 5 * 18, custom)
+
+local paging = naive.headless.new { width = 88, height = 24 }
+paging:open("/work/table")
+paging:lua([[
+  naive.g.hide_sidebar = true
+  naive.transcript.bodies.message = function(item)
+    local images = {}
+    for offset in table.concat(item.chunks):gmatch("%]%([^%)]+%)()") do
+      images[#images + 1] = {
+        offset = offset - 1,
+        thumbnail = { width = 160, height = 320, columns = 1, rows = 2, rgba = "/wAA/wAA//8=" },
+      }
+    end
+    return { format = "markdown", images = images, rows = 20 }
+  end
+]])
+for i = 1, 3 do
+  paging:submit("Turn " .. i)
+  paging:notify("reply", {
+    session = paging:inspect().session,
+    text = "| Before | After |\n|---|---|\n| ![a](a.jpg) | ![b](b.jpg) |\n\nDone " .. i,
+  })
+end
+paging:feed("<Esc><C-k>")
+local reached_top = false
+for _ = 1, 20 do
+  paging:feed("<C-u>")
+  if paging:screen():find("Turn 1", 1, true) then
+    reached_top = true
+    break
+  end
+end
+assert(reached_top, paging:screen())
+local reached_bottom = false
+for _ = 1, 20 do
+  paging:feed("<C-d>")
+  if paging:screen():find("Done 3", 1, true) then
+    reached_bottom = true
+    break
+  end
+end
+assert(reached_bottom, paging:screen())
