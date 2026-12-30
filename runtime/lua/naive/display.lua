@@ -2,7 +2,7 @@ local M = {}
 local routes = require("naive.hook").new { name = "display.route" }
 
 local function route(request)
-  local rules = routes:run({})
+  local rules = routes:run {}
   for i = #rules, 1, -1 do
     local placement = rules[i](request)
     if placement then
