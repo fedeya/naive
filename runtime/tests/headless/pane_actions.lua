@@ -33,6 +33,42 @@ local function case(name, run)
   end
 end
 
+case("closing a pane clears its window and tab bar demands", function(app)
+  app:lua([[
+    scope=naive.scope()
+    opened,closed=0,0
+    scope:on(wins.opened,function() opened=opened+1 end)
+    scope:on(wins.closed,function(event) if event.key=="report" then closed=closed+1 end end)
+    local requestBar,requestWindow
+    barTarget,requestBar=ui.demand()
+    windowTarget,requestWindow=ui.demand()
+    local report=leaf("report",named("changes"))
+    report.render=function(win,visible)
+      requestWindow(#visible)
+      return win:view()
+    end
+    local group=tabs("context",report)
+    group.bar=function()
+      requestBar("context")
+      return ui.text("Changes")
+    end
+    install(pair(leaf("chat"),group))
+    tree:focus("report")
+  ]])
+  app:wait(20)
+  app:lua([[
+    assert(barTarget:get()=="context" and windowTarget:get()==2)
+    tree:close("report")
+  ]])
+  app:wait(20)
+  app:lua([[
+    assert(windowTarget:get()==nil,"window demand survived close")
+    assert(barTarget:get()==nil,"bar demand survived close")
+    assert(opened==0 and closed==1)
+    scope:close()
+  ]])
+end)
+
 case("unconfigured panes include the divider in their minimum size", function(app)
   app:lua([[
     local function view(key)

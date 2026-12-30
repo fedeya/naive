@@ -126,7 +126,7 @@ end
 ---@param win Naive.WindowLeaf
 ---@param peers Naive.WindowLeaf[]
 function ui._render_window(render, win, peers)
-  local node = (render or default_view)(win, peers)
+  local node = ui._track(false, render or default_view, win, peers)
   assert(not win.view, "a split layout must include win:view()")
   return node
 end

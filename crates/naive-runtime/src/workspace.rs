@@ -315,7 +315,12 @@ impl Scene {
             check_bounds(bounds)?;
             match leaf {
                 Leaf::Responsive(render, depth) => {
-                    let child = render.call::<Table>((bounds.width, bounds.height))?;
+                    let child = ui.get::<Function>("_track")?.call::<Table>((
+                        false,
+                        render,
+                        bounds.width,
+                        bounds.height,
+                    ))?;
                     let tree = parse_node(app, child, &mut seen, depth + 1)?;
                     for (node, rect) in layout_in(app, tree, bounds, self.cursor)?.into_iter().rev()
                     {
@@ -887,7 +892,7 @@ impl Workspace for Runtime {
             let event = self.lua.create_table()?;
             event.set("attached", focus.is_some())?;
             event.set("focused", focus == Some(true))?;
-            api.get::<Function>("emit")?
+            api.get::<Function>("_route")?
                 .call(("workspace.focus", event))
         };
         if let Err(error) = emit() {
@@ -1339,6 +1344,8 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
 ) -> Result<Table> {
     let rows = rows.as_ref();
     let lines = lua.create_table_with_capacity(rows.len(), 0)?;
+    let mut last_block: Option<(*const naive_ui::CodeBlock, Table)> = None;
+    let mut block_id = 0usize;
     for row in rows {
         let row = row.borrow();
         let line = lua.create_table()?;
@@ -1428,6 +1435,22 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
         }
         if let Some(background) = row.background {
             line.raw_set("background", background)?;
+        }
+        if let Some(block) = &row.code_block {
+            let ptr = std::sync::Arc::as_ptr(block);
+            let entry = match &last_block {
+                Some((prev, table)) if *prev == ptr => table.clone(),
+                _ => {
+                    block_id += 1;
+                    let table = lua.create_table_with_capacity(0, 3)?;
+                    table.raw_set("id", block_id)?;
+                    table.raw_set("language", &*block.language)?;
+                    table.raw_set("text", &*block.text)?;
+                    last_block = Some((ptr, table.clone()));
+                    table
+                }
+            };
+            line.raw_set("code_block", entry)?;
         }
         if let (Some(width), Some(_)) = (grid, row.background) {
             let space = width.saturating_sub(row.text.width());

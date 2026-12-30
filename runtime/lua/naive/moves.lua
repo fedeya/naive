@@ -1,6 +1,6 @@
 local M = {}
 
-local group = naive.group("moves", { clear = true, role = "daemon" })
+local group = naive.scope("moves", { clear = true, role = "daemon" })
 
 ---@class Naive.WorktreeMove
 ---@field from string
@@ -137,7 +137,7 @@ function M.request(ctx, args)
   return check()
 end
 
-group:on("session.finish", function(event)
+group:on(naive.sessions.events.finished, function(event)
   local id = event.session.id
   local job = jobs[id]
   if not job then return end
@@ -151,7 +151,7 @@ group:on("session.finish", function(event)
   advance(id)
 end, { desc = "Move sessions to the worktree that their agent asked for" })
 
-group:on("session.directory", function(event)
+group:on(naive.sessions.events.directory_requested, function(event)
   naive.sessions.move(event.session.id, { cwd = event.cwd, followed = true })
 end, { desc = "Follow agents to other directories" })
 

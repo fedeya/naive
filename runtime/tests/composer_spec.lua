@@ -80,9 +80,11 @@ t.describe("Chat references", function()
 
   t.it("filters a single request by number and literal title, preferring exact numbers", function(app)
     app:open("/work")
+    naive.sessions.list = t.session_list({ assert(app:current()) })
     naive.g.statusline_git = false
-    local start, finish, count
-    naive.defer = function(ms, fn) if ms == 0 then start = fn end end
+    local pending = {}
+    local finish, count
+    naive.defer = function(ms, fn) if ms == 0 then pending[#pending + 1] = fn end end
     os.getenv = function() return nil end
     naive.system = function(argv, opts, done)
       t.eq("git", argv[1])
@@ -96,7 +98,7 @@ t.describe("Chat references", function()
       finish = done
     end
     t.eq({}, completions(app, "See #pr:"))
-    start()
+    for _, fn in ipairs(pending) do fn() end
     t.eq({}, completions(app, "See #pr:2"))
     local url = "https://github.com/a/b/pull/"
     finish({ { number = 23, title = "Fix [UI]", url = url .. "23" }, { number = 2, title = "Build", url = url .. "2" } })

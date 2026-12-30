@@ -560,12 +560,13 @@ fn an_earlier_connection_cannot_deliver_or_answer_anything() {
 fn clearing_a_group_of_the_other_role_keeps_the_listeners_of_this_one() {
     let source = r#"
         heard = {}
+        local demo = naive.hook.new()
         for _, role in ipairs({ "daemon", "client" }) do
-          naive.group("demo", { role = role }):on("demo", function() heard[#heard + 1] = role end)
+          naive.scope("demo", { role = role }):on(demo, function() heard[#heard + 1] = role end)
         end
-        cleared = naive.group("demo", { role = other, clear = true })
+        cleared = naive.scope("demo", { role = other, clear = true })
         cleared:clear()
-        naive.dispatch("demo")
+        demo:run({})
     "#;
     for (role, other, expected) in [
         (Role::Daemon, "client", r#"{ "daemon" }"#),
@@ -901,7 +902,7 @@ fn the_daemon_writes_recaps_and_suggestions_for_its_clients() {
     pair.daemon.lua(
         r#"
         naive.agent.ask = function() return "  Ported\nthe tokens " end
-        naive.emit("session.signal", {
+        naive.sessions.events.signal:emit({
           session = sessions[1], data = { kind = "prompt_suggestion", text = "Add a test" },
         })
         "#,
@@ -909,12 +910,10 @@ fn the_daemon_writes_recaps_and_suggestions_for_its_clients() {
     pair.client.lua(
         r#"
         naive.agent.ask = function() error("asked from the client") end
-        sessions[1].conversation = require("naive.events").local_events()
-        sessions[1].conversation.on = function() return function() end end
-        naive.resources.visible = function() return true end
+        sessions[1].conversation = naive.resources.create { render = function() return naive.ui.text("Chat") end }
         recap = require("naive.recap")
         recap.command()
-function shown()
+        function shown()
           local node = recap.render({ session = sessions[1], owns_draft = true, height = 30, width = 80 })
           local line = node and node.text[#node.text]
           return line and line[2].text
@@ -1076,11 +1075,12 @@ fn a_client_describes_schedules_without_keeping_what_they_run() {
 
 #[test]
 fn notices_and_finished_turns_of_the_daemon_reach_the_client() {
-    let mut pair = Pair::with_sessions(r#"naive.on("session.idle", function(e) idle = e end)"#);
+    let mut pair =
+        Pair::with_sessions(r#"naive.sessions.events.idle:on(function(e) idle = e end)"#);
     pair.daemon.lua(
         r#"
         progress = naive.notify("Fetching", { kind = "loading" })
-        naive.emit("session.finish", { session = sessions[1], outcome = "completed", turn_uuid = "t1" })
+        naive.sessions.events.finished:emit({ session = sessions[1], outcome = "completed", turn_uuid = "t1" })
         "#,
     );
     pair.wait("return idle ~= nil");
@@ -1163,7 +1163,7 @@ fn the_side_that_switches_agents_remembers_their_options() {
         let mut side = Side::new("", role);
         side.lua(
             r#"
-            local event = naive.dispatch("session.before_backend_change", { session = { saved = true } })
+            local event = naive.sessions.before_backend_change:run({ session = { saved = true } })
             eq(true, event.remember)
             "#,
         );

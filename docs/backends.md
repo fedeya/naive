@@ -38,7 +38,7 @@ Naive uses the configured default until a turn is acknowledged. SQLite then reco
 
 Call `naive.sessions.set_backend(name)` between turns. The picker changes the selected provider and restores its options. The last agent to accept a prompt remains `session.conversation_provider` until the next acceptance. A returning provider gets its own most recent native ID. Always verify that ID before sending, and start a fresh thread when it is nil even if the adapter has a cached thread for this session.
 
-The [handoff plugin](../runtime/lua/naive/handoff.lua) listens for [ordered events](ui.md#ordered-events). Choosing an agent sets the option policy. Only `session.before_submit` selects a thread and requests earlier pages. A returning agent receives up to `session.unseen_turns` accepted turns. If the previous send failed before acknowledgement, `session.send_failed` lets the plugin start a fresh thread on the next explicit send.
+The [handoff plugin](../runtime/lua/naive/handoff.lua) listens for [ordered events](ui.md#ordered-events). Choosing an agent sets the option policy. Only `naive.sessions.before_submit` selects a thread and requests earlier pages. A returning agent receives up to `session.unseen_turns` accepted turns. If the previous send failed before acknowledgement, `session.send_failed` lets the plugin start a fresh thread on the next explicit send.
 
 Configure the defaults in `init.lua`. The byte budget applies to chat before quoting. Tool output and reasoning are excluded.
 
@@ -52,11 +52,11 @@ handoff.resume = true
 To replace the plugin, clear its group. This example keeps per-agent options and sends a fixed note to a fresh thread on every switch. The current agent continues its own thread when you send without switching.
 
 ```lua
-local group = naive.group("handoff", { clear = true })
-group:on("session.before_backend_change", function(event)
+local group = naive.scope("handoff", { clear = true })
+group:hook(naive.sessions.before_backend_change, function(event)
   event.remember = event.session.saved
 end)
-group:on("session.before_submit", function(event)
+group:hook(naive.sessions.before_submit, function(event)
   local session = event.session
   if session.saved and session.conversation_provider ~= session.provider then
     event.context = "Read the project notes in AGENTS.md before continuing."
@@ -167,7 +167,7 @@ Store the run handle with its corresponding remote turn. The host binds the hand
 run:signal { kind = "quota", label = "20 requests left" }
 
 -- In a UI plugin
-naive.on("session.signal", function(event)
+naive.sessions.events.signal:on(function(event)
   if event.data.kind == "quota" then naive.notify(event.data.label) end
 end)
 ```
@@ -187,7 +187,7 @@ The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "pro
 - End the turn once with `run:finish("completed")`, `run:finish("interrupted")` or `run:finish("failed", reason)`. Failures preserve the draft unless the user has edited it since submission.
 - Pass the provider's whole-turn elapsed milliseconds as the optional third argument, for example `run:finish("completed", nil, duration_ms)`. Zero is valid. Omit it for partial measurements such as tool or API time. Naive ignores invalid values and falls back to a monotonic clock if it observed `run:started`. After a restart it can use the wall clock from the saved acceptance time.
 - If the agent starts to work in another directory, call `run:directory(path)` with the absolute path, even after `run:finish`. Naive [follows it](projects.md#when-a-session-moves) from the next turn on. Reports from earlier runs are ignored. The `cwd` of a later prompt can also differ from the one where the conversation started, because Naive can move a session too.
-- If the agent can leave commands or subagents running, call `run:background(count)` whenever their number changes, even after `run:finish`. Report it before finishing so that `session.finish` carries the right count. Include the answer that follows a finished task, and return to zero when nothing is left. A later prompt starts from zero and ignores reports from earlier runs.
+- If the agent can leave commands or subagents running, call `run:background(count)` whenever their number changes, even after `run:finish`. Report it before finishing so that `naive.sessions.events.finished` carries the right count. Include the answer that follows a finished task, and return to zero when nothing is left. A later prompt starts from zero and ignores reports from earlier runs.
 - Call `run:context(used, limit)` when the agent reports how full the conversation is. Both are token counts and `limit` is the window of the model. The status line shows the percentage and plugins read `session.context`. Naive saves the last report with the session and clears it when the agent confirms a different conversation. Report again after the agent compacts its context.
 
 ### Transcript items

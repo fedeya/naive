@@ -6,16 +6,16 @@ local synth = require("naive.synth")
 local queue = {}
 naive.defer = function(_, callback) table.insert(queue, callback) end
 local function finish()
-  naive.emit("session.finish", { session = { id = 1 }, outcome = "completed" })
+  naive._route("session.finish", { session = { id = 1 }, outcome = "completed" })
   while #queue > 0 do table.remove(queue, 1)() end
 end
 
 local function record()
   naive.sessions.list = function() return {} end
-  naive.group("github"):clear()
-  naive.group("delegation"):clear()
-  naive.group("schedules"):clear()
-  naive.group("notifications"):clear()
+  naive.scope("github", { clear = true }):close()
+  naive.scope("delegation", { clear = true }):close()
+  naive.scope("schedules", { clear = true }):close()
+  naive.scope("notifications", { clear = true }):close()
   local commands, notices = {}, {}
   naive.system = function(command, _, done)
     commands[#commands + 1] = command
@@ -75,7 +75,7 @@ t.describe("Agent sounds", function()
     local child = { id = 2, parent = 1, links = { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" } }
     naive.sessions.list = function() return { parent, child } end
     local function complete(session)
-      naive.emit("session.finish", { session = session, outcome = "completed" })
+      naive._route("session.finish", { session = session, outcome = "completed" })
       while #queue > 0 do table.remove(queue, 1)() end
     end
     complete(parent)
@@ -96,7 +96,7 @@ t.describe("Agent sounds", function()
     local commands = record()
     paths.data = function() return "/dev/null" end
     local function emit(name, background, busy)
-      naive.emit(name, {
+      naive._route(name, {
         session = { id = 7, title = "Review", background = background, busy = busy }, outcome = "completed",
       })
       while #queue > 0 do table.remove(queue, 1)() end
@@ -122,7 +122,7 @@ t.describe("Agent sounds", function()
     naive.system = function(_, _, done) exits[#exits + 1] = done end
     for _ = 1, 50 do finish() end
     t.eq(1, #exits)
-    naive.emit("session.request", { session = { id = 1 }, request_id = "approve" })
+    naive._route("session.request", { session = { id = 1 }, request_id = "approve" })
     while #queue > 0 do table.remove(queue, 1)() end
     t.eq(2, #exits)
     exits[1]()
@@ -142,12 +142,12 @@ t.describe("Agent sounds", function()
     local commands = record()
     paths.data = function() return "/dev/null" end
     for _, focused in ipairs({ true, false }) do
-      naive.emit("terminal.bell", { terminal = { id = 1, visible = true, focused = focused } })
+      naive._route("terminal.bell", { terminal = { id = 1, visible = true, focused = focused } })
       while #queue > 0 do table.remove(queue, 1)() end
       t.eq(focused and 0 or 1, #commands)
     end
     sounds.bell = false
-    naive.emit("terminal.bell", { terminal = { id = 1, visible = false, focused = false } })
+    naive._route("terminal.bell", { terminal = { id = 1, visible = false, focused = false } })
     while #queue > 0 do table.remove(queue, 1)() end
     t.eq(1, #commands)
   end)

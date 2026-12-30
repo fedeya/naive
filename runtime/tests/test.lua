@@ -31,6 +31,7 @@ local prefix = ""
 ---@field completions? string[] Full draft replacements in menu order.
 
 ---@class TestApp
+---@field timers fun(self: TestApp) Run one due timer.
 ---@field click_span fun(self: TestApp, key: string, index: integer)
 ---@field exit_terminal fun(self: TestApp, id: integer)
 ---@field open fun(self: TestApp, path: string)
@@ -125,6 +126,17 @@ end
 function M.eq(expected, actual)
   local diff = mismatch(expected, actual, "value")
   if diff then error(diff, 2) end
+end
+
+function M.stub(target, replacements)
+  local previous = {}
+  for key, value in pairs(replacements) do
+    previous[key] = assert(target[key], "unknown stub target: " .. key)
+    target[key] = value
+  end
+  return setmetatable({}, { __close = function()
+    for key, value in pairs(previous) do target[key] = value end
+  end })
 end
 
 function M.session_list(sessions)

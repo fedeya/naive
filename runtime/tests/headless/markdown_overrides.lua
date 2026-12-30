@@ -144,6 +144,45 @@ local function malformed()
   end
 end
 
+local function nested_list_override()
+  local app = new()
+  app:lua([[
+    seen_source = nil
+    replace_list = true
+    naive.markdown.register("card", function(src)
+      return { lines = { { naive.ui.span("CARD:" .. src, "accent") } } }
+    end)
+    naive.transcript.markdown.list = function(block)
+      seen_source = block.source()
+      if not replace_list then return nil end
+      return { lines = { { id = "custom", text = "CUSTOM-LIST" } } }
+    end
+  ]])
+  app:submit("Nested")
+  local body = "- before\n\n  ```card\n  hello\n  ```\n\n- after"
+  app:notify("reply", { session = 1, text = body })
+  local screen = app:screen()
+  assert(screen:find("CUSTOM-LIST", 1, true), screen)
+  assert(not screen:find("before", 1, true) and not screen:find("after", 1, true), screen)
+  app:lua(([[assert(seen_source == %q, tostring(seen_source))]]):format(body))
+  app:lua([[replace_list = false; naive.transcript.invalidate()]])
+  for _ = 1, 50 do
+    app:wait(10)
+    if app:screen():find("CARD:hello", 1, true) then
+      break
+    end
+  end
+  local fallback_screen = app:screen()
+  assert(
+    fallback_screen:find("before", 1, true)
+      and fallback_screen:find("CARD:hello", 1, true)
+      and fallback_screen:find("▸ card", 1, true)
+      and fallback_screen:find("after", 1, true),
+    fallback_screen
+  )
+end
+
+nested_list_override()
 malformed()
 failing()
 pictures()

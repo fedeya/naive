@@ -241,6 +241,13 @@ function M.open(key)
   end)
   local info = ok and type(list) == "table" and list[1] or nil
   local images, positions, last = collect(turns, info and info.cwd or nil)
+  if key and not positions[key] then
+    local rendered = require("naive.markdown").find_image(key)
+    if rendered then
+      images[#images + 1] = rendered
+      positions[key] = #images
+    end
+  end
   if #images == 0 then return naive.notify("No images in this session") end
   if key and not positions[key] then return naive.notify("Image unavailable") end
   return M.show(images, key and positions[key] or last)

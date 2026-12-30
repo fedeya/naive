@@ -4,6 +4,7 @@ local host = { DNSName = "work.example.ts.net.", OS = "linux", Online = true }
 
 ---Run the plugin against fake programs and dialogs.
 local function fixture(files)
+  naive.workspace.started:set(false)
   local dir = "/data"
   naive.fs.lock = function()
     return setmetatable({}, { __close = function() end })
@@ -276,7 +277,7 @@ t.it("shares through the chosen transport and comes back after a restart", funct
   assert(app.dialog)
 
   local again = fixture(app.files)
-  naive.dispatch("workspace.start")
+  naive.workspace.started:set(true)
   t.eq(app.ran, again.ran)
   again.pick = function(items)
     return items[1] == "Cancel" and items[2] or items[1].key and items[1] or items[2]
@@ -316,7 +317,7 @@ t.it("asks the transport once per start and retries when it failed", function()
   broken = true
   local again = fixture(app.files)
   register(again.remote)
-  naive.dispatch("workspace.start")
+  naive.workspace.started:set(true)
   t.eq({ 2, "offline", false, true }, { asked, again.notices[1], again.remote.sharing(), again.killed })
   broken = false
   again.pick = app.pick
@@ -397,7 +398,7 @@ t.it("does not restore sharing on another workspace in the same data directory",
   app.remote.share()
   local other = fixture(app.files)
   naive.socket = "/tmp/other.sock"
-  naive.dispatch("workspace.start")
+  naive.workspace.started:set(true)
   t.eq({}, other.ran)
 end)
 
@@ -408,7 +409,7 @@ local function removed_transport()
     },
   }
   app.remote.setup { transport = "tailscale", port = 5000 }
-  naive.dispatch("workspace.start")
+  naive.workspace.started:set(true)
   assert(not app.remote.sharing() and not next(app.timers))
   return app
 end
@@ -516,7 +517,13 @@ local function local_client(files)
   app.dials = {}
   naive.hosts.connect = function(target, done)
     table.insert(app.dials, target)
-    app.reply = done
+    app.reply = function(ok, reason)
+      if ok then
+        naive.hosts._changed("work", "Work")
+        naive.sleep()
+      end
+      done(ok, reason)
+    end
   end
   naive.hosts.list = function()
     return app.online and { { name = "work" } } or {}
@@ -526,7 +533,8 @@ local function local_client(files)
   end
   function app.drop(reason)
     app.online = false
-    naive.dispatch("hosts.changed", { name = "work", connected = false, error = reason })
+    naive.hosts._changed("work", nil, reason)
+    naive.sleep()
   end
   function app.key(key)
     app.remote.connect()
@@ -613,7 +621,7 @@ local function restored()
       mounted = { k = true },
     },
   }
-  naive.dispatch("bridge.connect")
+  naive.bridge._attach(function() end)
   naive.sleep()
   t.eq("k", app.dials[1].key)
   return app
@@ -660,7 +668,7 @@ t.it("restores quietly, backs off, retries on Enter and resets after a stable co
   assert(app.items[1].detail:find("reconnecting…"))
   assert(not next(app.timers) and #app.dials == 8)
   app.reply(false, "offline")
-  naive.dispatch("bridge.disconnect")
+  naive.bridge._attach(nil)
   assert(not next(app.timers) and app.saved().mounted.k)
 end)
 
@@ -773,7 +781,7 @@ t.it("restores sharing once Tailscale finishes starting and cancels on Stop", fu
   for _, stop in ipairs { false, true } do
     local app = sharing()
     app.answers["tailscale status"].stdout = '{"BackendState":"Starting"}'
-    naive.dispatch("workspace.start")
+    naive.workspace.started:set(true)
     assert(not app.remote.sharing())
     app.tick(2000)
     network(app)
@@ -802,7 +810,7 @@ t.it("removes only Naive's matching forwarding rule on upgrade, rebind and stop"
     if previous == "unrelated" then
       app.forward = "127.0.0.1:9000"
     end
-    naive.dispatch("workspace.start")
+    naive.workspace.started:set(true)
     assert(app.remote.sharing())
     if ours then
       t.eq("tailscale serve --tcp=4281 off", app.ran[3])
@@ -829,7 +837,7 @@ t.it("starts a fresh direct gateway after failed publication", function()
   way.share = function()
     error("offline", 0)
   end
-  naive.dispatch("workspace.start")
+  naive.workspace.started:set(true)
   assert(app.killed and not app.remote.sharing())
   way.share = publish
   app.tick(2000)
