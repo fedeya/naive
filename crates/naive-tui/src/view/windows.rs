@@ -4,7 +4,7 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use naive_client::Outcome;
-use naive_client::{Action, AgentEvent, Change, Effect, Msg, PendingKeys, WindowAction};
+use naive_client::{Action, AgentEvent, Change, Effect, Msg, PendingKeys};
 use naive_runtime::{Runtime, config::Source};
 use ratatui::{Terminal, backend::TestBackend};
 
@@ -1179,12 +1179,10 @@ fn turn_cursor_and_selection_stay_with_the_window() {
     assert!(lines.last().unwrap().contains("VISUAL"));
     assert!(lines.last().unwrap().contains("turns 1–2"), "{lines:?}");
     assert!(!lines[0].contains("Transcript"));
-    screen.runtime.update(
-        &mut screen.app,
-        Msg::Command(Command::Window(WindowAction::SplitRight)),
-    );
-    let right = screen.app.panel();
+    screen.lua("naive.windows.split('right')");
     let (_, lines) = screen.render(120);
+    let right = screen.app.panel();
+    assert_ne!(left, right);
     assert!(lines.join("").contains("turns 1–2"), "{lines:?}");
     assert!(lines.last().unwrap().contains("NORMAL"));
     screen.lua(&format!("local s=naive.ui.document_state('@window:{}:naive.history'); assert(s.anchor and s.anchor.item~=s.cursor.item)",left.get()));
@@ -1192,12 +1190,9 @@ fn turn_cursor_and_selection_stay_with_the_window() {
         "local s=assert(naive.ui.document_state('@window:{}:naive.history')); assert(not s.anchor)",
         right.get()
     ));
-    screen.runtime.update(
-        &mut screen.app,
-        Msg::Command(Command::Window(WindowAction::Close)),
-    );
-    assert_eq!(screen.app.panel(), left);
+    screen.keys("<C-w>c");
     let (hits, _) = screen.render(120);
+    assert_eq!(screen.app.panel(), left);
     screen.event(&hits, Event::Key(KeyEvent::from(KeyCode::Esc)));
     screen.render(120);
     screen.lua(&format!(

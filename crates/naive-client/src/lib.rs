@@ -26,8 +26,7 @@ pub use terminals::{
 };
 use windows::Windows;
 pub use windows::{
-    Bounds, Divider, LayoutOverlay, LayoutSlot, SplitSize, ViewState, WindowAction, WindowLayout,
-    WindowLeaf,
+    Bounds, Divider, LayoutOverlay, LayoutSlot, SplitSize, ViewState, WindowAction, WindowLeaf,
 };
 
 pub use naive_core::{

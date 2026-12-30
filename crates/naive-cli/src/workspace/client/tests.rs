@@ -181,11 +181,13 @@ fn split_checks_room_before_open_and_closes_a_late_reply() {
                     height: 20,
                     ..Default::default()
                 },
+                Default::default(),
             )
             .unwrap();
-        app.reconcile_focus(layout.windows.iter().map(|&(id, _)| id));
-        layout.windows[0].0
+        app.reconcile_focus(std::iter::once(layout));
+        layout
     };
+    v.app.handles_split = Some(Box::new(|key, _| key == "root"));
     let target = mount(&mut v.app, 20);
     let placement = TerminalPlacement::NewSplit(TerminalSplit {
         target,

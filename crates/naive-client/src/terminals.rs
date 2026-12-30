@@ -182,7 +182,7 @@ impl App {
     ) -> Result<(), &'static str> {
         if let TerminalPlacement::Split(split) | TerminalPlacement::NewSplit(split) = placement {
             self.check_terminal_target(split, placement)?;
-            self.check_split(split)?;
+            self.terminal_slot(split)?;
         }
         Ok(())
     }
@@ -201,6 +201,59 @@ impl App {
             return Err("Focus a window to split");
         }
         Ok(())
+    }
+
+    fn terminal_slot(&self, split: TerminalSplit) -> Result<(&str, Bounds), &'static str> {
+        let (key, area) = self
+            .terminal_target(split.target)
+            .ok_or("Focus a window first")?;
+        if !self
+            .handles_split
+            .as_ref()
+            .is_some_and(|handler| handler(key, None))
+        {
+            return Err("Layout does not accept terminal splits");
+        }
+        let (width, height) = if split.side_by_side { (25, 4) } else { (12, 9) };
+        if area.width < width || area.height < height {
+            return Err("Not enough space to split this window");
+        }
+        let length = if split.side_by_side {
+            area.width
+        } else {
+            area.height
+        };
+        Ok((key, area.split(split.side_by_side, (length - 1) / 2)[2]))
+    }
+
+    fn split_terminal(
+        &mut self,
+        split: TerminalSplit,
+        resource: ResourceId,
+    ) -> Result<Option<Bounds>, &'static str> {
+        let (target, _) = self
+            .terminal_target(split.target)
+            .ok_or("Focus a window first")?;
+        let mut views = self.window_leaves();
+        views.retain(|view| {
+            self.panels
+                .window(view.id)
+                .is_some_and(|v| v.resource == resource)
+        });
+        if let Some(view) = views.iter().find(|view| view.visible) {
+            self.focus_panel(view.id);
+            return Ok(None);
+        }
+        if let Some(handler) = &self.handles_split
+            && let Some(view) = views.iter().find(|view| handler(target, Some(view.group)))
+        {
+            self.resume_leaf(view.id, view.group.to_owned());
+            return Ok(None);
+        }
+        let (key, bounds) = self.terminal_slot(split)?;
+        let id = self.open_group(resource, false, Some((key.to_owned(), split.side_by_side)));
+        self.focus_panel(id);
+        Ok(Some(bounds))
     }
 
     fn place_terminal(
@@ -233,12 +286,12 @@ impl App {
         };
         let bounds = if let Some(split) = split {
             self.check_terminal_target(split, placement)?;
-            let bounds = self.attach_terminal(split, resource)?;
+            let bounds = self.split_terminal(split, resource)?;
             self.view.mode = Mode::Terminal;
             bounds
         } else {
             if existing.is_none() || !self.resume_window(resource) {
-                self.open_terminal_window(resource, placement == Startup);
+                self.open_group(resource, placement == Startup, None);
             }
             None
         };

@@ -41,12 +41,10 @@ return function(ctx, components, window)
     return conversation(ctx, components, win, visible, status, split)
   end
 
-  local tree = (not window or naive.tabs.bundled()) and naive.tabs.tree()
-  if window and not tree and not window.render then window.render = render end
+  local tree = naive.tabs.tree()
   local content = window or (components.transcript and components.transcript(ctx, render))
   local key = content and content.kind == "windows" and content.key
-  split = key and ctx.splits[key]
-  local zoomed = key and ctx.zoomed[key]
+  local zoomed
   if tree and tree.zoomed then
     zoomed = tree:get(tree.zoomed).resource
     if ctx.conversation_window then ctx.conversation_window.zoomed = true end

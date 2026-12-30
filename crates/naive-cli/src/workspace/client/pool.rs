@@ -689,9 +689,10 @@ mod tests {
                     height: 24,
                     ..Default::default()
                 },
+                Default::default(),
             )
             .unwrap();
-        let show = |app: &mut App| app.reconcile_focus(layout.windows.iter().map(|&(id, _)| id));
+        let show = |app: &mut App| app.reconcile_focus(std::iter::once(layout));
         show(&mut app);
         client.sync_terminals(&app, &mut tui).unwrap();
         rx.try_recv().unwrap();

@@ -765,7 +765,8 @@ local function layout(callback)
   pending.layout = callback
 end
 
-naive.resources = require("naive.resources")(lent, function(spec)
+local workspace
+naive.resources, workspace = require("naive.resources")(lent, function(spec)
   request("window", spec)
 end, layout)
 if naive.role == "daemon" then
@@ -773,16 +774,17 @@ if naive.role == "daemon" then
   hooks.delete = function() return {} end
   hooks.toggle = function() end
 else
-  naive.tabs = require("naive.tabpages")
-  naive.tabs.opened = register_window
+  naive.tabs, naive.display = workspace.tabs, workspace.display
+  workspace.opened = register_window
 end
 
 ---@param direction Naive.Split
 function naive.windows.split(direction)
   assert(direction == "right" or direction == "down", "expected right or down")
-  local win = naive.windows.current()
-  if win and (win.primary or naive.tabs.bundled()) then return naive.windows.open(win.primary or win.resource, { split = direction }) end
-  request("window", { action = direction })
+  local win = assert(naive.windows.current(), "Focus a window first")
+  local width, height = direction == "right" and 25 or 12, direction == "down" and 9 or 4
+  assert(win.width and win.width >= width and win.height and win.height >= height, "Not enough space to split this window")
+  return naive.windows.open(win.primary or win.resource, { split = direction })
 end
 ---@param cursor integer
 ---@param selection? integer
@@ -835,8 +837,7 @@ end
 for _, action in ipairs({ "swap", "zoom" }) do
   naive.windows[action] = function()
     layout(function()
-      if naive.tabs.bundled() and naive.tabs.action(action, pending and pending.panel) then return end
-      request("window", { action = action })
+      assert(naive.tabs.bundled() and workspace.action(action, pending and pending.panel), "Only one window")
     end)
   end
 end

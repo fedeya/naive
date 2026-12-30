@@ -128,6 +128,7 @@ local function without_client()
 
   naive.windows = unavailable("naive.windows", { handles_split = nothing, on_open = nothing, on_close = nothing, on_reveal = nothing })
   naive.buffers = unavailable("naive.buffers")
+  naive.display = unavailable("naive.display", { register = ignored, remove_context = nothing })
   naive.tabs = unavailable("naive.tabs")
   naive.panels = unavailable("naive.panels")
   naive.clipboard = unavailable("naive.clipboard")

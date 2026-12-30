@@ -26,7 +26,7 @@
 
 ---@class Naive.PanePlacement: Naive.PaneView
 ---@field duplicate? boolean Force a separate tab.
----@field group? string
+---@field group? string Named tab group, including the bundled context group for PRs and Goals.
 ---@field target? string Key of the subtree to wrap.
 ---@field direction? Naive.Split First placement of a named group.
 ---@field split? Naive.Split Force a separate view.
@@ -51,6 +51,7 @@
 ---@field root? table
 ---@field zoomed? string
 
+---Lua owns tabs, split order, overlays, collapse and zoom. Each leaf renders one ui.windows mount.
 ---@class Naive.PaneTree
 ---@field home? string Bundled workspace conversation key after its original leaf closes.
 ---@field serial integer
@@ -67,6 +68,7 @@
 ---@field open fun(self: Naive.PaneTree, resource: Naive.WindowResource, opts?: Naive.PanePlacement): Naive.Pane
 ---@field split fun(self: Naive.PaneTree, target: string, subtree: Naive.Pane, opts?: Naive.PanePlacement): Naive.Pane
 ---@field overlay fun(self: Naive.PaneTree, target: string, subtree: Naive.Pane): Naive.Pane
+---@field place fun(self: Naive.PaneTree, key: string, mode: "right"|"down"|"float"|"maximized"|"tab"): boolean Reposition a live pane. Returns false without a suitable target.
 ---@field move fun(self: Naive.PaneTree, key: string, opts: Naive.PanePlacement): Naive.Pane
 ---@field focus fun(self: Naive.PaneTree, key: string): Naive.Pane?
 ---@field set_resource fun(self: Naive.PaneTree, key: string, resource: Naive.WindowResource, opts?: Naive.PaneView)

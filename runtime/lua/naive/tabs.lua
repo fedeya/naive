@@ -5,7 +5,7 @@ function M.new() naive.terminals.open({ window = true }) end
 function M.right() naive.terminals.open({ split = "right", fresh = true }) end
 function M.down() naive.terminals.open({ split = "down", fresh = true }) end
 
-function M.rename()
+function M.rename(opts)
   local name = ""
   ui.float {
     on_change = function(text) name = text end,
@@ -13,7 +13,7 @@ function M.rename()
       ["<Esc>"] = ui.close, ["<C-c>"] = ui.close,
       ["<CR>"] = function()
         ui.close()
-        naive.tabs.rename(name)
+        naive.tabs.rename(name, opts)
       end,
     } },
     render = function(ctx)

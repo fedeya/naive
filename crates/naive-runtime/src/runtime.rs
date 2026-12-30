@@ -906,30 +906,24 @@ impl Runtime {
         Ok(())
     }
 
-    /// External callers need the result of a resize or zoom to decide whether
-    /// to handle the key locally. Keep failures out of the user's status line.
+    pub fn try_zoom(&mut self, app: &mut App) -> Result<(), &'static str> {
+        let zoom = self
+            .hooks
+            .get::<Function>("zoom")
+            .map_err(|_| "Zoom unavailable")?;
+        let pending = self
+            .invoke(app, zoom, false, ())
+            .map_err(|_| "Cannot zoom window")?;
+        self.apply(app, pending).map_err(|_| "Cannot zoom window")?;
+        self.scene.refresh();
+        Ok(())
+    }
+
     pub fn try_window_action(
         &mut self,
         app: &mut App,
         action: WindowAction,
     ) -> Result<(), &'static str> {
-        if matches!(action, WindowAction::Zoom) {
-            let zoom = self
-                .hooks
-                .get::<Function>("zoom")
-                .map_err(|_| "Zoom unavailable")?;
-            let pending = self
-                .invoke(app, zoom, false, ())
-                .map_err(|_| "Cannot zoom window")?;
-            if !pending
-                .contains_key("window")
-                .map_err(|_| "Cannot zoom window")?
-            {
-                self.apply(app, pending).map_err(|_| "Cannot zoom window")?;
-                self.scene.refresh();
-                return Ok(());
-            }
-        }
         app.window_action(action)?;
         self.scene
             .invalidate(app, &Msg::Command(Command::Window(action)));
@@ -2395,23 +2389,14 @@ impl Runtime {
                 return Err(mlua::Error::runtime("A window action must run on its own"));
             }
             let action = spec.get::<String>("action")?;
-            if action == "open_resource" || action == "set_resource" {
+            if action == "set_resource" {
                 let resource = spec
                     .get::<mlua::AnyUserData>("resource")?
                     .borrow::<Resource>()?
                     .id;
-                let id = if action == "set_resource" {
-                    app.set_window_resource(spec.get("id")?, resource)
-                } else {
-                    app.open_window(
-                        resource,
-                        spec.get("tab")?,
-                        spec.get("right")?,
-                        spec.get("replace")?,
-                        spec.get::<Option<String>>("placement")?.as_deref(),
-                    )
-                }
-                .map_err(mlua::Error::runtime)?;
+                let id = app
+                    .set_window_resource(spec.get("id")?, resource)
+                    .map_err(mlua::Error::runtime)?;
                 if let Some(mounted) = spec.get::<Option<Function>>("mounted")? {
                     mounted.call::<()>(id.get())?;
                 }
@@ -2420,16 +2405,8 @@ impl Runtime {
                 } else {
                     Effect::None
                 }
-            } else if action == "place_window" {
-                app.place_window(spec.get("id")?, &spec.get::<String>("placement")?)
-                    .map_err(mlua::Error::runtime)?;
-                Effect::None
             } else if action == "focus_window" {
                 app.focus_window(spec.get("id")?)
-                    .map_err(mlua::Error::runtime)?;
-                Effect::None
-            } else if action == "close_window" {
-                app.close_window(spec.get("id")?)
                     .map_err(mlua::Error::runtime)?;
                 Effect::None
             } else if action == "follow" {
@@ -2446,11 +2423,6 @@ impl Runtime {
                 }
             } else {
                 app.dispatch(Command::Window(match action.as_str() {
-                    "right" => WindowAction::SplitRight,
-                    "down" => WindowAction::SplitDown,
-                    "close" => WindowAction::Close,
-                    "zoom" => WindowAction::Zoom,
-                    "swap" => WindowAction::Swap,
                     "resize" => WindowAction::Resize(spec.get("amount")?),
                     "resize_cells" => WindowAction::ResizeCells(
                         direction(&spec.get::<String>("direction")?)?,

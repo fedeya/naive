@@ -113,31 +113,22 @@ function ui.responsive(render)
   return { kind = "responsive", render = render }
 end
 
-function ui._prepare_windows(visible, ctx, scopes, scope)
-  local peers = visible
-  if scope then
-    peers = scopes[scope] or {}
-    scopes[scope] = peers
-  end
-  for _, win in ipairs(visible) do
-    win.context = ctx
-    naive.resources._prepare(win)
-    if scope then peers[#peers + 1] = win end
-  end
+function ui._prepare_window(win, ctx, scopes, scope)
+  local peers = scope and scopes[scope] or {}
+  if scope then scopes[scope] = peers end
+  win.context = ctx
+  naive.resources._prepare(win)
+  peers[#peers + 1] = win
   return peers
 end
 
 ---@param render? Naive.WindowRenderer
----@param visible Naive.WindowLeaf[]
+---@param win Naive.WindowLeaf
 ---@param peers Naive.WindowLeaf[]
-function ui._render_windows(render, visible, peers)
-  render = render or default_view
-  local nodes = {}
-  for i, win in ipairs(visible) do
-    nodes[i] = ui._track(false, render, win, peers)
-    assert(not win.view, "a split layout must include win:view()")
-  end
-  return nodes
+function ui._render_window(render, win, peers)
+  local node = ui._track(false, render or default_view, win, peers)
+  assert(not win.view, "a split layout must include win:view()")
+  return node
 end
 
 ---@param item Naive.TranscriptItem

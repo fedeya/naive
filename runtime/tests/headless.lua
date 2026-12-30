@@ -1217,15 +1217,12 @@ custom:lua([[
   end
   require("naive.defaults").setup {
     transcript = function(ctx)
-      return ui.windows {
-        key = "review", resource = ctx.session.conversation,
-        render = function(win, visible)
-          if win.resource == ctx.session.conversation then return win:view() end
-          local label = ("%dx%d / %d"):format(win.width, win.height, #visible)
-          if win.focused then label = "Active " .. label end
-          return ui.column { ui.text({ label }, { height = 1 }), win:view() }
-        end,
-      }
+      return naive.tabs.render(ctx, function(win, visible)
+        if win.resource == ctx.session.conversation then return win:view() end
+        local label = ("%dx%d / %d"):format(win.width, win.height, #visible)
+        if win.focused then label = "Active " .. label end
+        return ui.column { ui.text({ label }, { height = 1 }), win:view() }
+      end)
     end,
   }
 ]])
@@ -2654,18 +2651,14 @@ decorated:lua([[
   watch(chat)
   watch(draft)
   ui.root(function(ctx)
-    local key, resource = naive.tabs.workspace(ctx)
-    return ui.windows {
-      key = key, resource = resource,
-      render = function(win)
-        win.state.draws = (win.state.draws or 0) + 1
-        local title = win.resource.kind .. " / " .. R.title(win.resource)
-        return ui.column {
-          ui.text({ title }, { key = "heading", height = 1 }),
-          win:view(),
-        }
-      end,
-    }
+    return naive.tabs.render(ctx, function(win)
+      win.state.draws = (win.state.draws or 0) + 1
+      local title = win.resource.kind .. " / " .. R.title(win.resource)
+      return ui.column {
+        ui.text({ title }, { key = "heading", height = 1 }),
+        win:view(),
+      }
+    end)
   end)
 ]])
 decorated:feed("<prefix>%")

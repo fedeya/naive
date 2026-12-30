@@ -54,7 +54,9 @@ For example, show the plan in the left window and live output in the right. Open
 
 Rust owns identity, input mechanics, layout, virtualization, persistence and I/O. The official Lua modules use the same API as user plugins. They choose content, layout, actions and keymaps. Keep layout functions free of side effects. A resize or re-render must never spawn another process or send a prompt.
 
-The client keeps a split tree, selected window and previous window for each tabpage. Lua chooses which tree to display. Explicit session navigation restores the layout chosen by the tab plugin. Moving between windows changes the active resource while the tree stays in place. The default layout places the tab bar beside the sidebar and the status line below the whole tree. A [workspace split](ui.md#resizable-workspace-regions) holds the sessions list beside the active tab. The client keeps its width across tabs. Plugins can also open `sessions://all` as an ordinary window in any tab. A saved layout preference can seed a client without moving another client's focus.
+Lua owns the recursive layout. [`require("naive.panes")`](ui.md#nested-panes-and-display-rules) combines tab groups, splits and overlays in any order. Each leaf mounts one `ui.windows` key. Rust retains its reader, widget identity and focus, measures `ui.split` dividers and routes input through `ui.overlay` layers. Hiding a branch preserves those windows. Closing it releases its window keys and divider sizes.
+
+The default tree has session tabs at its root. PRs and Goals open in the right-hand `context` tab group unless an explicit split requests a separate view. Next, previous and close operate on the focused window’s nearest tab group and fall back to the root. Custom roots that used implicit splits must render the bundled tree or supply their own Lua layout and actions. Explicit session navigation restores the layout chosen by the tab plugin. Moving between windows changes the active resource while the tree stays in place. The default layout places the tab bar beside the sidebar and the status line below the whole tree. A [workspace split](ui.md#resizable-workspace-regions) holds the sessions list beside the active tab. The client keeps its width across tabs. Plugins can also open `sessions://all` as an ordinary window in any tab. A saved layout preference can seed a client without moving another client's focus.
 
 Resolve mappings from the most specific applicable context. A proposed order is window, resource instance, resource kind, then global, filtered by mode. The current input supports local insert-mode control chords. Embedded programs retain [their own input rules](terminal.md). A plugin can offer a motion for failed tests that works with existing operators and registers if it returns stable objects with provenance.
 
@@ -67,13 +69,13 @@ A click and a motion such as `gd` should use the same path.
 3. Apply the user's display rules. Reuse a window, open a split, show a floating preview or delegate externally. Let plugins supply defaults.
 4. Preserve a return location and reject stale actions if the target changed.
 
-The following Lua sketches describe the intended boundary. These functions are not registered today.
+Use [display rules](ui.md#nested-panes-and-display-rules) to place resources in the bundled workspace. This plugin groups reports with reviews and Goals unless the caller explicitly asks for a split or an overlay.
 
 ```lua
-naive.open("github://fedeya/naive/pull/42")
-
-naive.display.register("github.pull_request", function(resource)
-  return { split = "right", width = "45%", reuse = true }
+local remove = naive.display.register(function(request)
+  if request.uri:match("^report://") and not request.split and not request.overlay then
+    return { group = "context", direction = "right" }
+  end
 end)
 ```
 
