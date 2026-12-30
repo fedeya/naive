@@ -2258,8 +2258,20 @@ impl Runtime {
             }
             return Ok(effect);
         }
-        if let Some(key) = pending.get::<Option<String>>("release")? {
-            app.release_window(&key).map_err(mlua::Error::runtime)?;
+        if let Some(releases) = pending.get::<Option<Table>>("releases")? {
+            for release in releases.sequence_values::<Table>() {
+                let release = release?;
+                let key = release.get::<String>("key")?;
+                if release.get::<bool>("split")? {
+                    app.release_split(&format!("@divider:{key}"));
+                } else {
+                    app.release_window(&key).map_err(mlua::Error::runtime)?;
+                }
+                self.scene.refresh();
+            }
+        }
+        if let Some(key) = pending.get::<Option<String>>("focus_group")? {
+            app.focus_group(key);
             self.scene.refresh();
         }
         if let Some(name) = pending.get::<Option<String>>("panel")?
