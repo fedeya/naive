@@ -638,6 +638,10 @@ impl Client {
                 self.request(C::ResolvePath(HostPath(path)), Some(Pending::Open(id)))
             }
             Effect::Connect(name, _) => self.request(C::Connect(name), None),
+            Effect::CloseTerminal(id) => match self.ids.wire.get(&id) {
+                Some(&wire) => self.request(C::CloseTerminal(wire), None),
+                None => Ok(()),
+            },
             Effect::Terminal(spec, placement) => {
                 let existing = match placement {
                     TerminalPlacement::Resume(resource, _) => Some(resource),
@@ -774,7 +778,7 @@ impl Client {
         } else {
             return Ok(());
         }
-        tui.attach_terminal(id, terminal::grid(size), self.terminals.clone(), bytes)?;
+        tui.attach_terminal(app, id, terminal::grid(size), self.terminals.clone(), bytes)?;
         tui.terminal_process(app, id, title);
         Ok(())
     }

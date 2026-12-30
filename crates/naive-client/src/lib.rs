@@ -343,6 +343,7 @@ pub enum Effect {
     Discover(u64),
     Open(u64, PathBuf),
     Terminal(TerminalSpec, TerminalPlacement),
+    CloseTerminal(u64),
     Agent(Action),
 }
 

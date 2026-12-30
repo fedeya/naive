@@ -32,7 +32,7 @@ pub fn render(
     editors: &mut Editors,
     options: Options,
     layout: &mut impl Workspace,
-    children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
+    children: &mut std::collections::HashMap<naive_client::ResourceId, crate::Child>,
     titles: &std::collections::HashMap<naive_client::ResourceId, crate::SharedTitle>,
 ) -> Hits {
     let palette = &Palette(layout.theme());
@@ -332,7 +332,7 @@ fn workspace(
     app: &mut App,
     layout: &mut impl Workspace,
     editors: &mut Editors,
-    children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
+    children: &mut std::collections::HashMap<naive_client::ResourceId, crate::Child>,
     titles: &std::collections::HashMap<naive_client::ResourceId, crate::SharedTitle>,
     hits: &mut Hits,
 ) {
@@ -369,6 +369,7 @@ fn workspace(
             return Some(process.clone());
         }
         if let Some(term) = children.get(&id) {
+            let term = term.borrow();
             polls_local_titles |= term.is_local();
             return Some(term.title());
         }
@@ -429,7 +430,7 @@ fn workspace(
                 let captured =
                     app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
                 let cursor = |at| captured && exposed(at);
-                hits.absorb(child.draw(frame, area, cursor, palette));
+                hits.absorb(child.borrow_mut().draw(frame, area, cursor, palette));
             }
         }
         if let Some(area) = cover {

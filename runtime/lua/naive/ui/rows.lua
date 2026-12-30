@@ -8,6 +8,7 @@ local cells = naive.str.width
 ---@field text Naive.Span[] Cut to the narrowest reader of the buffer.
 ---@field trail? Naive.Span[] Right after the text.
 ---@field right? Naive.Span[] Against the right edge. A short row drops the last ones first.
+---@field min_text? integer Minimum title width before dropping right-hand details. Defaults to eight cells.
 ---@field copy? string What a linewise copy takes. Rows without it are left out.
 ---@field background? Naive.Background
 ---@field on_activate? fun(ctx: table, view: Naive.RowsView) Enter or a click.
@@ -117,7 +118,7 @@ local function squeeze(spans, room)
       table.remove(spans, i)
     end
   end
-  return clip(spans, room)
+  return spans
 end
 
 ---@param row Naive.RowsRow
@@ -125,13 +126,19 @@ end
 local function fit(row, columns)
   local content, trail, right = clean(row.text), clean(row.trail), clean(row.right)
   local least = math.min(width(content), 4)
-  local prefix = squeeze(clean(row.prefix), math.max(0, columns - math.max(1, least) - 1))
+  local prefix_room = math.max(0, columns - math.max(1, least) - 1)
+  local prefix = clip(squeeze(clean(row.prefix), prefix_room), prefix_room)
   local room = columns - width(prefix) - width(trail) - 1
   if room < least then
     room, trail = room + width(trail), {}
   end
   local edge = width(right)
-  while #right > 0 and room - edge - 1 < 8 do
+  local minimum = row.min_text or 8
+  if row.min_text and edge > 0 and room < minimum + edge + 1 then
+    prefix = squeeze(prefix, math.max(0, columns - width(trail) - minimum - edge - 2))
+    room = columns - width(prefix) - width(trail) - 1
+  end
+  while #right > 0 and room - edge - 1 < minimum do
     local removed = table.remove(right)
     edge = edge - cells(removed.display or removed.text)
   end

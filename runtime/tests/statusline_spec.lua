@@ -266,12 +266,12 @@ t.it("routes every visible action including each PR and Git statistic", function
   local function record(name) opened[#opened + 1] = name end
   require("naive.links").open = record
   require("naive.windows").diff_right = function() record("diff") end
-  for _, name in ipairs({ "projects", "requests", "open", "sessions" }) do
+  for _, name in ipairs({ "projects", "requests", "terminals", "sessions" }) do
     require("naive.pickers")[name] = function() record(name) end
   end
   local _, spans = draw(git.render(ctx), 180)
   for _, span in ipairs(spans) do if span.on_click then span.on_click() end end
-  t.eq({ "diff", "diff", "diff", "diff", url .. "1", url .. "3", "projects", "requests", "open", "sessions", "sessions" }, opened)
+  t.eq({ "diff", "diff", "diff", "diff", url .. "1", url .. "3", "projects", "requests", "terminals", "sessions", "sessions" }, opened)
   ctx.session.status = "needs_input"
   local activity = git.components.activity(ctx)
   activity[1].on_click()
@@ -315,4 +315,18 @@ t.it("releases mounted Git work on detach, narrow layouts and disable", function
   naive.g.statusline_git = false
   draw(120)
   t.eq({3,3}, {calls,stopped})
+end)
+
+t.it("keeps the terminal picker clickable at compact widths", function()
+  local ctx = context()
+  ctx.terminals = { {}, {} }
+  bar.setup({ left = { "terminals" }, center = {}, right = {} })
+  local node = statusline(ctx)
+  for width, label in pairs({ [8] = ">_ 2", [30] = "Terminals · 2" }) do
+    local text, spans = draw(node, width)
+    assert(text:find(label, 1, true), text)
+    local click
+    for _, span in ipairs(spans) do click = click or span.on_click end
+    t.eq(require("naive.pickers").terminals, click)
+  end
 end)

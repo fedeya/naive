@@ -2740,6 +2740,11 @@ impl Runtime {
             }
             self.requested.push(request);
         }
+        if let Some(ids) = pending.get::<Option<Vec<u64>>>("close_terminals")? {
+            for id in ids {
+                self.enqueue(Effect::CloseTerminal(id));
+            }
+        }
         self.sockets.extend(sockets);
         Ok(effect)
     }

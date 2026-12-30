@@ -164,10 +164,13 @@ function M.presets.wide(ctx)
   local placement, size
   if side then
     placement, size = "right", 0.6
-  elseif ctx.preview and height >= 18 then
+  elseif ctx.preview and height >= 12 then
     local list = height - 2 * pad - 4
     local row = ctx.expanded and 2 or 1
-    placement, size = "below", list - math.min(math.max(1, ctx.total), list // (2 * row)) * row
+    local rows = math.max(1, ctx.total) * row
+    if height >= 18 or rows + 5 <= list then
+      placement, size = "below", list - math.min(rows, list // (2 * row) * row)
+    end
   end
   return { width = columns, height = height, preview = placement, preview_size = size, pad = pad }
 end
@@ -472,9 +475,10 @@ function Picker:render(ctx)
   local rows = {}
   local share = math.max((columns - 4) * 9 // 20, columns - 6 - self.detail_width)
   local label_width = math.min(self.label_width, share)
+  local details = bounds.details or (opts.preset == "wide" and label_width == self.label_width)
   for i = self.top, math.min(#self.matches, self.top + self.page - 1) do
     local entry, selected = self.matches[i], i == self.selected
-    rows[#rows + 1] = M.row(entry, selected, columns, label_width, stacked, bounds.details)
+    rows[#rows + 1] = M.row(entry, selected, columns, label_width, stacked, details)
     if stacked then rows[#rows + 1] = detail_row(entry, selected, columns) end
   end
   if #rows == 0 then
@@ -495,7 +499,7 @@ function Picker:render(ctx)
     ui.column {
       ui.row {
         ui.text({ { ui.span(" ❯ ", style, true) } }, { width = 3 }),
-        ui.field { placeholder = opts.placeholder or "Filter…" },
+        ui.field { placeholder = naive.str.truncate(opts.placeholder or "Filter…", math.max(1, columns - 4)) },
         height = 1,
       },
       ui.rule(),

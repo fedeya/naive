@@ -836,10 +836,10 @@ async fn attaching_mount_keeps_input_in_order_and_runs_global_bindings_immediate
     key(&tx, KeyCode::Char('x'));
     assert_eq!(next(&mut tui, &mut app).await, Some(Command::Pick));
     let (commands, mut rx) = mpsc::unbounded_channel();
-    tui.attach_terminal(15, tui.terminal_size(), commands.clone(), &[])
+    tui.attach_terminal(&mut app, 15, tui.terminal_size(), commands.clone(), &[])
         .unwrap();
     assert!(rx.is_empty());
-    tui.attach_terminal(14, tui.terminal_size(), commands, &[])
+    tui.attach_terminal(&mut app, 14, tui.terminal_size(), commands, &[])
         .unwrap();
     for ch in "two".chars() {
         key(&tx, KeyCode::Char(ch));
@@ -877,15 +877,21 @@ async fn stalled_mount_discards_terminal_input_on_detach_but_accepts_navigation(
         let (commands, rx) = mpsc::unbounded_channel();
         match end {
             "failure" => assert!(
-                tui.attach_terminal(14, tui.terminal_size(), commands.clone(), b"bad snapshot")
-                    .is_err()
+                tui.attach_terminal(
+                    &mut app,
+                    14,
+                    tui.terminal_size(),
+                    commands.clone(),
+                    b"bad snapshot"
+                )
+                .is_err()
             ),
             "exit" => {
                 tui.feed_terminal(&mut app, 14, vec![]);
             }
             _ => tui.detach_terminal(14),
         }
-        tui.attach_terminal(14, tui.terminal_size(), commands, &[])
+        tui.attach_terminal(&mut app, 14, tui.terminal_size(), commands, &[])
             .unwrap();
         assert!(rx.is_empty());
         assert!(app.current().unwrap().draft.is_empty());

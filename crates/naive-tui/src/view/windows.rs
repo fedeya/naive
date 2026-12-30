@@ -3552,12 +3552,14 @@ fn layout_overlay_hides_only_covered_terminal_cursors() {
     let grid = crate::terminal::content_size(ratatui::layout::Size::new(80, 20), false, None);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let child = crate::terminal::Terminal::shared(1, grid, tx, &[]).unwrap();
-    let mut children = std::collections::HashMap::from([(resource, child)]);
+    let mut children =
+        std::collections::HashMap::from([(resource, child.bind(&mut screen.app, resource))]);
     let mut tui = Terminal::new(TestBackend::new(80, 20)).unwrap();
     for (column, visible) in [(7, true), (9, false), (8, false), (75, true)] {
         children
             .get_mut(&resource)
             .unwrap()
+            .borrow_mut()
             .process(format!("\x1b[5;{column}H\x1b[6 q").as_bytes(), true);
         let mut hits = Hits::default();
         tui.draw(|frame| {

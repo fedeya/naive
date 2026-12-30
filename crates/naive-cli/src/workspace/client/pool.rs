@@ -412,6 +412,16 @@ impl Pool {
             Effect::Open(token, _) => app.open_host(*token),
             Effect::Discover(token) => app.scan_host(*token),
             Effect::Terminal(spec, _) => spec.host.as_deref(),
+            Effect::CloseTerminal(id) => {
+                let Some(term) = app
+                    .terminals()
+                    .iter()
+                    .find(|t| t.resource == ResourceId::Terminal(*id))
+                else {
+                    return Ok(());
+                };
+                term.spec.host.as_deref()
+            }
             Effect::Connect(_, host) => host.as_deref(),
             _ => None,
         };

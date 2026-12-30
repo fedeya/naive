@@ -569,7 +569,7 @@ end)
 - Set `opts.preset` to a name in `picker.presets` or to a layout function. See the [preset table](#move-and-edit-in-the-picker).
 - Use `opts.max_width` and `opts.max_height` to limit the bundled layouts in terminal cells, including margins.
 - Set `opts.expanded = true` to show each detail below its label. It uses the `wide` preset unless you pass another one. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
-- `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
+- `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. The `wide` preset keeps a preview below short lists on compact screens when all results fit with at least five rows left for the preview. Smaller layouts hide it. Set `opts.preview_end = true` to start at the end of the text.
 - `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs. `opts.on_empty()` runs when filtering removes the last match.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
 - Use `opts.actions` for additional ways to choose an item. Each action has a `key`, a short `desc` for the footer and a `run(item)` callback. The picker shows actions in declaration order as space permits. Both modes use these bindings. Per-mode `opts.keys` entries override them, including `false` to disable a key. Actions take precedence over `picker.keys`.
@@ -2155,6 +2155,12 @@ The bundled layout restores the primary buffer by key, including when a plugin r
 To open a resource from a link, use `local remove = require("naive.links").register(function(link, position) ... end)`. A third argument, `host`, names the computer of the link when the caller knows it. Without it the link belongs to the active session, and `false` means the primary. Local files arrive as an absolute path or as `./` followed by a path in the session directory. `position.line` and `position.column` are set when the reply cites them. Handlers run newest first. Return true to claim a link. Unclaimed links open externally. Call `remove()` to unregister.
 
 ### Terminal windows
+
+The [terminal picker](../runtime/lua/naive/terminals.lua) opens with `:terminals`, `:open`, `<prefix>o` or a click on the status line terminal count. It matches live resources to each session’s pane tree, including Home. The sidebar’s `>_ N` counts distinct resources mounted in that session. Detached processes count only toward the workspace total.
+
+Call `require("naive.pickers").terminals()` from an action to open the same picker. For a custom list, `require("naive.terminals").locations(naive.terminals.list())` maps mounted resources to display strings. In a layout, `require("naive.terminals").counts(ctx)` returns counts by session ID. The sidebar sets `min_text = 4` on rows with just a terminal badge so the title can shrink to four cells before dropping the badge. Other rows keep the eight-cell default.
+
+In an action or picker preview, `naive.terminals.text(resource, opts?)` returns a trimmed snapshot of the active screen or nil if the terminal exited or has no attached emulator. Set `opts.lines` to cap the number of trailing rows. In an action, `naive.terminals.close(resource)` requests process shutdown and returns false if the resource expired. Ctrl-X in the picker uses this call. Use `naive.windows.close(id)` to remove only a window.
 
 A root can display an existing terminal even without an active session. This example shows the most recently used terminal in the workspace tab. Open a shell with `<leader>t`, press `F12`, then press `i` to type in the window.
 
