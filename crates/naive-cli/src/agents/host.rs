@@ -10,7 +10,7 @@ use std::{
 
 use naive_backend::{Event, Host, Registry};
 use naive_client::{
-    Action, AgentEvent, Capabilities, Change, LiveTurn, OptionSpec, Outcome, RunId,
+    Action, AgentEvent, Capabilities, Change, LiveTurn, OptionSpec, Outcome, RunId, Uuid,
 };
 use naive_core::Slots;
 use naive_mcp::Call;
@@ -307,6 +307,11 @@ impl Agents {
                 let run = RunId { session, index };
                 self.live.remove(&run);
                 self.reservations.remove(&run);
+            }
+            Request::Retain(live) => {
+                let live: HashSet<Uuid> = live.into_iter().collect();
+                let slots = &self.slots;
+                self.mcp.retain(|id| live.contains(&slots.uuid(id)));
             }
         }
     }
@@ -1016,6 +1021,74 @@ mod tests {
         assert!(matches!(next(&mut client).await, Reply::Handoff(_)));
         assert!(matches!(next(&mut client).await, Reply::Ready));
         ask(&mut client, Request::Retire).await;
+        fixture.exits().await;
+    }
+
+    #[tokio::test]
+    async fn deleted_sessions_lose_mcp_grants_in_shared_host() {
+        let mut fixture = Fixture::new();
+        let (mut client, env) = fixture.begin().await;
+        let socket = env["NAIVE_MCP_SOCKET"].as_str().unwrap();
+        let token = env["NAIVE_MCP_TOKEN"].as_str().unwrap();
+
+        ask(&mut client, Request::Retain(vec![fixture.session])).await;
+        let agent = UnixStream::connect(socket).await.unwrap();
+        let (input, mut output) = agent.into_split();
+        output.write_all(token.as_bytes()).await.unwrap();
+        let mut lines = BufReader::new(input).lines();
+        let init = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } }
+        });
+        output
+            .write_all(format!("{init}\n").as_bytes())
+            .await
+            .unwrap();
+        let response = timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.is_some());
+
+        ask(&mut client, Request::Retain(Vec::new())).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let probe = UnixStream::connect(socket).await.unwrap();
+            let (input2, mut output2) = probe.into_split();
+            output2.write_all(token.as_bytes()).await.unwrap();
+            let mut lines2 = BufReader::new(input2).lines();
+            let closed = timeout(Duration::from_millis(50), lines2.next_line())
+                .await
+                .is_ok_and(|res| res.unwrap().is_none());
+            if closed {
+                break;
+            }
+            assert!(Instant::now() < deadline, "MCP grant was not revoked");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let call = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        output
+            .write_all(format!("{call}\n").as_bytes())
+            .await
+            .unwrap();
+        let revoked_call = json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "links", "arguments": {} }
+        });
+        output
+            .write_all(format!("{revoked_call}\n").as_bytes())
+            .await
+            .unwrap();
+        let reply = timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&reply).unwrap();
+        assert!(parsed.get("error").is_some(), "{parsed}");
+
+        ask(&mut client, Request::Stop).await;
         fixture.exits().await;
     }
 

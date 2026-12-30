@@ -52,6 +52,7 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct Link {
     out: mpsc::UnboundedSender<Request>,
+    version: u32,
     /// Ends once everything was sent and the other side closed.
     task: JoinHandle<()>,
 }
@@ -82,6 +83,7 @@ struct Reader {
 /// The state of a process that an earlier workspace started.
 struct Found {
     stream: UnixStream,
+    version: u32,
     turns: Vec<(Uuid, LiveTurn)>,
     described: Vec<Msg>,
     handoff: Option<Handoff>,
@@ -136,7 +138,8 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
     let Some(mut stream) = dial(path).await? else {
         return Ok(None);
     };
-    if !compatible(welcome(&mut stream).await?) {
+    let version = welcome(&mut stream).await?;
+    if !compatible(version) {
         protocol::send(&mut stream, &Request::Stop).await?;
         return Ok(None);
     }
@@ -156,6 +159,7 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
     }
     Ok(Some(Found {
         stream,
+        version,
         turns,
         described,
         handoff,
@@ -277,7 +281,11 @@ impl Links {
             }
             let reader = links.reader(current, &out, &events, &calls);
             let task = tokio::spawn(pump(found.stream, requests, reader));
-            links.links.push(Link { out, task });
+            links.links.push(Link {
+                out,
+                version: found.version,
+                task,
+            });
         }
         if !reused {
             links.current = links.links.len();
@@ -369,14 +377,27 @@ impl Links {
         let reader = self.reader(true, &out, events, calls);
         let task = tokio::spawn(async move {
             match connect(&mut child, &socket).await {
-                Ok(stream) => pump(stream, requests, reader).await,
+                Ok(stream) => {
+                    tokio::spawn(async move {
+                        let _ = child.wait().await;
+                    });
+                    pump(stream, requests, reader).await;
+                }
                 Err(error) => {
+                    let _ = child.start_kill();
+                    tokio::spawn(async move {
+                        let _ = child.wait().await;
+                    });
                     drop(requests);
                     reader.lost(&format!("{error} · Restart Naive")).await;
                 }
             }
         });
-        self.links.push(Link { out, task });
+        self.links.push(Link {
+            out,
+            version: VERSION,
+            task,
+        });
         Ok(())
     }
 
@@ -500,6 +521,20 @@ impl Links {
             }
             false
         });
+    }
+
+    pub fn retain(&self, app: &App) {
+        let live: Vec<Uuid> = app
+            .sessions()
+            .iter()
+            .filter(|s| !s.deleted)
+            .map(|s| s.uuid)
+            .collect();
+        for link in &self.links {
+            if link.version >= 11 {
+                let _ = link.out.send(Request::Retain(live.clone()));
+            }
+        }
     }
 
     pub async fn close(self, keep: bool) {
@@ -846,7 +881,11 @@ mod tests {
                 }
                 let reader = links.reader(current, &out, &events, &calls);
                 let task = tokio::spawn(pump(here, requests, reader));
-                links.links.push(Link { out, task });
+                links.links.push(Link {
+                    out,
+                    version: VERSION,
+                    task,
+                });
                 ends.push(there);
             }
             let run = app.sessions()[parent.index()].active_turn().unwrap().id;
@@ -1073,5 +1112,37 @@ mod tests {
         assert!(matches!(*lost.unwrap_err(), AgentEvent::Turn { run, .. } if run == f.run));
         assert!(matches!(request(&mut f.new).await, Request::Action { .. }));
         assert!(f.events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn retain_sends_live_uuids_only_to_hosts_that_support_it() {
+        let mut f = Fixture::new();
+        f.links.links[0].version = 10;
+        f.app.open("/extra".into());
+        let extra = f.app.current().unwrap().id;
+        assert!(f.app.delete(extra));
+        let expected: Vec<Uuid> = f
+            .app
+            .sessions()
+            .iter()
+            .filter(|s| !s.deleted)
+            .map(|s| s.uuid)
+            .collect();
+        let agents = crate::Agents {
+            place: crate::agents::Place::Shared(f.links),
+        };
+        agents.retain(&f.app);
+        let Request::Retain(live) = request(&mut f.new).await else {
+            panic!("expected Request::Retain on v11 host")
+        };
+        assert_eq!(live, expected);
+        assert!(
+            timeout(
+                Duration::from_millis(50),
+                protocol::receive::<Request>(&mut f.old, protocol::AGENTS),
+            )
+            .await
+            .is_err()
+        );
     }
 }

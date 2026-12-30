@@ -24,6 +24,8 @@ local resources, windows = naive.resources, naive.windows
 local diff_kind = {}
 local models = setmetatable({}, { __mode = "k" })
 local review_store = {}
+local review_order = {}
+local REVIEW_STORE_LIMIT = 64
 local comment_serial = 0
 local context_steps = { 3, 12, 40, 99999 }
 
@@ -31,15 +33,60 @@ local function store_key(host, dir, base)
   return (host or "") .. "\0" .. (dir or "") .. "\0" .. (base or "")
 end
 
-local function save_review_state(model)
-  local dir = model.root or model.cwd
-  if dir then
-    review_store[store_key(model.host, dir, model.base)] = {
-      comments = model.comments,
-      reviewed = model.reviewed,
-      context = model.context,
-    }
+local function remove_review_entry(key)
+  if review_store[key] == nil then
+    return
   end
+  review_store[key] = nil
+  for i = #review_order, 1, -1 do
+    if review_order[i] == key then
+      table.remove(review_order, i)
+      break
+    end
+  end
+end
+
+local function touch_review_entry(key, value)
+  for i = #review_order, 1, -1 do
+    if review_order[i] == key then
+      table.remove(review_order, i)
+      break
+    end
+  end
+  review_store[key] = value
+  review_order[#review_order + 1] = key
+  while #review_order > REVIEW_STORE_LIMIT do
+    local oldest = table.remove(review_order, 1)
+    review_store[oldest] = nil
+  end
+end
+
+local function has_review_state(model)
+  return #(model.comments or {}) > 0 or next(model.reviewed or {}) ~= nil or (model.context or 3) ~= 3
+end
+
+local function save_review_state(model, prune_empty)
+  local dir = model.root or model.cwd
+  if not dir then
+    return
+  end
+  local key = store_key(model.host, dir, model.base)
+  if prune_empty and not has_review_state(model) then
+    remove_review_entry(key)
+    if model.cwd and model.cwd ~= dir then
+      local cwd_key = store_key(model.host, model.cwd, model.base)
+      local cwd_saved = review_store[cwd_key]
+      if cwd_saved and #(cwd_saved.comments or {}) == 0 and next(cwd_saved.reviewed or {}) == nil and (cwd_saved.context or 3) == 3 then
+        remove_review_entry(cwd_key)
+      end
+    end
+    return
+  end
+  touch_review_entry(key, {
+    comments = model.comments,
+    reviewed = model.reviewed,
+    context = model.context,
+  })
 end
 
 local function restore_review_state(model)
@@ -1259,7 +1306,7 @@ local function open_resource(uri)
         end
       end)
       scope:defer(function()
-        save_review_state(model)
+        save_review_state(model, true)
         models[resource] = nil
       end)
     end,

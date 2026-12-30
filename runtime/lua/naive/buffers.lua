@@ -82,14 +82,24 @@ return function(lent, entry_for)
     end
     return function()
       lent.outside_render("removing a keymap setup hook")
+      if not hook.run then return end
       hook.run = nil
+      for i = 1, #hooks do
+        if hooks[i] == hook then
+          table.remove(hooks, i)
+          break
+        end
+      end
     end
   end
 
   function lent.finish_buffers(value)
     for _, buffer in ipairs(waiting) do
       if not models[buffer].entry.disposed then
-        for _, hook in ipairs(hooks) do if hook.run then hook.run(buffer) end end
+        if #hooks > 0 then
+          local snapshot = { table.unpack(hooks) }
+          for _, hook in ipairs(snapshot) do if hook.run then hook.run(buffer) end end
+        end
         models[buffer].ready = true
       end
     end

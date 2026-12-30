@@ -101,3 +101,45 @@ t.it("validates media before replacing the snapshot and keeps HTML labels separa
   t.eq("Café", row.image_alts[1])
   t.eq("雪", row.image_alts[2])
 end)
+
+t.it("removes unsubscribed after_setup hooks without leaving tombstones or skipping siblings", function(app)
+  local weak = setmetatable({}, { __mode = "v" })
+  local stops = {}
+  for i = 1, 20 do
+    local marker = {}
+    weak[i] = marker
+    stops[i] = naive.keymap.after_setup(function()
+      return marker
+    end)
+  end
+  for _, stop in ipairs(stops) do
+    stop()
+    stop()
+  end
+  stops = nil
+  collectgarbage("collect")
+  collectgarbage("collect")
+  t.eq(nil, next(weak))
+  local order, target = {}, nil
+  local stop_first
+  stop_first = naive.keymap.after_setup(function(buf)
+    if buf == target then
+      order[#order + 1] = "first"
+      stop_first()
+    end
+  end)
+  local stop_second = naive.keymap.after_setup(function(buf)
+    if buf == target then
+      order[#order + 1] = "second"
+    end
+  end)
+  app:open("/work/hooks")
+  naive.commands.add("make_hook_buf", function()
+    target = naive.buffers.get_or_create(naive.resources.create { render = function() end }, "hook-test")
+  end)
+  app:feed(":")
+  app:filter("make_hook_buf")
+  app:feed("<CR>")
+  t.eq({ "first", "second" }, order)
+  stop_second()
+end)

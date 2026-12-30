@@ -1262,12 +1262,13 @@ if naive.role ~= "client" then
   end, { immediate = true, name = "workspace.started", desc = "Keep sharing with paired computers" })
 end
 if naive.role ~= "daemon" then
-  naive.bridge.on("naive.remote.paired", function()
+  local scope = naive.scope("remote", { clear = true, role = "client" })
+  scope:defer(naive.bridge.on("naive.remote.paired", function()
     if dialog and ui.is_open(dialog) then
       ui.close()
     end
     dialog = nil
-  end)
+  end))
 end
 
 return M

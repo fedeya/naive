@@ -892,6 +892,7 @@ For current focus, active session, readiness, provider, directory and background
 | `naive.sessions.events.signal` | `session`, `data` | A backend sent [temporary data](backends.md#turn-events) from the session’s latest run. |
 | `naive.sessions.events.moved` | `session`, `from`, `followed` | A session changed its directory from `from` to `session.cwd`. `followed` is true if its agent was already there. |
 | `naive.sessions.events.idle` | `session`, `turn_uuid`, `outcome`, `delegated`, `announce` | A turn ended and its backend reports no background work. `delegated` records whether the parent expected a report. Use `event.announce` for completion alerts. It is true for successful results outside subagents with no pending reports or prompts waiting on events. Timers and recurring PR watches can outlive a task and do not delay the alert. |
+| `naive.sessions.events.deleted` | `session_id` | A session was deleted or forgotten. Its resources are released. |
 | `require("naive.github").linked` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |
 | `require("naive.github").merged` | `session`, `urls` | A check finds previously open PRs that merged. |
 

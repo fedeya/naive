@@ -14,9 +14,10 @@ pub fn draw(
     hits: &mut Hits,
     palette: &Palette,
 ) {
+    let area = area.intersection(frame.area());
     let background = view.background.as_deref().unwrap_or("panel");
     frame.render_widget(Block::new().bg(palette.bg(background)), area);
-    if view.selected.is_none() {
+    if view.selected.is_none() || area.is_empty() {
         return;
     }
     navigation(hits, panel, area, view.generation, view.searching);
@@ -24,10 +25,16 @@ pub fn draw(
     let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
         let bg = palette.bg(row.line.background.as_deref().unwrap_or(background));
-        let mut band = Rect::new(rect.x - row.extend, rect.y, rect.width + row.extend * 2, 1);
+        let left = rect.x.saturating_sub(row.extend);
+        let right = rect
+            .right()
+            .saturating_add(row.extend)
+            .min(frame.area().right());
+        let mut band = Rect::new(left, rect.y, right.saturating_sub(left), 1);
         if row.background_start > 0 {
-            band.x = rect.x + row.background_start;
-            band.width = rect.width - row.background_start + row.extend;
+            let start = rect.x.saturating_add(row.background_start).min(right);
+            band.x = start;
+            band.width = right.saturating_sub(start);
         }
         frame.render_widget(Block::new().bg(bg), band);
         frame.render_widget(palette.line(&row.line.spans), rect);
@@ -39,7 +46,7 @@ pub fn draw(
                 .iter()
                 .any(|(column, pixels)| *column == 0 && pixels.graphic.is_some())
         {
-            rect.x - 1
+            rect.x.saturating_sub(1)
         } else {
             rect.x
         };
@@ -88,21 +95,31 @@ pub fn draw(
             }
         }
         if !dragging && let Some(range) = &row.selection {
-            for x in range.start..range.end.min(rect.width) {
+            let limit = frame
+                .area()
+                .right()
+                .saturating_sub(indicator)
+                .min(rect.width);
+            for x in range.start..range.end.min(limit) {
                 palette.select(&mut frame.buffer_mut()[(indicator + x, rect.y)]);
             }
         }
         if !dragging && let Some(bytes) = &row.selected_bytes {
             for (cols, source) in row.geometry.cells.iter() {
                 if bytes.contains(&source.start) {
-                    for x in cols.clone() {
+                    for x in cols.start..cols.end.min(usize::from(rect.width)) {
                         palette.select(&mut frame.buffer_mut()[(rect.x + x as u16, rect.y)]);
                     }
                 }
             }
         }
         if !dragging && let Some(range) = &row.cursor {
-            for x in range.start..range.end.min(rect.width) {
+            let limit = frame
+                .area()
+                .right()
+                .saturating_sub(indicator)
+                .min(rect.width);
+            for x in range.start..range.end.min(limit) {
                 frame.buffer_mut()[(indicator + x, rect.y)]
                     .set_bg(palette.fg("visual"))
                     .set_fg(palette.bg("panel"));
@@ -272,5 +289,71 @@ mod tests {
             scroll.wheel_down,
             [3, 6].map(|n| Command::ScrollList(panel, n))
         );
+    }
+
+    #[test]
+    fn narrow_rects_and_wide_selection_columns_do_not_panic() {
+        use naive_ui::{DocumentRow, Line, SourceRow};
+        use ratatui::{Terminal, backend::TestBackend};
+        let panel = naive_client::App::default().panels.prompt();
+        let key = naive_client::ItemId::Integer(1);
+        let view = DocumentView {
+            margin: 1,
+            top: 0,
+            following: false,
+            drag_id: 1,
+            generation: 1,
+            searching: false,
+            background: None,
+            selected: Some(key.clone()),
+            rows: vec![DocumentRow {
+                key,
+                background_start: 20,
+                underlines: vec![0..20, 21..30],
+                extend: 5,
+                selection: Some(0..20),
+                cursor: Some(0..20),
+                matches: vec![],
+                selected_bytes: Some(0..10),
+                line: Line {
+                    spans: vec![],
+                    graphics: vec![],
+                    background: None,
+                },
+                geometry: SourceRow {
+                    drag_id: 1,
+                    number: 0,
+                    mapped: true,
+                    generation: 1,
+                    revision: 1,
+                    item: "t".into(),
+                    line: "1".into(),
+                    byte: 0,
+                    row_index: Some(1),
+                    cells: vec![(0..40, 0..10)].into(),
+                },
+            }],
+        };
+        for area in [
+            Rect::new(0, 0, 0, 0),
+            Rect::new(0, 0, 2, 1),
+            Rect::new(0, 0, 5, 1),
+        ] {
+            let mut terminal =
+                Terminal::new(TestBackend::new(area.width.max(1), area.height.max(1))).unwrap();
+            let mut hits = Hits::default();
+            terminal
+                .draw(|frame| {
+                    draw(
+                        frame,
+                        panel,
+                        &view,
+                        area,
+                        &mut hits,
+                        &Palette(Default::default()),
+                    )
+                })
+                .unwrap();
+        }
     }
 }

@@ -85,7 +85,14 @@ impl Editors {
     }
 
     pub fn prune(&mut self, app: &App) {
+        let live = |id: &SessionId| {
+            app.sessions()
+                .get(id.index())
+                .is_some_and(|session| !session.deleted)
+        };
         self.fields.retain(|id, _| app.panels.get(*id).is_some());
+        self.drafts.retain(|id, _| live(id));
+        self.modal.retain(|id, _| live(id));
     }
 
     pub fn field(&mut self, id: PanelId, text: &str) -> &mut Input {
@@ -204,5 +211,27 @@ mod tests {
         assert_eq!(editors.draft(&app).unwrap().value(), "abc");
         app.close_float();
         assert_eq!(editors.draft(&app).unwrap().cursor(), 2);
+    }
+
+    #[test]
+    fn prune_removes_draft_and_modal_state_for_deleted_sessions() {
+        let mut app = App::default();
+        let mut editors = Editors::default();
+        app.open("/first".into());
+        let first = app.current().unwrap().id;
+        editors.draft(&app).unwrap();
+        editors.vim(&app).unwrap();
+        app.open("/second".into());
+        let second = app.current().unwrap().id;
+        editors.draft(&app).unwrap();
+        editors.vim(&app).unwrap();
+        assert!(editors.drafts.contains_key(&first));
+        assert!(editors.modal.contains_key(&first));
+        assert!(app.delete(first));
+        editors.prune(&app);
+        assert!(!editors.drafts.contains_key(&first));
+        assert!(!editors.modal.contains_key(&first));
+        assert!(editors.drafts.contains_key(&second));
+        assert!(editors.modal.contains_key(&second));
     }
 }

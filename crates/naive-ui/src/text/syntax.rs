@@ -2,7 +2,7 @@
 //! tabs, control characters and Markdown prefixes cannot shift source anchors.
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     hash::{Hash, Hasher},
 };
 
@@ -10,15 +10,82 @@ use super::{Glyph, Run, TextRow, TextStyle, Writer, glyphs, wrap};
 use limn::TokenKind;
 
 const CACHE_LIMIT: usize = 512;
+const CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+type CacheKey = (u64, usize);
 
 struct CachedTokens {
     language: String,
     text: String,
     tokens: Vec<(u32, TokenKind)>,
+    last_used: u64,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct TokenCache {
+    entries: HashMap<CacheKey, CachedTokens>,
+    lru: BTreeMap<u64, CacheKey>,
+    tick: u64,
+    bytes: usize,
+}
+
+impl TokenCache {
+    fn get(&mut self, key: CacheKey, language: &str, text: &str) -> Option<&[(u32, TokenKind)]> {
+        let entry = self.entries.get_mut(&key)?;
+        if entry.language != language || entry.text != text {
+            return None;
+        }
+        self.lru.remove(&entry.last_used);
+        self.tick += 1;
+        entry.last_used = self.tick;
+        self.lru.insert(entry.last_used, key);
+        Some(&entry.tokens)
+    }
+
+    fn insert(
+        &mut self,
+        key: CacheKey,
+        language: String,
+        text: String,
+        tokens: Vec<(u32, TokenKind)>,
+    ) {
+        let bytes =
+            language.len() + text.len() + tokens.len() * std::mem::size_of::<(u32, TokenKind)>();
+        if bytes > CACHE_BYTES {
+            return;
+        }
+        if let Some(previous) = self.entries.remove(&key) {
+            self.lru.remove(&previous.last_used);
+            self.bytes = self.bytes.saturating_sub(previous.bytes);
+        }
+        while self.entries.len() >= CACHE_LIMIT || self.bytes + bytes > CACHE_BYTES {
+            let Some((_, oldest)) = self.lru.pop_first() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(evicted.bytes);
+            }
+        }
+        self.tick += 1;
+        let last_used = self.tick;
+        self.lru.insert(last_used, key);
+        self.bytes += bytes;
+        self.entries.insert(
+            key,
+            CachedTokens {
+                language,
+                text,
+                tokens,
+                last_used,
+                bytes,
+            },
+        );
+    }
 }
 
 thread_local! {
-    static TOKENS: RefCell<HashMap<(u64, usize), CachedTokens>> = RefCell::new(HashMap::new());
+    static TOKENS: RefCell<TokenCache> = RefCell::new(TokenCache::default());
 }
 
 fn hash_key(language: &str, text: &str) -> (u64, usize) {
@@ -65,14 +132,10 @@ fn highlight_with_grammar(
     }
     let key = hash_key(language, &text);
     let hit = TOKENS.with(|cache| {
-        let cache = cache.borrow();
-        let entry = cache.get(&key)?;
-        if entry.language == language && entry.text == text {
-            apply_tokens(glyphs, &entry.tokens);
-            Some(())
-        } else {
-            None
-        }
+        let mut cache = cache.borrow_mut();
+        let tokens = cache.get(key, language, &text)?;
+        apply_tokens(glyphs, tokens);
+        Some(())
     });
     if hit.is_some() {
         return;
@@ -90,18 +153,9 @@ fn highlight_with_grammar(
         }
     });
     TOKENS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(
-            key,
-            CachedTokens {
-                language: language.to_owned(),
-                text,
-                tokens,
-            },
-        );
+        cache
+            .borrow_mut()
+            .insert(key, language.to_owned(), text, tokens);
     });
 }
 
@@ -144,4 +198,51 @@ pub fn highlight_rows(text: &str, language: &str, width: usize) -> Vec<TextRow> 
         out.push(start, glyphs[range].iter().map(|g| (g.text, g.style)), None);
     }
     out.rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hot_entries_survive_lru_eviction() {
+        let mut cache = TokenCache::default();
+        let hot = "fn hot() -> usize { 42 }";
+        let hot_key = hash_key("rust", hot);
+        cache.insert(hot_key, "rust".into(), hot.into(), vec![]);
+        let cold0 = "let cold_0 = 0;";
+        let cold0_key = hash_key("rust", cold0);
+        cache.insert(cold0_key, "rust".into(), cold0.into(), vec![]);
+        for i in 1..=CACHE_LIMIT + 32 {
+            if i % 64 == 0 {
+                assert!(cache.get(hot_key, "rust", hot).is_some());
+            }
+            let text = format!("let cold_{i} = {i};");
+            let key = hash_key("rust", &text);
+            cache.insert(key, "rust".into(), text, vec![]);
+        }
+        assert!(cache.entries.len() <= CACHE_LIMIT);
+        assert!(cache.get(hot_key, "rust", hot).is_some());
+        assert!(cache.get(cold0_key, "rust", cold0).is_none());
+    }
+
+    #[test]
+    fn byte_budget_caps_cached_memory_and_skips_oversized_entries() {
+        let mut cache = TokenCache::default();
+        let small = "let keep = 1;";
+        let small_key = hash_key("rust", small);
+        cache.insert(small_key, "rust".into(), small.into(), vec![]);
+        let huge = "a".repeat(CACHE_BYTES + 1);
+        let huge_key = hash_key("rust", &huge);
+        cache.insert(huge_key, "rust".into(), huge.clone(), vec![]);
+        assert!(cache.get(small_key, "rust", small).is_some());
+        assert!(cache.get(huge_key, "rust", &huge).is_none());
+        let chunk = "x".repeat(CACHE_BYTES / 4);
+        for i in 0..8 {
+            let text = format!("{i}:{chunk}");
+            let key = hash_key("rust", &text);
+            cache.insert(key, "rust".into(), text, vec![]);
+        }
+        assert!(cache.bytes <= CACHE_BYTES);
+    }
 }

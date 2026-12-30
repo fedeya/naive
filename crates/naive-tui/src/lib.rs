@@ -450,7 +450,18 @@ impl Tui {
         }
     }
 
+    pub fn prune_terminals(&mut self, app: &App) {
+        let live = |resource: &ResourceId| {
+            self.children.contains_key(resource)
+                || self.attaching.contains_key(resource)
+                || app.terminals().iter().any(|t| t.resource == *resource)
+        };
+        self.terminal_titles.retain(|id, _| live(id));
+        self.terminal_scroll.retain(|id, _| live(id));
+    }
+
     pub fn draw(&mut self, app: &mut App, workspace: &mut impl naive_ui::Workspace) {
+        self.prune_terminals(app);
         self.hits.redraw_at = None;
         workspace.set_focus(app, self.is_attached().then_some(self.focused));
         if self.screen.is_empty() {
@@ -1390,5 +1401,31 @@ mod prefetch_tests {
         assert_eq!(app.terminal_windows().count(), 0);
         assert!(tui.children.is_empty());
         tui.close_terminal(id);
+    }
+
+    #[tokio::test]
+    async fn prune_terminals_drops_stale_titles_and_scroll_while_keeping_live_detached() {
+        let (mut app, mut tui, _) = shared_terminal().await;
+        let live = ResourceId::Terminal(7);
+        let stale = ResourceId::Terminal(999);
+        tui.terminal_process(&mut app, 7, "vim".into());
+        tui.terminal_scroll.insert(live, 12);
+        tui.detach_terminal(7);
+        tui.terminal_titles.insert(
+            stale,
+            SharedTitle {
+                process: Some("gone".into()),
+                detached_osc: "old".into(),
+            },
+        );
+        tui.terminal_scroll.insert(stale, 5);
+        tui.prune_terminals(&app);
+        assert!(tui.terminal_titles.contains_key(&live));
+        assert!(!tui.terminal_titles.contains_key(&stale));
+        assert!(!tui.terminal_scroll.contains_key(&stale));
+        app.terminal_exited(live);
+        tui.prune_terminals(&app);
+        assert!(!tui.terminal_titles.contains_key(&live));
+        assert!(!tui.terminal_scroll.contains_key(&live));
     }
 }

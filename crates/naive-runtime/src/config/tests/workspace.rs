@@ -2947,7 +2947,7 @@ fn document_cell_changes_remeasure_media_without_rewrapping_text() {
             for (i, row) in rows[1..=count].iter().enumerate() {
                 let g = &row.geometry;
                 assert_eq!(
-                    (&*g.item, g.line.as_str(), g.byte, g.row_index),
+                    (&*g.item, &*g.line, g.byte, g.row_index),
                     ("image", "photo", 0, Some(i + 1))
                 );
                 assert!(g.cells.is_empty());
@@ -3239,7 +3239,7 @@ fn document_stream_keeps_untouched_items_and_both_readers() {
         assert_eq!(last.geometry.generation, a.generation);
 
         assert_eq!(&*last.geometry.item, "4000");
-        assert_eq!(last.geometry.line, "5");
+        assert_eq!(&*last.geometry.line, "5");
         assert_eq!(a.selected.as_ref(), Some(&last.key));
         if ch == 'Z' {
             let n = samples.len();

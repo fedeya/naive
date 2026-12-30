@@ -143,6 +143,7 @@ fn blend_scaled(color: Color, target: Color, scale: u16) -> Color {
     Color::Rgb(mix(r, tr), mix(g, tg), mix(b, tb))
 }
 
+#[cfg(test)]
 fn blend(color: Color, target: Color, amount: f32) -> Color {
     let scale = (amount.clamp(0.0, 1.0) * 256.0).round() as u16;
     blend_scaled(color, target, scale)
@@ -188,6 +189,7 @@ fn dim_inactive(
         return;
     }
     let target = palette.bg("dim");
+    let bg_scale = ((amount * 0.75).clamp(0.0, 1.0) * 256.0).round() as u16;
     let lit = palette.lit();
     let chrome = ["base", "panel"].map(|name| palette.bg(name));
     let active = registry.transcript();
@@ -220,7 +222,7 @@ fn dim_inactive(
             {
                 continue;
             }
-            cell.bg = blend(cell.bg, target, amount * 0.75);
+            cell.bg = blend_scaled(cell.bg, target, bg_scale);
         }
     }
 }
@@ -688,8 +690,9 @@ fn input_area(
 ) -> Rect {
     let focused = app.panel() == id;
     let mut area = area;
-    area.y += u16::from(view.margin_top);
-    area.height -= u16::from(view.margin_top);
+    let margin_top = u16::from(view.margin_top).min(area.height);
+    area.y = area.y.saturating_add(margin_top);
+    area.height = area.height.saturating_sub(margin_top);
     if let Some(name) = &view.background {
         frame.render_widget(Block::new().bg(palette.bg(name)), area);
     }
@@ -727,9 +730,13 @@ fn input_area(
         area
     };
     let mut inner = area.inner(Margin::new(view.padding.into(), 0));
-    inner.y += u16::from(view.top);
-    inner.height -= u16::from(view.top) + u16::from(view.bottom);
-    inner.height -= u16::from(view.footer.is_some());
+    let top = u16::from(view.top).min(inner.height);
+    inner.y = inner.y.saturating_add(top);
+    inner.height = inner
+        .height
+        .saturating_sub(top)
+        .saturating_sub(u16::from(view.bottom))
+        .saturating_sub(u16::from(view.footer.is_some()));
     inner
 }
 
@@ -1928,6 +1935,43 @@ pub(super) mod tests {
                 assert!(terminal.size().unwrap().width > cursor.x);
                 assert!(height > cursor.y);
             }
+        }
+    }
+
+    #[test]
+    fn input_area_handles_zero_and_tiny_heights_without_panicking() {
+        let app = App::default();
+        let palette = Palette(Default::default());
+        let view = InputView {
+            margin_top: 2,
+            top: 1,
+            bottom: 1,
+            padding: 1,
+            border: true,
+            footer: Some(naive_ui::Footer::default()),
+            ..Default::default()
+        };
+        for area in [
+            Rect::new(0, 0, 10, 0),
+            Rect::new(0, 0, 10, 1),
+            Rect::new(0, 0, 10, 3),
+            Rect::new(0, 0, 2, 2),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(10, area.height.max(1))).unwrap();
+            terminal
+                .draw(|frame| {
+                    let inner = input_area(
+                        &palette,
+                        frame,
+                        &app,
+                        app.panels.prompt(),
+                        area,
+                        &view,
+                        false,
+                    );
+                    assert_eq!(inner.height, 0);
+                })
+                .unwrap();
         }
     }
 }

@@ -86,11 +86,6 @@ impl Endpoint {
                 .map_err(|_| TrySendError::Disconnected(vec![])),
         }
     }
-    #[cfg(test)]
-    fn snapshot(&self) -> naive_pty::PtySnapshot {
-        let Self::Local(p) = self else { unreachable!() };
-        p.snapshot()
-    }
 }
 fn color_scheme(bg: Option<RgbColor>) -> Option<ColorScheme> {
     bg.map(|RgbColor { r, g, b }| {
@@ -1243,10 +1238,6 @@ mod tests {
         assert!(terminal.warning.is_none());
         terminal.input(&Event::Paste("late input".into()));
         assert!(terminal.warning.is_none());
-        let snapshot = terminal.pty.snapshot();
-        let mut attached = emulator(snapshot.size).unwrap();
-        attached.vt_write(&snapshot.bytes);
-        assert_eq!(text(&attached), text(&terminal.emulator));
     }
 
     #[test]

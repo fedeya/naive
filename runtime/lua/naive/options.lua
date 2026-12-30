@@ -74,4 +74,8 @@ function M.settings(scope, id, setting)
   if option("concealcursor", modes) then return "No matching value for concealcursor" end
 end
 
+function M._delete(id)
+  buffers[id] = nil
+end
+
 return M
