@@ -384,7 +384,7 @@ impl Tui {
             return None;
         };
         if !(key.modifiers - KeyModifiers::SHIFT).is_empty()
-            && (key.modifiers != KeyModifiers::CONTROL || Some(ch) == app.keymap.prefix)
+            && (!first || key.modifiers != KeyModifiers::CONTROL || Some(ch) == app.keymap.prefix)
         {
             return None;
         }
