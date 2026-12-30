@@ -2530,6 +2530,29 @@ fn opencode_syncs_session_options_without_overwriting_global_defaults() {
     );
     assert_eq!(options.get("mode").map(String::as_str), Some("build"));
     assert_eq!(options.get("reasoning").map(String::as_str), Some("high"));
+
+    let without_effort = json!([
+        {"id":"model","name":"Model","type":"select","currentValue":"anthropic/haiku",
+         "options":[{"value":"anthropic/opus","name":"Opus"},{"value":"anthropic/haiku","name":"Haiku"}]},
+        {"id":"mode","name":"Mode","type":"select","currentValue":"build",
+         "options":[{"value":"build","name":"Build"},{"value":"plan","name":"Plan"}]}
+    ]);
+    let mut update_out = p
+        .receive(json!({
+            "method":"session/update",
+            "params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":without_effort}}
+        }))
+        .unwrap();
+    let Output::Options(updated_specs) = update_out.remove(0) else {
+        panic!("expected updated catalog")
+    };
+    let spec_ids: Vec<&str> = updated_specs.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(spec_ids, ["model", "mode", "permissions"]);
+    assert!(apply(&mut ws, update_out).is_empty());
+    assert_eq!(
+        ws.get(id).unwrap().options.get("model").map(String::as_str),
+        Some("anthropic/haiku")
+    );
 }
 
 #[test]

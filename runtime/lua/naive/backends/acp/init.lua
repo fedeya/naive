@@ -102,12 +102,16 @@ local function merge_config(catalog, config, keys, agent, settings)
     end
   end
   if not agent.nested_reasoning then
-    for _, id in ipairs({ "model", "reasoning", "mode" }) do
-      local option = incoming[id]
-      if option then
-        local choices = acp_choices(option, true)
-        if #choices > 0 then
-          catalog[id] = { id = id, name = option.name, default = "current", choices = choices }
+    if next(incoming) ~= nil then
+      for _, id in ipairs({ "model", "reasoning", "mode" }) do
+        local option = incoming[id]
+        if option then
+          local choices = acp_choices(option, true)
+          catalog[id] = #choices > 0
+            and { id = id, name = option.name, default = "current", choices = choices }
+            or nil
+        else
+          catalog[id] = nil
         end
       end
     end
