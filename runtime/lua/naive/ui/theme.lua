@@ -75,6 +75,10 @@ local function resolve(state, plugins)
   for _, section in ipairs({ "panel", "statusline.git" }) do
     result[section .. ".edge"] = { fg = get(section).bg }
   end
+  for _, mode in ipairs({ "normal", "insert", "visual", "terminal" }) do
+    local key = "statusline." .. mode
+    result[key] = result[key] or { fg = get("base").bg, bg = get(mode).fg, bold = true }
+  end
   return result
 end
 

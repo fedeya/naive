@@ -183,18 +183,11 @@ t.describe("Status line", function()
       session = current,
       sessions = { current, table.unpack(others or {}) },
       terminals = terminals or {},
-      surfaces = { mode = 1, statusline = 2 },
       width = width,
       height = 24,
     }
     local result = ""
-    for _, part in ipairs(node) do
-      for _, line in ipairs(part.text or {}) do
-        for _, span in ipairs(line) do
-          result = result .. span.text
-        end
-      end
-    end
+    for _, span in ipairs(node.text(width, 1)[1]) do result = result .. span.text end
     return result
   end
 
@@ -202,8 +195,8 @@ t.describe("Status line", function()
     assert(not text(nil, 120):find("@", 1, true))
     assert(text("studio", 120):find("@studio", 1, true))
     assert(text("studio", 60):find("@studio", 1, true))
-    t.eq(" @studio ", text("studio", 40))
-    t.eq("", text(nil, 40))
+    assert(text("studio", 40):find(" @studio "))
+    assert(not text(nil, 40):find("@"))
   end)
 
   t.it("keeps the computer at any width, next to requests and terminals", function()
@@ -212,19 +205,17 @@ t.describe("Status line", function()
       local line = text("studio", width, others, { {} })
       assert(line:find("@studio", 1, true), width .. " " .. line)
     end
-    assert(not text("studio", 70, others, { {} }):find("Done", 1, true))
+    local wide = text("studio", 70, others, { {} })
+    assert(wide:find("Terminals") and wide:find("Done") and wide:find("awaiting input"), wide)
+    local compact = text("studio", 45, others, { {} })
+    assert(not compact:find("Done", 1, true) and compact:find("awaiting input"), compact)
     assert(text("studio", 24):find("@", 1, true))
   end)
 
   t.it("names the computer of the focused terminal", function()
-    naive.terminals.current = function()
-      return { host = "lab" }
-    end
-    assert(text(nil, 120):find("@lab", 1, true))
-    naive.terminals.current = function()
-      return {}
-    end
-    assert(not text("studio", 120):find("@", 1, true))
+    naive.panels.current = function() return { terminal_id = 1 } end
+    assert(text(nil, 120, nil, { { id = 1, host = "lab" } }):find("@lab", 1, true))
+    assert(not text("studio", 120, nil, { { id = 1 } }):find("@", 1, true))
   end)
 end)
 

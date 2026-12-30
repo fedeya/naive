@@ -42,6 +42,33 @@ pub struct KeyPreview<'a> {
     pub text_mode: Option<&'static str>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectiveMode {
+    Normal,
+    Insert,
+    Visual(naive_client::modal::Shape),
+    Replace,
+    Terminal,
+}
+
+impl EffectiveMode {
+    pub fn current(app: &App) -> Self {
+        use naive_client::Mode;
+        match app.float().map_or(app.mode(), |f| f.mode) {
+            Mode::Insert => Self::Insert,
+            Mode::Terminal => Self::Terminal,
+            Mode::Normal
+                if app.float().is_none()
+                    && let Some(list) = app.focused_list()
+                    && list.anchor.is_some() =>
+            {
+                Self::Visual(list.shape)
+            }
+            Mode::Normal => Self::Normal,
+        }
+    }
+}
+
 /// The renderer asks for one snapshot at the actual viewport size.
 pub trait Workspace {
     /// A minimal viewport obscures the split tree.
@@ -49,7 +76,10 @@ pub trait Workspace {
     fn theme(&self) -> std::rc::Rc<Theme>;
 
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
-        self.compose_with_titles(app, width, height, DraftCursor::Inactive, &mut |_| None)
+        let mode = EffectiveMode::current(app);
+        self.compose_with_titles(app, width, height, DraftCursor::Inactive, mode, &mut |_| {
+            None
+        })
     }
 
     fn compose_with_titles(
@@ -58,6 +88,7 @@ pub trait Workspace {
         width: u16,
         height: u16,
         cursor: DraftCursor,
+        mode: EffectiveMode,
         title: &mut dyn FnMut(naive_client::ResourceId) -> Option<String>,
     ) -> &[Pane];
 

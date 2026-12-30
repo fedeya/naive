@@ -634,6 +634,7 @@
 
 ---What the user sees in the last frame, including the sidebar and the prompt.
 ---@class Naive.Panels
+---@field current fun(): {title: string, terminal_id?: integer}?
 ---@field focus fun(direction: Naive.Direction): boolean Move to the closest panel, before other changes in the same action. Returns false and stays without one.
 ---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
 
@@ -1094,6 +1095,9 @@
 ---@field resources Naive.Resources
 ---@field buffers Naive.Buffers
 ---@field windows Naive.Windows
+---@field mode fun(): "normal"|"insert"|"visual"|"visual_line"|"visual_block"|"replace"|"terminal"
+---@field notice fun(): string?
+---@field statusline Naive.Statusline
 ---@field panels Naive.Panels
 ---@field terminals Naive.Terminals
 ---@field try_action fun(callback: function): boolean, unknown, boolean

@@ -1094,6 +1094,7 @@ mod prefetch_tests {
             width: u16,
             height: u16,
             _cursor: naive_ui::DraftCursor,
+            _mode: naive_ui::EffectiveMode,
             title: &mut dyn FnMut(ResourceId) -> Option<String>,
         ) -> &[naive_ui::Pane] {
             let label = title(self.resource).unwrap_or_default();

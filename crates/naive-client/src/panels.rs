@@ -61,6 +61,7 @@ pub struct ListState {
     pub cursor: Option<ItemId>,
     /// The other end of a visual selection.
     pub anchor: Option<ItemId>,
+    pub shape: crate::modal::Shape,
     /// Where the cursor was last drawn, in case its item goes away.
     pub position: usize,
     /// Actual row of the cursor in the last frame.
@@ -103,7 +104,6 @@ impl Registry {
 pub struct Panels {
     registry: Registry,
     header: PanelId,
-    mode: PanelId,
     statusline: PanelId,
     transcript: PanelId,
     current_view: Option<WindowId>,
@@ -119,7 +119,6 @@ impl Default for Panels {
         let prompt = registry.insert("Prompt".into(), None);
         Self {
             header: registry.insert("Header".into(), None),
-            mode: registry.insert("Mode".into(), None),
             statusline: registry.insert("Status".into(), None),
             registry,
             transcript,
@@ -136,17 +135,12 @@ impl Panels {
         self.header
     }
 
-    pub fn mode(&self) -> PanelId {
-        self.mode
-    }
-
     pub fn statusline(&self) -> PanelId {
         self.statusline
     }
 
     pub fn focusable(&self, id: PanelId) -> bool {
-        ![self.header, self.mode, self.statusline].contains(&id)
-            && self.get(id).is_some_and(|p| !p.passive)
+        ![self.header, self.statusline].contains(&id) && self.get(id).is_some_and(|p| !p.passive)
     }
 
     pub fn transcript(&self) -> PanelId {
@@ -334,11 +328,13 @@ impl Panels {
         generation: i64,
         cursor: Option<ItemId>,
         anchor: Option<ItemId>,
+        shape: crate::modal::Shape,
     ) {
         if let Some(list) = self.list_mut(id) {
             list.document = Some(generation);
             list.cursor = cursor;
             list.anchor = anchor;
+            list.shape = shape;
             list.wheel = None;
         }
     }
@@ -400,6 +396,7 @@ impl Panels {
     pub fn set_anchor(&mut self, id: PanelId, key: Option<ItemId>) {
         if let Some(list) = self.list_mut(id) {
             list.anchor = key;
+            list.shape = Default::default();
         }
     }
 
@@ -438,15 +435,7 @@ impl Panels {
     }
 
     pub(crate) fn retire(&mut self, id: PanelId) -> bool {
-        if [
-            self.transcript,
-            self.prompt,
-            self.header,
-            self.mode,
-            self.statusline,
-        ]
-        .contains(&id)
-        {
+        if [self.transcript, self.prompt, self.header, self.statusline].contains(&id) {
             return false;
         }
         let Some(panel) = self.registry.entries.remove(&id) else {

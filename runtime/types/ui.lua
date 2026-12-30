@@ -195,6 +195,35 @@
 ---@field conceal? fun(text: string): {start: integer, finish: integer, text?: string}[]? Display replacements with zero-based, end-exclusive byte offsets.
 ---@field on_submit fun(text: string): "consume"? Return "consume" to clear a handled draft.
 
+---@alias Naive.StatusZone "left"|"center"|"right"
+---@alias Naive.StatusRenderer fun(ctx: Naive.StatusContext): Naive.Span[]|Naive.Span[][]|nil, number?
+---@alias Naive.StatusItem string|Naive.StatusRenderer|Naive.StatusSpec
+---@class Naive.StatusSpec
+---@field render Naive.StatusRenderer
+---@field priority? number
+---@field section? string
+---@field cond? fun(ctx: Naive.StatusContext): boolean
+
+---@class Naive.StatusContext: Naive.Context
+---@field scope? "workspace"
+---@field panel? {title: string, terminal_id?: integer}
+---@field notice? string
+---@field terminal? Naive.Terminal
+---@field repo? {branch?: string, added?: integer, removed?: integer, ahead?: integer}
+
+---@class Naive.StatusOptions
+---@field left? Naive.StatusItem[]
+---@field center? Naive.StatusItem[]
+---@field right? Naive.StatusItem[]
+---@field separators? "powerline"|"none"|{left?: string, right?: string, item?: string}
+
+---@class Naive.Statusline
+---@field setup fun(opts?: Naive.StatusOptions)
+---@field register fun(name: string, spec: Naive.StatusRenderer|Naive.StatusSpec)
+---@field add fun(zone: Naive.StatusZone, item: Naive.StatusItem, opts?: {index?: integer, priority?: number})
+---@field components table<string, Naive.StatusRenderer>
+---@field render fun(ctx: Naive.Context, scope?: "workspace", header?: boolean): Naive.Node
+
 ---@class Naive.Context
 ---@field restore_group? string Restore focus when the layout mounts.
 ---@field width integer
@@ -212,7 +241,7 @@
 ---@field focused_group? string Requested group for this frame, otherwise the focused window's group.
 ---@field selected table<string, Naive.WindowResource> Current resource by window key.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
----@field surfaces {header: integer, mode: integer, statusline: integer, prompt?: integer}
+---@field surfaces {header: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
 ---@field visual boolean
@@ -244,7 +273,7 @@
 ---@field queued? Naive.Component|false
 ---@field requests? Naive.Component|false
 ---@field composer? Naive.Component|false
----@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"): Naive.Node?)|false
+---@field statusline? (fun(ctx: Naive.Context, scope?: "workspace", header?: boolean): Naive.Node?)|false
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false
 

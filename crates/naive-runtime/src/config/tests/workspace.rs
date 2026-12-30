@@ -52,9 +52,11 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     assert_eq!(panes[6].document.as_ref().unwrap().rows.len(), 2);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 9);
+    assert_eq!(panes.len(), 8);
     assert!(panes.iter().any(|p| p.document.is_some()));
-    assert_eq!(panes[7].bounds.y, 23);
+    let status = panes.iter().find(|p| p.bounds.y == 23).unwrap();
+    assert_eq!((status.bounds.width, status.bounds.height), (120, 1));
+    assert!(status.text.is_some());
     let bounds = |x, y, width, height| Bounds {
         x,
         y,
@@ -244,6 +246,7 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         assert_eq!(panes.len(), 3);
         assert_eq!(panes[0].id, app.panels.transcript());
         assert_eq!(panes[1].id, app.panels.prompt());
+        assert_eq!(panes[2].id, app.panels.statusline());
         assert!(app.notice().unwrap().contains("Lua"));
         assert_eq!(
             app.notice().unwrap().contains("duplicate item ID"),
@@ -341,7 +344,14 @@ fn conceal_remeasures_a_modal_input_when_the_cursor_enters_a_range() {
     );
     for (width, input_width, expanded_rows) in [(40, 24, 3), (71, 40, 2)] {
         let mut height = |cursor| {
-            let panes = runtime.compose_with_titles(&mut app, width, 20, cursor, &mut |_| None);
+            let panes = runtime.compose_with_titles(
+                &mut app,
+                width,
+                20,
+                cursor,
+                naive_ui::EffectiveMode::Normal,
+                &mut |_| None,
+            );
             let pane = panes.iter().find(|pane| pane.input.is_some()).unwrap();
             assert_eq!(pane.bounds.width, input_width);
             pane.bounds.height
@@ -4187,4 +4197,73 @@ fn restart_rejects_malformed_session_roots_before_installing_them() {
             "Skipping invalid pane layout"
         );
     }
+}
+
+#[test]
+fn mode_and_notice_follow_the_frame_without_rebuilding_the_root() {
+    let mut config = parse(
+        r#"
+        local ui = naive.ui
+        layouts = 0
+        ui.root(function(ctx)
+          assert(ctx.surfaces.mode == nil and ctx.surfaces.statusline == nil)
+          layouts = layouts + 1
+          initial = naive.mode() .. "/" .. (naive.notice() or "")
+          return ui.column {
+            ui.input { key = "draft", buffer = ctx.draft, vim = true, on_submit = function() end },
+            ui.text(function()
+              return { { ui.span(naive.mode() .. "/" .. (naive.notice() or "")) } }
+            end, { height = 1 }),
+          }
+        end)
+        naive.keymap.set("n", "<leader>b", function()
+          action = naive.mode() .. "/" .. (naive.notice() or "")
+        end)
+    "#,
+    )
+    .unwrap();
+    let rt = &mut config.runtime;
+    let mut app = App::default();
+    app.open("/project".into());
+    app.notify("hello".into());
+    let draw = |rt: &mut Runtime, app: &mut App| {
+        rt.compose(app, 80, 12)
+            .last()
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .lines[0]
+            .spans[0]
+            .text
+            .clone()
+    };
+    assert_eq!(draw(rt, &mut app), "normal/hello");
+    assert_eq!(
+        rt.lua.globals().get::<String>("initial").unwrap(),
+        "normal/hello"
+    );
+    let prompt = app.panels.prompt();
+    run(rt, &mut app, Command::FocusPanel(prompt));
+    draw(rt, &mut app);
+    let layouts = rt.lua.globals().get::<usize>("layouts").unwrap();
+    run(rt, &mut app, Command::Insert);
+    assert_eq!(draw(rt, &mut app), "insert/");
+    run(rt, &mut app, Command::Normal);
+    app.notify("ready".into());
+    assert_eq!(draw(rt, &mut app), "normal/ready");
+    assert_eq!(rt.lua.globals().get::<usize>("layouts").unwrap(), layouts);
+    let read = rt
+        .lua
+        .load("return function() action = naive.mode() .. '/' .. naive.notice() end")
+        .eval()
+        .unwrap();
+    rt.invoke(&mut app, read, false, ()).unwrap();
+    assert_eq!(
+        rt.lua.globals().get::<String>("action").unwrap(),
+        "normal/ready"
+    );
+    run(rt, &mut app, leader_callback(&config.keymap, 'b'));
+    assert_eq!(app.notice(), None);
+    assert_eq!(rt.lua.globals().get::<String>("action").unwrap(), "normal/");
 }

@@ -498,20 +498,31 @@ exec /bin/sh -c "$4"
 
         terminal.send("\x03");
         wait_visible(&terminal, &mut grid, "NORMAL");
-        terminal.send(":restart\r");
-        terminal.wait_reopened(&marker);
-
+        let restart = |terminal: &mut Terminal| {
+            terminal.send(":restart\r");
+            let enter = "\x1b[?1049h";
+            let output = terminal.wait(enter);
+            let mut grid = screen_with(100);
+            grid.vt_write(output.split_once(enter).unwrap().1.as_bytes());
+            wait_visible(terminal, &mut grid, &marker);
+            wait_screen(terminal, &mut grid, "restored mode", |text| {
+                text.contains("NORMAL") || text.contains("INSERT")
+            });
+            if visible_text(&grid).contains("NORMAL") {
+                terminal.send("i");
+                wait_visible(terminal, &mut grid, "INSERT");
+            }
+            terminal.send("\x03");
+            wait_visible(terminal, &mut grid, "NORMAL");
+            assert!(visible_text(&grid).contains(&marker));
+        };
+        restart(&mut terminal);
         let ephemeral = find_ephemeral_clean_dir(&marker)
             .expect("restarted --clean --standalone should keep its temporary database");
 
-        terminal.send("\x03");
-        terminal.wait("NORMAL");
-        terminal.send(":restart\r");
-        terminal.wait_reopened(&marker);
+        restart(&mut terminal);
         assert!(ephemeral.exists());
 
-        terminal.send("\x03");
-        terminal.wait("NORMAL");
         terminal.send(":quit\r");
         assert!(terminal.child.wait().unwrap().success());
         assert!(
