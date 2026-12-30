@@ -209,13 +209,22 @@ function naive.quit()
   request("quit", true)
 end
 
+local events = require("naive.events")
+events.outside_render = outside
+naive.state = require("naive.state")
+naive.ui.demand = naive.state._demand
+function naive.ui._track(root, render, ...)
+  return naive.state._render(lent.load, root, render, ...)
+end
+naive.scope = require("naive.scope")
+naive.stream = require("naive.stream")
 local tasks = require("naive.task")
 naive.task = tasks
 
 function naive.sleep(ms)
   tasks.wait(function(done)
     naive.defer(ms, done, true)
-    return function() naive.defer(0, done) end
+    return function() naive.cancel_timer(done) end
   end)
 end
 
@@ -1283,12 +1292,11 @@ local function invoke(callback, requests, float, tool, ...)
   return result
 end
 
-local events = require("naive.events")
-events.outside_render = outside
 naive.group = events.group
 naive.on = events.on
 naive.emit = events.emit
 naive.dispatch = events.dispatch
+naive.workspace = require("naive.workspace")
 naive.remote = require("naive.remote")
 if naive.role ~= "daemon" then naive.locations = require("naive.locations") end
 

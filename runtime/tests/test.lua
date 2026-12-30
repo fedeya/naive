@@ -127,6 +127,17 @@ function M.eq(expected, actual)
   if diff then error(diff, 2) end
 end
 
+function M.stub(target, replacements)
+  local previous = {}
+  for key, value in pairs(replacements) do
+    previous[key] = assert(target[key], "unknown stub target: " .. key)
+    target[key] = value
+  end
+  return setmetatable({}, { __close = function()
+    for key, value in pairs(previous) do target[key] = value end
+  end })
+end
+
 function M.session_list(sessions)
   return function(opts)
     if not opts then return sessions end

@@ -221,6 +221,7 @@
 ---@alias Naive.TurnRelationsCallback fun(relations: Naive.TurnRelation[]?, reason: string?)
 
 ---@class Naive.Sessions
+---@field state fun(session: Naive.Session): Naive.Observable<Naive.SessionState>
 ---@field search fun(query: string, opts?: Naive.SearchOptions|Naive.SearchCallback, done?: Naive.SearchCallback): Naive.SearchPage?, string?
 ---@field relate_turns fun(relation: Naive.NewTurnRelation, done?: Naive.RelateCallback): Naive.TurnRelation?, string? Save a directed relation between two saved local turns.
 ---@field turn_relations fun(query: Naive.TurnRelationQuery, done?: Naive.TurnRelationsCallback): Naive.TurnRelation[]?, string? One page with the relations of the selected turns, oldest first.
@@ -563,6 +564,8 @@
 ---@field on_close? fun(id: integer, state: table)
 
 ---@class Naive.Resources
+---@field visibility fun(resource: Naive.Resource): Naive.Observable<boolean>
+---@field scope fun(resource: Naive.Resource): Naive.Lifetime
 ---@field get_or_create fun(spec: Naive.NamedResource): Naive.Resource
 ---@field register fun(scheme: string, provider: Naive.ResourceProvider): fun()
 ---@field states fun(resource: Naive.Resource): table<integer, table> Window ID to live state.
@@ -635,6 +638,7 @@
 ---@field set_turn fun(cursor: integer, selection?: integer)
 
 ---@class Naive.Backends
+---@field options_ready Naive.Observable<table<string, boolean>>
 ---@field register fun(id: string, module: string)
 ---@field list fun(host?: string): string[] Registered IDs in alphabetical order.
 ---@field setup fun(id: string, options: table<string, string|boolean>) Session choice defaults and boolean connection flags. The ID "*" covers every backend.
@@ -775,11 +779,79 @@
 ---@field dir string The folder of the skill.
 ---@field problem? string Why agents do not see it.
 
+---@class Naive.Observable<T>
+---@field get fun(self: Naive.Observable<T>): T
+
+---@class Naive.Atom<T>: Naive.Observable<T>
+---@field set fun(self: Naive.Atom<T>, value: T)
+---@field update fun(self: Naive.Atom<T>, fn: fun(value: T): T)
+
+---@class Naive.WatchOptions
+---@field immediate? boolean
+---@field equals? fun(previous: any, next: any): boolean
+
+---@alias Naive.Source Naive.Observable<any>|(fun(): any)
+
+---@class Naive.State
+---@field atom fun(initial: any, opts?: {equals?: function}): Naive.Atom<any>
+---@field computed fun(fn: function, opts?: {equals?: function}): Naive.Observable<any>
+---@field shallow_equal fun(a: any, b: any): boolean
+---@field effect fun(fn: fun(): function?): fun()
+---@field watch fun(source: Naive.Source, fn: function, opts?: Naive.WatchOptions): fun()
+---@field batch fun(fn: function): any ...
+
+---@class Naive.Stream<T>
+---@field on fun(self: Naive.Stream<T>, fn: fun(value: T)): fun()
+---@field next fun(self: Naive.Stream<T>, predicate?: fun(value: T): boolean): T
+---@field filter fun(self: Naive.Stream<T>, predicate: fun(value: T): boolean): Naive.Stream<T>
+---@field debounce fun(self: Naive.Stream<T>, ms: integer): Naive.Stream<T>
+
+---@class Naive.Topic<T>: Naive.Stream<T>
+---@field emit fun(self: Naive.Topic<T>, value: T)
+
+---@class Naive.Streams
+---@field new fun(): Naive.Topic<any>
+
+---@class Naive.Lifetime
+---@field muted boolean
+---@field closed boolean
+---@field spawn fun(self: Naive.Lifetime, fn: function): Naive.Task?
+---@field latest fun(self: Naive.Lifetime, source: Naive.Source|Naive.Stream<any>, fn: function, opts?: Naive.WatchOptions): fun()
+---@field on fun(self: Naive.Lifetime, target: string|Naive.Stream<any>, fn: function, opts?: Naive.ListenerOptions): fun()
+---@field effect fun(self: Naive.Lifetime, fn: function): fun()
+---@field watch fun(self: Naive.Lifetime, source: Naive.Source, fn: function, opts?: Naive.WatchOptions): fun()
+---@field defer fun(self: Naive.Lifetime, fn: function): fun()
+---@field child fun(self: Naive.Lifetime): Naive.Lifetime
+---@field close fun(self: Naive.Lifetime)
+---@field clear fun(self: Naive.Lifetime)
+
+---@class Naive.WorkspaceState
+---@field attached Naive.Observable<boolean>
+---@field focused Naive.Observable<boolean>
+---@field active_session Naive.Observable<Naive.SessionId?>
+
+---@class Naive.SessionState
+---@field id Naive.SessionId
+---@field uuid string
+---@field host? string
+---@field cwd string
+---@field ready boolean
+---@field provider string
+---@field conversation_provider? string
+---@field status Naive.Status
+---@field busy boolean
+---@field visited integer
+---@field revision integer Advances on submit, start, backend change and finish.
+
 ---@class Naive.Task
 ---@field join fun(self: Naive.Task): any ... Wait for the result or raise the task error.
 ---@field cancel fun(self: Naive.Task) Stop a suspended task.
 
 ---@class Naive.Tasks
+---@field is_cancelled fun(err: any): boolean
+---@field timeout fun(ms: integer, fn: function): any ...
+---@field retry fun(opts: {times?: integer, delay?: integer|(fun(attempt: integer, err: any): integer), when?: fun(err: any): boolean}, fn: function): any ...
+---@field every fun(ms: integer|(fun(): integer), fn: fun(): integer?)
 ---@field spawn fun(fn: function): Naive.Task Start immediately and return a handle.
 ---@field all fun(tasks: function[]): any ... Return each first result in input order.
 ---@field race fun(tasks: function[]): any ... Return the first completion and cancel the rest.
@@ -950,6 +1022,10 @@
 ---@field bo Naive.BufferOptions Effective values by session ID or current draft in an action. Assign nil to inherit.
 ---@field traceback fun(message: string): string
 ---@field task Naive.Tasks
+---@field state Naive.State
+---@field scope fun(name?: string, opts?: {clear?: boolean, role?: "client"|"daemon"}): Naive.Lifetime
+---@field stream Naive.Streams
+---@field workspace Naive.WorkspaceState
 ---@field sleep fun(ms: integer) Suspend this action for a delay.
 ---@field g Naive.Settings
 ---@field keymap Naive.Keymap

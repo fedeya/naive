@@ -4,8 +4,11 @@
 ---@field remote boolean
 ---@field connected boolean
 
+local connections = naive.state.atom({}, {equals = naive.state.shallow_equal})
+
 ---@class Naive.Hosts
-local M = {}
+---@field connections Naive.Observable<table<string, boolean>>
+local M = { connections = connections }
 local primary = "local"
 local mounted, pending, requests, catalogs = {}, {}, {}, {}
 
@@ -85,6 +88,9 @@ function M._changed(name, label, reason)
   mounted[name], pending[name] = label, nil
   naive.bridge._host(name, label ~= nil)
   naive.defer(0, function()
+    local online = {}
+    for host in pairs(mounted) do online[host] = true end
+    connections:set(online)
     naive.ui.redraw()
     naive.emit("hosts.changed", { name = name, connected = label ~= nil, error = reason })
     if type(done) == "function" then

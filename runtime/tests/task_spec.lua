@@ -121,6 +121,61 @@ t.describe("Async actions", function()
 
   t.it("requires an action to suspend", function()
     assert(not pcall(naive.sleep, 1))
-    assert(not pcall(tasks.spawn, function() end))
+    local ran = false
+    tasks.spawn(function() ran = true end)
+    assert(ran)
   end)
+end)
+
+t.it("removes the actual timer on cancellation", function(app)
+  local scheduled, removed
+  local stub <close> = t.stub(naive, {
+    defer = function(ms, callback) scheduled = { ms, callback } end,
+    cancel_timer = function(callback) removed = callback end,
+  })
+  action = function()
+    tasks.spawn(function() naive.sleep(4321) end):cancel()
+  end
+  app:feed("P")
+  t.eq(4321, scheduled[1])
+  assert(removed == scheduled[2])
+end)
+
+t.it("never retries cancellation and preserves successful returns", function()
+  local task = tasks.spawn(function() naive.sleep(10000) end)
+  task:cancel()
+  local n, attempts = 0, 0
+  tasks.spawn(function()
+    local ok, err = pcall(tasks.retry, {times=4}, function()
+      n = n + 1
+      task:join()
+    end)
+    assert(not ok and tasks.is_cancelled(err))
+    local x, y, z = tasks.retry({times=2, delay=function(i, reason)
+      assert(i == 1 and reason == "retry")
+      return 0
+    end}, function()
+      attempts = attempts + 1
+      if attempts == 1 then error("retry",0) end
+      return "good", nil, 7
+    end)
+    if x == "good" and not y and z == 7 then attempts = 3 end
+  end)
+  t.eq({1,3},{n, attempts})
+end)
+
+t.it("cancels the losing wait and distinguishes timeout from cancellation", function()
+  local timers, cancelled = {}, {}
+  local result
+  local stub <close> = t.stub(naive, {
+    defer = function(ms, fn) timers[ms] = fn end,
+    cancel_timer = function(fn) cancelled[fn] = true end,
+  })
+  tasks.spawn(function()
+    local ok, err = pcall(tasks.timeout, 20, function() naive.sleep(90) end)
+    result = not ok and not tasks.is_cancelled(err) and tostring(err)
+  end)
+  timers[20]()
+  assert(cancelled[timers[90]])
+  t.eq("task timed out", result)
 end)

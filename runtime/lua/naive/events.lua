@@ -1,6 +1,12 @@
 local M = {}
 local listeners = {}
 local by_name = {}
+local scopes = {}
+
+function M._own(group, scope)
+  scopes[scope] = group
+  scope:defer(function() scopes[scope] = nil end)
+end
 
 ---@class Naive.EventGroup
 ---@field name string
@@ -34,6 +40,9 @@ end
 ---registered for the other side or for both.
 function Group:clear()
   M.outside_render("clearing listeners")
+  for scope, group in pairs(scopes) do
+    if group.name == self.name and (not self.role or group.role == self.role) then scope:close() end
+  end
   for i = #listeners, 1, -1 do
     local entry = listeners[i]
     if entry.group == self.name and (not self.role or entry.role == self.role) then remove(listeners, i, by_name) end

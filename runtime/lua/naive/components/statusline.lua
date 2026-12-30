@@ -33,11 +33,10 @@ end
 return function(ctx, scope)
   local native = ui.surface(ctx.surfaces.statusline, { height = 1 })
   local s = ctx.session
-  if not s then git(nil) return native end
+  if not s then return native end
   local position = windows.position(ctx.conversation_window)
   local host = computer(s, ctx.width)
   if ctx.width < 54 then
-    git(nil)
     local row, room = { native, height = 1 }, ctx.width - 14
     for _, text in ipairs({ host or "", position or "" }) do
       local width = naive.str.width(text) + 2
@@ -107,8 +106,6 @@ return function(ctx, scope)
       spans[#spans + 1] = ahead
       if not add("git", spans) and not add("git", short) then add("git", { spans[1] }) end
     end
-  else
-    git(nil)
   end
   if scope ~= "workspace" and s.context and s.context.used > 0 then
     local percent = math.min(100, math.floor(100 * s.context.used / s.context.limit + 0.5))

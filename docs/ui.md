@@ -1128,6 +1128,8 @@ Naive applies staged requests at each suspension and on successful return. After
 
 ### Concurrent tasks
 
+Use [scopes and streams](state.md#scopes-and-streams) to tie these tasks to a resource, a plugin or the latest value of a changing input.
+
 ```lua
 local branch, status = naive.task.all({
   function() return naive.system({ "git", "branch", "--show-current" }) end,
@@ -1135,8 +1137,11 @@ local branch, status = naive.task.all({
 })
 ```
 
+- `naive.task.timeout(ms, fn)` returns the results or raises `task timed out` and cancels unfinished work.
+- `naive.task.retry(opts, fn)` calls `fn(attempt)` up to `times` times (default 3), starting at 1. Use `when(err)` to select retryable errors and `delay` for milliseconds or a function of attempt and error. Cancellation always propagates.
+- `naive.task.every(ms, fn)` runs immediately, then sleeps between runs. Supply an integer or a function returning the next delay. A delay returned by `fn` takes precedence.
 - `naive.task.spawn(fn)` starts immediately and returns a task when the function waits or finishes. `task:join()` returns all its values or raises its Lua error. Join a spawned task to observe failures.
-- `task:cancel()` stops a suspended task. It also stops the program it is waiting for, or dismisses its own dialog. Joining a cancelled task raises `task cancelled`. Cancelling a completed task has no effect.
+- `task:cancel()` stops a suspended task. It also stops the program it is waiting for, or dismisses its own dialog. Joining a cancelled task raises `task cancelled`. Cancelling a completed task has no effect. Test a caught error with `naive.task.is_cancelled(err)`. Spawn and cancel work outside renderers, even without an enclosing task. Waiting and joining require a task. Cancelling a local program requests termination. Remote host calls ignore late replies and can still finish remotely.
 - `naive.task.all(functions)` returns one value per function in input order, including `nil` slots. A Lua error cancels unfinished siblings and propagates to the caller.
 - `naive.task.race(functions)` returns all values or raises the error of the first completion. It cancels the remaining work. A function that completes immediately can win before later functions start.
 - `naive.task.wait(start)` adapts a callback API. Naive calls `start(done)`. Invoke `done(...)` once, inline or inside a later action. Its arguments become the return values of `wait`. The registration function can return a cancellation function. Naive ignores late or repeated completions.
