@@ -201,7 +201,8 @@ function M.workspace(ctx)
   return home_key(ctx.active), ctx.session.conversation
 end
 
-function ui.compose(ctx)
+---@param ctx Naive.Context
+local function compose(ctx)
   selected = selected or ctx.active or 0
   local tree = state(selected)
   local conversation = ctx.session and select(2, M.workspace(ctx))
@@ -258,6 +259,10 @@ function ui.compose(ctx)
     return ui.window_tab(ctx, ui.windows { key = key, resource = resource, title = resource and naive.resources.title(resource) })
   end
   return ui.root()(ctx)
+end
+
+function ui.compose(ctx)
+  return naive.ui._track(true, compose, ctx)
 end
 
 function M.render(ctx, render, bar)

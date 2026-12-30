@@ -952,7 +952,7 @@ fn worktree() -> (Runtime, App) {
         r#"
         naive.g.statusline_git = false
         naive.g.sounds = false
-        naive.group("notifications"):clear()
+        naive.scope("notifications", { clear = true }):close()
     "#,
     )
     .unwrap()
@@ -1332,7 +1332,9 @@ fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
         let (_, view) = document_pane(panes, &app, "sessions").unwrap();
         let section = view.rows[1].geometry.item.clone();
         let section = section.rsplit(':').next().unwrap().to_owned();
-        (section, sidebar(&mut runtime, &mut app)[0].1.clone())
+        let row = sidebar(&mut runtime, &mut app)[0].1.clone();
+        assert_eq!(runtime.update(&mut app, Msg::Timer).effect, Effect::None);
+        (section, row)
     };
     let (section, row) = check(&open, "OPEN\tMERGEABLE\n");
     assert!(section == "Conflicts" && row.ends_with("#42! #7"), "{row}");
@@ -1348,7 +1350,9 @@ fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
 #[test]
 fn clearing_the_merge_listener_preserves_github_tracking() {
     let (_, mut app) = worktree();
-    let mut runtime = parse("naive.group('auto_settle'):clear()").unwrap().runtime;
+    let mut runtime = parse("naive.scope('auto_settle', { clear = true }):close()")
+        .unwrap()
+        .runtime;
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(lookup(
@@ -1361,7 +1365,7 @@ fn clearing_the_merge_listener_preserves_github_tracking() {
     assert!(app.sessions()[0].stage.is_none());
     runtime
         .lua
-        .load("naive.group('github'):clear()")
+        .load("naive.scope('github', { clear = true }):close()")
         .exec()
         .unwrap();
     tick(&mut runtime, &mut app);
@@ -1639,13 +1643,13 @@ fn submit_listeners_can_wait_for_history_and_a_timer_without_following_focus() {
         r#"
         naive.g.statusline_git = false
         naive.g.github = false
-        naive.on("session.before_submit", function(event)
+        naive.sessions.before_submit:add(function(event)
           assert(not naive.sessions.load_older(event.session.id, 4))
           naive.sleep(0)
           event.context = "note"
           event.text = event.text .. " edited"
         end)
-        naive.on("session.before_submit", function(event)
+        naive.sessions.before_submit:add(function(event)
           event.context = event.context .. " for " .. event.session.id
         end)
     "#,
@@ -1655,6 +1659,8 @@ fn submit_listeners_can_wait_for_history_and_a_timer_without_following_focus() {
     let mut app = App::default();
     app.open("/one".into());
     let first = app.current().unwrap().id;
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(rt.update(&mut app, Msg::Timer).effect, Effect::None);
     assert_eq!(composer(&mut rt, &mut app, "original"), Effect::None);
     app.open("/two".into());
     let Effect::Agent(Action::Submit(submit)) = rt.update(&mut app, Msg::Timer).effect else {
@@ -1679,7 +1685,7 @@ fn a_cancelled_or_failed_listener_never_sends_and_restores_the_original_draft() 
             r#"
             naive.g.statusline_git = false
             naive.g.github = false
-            naive.on("session.before_submit", function(event)
+            naive.sessions.before_submit:add(function(event)
               naive.sleep(0)
               event.text = "replaced"
               {result}
@@ -1690,6 +1696,8 @@ fn a_cancelled_or_failed_listener_never_sends_and_restores_the_original_draft() 
         .runtime;
         let mut app = App::default();
         app.open("/project".into());
+        rt.compose(&mut app, 100, 24);
+        assert_eq!(rt.update(&mut app, Msg::Timer).effect, Effect::None);
         assert_eq!(composer(&mut rt, &mut app, "draft"), Effect::None);
         assert_eq!(rt.update(&mut app, Msg::Timer).effect, Effect::None);
         assert!(rt.process_requests().is_empty());
@@ -2252,8 +2260,9 @@ fn a_followed_turn_with_another_provider_index_reports_its_end() {
         .load(
             r#"
             ended = {}
-            for _, name in ipairs({ "session.finish", "session.idle" }) do
-              naive.on(name, function(event) table.insert(ended, name .. " " .. event.turn_uuid) end)
+            local events = naive.sessions.events
+            for name, stream in pairs({ ["session.finish"] = events.finished, ["session.idle"] = events.idle }) do
+              stream:on(function(event) table.insert(ended, name .. " " .. event.turn_uuid) end)
             end
             "#,
         )

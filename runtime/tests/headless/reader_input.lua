@@ -376,8 +376,8 @@ case("group readers survive hiding, nesting and floating", function()
       end,
     }
     opened, closed = 0, 0
-    naive.on("window.open", function() opened = opened + 1 end)
-    naive.on("window.close", function(event) if event.key == "other" then closed = closed + 1 end end)
+    naive.windows.opened:on(function() opened = opened + 1 end)
+    naive.windows.closed:on(function(event) if event.key == "other" then closed = closed + 1 end end)
     function move(next_layout, key)
       layout, right = next_layout, key
       naive.windows.focus_group(key)

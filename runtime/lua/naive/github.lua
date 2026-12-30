@@ -1,5 +1,10 @@
-local pr = require("naive.github.api").pull_url
+local api = require("naive.github.api")
+local pr = api.pull_url
 local M = {}
+---@type Naive.Topic<Naive.MergeEvent>
+M.merged = api.merged
+---@type Naive.Topic<{session_id: Naive.SessionId, url: string}>
+M.linked = naive.stream.new({ name = "github.linked", deferred = true })
 
 M.conflicts = naive.bridge.shared("github.conflicts", function() naive.ui.redraw() end)
 

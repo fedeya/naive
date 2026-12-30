@@ -16,14 +16,15 @@ end)
 
 t.it("keeps the listeners of both roles in a single process", function()
   local heard = {}
+  local demo = naive.hook.new()
   for _, role in ipairs { "daemon", "client" } do
-    naive.group("demo-" .. role, { role = role }):on("demo", function()
+    naive.scope("demo-" .. role, { role = role }):on(demo, function()
       heard[#heard + 1] = role
     end)
   end
-  naive.dispatch("demo")
+  demo:run({})
   t.eq({ "daemon", "client" }, heard)
-  assert(not pcall(naive.group, "demo", { role = "server" }))
+  assert(not pcall(naive.scope, "demo", { role = "server" }))
 end)
 
 t.it("delivers events in order until a listener stops", function()
@@ -169,4 +170,17 @@ t.it("keeps an approval pending when its view is unknown", function()
   t.eq(item, naive.checkouts.pending(session))
   item.open(1)
   t.eq({ "yes", nil }, { choice, naive.checkouts.pending(session) })
+end)
+
+t.it("observes a single key even before it exists and on disposal", function()
+  local shared, seen = bridge.shared("demo.observe"), {}
+  local stop = naive.state.effect(function()
+    table.insert(seen, shared.get("k") or "missing")
+  end)
+  shared.set("other", 5)
+  shared.set("k", 7)
+  shared.set("k", 7)
+  shared.dispose()
+  stop()
+  t.eq({"missing", 7, "missing"}, seen)
 end)

@@ -497,6 +497,9 @@
 ---@class Naive.UI
 ---@field _prepare_windows fun(visible: Naive.WindowLeaf[], ctx: Naive.Context, scopes: table, scope?: table): Naive.WindowLeaf[]
 ---@field _render_windows fun(render: Naive.WindowRenderer?, visible: Naive.WindowLeaf[], peers: Naive.WindowLeaf[]): Naive.Node[]
+---@field selection Naive.Topic<Naive.SelectionEvent>
+---@field _track fun(root: boolean, fn: function, ...): any
+---@field demand fun(opts?: {equals?: function}): Naive.Observable<any>, fun(value: any)
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node

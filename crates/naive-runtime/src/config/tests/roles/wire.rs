@@ -350,9 +350,9 @@ fn native_events_use_the_local_session_in_each_role() {
         let mut side = Side::new(
             r#"
             seen = {}
-            naive.on("session.request", function(e) seen.request = e.request_id end)
-            naive.on("session.finish", function(e) seen.finish, seen.turn = e.outcome, e.turn_uuid end)
-            naive.on("session.moved", function(e) seen.move = {e.from, e.followed, e.session.cwd} end)
+            naive.sessions.events.request:on(function(e) seen.request = e.request_id end)
+            naive.sessions.events.finished:on(function(e) seen.finish, seen.turn = e.outcome, e.turn_uuid end)
+            naive.sessions.events.moved:on(function(e) seen.move = {e.from, e.followed, e.session.cwd} end)
         "#,
             role,
         );

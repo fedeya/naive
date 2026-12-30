@@ -43,6 +43,88 @@ The input event identifies the panel that received the key. The client checks fo
 
 The runtime retains the Lua items and callbacks until the next composition. A cursor movement refreshes visible rows without rerunning the layout. Agent text deltas and final text reuse the existing workspace snapshot. The transcript updates separately.
 
+## Reactive state and lifetimes
+
+Keep the current value in an atom. Use a stream for an impulse that a late subscriber can miss. Keep synchronous decisions such as cancelling a submission in the existing hooks.
+
+For example, a plugin can poll only while its status segment fits. Call `segment(session)` from the layout only when there is room.
+
+```lua
+local state = naive.state
+local scope = naive.scope("my_branch", { clear = true, role = "client" })
+local target, request = naive.ui.demand({ equals = state.shallow_equal })
+local branch = state.atom("")
+
+scope:latest(function()
+  return naive.workspace.attached:get() and target:get() or nil
+end, function(repo)
+  branch:set("")
+  if not repo then return end
+  naive.task.every(5000, function()
+    local result = naive.host.system({ "git", "branch", "--show-current" }, repo)
+    branch:set(result.code == 0 and result.stdout:gsub("%s+$", "") or "")
+  end)
+end)
+
+local function segment(session)
+  request({ cwd = session.cwd, host = session.host })
+  return naive.ui.span(branch:get())
+end
+```
+
+### Values
+
+- `naive.state.atom(initial, opts?)` exposes `:get()`, `:set(next)` and `:update(fn)`. Replace tables when updating. Equality defaults to Lua `==`. Pass `{ equals = naive.state.shallow_equal }` to compare top-level keys and values.
+- `naive.state.computed(fn, opts?)` memoizes a pure calculation. Calling `:get()` follows reads along the branches taken by the latest calculation. Equal results stop propagation. Cyclic dependencies raise an error.
+- `naive.state.effect(fn)` runs immediately and tracks reads. Return a cleanup function to run before each rerun and on stop. `naive.state.watch(source, fn, opts?)` tracks only the source, an observable or getter. It calls `fn(next, previous)` on change. Set `immediate = true` for an initial call with a nil previous value. Both return a function to stop observing.
+- `naive.state.batch(fn)` delays notifications through nested batches. Reads see current values. An error still publishes writes and propagates to the caller. Keep these callbacks synchronous. Start a task for work that waits.
+
+The workspace root and window renderers track reads automatically. The existing [loader](ui.md#loading-data-for-renderers) publication boundary commits dependencies after successful rendering. The next composition replaces them. A change to a displayed value requests a full layout redraw. Independently evaluated rows, floats and transcript callbacks should still arrange their own invalidation. Avoid writes, subscriptions, timers and I/O while rendering.
+
+`naive.ui.demand(opts?)` returns an observable and a request function. Request one target during composition. The last request wins. Omitting it from the next layout releases the target with nil. The loader publishes changes in an action and uses the same equality options as atoms. Use this when layout determines demand. Prefer a resource scope when resource lifetime determines it.
+
+### Scopes and streams
+
+`naive.scope()` owns a lifetime. `naive.scope(name, { clear = true, role = "client" })` replaces earlier registrations for that name and role. Without a role, clearing replaces all roles for that name. Omit the role for both sides, or choose `"daemon"` for the workspace process. A muted scope starts no work.
+
+- `:effect` and `:watch` take the state arguments above. `:on(stream, fn, opts?)` owns a subscription. Use `:hook(hook, fn, opts?)` or `:on(hook, fn, opts?)` for a synchronous handler. Each returns a stop function.
+- `:spawn(fn)` starts a managed task. `:latest(source, fn, opts?)` cancels the previous invocation and its managed descendants first. State sources follow watch semantics. A stream starts a task per emission, with no replay. Call the returned stop function to cancel the subscription and current invocation.
+- `:child()` creates a nested scope. `:defer(fn)` registers cleanup and returns a function to run it early. `:close()`, `:clear()` and Lua's `<close>` dispose once in reverse registration order. Create another scope for later work.
+
+```lua
+---@type Naive.Topic<string>
+local searches = naive.stream.new()
+local scope = naive.scope("search", { clear = true })
+local queries = searches:filter(function(text) return text ~= "" end):debounce(150)
+scope:latest(queries, function(text) naive.notify(text) end)
+searches:emit("release")
+```
+
+By default emission delivers synchronously to current listeners. Pass `{ deferred = true }` to `naive.stream.new` for independent actions like the [runtime streams](ui.md#event-listeners). Give the stream a `name` for inspection. Both hooks and streams accept listener options `once` and `desc`. `:on(fn)` returns a stop function. In a task, `:next(predicate?)` waits for a match and removes the listener on success or cancellation. Derived streams subscribe only while in use. Debounce keeps the last value after a quiet interval in milliseconds.
+
+### Runtime observables
+
+Read these with `:get()` or watch them directly. A late subscriber can use `immediate = true` to read the current value on registration.
+
+```lua
+local scope = naive.scope("index", { role = "daemon", clear = true })
+scope:watch(naive.workspace.storage_ready, function(ready)
+  if ready then scope:spawn(index_history) end
+end, { immediate = true })
+```
+
+- `naive.workspace.storage_ready` tracks the history store opening, `started` tracks workspace startup and `daemon_ready` marks the daemon’s delayed resume point. Each starts false and stays true after its milestone.
+
+- `naive.workspace.attached`, `focused` and `active_session` describe this client. The active value is its numeric session ID or nil. Focus and attachment change in one batch.
+- `naive.sessions.state(session)` uses the client-local ID, host and UUID. It copies summary fields including UUID, working directory, provider, conversation provider, status, readiness, busy state, background count and visit count. Request and background events refresh the summary without changing its revision. Its revision advances on before-submit, start, backend change and finish. Summaries follow session events. Keep using plain layout snapshots and filtered session queries for other fields.
+- `naive.resources.visibility(resource)` follows the last visible view. `naive.resources.visible(resource)` remains the boolean query. The resource owns `naive.resources.scope(resource)` until disposal. Use a child for a shorter lifetime.
+- `naive.hosts.connections` maps connected mounted names to true. `naive.backends.options_ready` maps backend names to true after options arrive. Subscribe to `naive.backends.options_changed` for the backend name on every publication, including later updates from the same backend or a mounted host. Listeners run synchronously in the catalog update action after readiness is set. `naive.bridge.connected` indicates an attached transport, always true in combined mode.
+- `naive.bridge.shared(name, changed?)` keeps its existing get, set and dispose calls. A tracked `get(key, host)` observes that key on that host, including missing values, disconnects of mounted hosts and disposal. The optional callback remains available.
+
+### Migrating plugins
+
+The pre-release global event bus has been removed. Replace `naive.group` with `naive.scope` and use `clear = true` when replacing earlier registrations. Replace `naive.on` and `naive.emit` with a shared stream’s `:on` and `:emit`. For mutable decisions, replace `naive.dispatch` with [synchronous hooks](ui.md#ordered-events). The [listener inspector](ui.md#event-listeners) still opens with `:events`. Bridge topics and resource lifecycle callbacks retain their own APIs.
+
 ## What other projects do
 
 These are observations from source code at specific revisions. They show how each design handles a particular problem. Comparing latency requires a workload we can run in Naive.
@@ -139,4 +221,4 @@ Then replay the two-session submission with delayed acknowledgments, interleaved
 
 Use the [long transcript test](ui.md#tests-before-stabilizing-the-api) to compare drawing after every event with scheduling frames. Replay the same input and measure time from keypress to displayed edit, frame count, and items laid out. Count calls into Lua separately.
 
-Start with ordinary Rust queries and explicit redraw requests. Revisit reactive subscriptions if measurements show that plugins repeatedly rebuild unchanged views, or if tracking dependencies by hand causes stale views. A useful test is to compare a sidebar that displays session status with one that also displays the latest line of output. Only the second needs fresh text while a session keeps streaming.
+Compare ordinary Rust queries and explicit redraw requests with the Lua observables above. A useful test is to compare a sidebar that displays session status with one that also displays the latest line of output. Only the second needs fresh text while a session keeps streaming.

@@ -114,6 +114,7 @@ t.it("starts naming before fetch finishes and gives Worktrunk the final branch",
 end)
 
 t.it("uses one request for Git, the directory and the accepted title", function(app)
+  naive.g.statusline_git = false
   app:open("/tree")
   local session, asked = app:current(), 0
   session.queued, session.provider = true, ""

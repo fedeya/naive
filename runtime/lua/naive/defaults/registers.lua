@@ -7,7 +7,7 @@ function M.yanked(value, name)
   for key, field in pairs(value) do
     event[key] = field
   end
-  naive.emit("yank", event)
+  naive.registers.yank:emit(event)
 end
 
 ---@param value Naive.Register

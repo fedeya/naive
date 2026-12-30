@@ -400,33 +400,29 @@ local function mount(computer, saved)
 end
 
 if naive.role == "client" and not naive.host.remote then
-  local group = naive.group("remote.mounts", { clear = true, role = "client" })
-  group:on(
-    "bridge.connect",
-    guarded(function()
-      local saved = load()
-      for _, computer in ipairs(saved.computers) do
-        if saved.mounted[computer.key] and not is_mounted(computer.name) then
-          mount(computer, true)
-        end
-      end
-    end)
-  )
-  group:on(
-    "hosts.changed",
-    guarded(function(event)
-      local state = mounts[event.name]
-      if not event.connected and state and state.connected_at then
-        lost(state, event.error)
-      end
-    end)
-  )
-  group:on("bridge.disconnect", function()
-    for _, state in pairs(mounts) do
-      cancel(state)
-    end
+  local group = naive.scope("remote.mounts", { clear = true, role = "client" })
+  local function disconnect()
+    for _, state in pairs(mounts) do cancel(state) end
     mounts = {}
-  end)
+  end
+  group:defer(disconnect)
+  group:watch(naive.bridge.connected, guarded(function(connected)
+    if not connected then return disconnect() end
+    local saved = load()
+    for _, computer in ipairs(saved.computers) do
+      if saved.mounted[computer.key] and not is_mounted(computer.name) then
+        mount(computer, true)
+      end
+    end
+  end), { immediate = true })
+  group:watch(naive.hosts.connections, guarded(function(current, previous)
+    for name in pairs(previous) do
+      local state = mounts[name]
+      if not current[name] and state and state.connected_at then
+        lost(state, naive.hosts.last_error(name))
+      end
+    end
+  end))
 end
 
 local function status(name)
@@ -1259,9 +1255,11 @@ end)
 
 if naive.role ~= "client" then
   naive.bridge.handle("naive.remote.share", manage)
-  naive
-    .group("remote", { clear = true, role = "daemon" })
-    :on("workspace.start", guarded(restore), { desc = "Keep sharing with paired computers" })
+  local scope = naive.scope("remote", { clear = true, role = "daemon" })
+  scope:defer(cancel_retry)
+  scope:watch(naive.workspace.started, function(started)
+    if started then scope:spawn(guarded(restore)) end
+  end, { immediate = true, name = "workspace.started", desc = "Keep sharing with paired computers" })
 end
 if naive.role ~= "daemon" then
   naive.bridge.on("naive.remote.paired", function()

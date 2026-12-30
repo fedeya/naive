@@ -6,7 +6,7 @@ Start `naive` once. From the same TUI, you can find a project on your machine, p
 
 On first launch, choose a project or **No project** for a new session. Confirming a directory opens an empty prompt in insert mode. Sending the first prompt starts the conversation. Later launches [restore the last active session](persistence.md), draft, and reading position.
 
-The first time you switch away from a new session, Naive automatically removes it if you left it empty. A draft, a prompt, a terminal, a named tab or a separate worktree keeps it around. Side chats and their parents stay too. This only applies to sessions you create locally during the current run. Files and directories stay on disk. To keep all empty sessions, add `naive.group("empty_sessions"):clear()` to `init.lua`.
+The first time you switch away from a new session, Naive automatically removes it if you left it empty. A draft, a prompt, a terminal, a named tab or a separate worktree keeps it around. Side chats and their parents stay too. This only applies to sessions you create locally during the current run. Files and directories stay on disk. To keep all empty sessions, add `naive.scope("empty_sessions", { clear = true }):close()` to `init.lua`.
 
 Use `<prefix>p` (`Ctrl-a p`) or `:projects` to switch among open projects. Each row returns to the last session visited in that project. Use `<leader><leader>` (`:smart`) to search open sessions and unopened projects together, or `<leader>n` (`:new`) to start a session in any directory.
 
@@ -516,7 +516,7 @@ The next turn, new shells and the editor use the new directory. Open terminals s
 To keep sessions in place, clear the listeners. The agent can then work in a different directory from the one that Naive shows.
 
 ```lua
-naive.group("moves", { clear = true })
+naive.scope("moves", { clear = true })
 naive.tools.remove("move_to_worktree")
 ```
 

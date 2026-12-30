@@ -501,10 +501,10 @@ function M.setup(opts)
     return begin(session.id, args.title)
   end)
   naive.instructions.add("epic", instruct)
-  local group = naive.group("epic", { clear = true })
-  group:on("session.signal", usage, { desc = "Count reported tokens for each epic session" })
-  group:on("github.link", linked, { desc = "Record the first pull request linked in an epic" })
-  group:on("session.before_submit", inform, { desc = "Give each task the notes of its epic" })
+  local group = naive.scope("epic", { clear = true })
+  group:on(naive.sessions.events.signal, usage, { desc = "Count reported tokens for each epic session" })
+  group:on(require("naive.github").linked, linked, { desc = "Record the first pull request linked in an epic" })
+  group:hook(naive.sessions.before_submit, inform, { desc = "Give each task the notes of its epic" })
   epic.enabled.daemon = true
 end
 

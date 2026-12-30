@@ -1,6 +1,15 @@
 local t = require("test")
 local rows = require("naive.review.rows")
 local diff = require("naive.review.diff")
+local run_action, run_timers
+naive.keymap.set("n", "W", function()
+  if run_action then run_action() end
+end)
+naive.keymap.set("n", "Y", function()
+  local ready = run_timers
+  run_timers = {}
+  for _, done in ipairs(ready) do done() end
+end)
 
 t.it("places each discussion after its whole source line on the correct side of a patch", function()
   local path = "src/main.lua"
@@ -471,13 +480,49 @@ t.it("limits image requests to GitHub assets and rejects untrusted redirects", f
   local item = { line = { images = {
     "file:///etc/passwd", "https://github.com.evil.test/user-attachments/assets/123",
     "https://user-images.githubusercontent.com@localhost/x", "https://img.shields.io/badge/P1-orange",
-    "https://github.com/user-attachments/assets/123\nurl = bad", "https://raw.githubusercontent.com/demo/app/main/logo.svg",
+    "https://github.com/user-attachments/assets/123\nurl = bad",
     "https://github.com/user-attachments/assets/123",
   } } }
   gallery.load(item)
   gallery.load(item)
   t.eq(1, calls)
   t.eq(1, #gallery.insert({ item }, 54))
+end)
+
+t.it("fetches and decodes GitHub SVG assets in pull requests", function(app)
+  local svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12" fill="#336699"/></svg>'
+  local changed = 0
+  run_timers = {}
+  local prev_defer = naive.defer
+  naive.defer = function(_, done) run_timers[#run_timers + 1] = done end
+  local gallery = require("naive.review.images").new(function(key)
+    if key then changed = changed + 1 end
+  end)
+  naive.net.request = function(url, opts, done)
+    t.eq("https://raw.githubusercontent.com/demo/app/main/logo.svg", url)
+    t.eq("GET", opts.method)
+    done({ status = 200, headers = {}, body = svg })
+  end
+  local item = {
+    id = "svg-row",
+    line = {
+      images = { "https://raw.githubusercontent.com/demo/app/main/logo.svg" },
+      image_alts = { "Logo" },
+    },
+  }
+  run_action = function() gallery.load(item) end
+  app:feed("W")
+  local deadline = os.clock() + 5
+  while #run_timers > 0 and os.clock() < deadline do
+    app:feed("Y")
+  end
+  naive.defer = prev_defer
+  local inserted = gallery.insert({ item }, 54)
+  t.eq(1, changed)
+  t.eq(2, #inserted)
+  t.eq("Logo", inserted[2].media.alt)
+  t.eq(48, inserted[2].media.width_px)
+  t.eq(24, inserted[2].media.height_px)
 end)
 
 t.it("bounds concurrent previews, cancels on close and ignores late downloads", function()
@@ -990,4 +1035,79 @@ t.it("merges only a confirmed native prefix and refuses shifted dependencies", f
   api.merge_stack(pr, payload, finish)
   assert(result:find("Stack changed"))
   t.eq(1, writes)
+end)
+
+t.it("ticks pending Checks only on display, refreshes on return and cancels on disposal", function(app)
+  app:open("/work/demo")
+  local timers, queue, reads = {}, {}, 0
+  local stub <close> = t.stub(naive, {
+    defer = function(ms, run)
+      if ms == 0 then table.insert(queue, run) else timers[run] = ms end
+    end,
+    cancel_timer = function(run) timers[run] = nil end,
+  })
+  local model
+  local remote <close> = t.stub(require("naive.review.api"), {
+    read = function(pr, done)
+      model = pr
+      reads = reads + 1
+      done({ title = "Demo", state = "OPEN", headRefName = "topic", baseRefName = "main",
+        headRefOid = "a", baseRefOid = "b", changedFiles = 0, additions = 0, deletions = 0,
+        statusCheckRollup = { { id = "test", status = "IN_PROGRESS" } } })
+    end,
+    stack = function(_, done) done({}) end,
+    threads = function(_, done) done({}) end,
+  })
+  act.later = function()
+    while #queue > 0 do table.remove(queue, 1)() end
+  end
+  local function frame()
+    app:panes(120, 30)
+    app:feed("L")
+  end
+  local function timer(ms)
+    for run, delay in pairs(timers) do if delay == ms then return run end end
+  end
+  local function advance(ms)
+    local run = assert(timer(ms), "missing timer " .. ms)
+    timers[run] = nil
+    act.answer = run
+    app:feed("T")
+  end
+  act.open = function() require("naive.review").open("https://github.com/demo/app/pull/1") end
+  app:feed("P")
+  frame()
+  t.eq(1, reads)
+  frame()
+  app:feed("gs")
+  frame()
+  local before = model.clock:get()
+  advance(1000)
+  t.eq(before + 1, model.clock:get())
+  naive._route("workspace.focus", { attached = false, focused = false })
+  app:feed("L")
+  assert(model.visible:get() and not timer(1000), "detached Review clock still running")
+  naive._route("workspace.focus", { attached = true, focused = false })
+  app:feed("L")
+  advance(1000)
+  t.eq(before + 2, model.clock:get())
+  app:feed("gb")
+  frame()
+  assert(not timer(1000))
+  app:feed("gs")
+  frame()
+  assert(timer(1000))
+  app:open("/work/another")
+  frame()
+  assert(not model.visible:get() and not timer(1000))
+  advance(20000)
+  t.eq(1, reads)
+  act.find = function() naive.sessions.focus(model.session) end
+  app:feed("Z")
+  frame()
+  t.eq(2, reads)
+  assert(timer(1000))
+  app:feed("q")
+  frame()
+  assert(model.scope.closed and not timer(1000) and not timer(20000))
 end)

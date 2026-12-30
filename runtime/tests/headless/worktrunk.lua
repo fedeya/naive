@@ -12,6 +12,7 @@ local function start(scenario)
   local app = naive.headless.new { width = 92, height = 24 }
   app:lua(("scenario = %q"):format(scenario))
   app:lua([=[
+    naive.g.statusline_git = false
     local checkouts = require("naive.checkouts")
     local env = { TEST = "value" }
     checkouts.create = checkouts.worktrunk({ base = "main", env = env })

@@ -16,6 +16,7 @@ return function(complete)
     for i, item in ipairs(items) do
       if previous and item.text == previous.text or not previous and item.current then selected = i end
     end
+    ui.redraw()
   end
 
   ---@param text string
