@@ -26,7 +26,7 @@
 
 ---@class Naive.PanePlacement: Naive.PaneView
 ---@field duplicate? boolean Force a separate tab.
----@field group? string Named tab group, including the bundled context group for PRs and Goals.
+---@field group? string Named tab group, including the bundled context group for PRs, Goals and local diffs.
 ---@field target? string Key of the subtree to wrap.
 ---@field direction? Naive.Split First placement of a named group.
 ---@field split? Naive.Split Force a separate view.

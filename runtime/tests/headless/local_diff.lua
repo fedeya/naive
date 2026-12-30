@@ -115,6 +115,13 @@ end
 
 app:feed("<Esc>gd")
 app:wait(40)
+app:lua([[
+  local tree = naive.tabs.tree()
+  local group = assert(tree:group("context"))
+  local split = tree:parent(group.key)
+  assert(split.direction == "right" and split.children[2] == group)
+  assert(tree:parent(naive.windows.current().group) == group)
+]])
 contains("Diff")
 contains("unstaged")
 contains("3 files")
@@ -369,4 +376,68 @@ app:lua([[
   assert(last_diff.command[#last_diff.command - 1] == "main", "expected :diff main to pass main ref")
   assert(last_diff.command[#last_diff.command - 2] == "--end-of-options")
   assert(last_diff.command[#last_diff.command - 3] == "--merge-base")
+]])
+
+app:feed("q")
+app:lua([[
+  tree = naive.tabs.tree()
+  wins = naive.windows
+  wins.open(naive.resources.get_or_create {
+    uri = "epic://demo",
+    render = function() return naive.ui.text("Goal details") end,
+  })
+  function check_context(uri)
+    local group = assert(tree:group("context"))
+    local win = wins.current()
+    assert(win.uri == uri, win.uri)
+    assert(tree:parent(win.group) == group, "expected a direct context tab")
+    assert(#group.children == 2, "expected just the Goal and one diff")
+  end
+]])
+app:feed(":diff<CR>")
+app:wait(40)
+app:lua([[check_context("diff://unstaged")]])
+app:feed("gt")
+contains("Goal details")
+app:lua([[
+  check_context("epic://demo")
+  assert(not require("naive.diff").current())
+]])
+app:feed("gT")
+app:lua([[check_context("diff://unstaged")]])
+app:feed("gt:diff<CR>")
+app:lua([[check_context("diff://unstaged")]])
+app:feed("gt:diff --staged<CR>")
+app:wait(40)
+app:lua([[check_context("diff://staged")]])
+app:feed(":diff main<CR>")
+app:wait(40)
+app:lua([[
+  check_context("diff://base/main")
+  require("naive.diff").open("main", { tab = true })
+]])
+app:lua([[
+  assert(tree:parent(wins.current().group) == tree.root and #tree.root.children == 2)
+  require("naive.diff").open(nil, { split = "down" })
+]])
+app:lua([[
+  local parent = tree:parent(wins.current().group)
+  assert(parent.kind == "split" and parent.direction == "down")
+]])
+
+app:lua([[require("naive.diff").open(nil, { split = "right" })]])
+app:lua([[
+  local parent = tree:parent(wins.current().group)
+  assert(parent.kind == "split" and parent.direction == "right")
+]])
+
+local plain = naive.headless.new()
+plain:open("/work/demo")
+plain:lua([[naive.display.remove_context()]])
+plain:feed("<Esc>gd")
+plain:lua([[
+  local tree = naive.tabs.tree()
+  local win = naive.windows.current()
+  assert(win.uri == "diff://unstaged" and not tree:group("context"))
+  assert(tree:parent(win.group).kind == "split")
 ]])
