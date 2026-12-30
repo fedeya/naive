@@ -51,6 +51,12 @@ impl Screen {
         }
     }
 
+    fn without_sidebar() -> Self {
+        let mut screen = Self::new();
+        screen.lua("naive.g.hide_sidebar = true");
+        screen
+    }
+
     fn render(&mut self, width: u16) -> (Hits, Vec<String>) {
         let mut term = Terminal::new(TestBackend::new(width, 18)).unwrap();
         let mut hits = Hits::default();
@@ -325,6 +331,7 @@ fn lua_can_restyle_the_same_terminal_without_replacing_the_editor() {
     let mut screen = Screen::new();
     let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/theme.lua");
     screen.runtime = Source::Explicit(example).load().unwrap().runtime;
+    screen.lua("naive.g.hide_sidebar = true");
     screen.app.default_backend = "codex".into();
     screen.app.open("/work".into());
     let run = screen.start("Check this");
@@ -375,7 +382,7 @@ fn lua_can_restyle_the_same_terminal_without_replacing_the_editor() {
 
 #[test]
 fn streaming_replies_have_one_gap_after_the_prompt_and_no_speaker_labels() {
-    let mut screen = Screen::new();
+    let mut screen = Screen::without_sidebar();
     let run = screen.start("First line\nsecond line");
     screen.confirm(run);
     for (delta, reply) in [("He", "He"), ("llo", "Hello")] {
@@ -408,7 +415,7 @@ fn streaming_replies_have_one_gap_after_the_prompt_and_no_speaker_labels() {
 #[test]
 fn a_single_gap_separates_replies_from_consecutive_tools() {
     use naive_client::{ItemInfo, ItemSnapshot, ItemStatus};
-    let mut screen = Screen::new();
+    let mut screen = Screen::without_sidebar();
     let run = screen.start("Inspect");
     let read = |name: &str| {
         Change::Item(ItemSnapshot {
@@ -456,7 +463,7 @@ fn a_single_gap_separates_replies_from_consecutive_tools() {
 
 #[test]
 fn a_full_conversation_leaves_a_gap_above_the_quiet_composer() {
-    let mut screen = Screen::new();
+    let mut screen = Screen::without_sidebar();
     let run = screen.start("Inspect the output");
     for change in [
         Change::Final {
@@ -638,7 +645,7 @@ async fn spinner_keeps_redrawing_behind_an_open_dialog() {
 
 #[test]
 fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
-    let mut screen = Screen::new();
+    let mut screen = Screen::without_sidebar();
     let session = screen.app.current().unwrap().id;
     screen.app.dispatch(Command::Insert);
     screen.app.dispatch(Command::SetDraft {
@@ -725,6 +732,7 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
 fn projections_can_mix_preformatted_spans_with_wrapped_text() {
     let mut screen = projected_screen(
         r#"
+        naive.g.hide_sidebar = true
         local ui = naive.ui
         naive.transcript.render = function(turn)
           return {
@@ -756,6 +764,7 @@ fn projections_can_mix_preformatted_spans_with_wrapped_text() {
 fn progress_reaches_the_activity_row_and_custom_projection_without_persisting() {
     let mut screen = projected_screen(
         r#"
+        naive.g.hide_sidebar = true
         local ui = naive.ui
         naive.transcript.progress.sending = nil
         naive.transcript.progress.indexing = { ui.span("Building index", "info") }
@@ -801,7 +810,7 @@ fn progress_reaches_the_activity_row_and_custom_projection_without_persisting() 
 
 #[test]
 fn activity_has_one_blank_row_above_it_when_history_fills_the_window() {
-    let mut screen = Screen::new();
+    let mut screen = Screen::without_sidebar();
     let run = screen.start("Inspect");
     screen.confirm(run);
     for i in 0..20 {
@@ -921,7 +930,7 @@ fn document_up_binding_uses_local_k_while_arrow_moves_one_row() {
 
 #[test]
 fn spinner_shares_the_interrupt_row_and_keeps_the_draft_clear() {
-    let mut screen = Screen::new();
+    let mut screen = Screen::without_sidebar();
     let run = screen.start("Inspect");
     let (_, lines) = screen.render(24);
     assert!(lines.join("").contains("Sending…"));
@@ -1002,6 +1011,7 @@ fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
 fn footer_click_targets_the_displayed_turn_even_after_a_new_submission() {
     let mut screen = projected_screen(
         r#"
+        naive.g.hide_sidebar = true
         naive.transcript.footer = function(ctx)
           return { { { text = "Cancel", on_click = ctx.interrupt } } }
         end
@@ -1046,7 +1056,7 @@ fn hiding_the_footer_keeps_the_interrupt_binding() {
 
 #[test]
 fn narrow_splits_keep_the_spinner_and_stop_action_while_sending() {
-    let mut screen = Screen::new();
+    let mut screen = Screen::without_sidebar();
     screen.start("Inspect");
     screen.keys("<C-w>v");
     let (hits, lines) = screen.render(36);
@@ -1548,7 +1558,7 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
 #[test]
 fn expanded_search_shows_grouped_hits_and_collapses_to_one_header() {
     use naive_client::{ItemInfo, ItemSnapshot, ItemStatus};
-    let mut screen = Screen::new();
+    let mut screen = Screen::without_sidebar();
     let run = screen.start("Find calls");
     let change = Change::Item(ItemSnapshot {
         id: "grep".into(),
@@ -3061,7 +3071,7 @@ fn unconfirmed_prompts_keep_the_delivery_label_inside_the_box() {
         (Outcome::Interrupted, "Not confirmed"),
         (Outcome::Failed("offline".into()), "Send failed"),
     ] {
-        let mut screen = Screen::new();
+        let mut screen = Screen::without_sidebar();
         let run = screen.start("Check");
         screen.runtime.update(
             &mut screen.app,

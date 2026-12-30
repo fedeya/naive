@@ -2364,7 +2364,6 @@ impl Runtime {
                         resource,
                         spec.get("tab")?,
                         spec.get("right")?,
-                        spec.get("collapse_below")?,
                         spec.get("replace")?,
                         spec.get::<Option<String>>("placement")?.as_deref(),
                     )

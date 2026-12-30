@@ -396,13 +396,15 @@ fn composer_shows_backend_options_without_session_status() {
     app.default_backend = "codex".into();
     app.open("/a".into());
     rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
-    for (width, expected) in [
-        (24, "LOW · WORKSPACE"),
-        (50, "Codex · LARGE · LOW · WORKSPACE"),
+    for (width, composer_width, expected) in [
+        (24, 16, "WORKSPACE"),
+        (50, 24, "LOW · WORKSPACE"),
+        (81, 50, "Codex · LARGE · LOW · WORKSPACE"),
     ] {
         let panes = rt.compose(&mut app, width, 24);
-        let input = panes.iter().find_map(|p| p.input.as_ref()).unwrap();
-        let footer = input.footer.as_ref().unwrap();
+        let pane = panes.iter().find(|p| p.input.is_some()).unwrap();
+        assert_eq!(pane.bounds.width, composer_width);
+        let footer = pane.input.as_ref().unwrap().footer.as_ref().unwrap();
         let label: String = footer.right.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(label, expected);
         assert!(footer.left.is_empty());

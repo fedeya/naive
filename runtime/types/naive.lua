@@ -544,7 +544,6 @@
 ---@field tab? boolean
 ---@field replace? integer ID of a visible window.
 ---@field reuse? boolean Reveal an existing view before attempting placement.
----@field collapse_below? integer
 ---@field state? table Initial state for a new window.
 
 ---@class Naive.ResourceProvider

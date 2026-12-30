@@ -1551,7 +1551,7 @@ Choose a right split (default), `split = "down"`, `tab = true` or `replace = id`
 | `windows.visible(id)` | Whether this window was visible on the last draw. |
 | `windows.resource(key)` | Root resource of the tree named by the key. |
 
-Use `windows.close(id)` to close a particular view, including a hidden one. This replaces the earlier `close_view(id)` helper for plugins. Closing a replacement in the final workspace slot returns it to the conversation. Set `collapse_below` in columns to show just the selected window when a group gets narrow. `ctx.collapse_below[key]` reports the largest threshold in each split group.
+Use `windows.close(id)` to close a particular view, including a hidden one. This replaces the earlier `close_view(id)` helper for plugins. Closing a replacement in the final workspace slot returns it to the conversation. Each pane requires at least 12 columns and 4 rows, plus a divider between panes. If the split tree cannot fit, the group shows the selected window until there is room for all panes again.
 
 ### Shared read-only documents
 
@@ -2567,7 +2567,7 @@ The [status line](../runtime/lua/naive/components/statusline.lua) combines nativ
 
 Click the activity indicator to open sessions or pending requests. The composer shows the agent and its options. The default layout uses one global status line for the focused conversation, including in splits. Terminal tabs and zoomed terminals pass `"workspace"` as the second argument. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout.
 
-The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) starts at 30 cells and appears beside the tab bar and content when space permits (normally 72 columns or wider). Settled stays at the bottom. All tabs and sessions in a client share the sidebar. Use `<leader>b` to toggle it or set `naive.g.hide_sidebar = true` at startup. Zoom, swap and close operate within the tab.
+The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) starts at 30 cells and appears beside the tab bar and content until you hide it. When space is tight, split groups can show just the selected window. Settled stays at the bottom. All tabs and sessions in a client share the sidebar. Use `<prefix>b` to toggle it or set `naive.g.hide_sidebar = true` at startup. Zoom, swap and close operate within the tab.
 
 To open another sessions list as an ordinary window, run this in an action callback. Each view gets its own cursor. Resource renderers can read the workspace snapshot from `win.context` and their own dimensions from `win.width` and `win.height`.
 
