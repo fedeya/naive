@@ -37,8 +37,27 @@ end)
 t.it("highlights plain snippets and styles Markdown without requiring a list", function()
   local code = naive.syntax.highlight("local n = 42", "lua")
   t.eq("syntax.keyword", code[1][1].style)
+  local styles = {}
+  for _, span in ipairs(code[1]) do
+    if span.style then styles[span.text] = span.style end
+  end
+  t.eq("syntax.variable", styles.n)
+  t.eq("syntax.operator", styles["="])
   t.eq("syntax.number", code[1][#code[1]].style)
   assert(not code[1].background)
+  local punct = naive.syntax.highlight('{"ok": true}', "json")[1]
+  t.eq("syntax.punctuation", punct[1].style)
+  t.eq("syntax.punctuation", punct[#punct].style)
+  t.eq("rs", naive.syntax.language("src/Main.RS"))
+  t.eq("makefile", naive.syntax.language("dir/Makefile"))
+  t.eq("make", naive.syntax.language("Makefile.in"))
+  t.eq("docker", naive.syntax.language("ops/Dockerfile.prod"))
+  t.eq("dotenv", naive.syntax.language(".env.local"))
+  t.eq("gitignore", naive.syntax.language(".gitignore"))
+  t.eq("toml", naive.syntax.language("Cargo.lock"))
+  t.eq("cmake", naive.syntax.language("CMakeLists.txt"))
+  t.eq("bash", naive.syntax.language("~/.zshrc"))
+  t.eq("", naive.syntax.language(nil))
   local title = ui.markdown("Read `docs`", 40, { bold = true, styles = { ["markdown.code"] = "info" } })
   assert(title[1][1].bold)
   t.eq("info", title[1][2].style)

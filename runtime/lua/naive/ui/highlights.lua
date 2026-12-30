@@ -63,6 +63,7 @@ return function(c, light)
     ["syntax.string"] = "success", ["syntax.inserted"] = "success",
     ["syntax.number"] = "warning", ["syntax.constant"] = "warning", ["syntax.escape"] = "warning",
     ["syntax.type"] = "error", ["syntax.deleted"] = "error", ["syntax.error"] = "error",
+    ["syntax.variable"] = "text", ["syntax.operator"] = "info", ["syntax.punctuation"] = "muted",
   }) do groups[name] = { link = target } end
   return groups
 end

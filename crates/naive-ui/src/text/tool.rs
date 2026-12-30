@@ -67,7 +67,8 @@ impl ToolBody {
                 let source = at + number.len() + 1;
                 if width >= 16 && number.len() <= 6 {
                     let gutter = format!("{number:>4}  ");
-                    let lang = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    let lang = name.rsplit_once('.').map_or(name, |(_, ext)| ext);
                     write(
                         &mut out,
                         &[run(content, source, TextStyle::default())],
@@ -336,5 +337,12 @@ mod tests {
             ordered(&rows);
             assert!(rows.iter().all(|r| r.text.len() <= width));
         }
+
+        let special = ToolBody::Search.rows("dir/Dockerfile:1:FROM rust:1.80", 40);
+        assert!(
+            special[1]
+                .spans()
+                .any(|(s, t)| s == "FROM" && t.tone == "syntax.keyword")
+        );
     }
 }

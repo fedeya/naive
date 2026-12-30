@@ -1,6 +1,7 @@
 local ui = require("naive.ui")
 local links = require("naive.links")
 local images = require("naive.images")
+local syntax = require("naive.syntax")
 
 local function on_click(value)
   local key = value:match("^image:(%x+)$")
@@ -105,7 +106,7 @@ local bodies = {}
 
 ---@param path string?
 local function code(path)
-  return { format = "code", language = type(path) == "string" and path:match("%.([%w]+)$") or "" }
+  return { format = "code", language = syntax.language(path) }
 end
 
 local function session_cwd(view)

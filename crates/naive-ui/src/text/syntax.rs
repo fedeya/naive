@@ -121,7 +121,10 @@ fn style(kind: TokenKind) -> TextStyle {
         Deleted => "syntax.deleted",
         Error => "syntax.error",
         Comment => "syntax.comment",
-        Plain | Variable | Operator | Punctuation => "",
+        Variable => "syntax.variable",
+        Operator => "syntax.operator",
+        Punctuation => "syntax.punctuation",
+        Plain => "",
     })
 }
 
@@ -144,4 +147,27 @@ pub fn highlight_rows(text: &str, language: &str, width: usize) -> Vec<TextRow> 
         out.push(start, glyphs[range].iter().map(|g| (g.text, g.style)), None);
     }
     out.rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::highlight_rows;
+
+    #[test]
+    fn highlights_variables_operators_and_punctuation() {
+        let rows = highlight_rows("let out = format!(\"{}\", item);", "rust", 80);
+        let spans: Vec<_> = rows[0].spans().map(|(s, st)| (s, st.tone)).collect();
+        assert!(spans.contains(&("let", "syntax.keyword")));
+        assert!(spans.contains(&("out", "syntax.variable")));
+        assert!(spans.contains(&("=", "syntax.operator")));
+        assert!(spans.contains(&("(", "syntax.punctuation")));
+        assert!(spans.contains(&(");", "syntax.punctuation")));
+
+        let regex = highlight_rows("const re = /abc\\d+/gi;", "js", 80);
+        let spans: Vec<_> = regex[0].spans().map(|(s, st)| (s, st.tone)).collect();
+        assert!(spans.contains(&("re", "syntax.variable")));
+        assert!(spans.contains(&("=", "syntax.operator")));
+        assert!(spans.contains(&("/", "syntax.punctuation")));
+        assert!(spans.contains(&("+", "syntax.operator")));
+    }
 }
