@@ -1,4 +1,4 @@
-local app = naive.headless.new({ width = 130, height = 30 })
+local app = naive.headless.new({ width = 230, height = 30 })
 local function shows(text) assert(app:screen():find(text, 1, true), app:screen()) end
 
 local function wait_turn(client, count)
@@ -92,7 +92,7 @@ shows("6.2k tokens · 1.2k coordinator")
 assert(app:lua("=wraps") == "1")
 app:resize(150, 30)
 assert(app:lua("=wraps") == "1")
-app:resize(130, 30)
+app:resize(230, 30)
 shows("▸ Replace")
 app:feed("gg4j<CR>")
 assert(app:inspect().session == 3)
@@ -250,7 +250,7 @@ readers:lua("naive.windows.focus(first)")
 readers:feed("q")
 readers:lua("assert(not naive.windows.get(first) and naive.windows.get(second))")
 
-local outline = naive.headless.new { width = 108, height = 30 }
+local outline = naive.headless.new { width = 139, height = 30 }
 outline:open("/work/reports")
 outline:submit("Review rollout")
 outline:notify("reply", { session = 1, text = "Ready" })
@@ -315,7 +315,7 @@ outline:feed("gg0jVy")
 outline:wait(20)
 assert(outline:inspect().clipboard == "> Keep login available while the new token service rolls out across every region.")
 outline:feed("gg10gj03wviw")
-outline:resize(140, 30)
+outline:resize(171, 30)
 outline:feed("y")
 outline:wait(20)
 assert(outline:inspect().clipboard == "Switch")
@@ -351,7 +351,7 @@ for _, click in ipairs({ false, true }) do
   local client = task_client()
   client:feed("j")
   client:notify("reply", { session = 3, text = "Done" })
-  if click then client:click(70, 4) else client:feed("<CR>") end
+  if click then client:click(85, 4) else client:feed("<CR>") end
   assert(client:inspect().session == 2, client:screen())
 end
 for _, field in ipairs({ "id", "uuid" }) do
@@ -370,7 +370,7 @@ for _, field in ipairs({ "id", "uuid" }) do
 end
 
 do
-  local app = naive.headless.new({ width = 156, height = 32 })
+  local app = naive.headless.new({ width = 187, height = 32 })
   local function shows(text)
     assert(app:screen():find(text, 1, true), app:screen())
   end
@@ -450,9 +450,9 @@ do
     assert(question < field and field < reviews, screen)
   end
   inline()
-  app:resize(72, 22)
+  app:resize(114, 22)
   inline()
-  app:resize(156, 32)
+  app:resize(187, 32)
   inline()
   app:feed("2")
   shows("Enter send · Second pass")
@@ -565,7 +565,8 @@ do
   shows("Reviews  1")
   app:feed("ggjza")
   shows("Check the video")
-  app:resize(98, 20)
+  app:feed("<C-w>z")
+  app:resize(129, 20)
   app:lua('update(1,"Plan","[x] Water — compare the two renders","[~] Water — compare the two renders")')
   app:wait(200)
   shows("2/4 deliverables")
@@ -573,7 +574,7 @@ do
 end
 
 do
-  local client = naive.headless.new { width = 82, height = 23 }
+  local client = naive.headless.new { width = 132, height = 23 }
   client:open("/work/api")
   client:submit("Plan the release")
   client:notify("reply", {session=1, text="Ready"})
@@ -611,4 +612,36 @@ do
     local reply = naive.sessions.turns(1)[2].prompt
     assert(reply:find("Keep the old endpoint?",1,true) and reply:find("Keep it",1,true),reply)
   ]])
+end
+
+do
+  local client = naive.headless.new { width = 227, height = 24 }
+  client:open("/work/api")
+  client:submit("Plan the release")
+  client:notify("reply", { session = 1, text = "Ready" })
+  client:lua([[
+    local session = naive.sessions.list({ active = true })[1]
+    naive.tools.call(session, nil, "start_epic", { title = "Release", items = {
+      { section = "Plan", text = "Publish the changelog" },
+    } })
+  ]])
+  client:feed("<Esc>")
+  for _, visible in ipairs({ true, false }) do
+    local function check(open)
+      local screen = client:screen()
+      assert((screen:find("Publish the changelog", 1, true) ~= nil) == open, screen)
+      assert((screen:find("  Sessions ", 1, true) ~= nil) == visible, screen)
+      assert(screen:find("Ready", 1, true), screen)
+    end
+    check(false)
+    client:feed(":epics<CR>")
+    check(true)
+    for _, width in ipairs({ 231, 230, 130, 227 }) do
+      client:resize(width, 24)
+      check(true)
+    end
+    client:feed("q")
+    check(false)
+    if visible then client:feed("<prefix>b") end
+  end
 end

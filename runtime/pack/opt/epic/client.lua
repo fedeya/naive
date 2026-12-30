@@ -605,7 +605,7 @@ local resource = {
     return true
   end,
   restore = function()
-    return { split = "right", collapse_below = 100 }
+    return { split = "right" }
   end,
 }
 
@@ -687,7 +687,7 @@ local function show()
         end
         return naive.windows.open(
           naive.resources.get_or_create { uri = "epic://" .. id },
-          { split = "right", reuse = true, collapse_below = 100 }
+          { split = "right", reuse = true }
         )
       end
     end

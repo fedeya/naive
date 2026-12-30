@@ -10,7 +10,7 @@ local M = {
   max_choices = 30,
 }
 
-local subagent, report, isolation = "naive:subagent", "naive:report", "naive:isolation"
+local subagent, report, report_turn, isolation = "naive:subagent", "naive:report", "naive:report_turn", "naive:isolation"
 
 ---Where an isolated session works, starting at the commit its creator has.
 ---@param base string
@@ -171,6 +171,7 @@ local function start(ctx, args, prompt, reports)
     links = lineage.links(session.id, reports and "delegated" or "spawned", {
       [isolation] = isolated and session.cwd or nil,
       [subagent] = reports and "spawn" or nil, [report] = reports and "pending" or nil,
+      [report_turn] = reports and latest(session.id) or nil,
     }),
   }, function(child, reason)
     assert(child, reason)
@@ -256,7 +257,8 @@ function M.send(ctx, args)
 
   local id = target.id
   local own = target.parent == session.id and target.links[report] ~= nil
-  local prompt = reports.message(session, args.message, own, latest(session.id))
+  local sender_turn = latest(session.id)
+  local prompt = reports.message(session, args.message, own, sender_turn)
   local reply = {
     session_id = target.uuid,
     next = own and "Naive will send you the result in a new message. Do not poll." or nil,
@@ -265,7 +267,10 @@ function M.send(ctx, args)
     local now = naive.sessions.list({ id = id, writable = true })[1]
     if not now then return end
     reaches(session, now)
-    if own then naive.sessions.set_link(id, report, "pending") end
+    if own then
+      naive.sessions.set_link(id, report, "pending")
+      naive.sessions.set_link(id, report_turn, sender_turn)
+    end
     if now.steerable then
       post(added, id, prompt)
       return naive.sessions.steer(id, prompt.text, { origin = prompt.origin })
@@ -355,6 +360,7 @@ function M.stop(ctx, args)
       end
       waiting[now.id], added[now.id] = nil, nil
       naive.sessions.set_link(now.id, report, "stopped")
+      naive.sessions.set_link(now.id, report_turn)
     end, true)
   end
   return { session_id = child.uuid, status = "stopping" }
@@ -441,6 +447,7 @@ function M.wait(ctx, args)
       naive.defer(0, function()
         for i, child in ipairs(done) do
           naive.sessions.set_link(child.id, report, "sent")
+          naive.sessions.set_link(child.id, report_turn)
           relate(ended[i], caller, "reported")
         end
       end, true)
@@ -479,6 +486,7 @@ function M.deliver(id)
     end
     tasks[#tasks + 1] = {
       title = child.title or "Task", agent = child.provider, session = child.uuid, turn = latest(child.id),
+      source_turn = child.links[report_turn],
       status = outcomes[child.status], cwd = child.cwd ~= parent.cwd and child.cwd or nil,
       background = (child.background or 0) > 0, text = answer(child, M.report_bytes // #children),
     }
@@ -489,7 +497,10 @@ function M.deliver(id)
   for _, child in ipairs(children) do
     if not by_id(fresh, child.id) then return naive.defer(0, function() M.deliver(id) end, true) end
   end
-  for _, child in ipairs(children) do naive.sessions.set_link(child.id, report, "sent") end
+  for _, child in ipairs(children) do
+    naive.sessions.set_link(child.id, report, "sent")
+    naive.sessions.set_link(child.id, report_turn)
+  end
   local prompt = reports.results(tasks)
   naive.sessions.follow_up(id, prompt.text, { origin = prompt.origin })
 end

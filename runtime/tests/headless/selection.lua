@@ -156,7 +156,7 @@ app:wait(35)
 find("Desc ! Build")
 eq("ID\tDescription\n10\tabcd\n20\tefgh\n30\tijkl", select("ID", "ijkl"))
 
-app = surface({ width = 60, height = 24 })
+app = surface({ width = 91, height = 24 })
 app:open("/work/gamma")
 app:submit("Compare")
 app:notify("reply", { session = 1, text = [[

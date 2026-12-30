@@ -636,6 +636,7 @@ impl Runtime {
         )?;
         lua.load("require('naive.roles').install()").exec()?;
         if role.has_client() {
+            lua.load("require('naive.markdown')").exec()?;
             api.set(
                 "transcript",
                 lua.load("return require('naive.transcript')")
@@ -2364,7 +2365,6 @@ impl Runtime {
                         resource,
                         spec.get("tab")?,
                         spec.get("right")?,
-                        spec.get("collapse_below")?,
                         spec.get("replace")?,
                         spec.get::<Option<String>>("placement")?.as_deref(),
                     )

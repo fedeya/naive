@@ -96,9 +96,7 @@ local function display(session, direction, origin)
   elseif direction then
     local existing = win and windows.find { group = win.group, resource = session.conversation }
     if existing then return windows.focus(existing.id) end
-    windows.open(session.conversation, {
-      split = direction, collapse_below = direction == "right" and 72 or 0,
-    })
+    windows.open(session.conversation, { split = direction })
   elseif win then
     windows.set_resource(win.id, session.conversation)
   else

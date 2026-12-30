@@ -117,7 +117,7 @@ t.it("renders compact labels at the measured width and routes clicks by identity
   app:feed("<prefix>,")
   app:filter("東京開発")
   app:feed("<CR>")
-  local bar = app:panes(30, 12)[1].spans
+  local bar = app:panes(61, 12)[4].spans
   assert(bar)
   t.eq({ text = "  3: 東… ", style = "tabs.active", clickable = true }, bar[3])
   t.eq("tabs.inactive", bar[1].style)

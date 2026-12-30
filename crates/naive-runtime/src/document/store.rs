@@ -180,6 +180,9 @@ pub(super) struct Item {
     pub padding_top: u8,
     pub padding_bottom: u8,
     pub code: bool,
+    pub code_block: Option<Arc<naive_ui::CodeBlock>>,
+    pub group: Option<Arc<str>>,
+    pub group_end_byte: Option<usize>,
     pub kind: Option<naive_ui::BlockKind>,
     pub start_byte: usize,
     pub end_byte: usize,
@@ -211,6 +214,9 @@ impl Item {
             padding_top: _,
             padding_bottom: _,
             code,
+            code_block,
+            group: _,
+            group_end_byte: _,
             expanded,
             words,
             preview,
@@ -225,6 +231,7 @@ impl Item {
             && *folded == other.folded
             && *foldable == other.foldable
             && *code == other.code
+            && *code_block == other.code_block
             && *expanded == other.expanded
             && *words == other.words
             && *preview == other.preview
@@ -292,6 +299,16 @@ pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
     t.set("id", &*item.id)?;
     t.set("parent", item.parent.as_deref())?;
     t.set("code", item.code)?;
+    if let Some(block) = &item.code_block {
+        let meta = lua.create_table_with_capacity(0, 3)?;
+        meta.raw_set("language", &*block.language)?;
+        meta.raw_set("text", &*block.text)?;
+        let indent = item.lines.first().map_or(0, |line| width(&line.prefix));
+        if indent > 0 {
+            meta.raw_set("indent", indent)?;
+        }
+        t.set("code_block", meta)?;
+    }
     t.set("end_byte", item.end_byte)?;
     t.set("line_count", item.lines.len())?;
     if let Some(kind) = item.kind {
@@ -311,6 +328,12 @@ pub(super) fn prepared(lua: &Lua, item: Rc<Item>) -> Result<Table> {
         )?;
         t.set("start_byte", item.start_byte)?;
         t.set("gap", item.gap)?;
+    }
+    if let Some(group) = &item.group {
+        t.set("group", &**group)?;
+    }
+    if let Some(end) = item.group_end_byte {
+        t.set("group_end_byte", end)?;
     }
     t.set("block", Block(item))?;
     Ok(t)
@@ -392,6 +415,9 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             padding_top,
             padding_bottom,
             code: false,
+            code_block: None,
+            group: None,
+            group_end_byte: None,
             kind: None,
             start_byte: 0,
             end_byte: 0,
@@ -527,6 +553,9 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
     Ok(Rc::new(Item {
         ready: None,
         code: false,
+        code_block: None,
+        group: None,
+        group_end_byte: None,
         deferred: 0,
         kind: None,
         start_byte: 0,
