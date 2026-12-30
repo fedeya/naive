@@ -108,18 +108,32 @@ local function default_view(win)
   return win:view()
 end
 
----@param render? Naive.WindowRenderer
----@param visible Naive.WindowLeaf[]
----@param ctx Naive.Context
-function ui._render_windows(render, visible, ctx)
-  render = render or default_view
+function ui.responsive(render)
+  return { kind = "responsive", render = render }
+end
+
+function ui._prepare_windows(visible, ctx, scopes, scope)
+  local peers = visible
+  if scope then
+    peers = scopes[scope] or {}
+    scopes[scope] = peers
+  end
   for _, win in ipairs(visible) do
     win.context = ctx
     naive.resources._prepare(win)
+    if scope then peers[#peers + 1] = win end
   end
+  return peers
+end
+
+---@param render? Naive.WindowRenderer
+---@param visible Naive.WindowLeaf[]
+---@param peers Naive.WindowLeaf[]
+function ui._render_windows(render, visible, peers)
+  render = render or default_view
   local nodes = {}
   for i, win in ipairs(visible) do
-    nodes[i] = ui._track(false, render, win, visible)
+    nodes[i] = ui._track(false, render, win, peers)
     assert(not win.view, "a split layout must include win:view()")
   end
   return nodes
