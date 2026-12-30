@@ -178,3 +178,31 @@ t.it("shows what a background program reports and skips the focused one", functi
   notify(false, "cargo", "Build finished")
   t.eq("cargo · Build finished", render()[1].view[2].text)
 end)
+
+t.it("drops a pending idle announcement on revision change and daemon scope clear", function()
+  for _, name in ipairs { "delegation", "schedules", "github", "sounds", "notifications" } do
+    naive.group(name):clear()
+  end
+  local session = { id = 1, uuid = "one", background = 1, links = {} }
+  local stub <close> = t.stub(naive.sessions, { list = t.session_list({ session }) })
+  local timers <close> = t.stub(naive, { defer = function(ms, fn) if ms == 0 then fn() end end })
+  local turns = {}
+  naive.on("session.idle", function(event) turns[#turns + 1] = event.turn_uuid end)
+  local function finish(turn)
+    session.background = 1
+    naive.emit("session.finish", { session = session, outcome = "completed", turn_uuid = turn })
+  end
+  local function drain()
+    session.background = 0
+    naive.emit("session.background", { session = session })
+  end
+  finish("replaced")
+  naive.emit("session.start", { session = session })
+  drain()
+  finish("completed")
+  drain()
+  finish("cleared")
+  naive.group("idle"):clear()
+  drain()
+  t.eq({ "completed" }, turns)
+end)

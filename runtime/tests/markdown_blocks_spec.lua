@@ -408,6 +408,7 @@ t.it("tracks unregistered fenced languages in PR documents and normalizes string
   }
   local pr = {
     tab = "Overview",
+    inputs = { Overview = naive.state.atom {} },
     documents = {},
     buffers = { Overview = fake_buffer },
     data = {
@@ -468,6 +469,7 @@ t.it("preserves the comment filter owner for nested fence source inside compacte
   end)
   local pr = {
     tab = "Comments",
+    inputs = { Comments = naive.state.atom {} },
     documents = {},
     buffers = { Comments = { replace = function() end } },
     navigation = {},
@@ -557,6 +559,7 @@ t.it("keeps rendered fence source folds collapsed inside open review threads", f
   local pr = {
     number = 277,
     tab = "Comments",
+    inputs = { Comments = naive.state.atom {} },
     documents = {},
     buffers = {
       Comments = {

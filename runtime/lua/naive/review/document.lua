@@ -41,11 +41,13 @@ end
 
 function M.get(pr)
   local key = M.key(pr)
+  local input = pr.inputs[key]:get()
   local cached = pr.documents[key]
-  if cached then
+  if cached and cached.input == input then
     return cached
   end
   local doc = {
+    input = input,
     buffer = pr.buffers[key],
     rows = rows(pr),
     images = {},

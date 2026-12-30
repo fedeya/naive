@@ -192,3 +192,78 @@ t.it("tells any action what happened to the pull request or the session", functi
   t.eq({ url, true, "#9 merged" }, { events[1].url, events[1].merged, events[1].label })
   t.eq({ "other", "completed", "Parser · completed" }, { events[2].session_id, events[2].outcome, events[2].label })
 end)
+
+t.it("clears a reported failure after a successful lookup and releases the next timer", function()
+  local _, _, pass, _, gh = world()
+  local cancelled = {}
+  local stub <close> = t.stub(naive, { cancel_timer = function(fn) cancelled[fn] = true end })
+  gh.fail = "offline"
+  prompts.add(ctx, { prompt = "Continue" }, pull_request.wait("https://github.com/owner/project/pull/7"))
+  for minute = 0, 3 do pass(at(12, minute)) end
+  t.eq({ 1, "offline", false }, { #gh.notices, prompts.show(ctx).schedules[1].problem, gh.held() })
+  gh.fail = nil
+  pass(at(12, 4))
+  t.eq(nil, prompts.show(ctx).schedules[1].problem)
+  assert(gh.held())
+  cancelled = {}
+  naive.group("schedules"):clear()
+  assert(next(cancelled))
+  pass(at(12, 5))
+  t.eq(5, gh.calls)
+end)
+
+t.it("serializes unique URLs and ignores an outstanding lookup after scope clear", function()
+  local session, _, pass = world()
+  local requests = {}
+  local stub <close> = t.stub(require("naive.github.api"), {
+    pull = function(url, done) requests[#requests + 1] = { url = url, done = done } end,
+  })
+  local prefix = "https://github.com/owner/project/pull/"
+  for _, id in ipairs { "2", "1", "1", "3" } do
+    prompts.add(ctx, { prompt = "Continue" }, pull_request.wait(prefix .. id))
+  end
+  pass()
+  t.eq(1, #requests)
+  t.eq(prefix .. "1", requests[1].url)
+  pass(at(12, 2))
+  t.eq(1, #requests)
+  requests[1].done({ state = "OPEN" })
+  t.eq(prefix .. "2", requests[2].url)
+  naive.group("schedules"):clear()
+  requests[2].done({ state = "MERGED" })
+  pass(at(12, 3))
+  t.eq(2, #requests)
+  assert(pull_request.awaits(session, prefix .. "2"))
+end)
+
+t.it("does not hold the daemon for immediate or delayed wakes while polling is disabled", function()
+  local _, _, _, _, gh = world()
+  local poll = require("naive.waits.poll").new("test", function() return 60 end, function() return nil end)
+  for _, option in ipairs { "github", "schedules" } do
+    local previous = naive.g[option]
+    naive.g[option] = false
+    poll.soon(0)
+    poll.soon(30)
+    assert(not gh.held(), option .. " is disabled")
+    naive.g[option] = previous
+  end
+  poll.soon(30)
+  assert(gh.held())
+end)
+
+t.it("describes both GitHub pollers for startup and session entry in :events", function()
+  local rows = {}
+  local stub <close> = t.stub(naive.ui, {
+    select = function(entries, opts)
+      for _, entry in ipairs(entries) do
+        local name, detail = opts.format_item(entry)
+        rows[name .. " " .. detail] = true
+      end
+    end,
+  })
+  require("naive.events").show()
+  for _, name in ipairs { "daemon.start", "session.enter" } do
+    assert(rows[name .. " schedules · Check the pull requests that schedules wait for"], name)
+    assert(rows[name .. " schedules · Check the pull requests that sessions watch"], name)
+  end
+end)
