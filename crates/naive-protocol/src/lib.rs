@@ -12,15 +12,18 @@
 pub mod frame;
 
 use naive_core::{
-    AgentEvent, Capabilities, ContextWindow, ConversationRef, LastResult, OptionSpec, Origin,
-    Session, Settings, Setup, SharedHistoryTurn, Status, Workspace,
+    AgentEvent, Capabilities, ContextWindow, LastResult, OptionSpec, Origin, Session, SessionMeta,
+    Settings, Setup, SharedHistoryTurn, Status, Workspace,
 };
 pub use naive_core::{SharedLiveTurn, Uuid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    ops::{Deref, DerefMut},
+    path::PathBuf,
+};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 pub const fn compatible(version: u32) -> bool {
     version == VERSION
@@ -56,23 +59,32 @@ pub struct SessionSummary {
     pub uuid: Uuid,
     pub host: Option<String>,
     pub cwd: HostPath,
-    pub project: Option<HostPath>,
-    pub title: Option<String>,
-    pub stage: Option<String>,
-    pub links: BTreeMap<String, String>,
+    #[serde(flatten)]
+    pub meta: SessionMeta,
     pub status: SessionStatus,
     pub needs_input: bool,
     pub unread: bool,
     pub completed_at: i64,
     pub background: usize,
     pub context: Option<ContextWindow>,
-    pub conversation: Option<ConversationRef>,
     pub setup_error: Option<String>,
     pub activity: usize,
     pub updated_at: i64,
-    pub backend: Option<String>,
-    pub options: Settings,
     pub parent_uuid: Option<Uuid>,
+}
+
+impl Deref for SessionSummary {
+    type Target = SessionMeta;
+
+    fn deref(&self) -> &Self::Target {
+        &self.meta
+    }
+}
+
+impl DerefMut for SessionSummary {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.meta
+    }
 }
 
 impl SessionSummary {
@@ -105,10 +117,7 @@ impl SessionSummary {
             uuid: session.uuid,
             host: session.host.clone(),
             cwd: HostPath(session.directory.clone()),
-            project: session.project.clone().map(HostPath),
-            title: session.title.clone(),
-            stage: session.stage.clone(),
-            links: session.links.clone(),
+            meta: session.meta(),
             status,
             needs_input: session
                 .active_turn()
@@ -117,15 +126,12 @@ impl SessionSummary {
             completed_at: session.summary.completed_at,
             background: session.background(),
             context: session.context,
-            conversation: session.conversation.clone(),
             setup_error: match &session.setup {
                 Some(Setup::Failed(reason)) => Some(reason.clone()),
                 _ => None,
             },
             activity: session.activity,
             updated_at: session.updated_at,
-            backend: session.backend.clone(),
-            options: session.options.clone(),
             parent_uuid: session
                 .parent
                 .and_then(|id| workspace.get(id))
@@ -312,17 +318,10 @@ pub enum ClientRequest {
     CreateSession {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uuid: Option<Uuid>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        conversation: Option<ConversationRef>,
         cwd: HostPath,
-        project: Option<HostPath>,
         parent_uuid: Option<Uuid>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        stage: Option<String>,
-        backend: Option<String>,
-        options: Settings,
-        title: Option<String>,
-        links: BTreeMap<String, String>,
+        #[serde(flatten)]
+        meta: SessionMeta,
         prepare: bool,
     },
     Submit {

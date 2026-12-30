@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::BTreeMap;
 
 /// Ordered client intents. Session slots are local, only UUIDs address daemon state.
 #[derive(Debug, PartialEq, Eq)]
@@ -8,15 +7,9 @@ pub enum WorkspaceCommand {
         host: Option<String>,
         uuid: Uuid,
         cwd: PathBuf,
-        project: Option<PathBuf>,
         parent_uuid: Option<Uuid>,
-        stage: Option<String>,
-        backend: Option<String>,
-        options: Settings,
-        title: Option<String>,
-        links: BTreeMap<String, String>,
+        meta: SessionMeta,
         prepare: bool,
-        conversation: Option<ConversationRef>,
     },
     PrepareCheckout {
         session: Uuid,
@@ -96,20 +89,19 @@ impl App {
             return;
         };
         let sessions = self.projection.workspace.sessions();
-        let s = &sessions[id.index()];
+        let Some(s) = sessions.get(id.index()) else {
+            return;
+        };
         commands.push(WorkspaceCommand::CreateSession {
             host: s.host.clone(),
             uuid: s.uuid,
             cwd: s.directory.clone(),
-            project: s.project.clone(),
-            parent_uuid: s.parent.map(|parent| sessions[parent.index()].uuid),
-            stage: s.stage.clone(),
-            backend: s.backend.clone(),
-            options: s.options.clone(),
-            title: s.title.clone(),
-            links: s.links.clone(),
+            parent_uuid: s
+                .parent
+                .and_then(|parent| sessions.get(parent.index()))
+                .map(|parent| parent.uuid),
+            meta: s.meta(),
             prepare: s.setup.is_some(),
-            conversation: s.conversation.clone(),
         });
     }
 
@@ -128,7 +120,9 @@ impl App {
     }
 
     pub(super) fn prepare_terminal(&mut self, id: SessionId) -> bool {
-        let s = &self.sessions()[id.index()];
+        let Some(s) = self.sessions().get(id.index()) else {
+            return false;
+        };
         if self.commands.is_none() || s.setup.is_none() {
             return true;
         }
@@ -144,9 +138,13 @@ impl App {
     }
 
     pub(super) fn queue_prompt(&mut self, id: SessionId, origin: Option<Origin>) -> bool {
-        let first = self.commands.is_some() && self.sessions()[id.index()].turns.is_empty();
+        let first = self.commands.is_some()
+            && self
+                .sessions()
+                .get(id.index())
+                .is_some_and(|s| s.turns.is_empty());
         let notify = self.projection.workspace.queue(id);
-        if first && let Some(turn) = self.sessions()[id.index()].latest() {
+        if first && let Some(turn) = self.sessions().get(id.index()).and_then(Session::latest) {
             let run = turn.id;
             let text = turn.prompt.clone();
             self.record(id, |s| WorkspaceCommand::Submit {

@@ -828,10 +828,13 @@ fn restored_with_limit(limit: usize) -> (Workspace, SessionId, Protocol) {
         "/app".into(),
         Record {
             draft: "saved draft".into(),
-            conversation: Some(ConversationRef {
-                provider: "codex".into(),
-                native_id: "native".into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "codex".into(),
+                    native_id: "native".into(),
+                }),
+                ..Default::default()
+            },
             ..Default::default()
         },
     );
@@ -1662,10 +1665,13 @@ fn a_thread_can_continue_in_another_session_after_its_turn_ends() {
     let second = ws.restore(
         "/app".into(),
         Record {
-            conversation: Some(ConversationRef {
-                provider: "codex".into(),
-                native_id: "native".into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "codex".into(),
+                    native_id: "native".into(),
+                }),
+                ..Default::default()
+            },
             ..Record::new()
         },
     );
@@ -1885,10 +1891,13 @@ fn follow_an_existing_agent_without_sending_or_overwriting_a_draft() {
         "/work".into(),
         Record {
             parent: Some(parent),
-            conversation: Some(ConversationRef {
-                provider: "codex".into(),
-                native_id: "child".into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "codex".into(),
+                    native_id: "child".into(),
+                }),
+                ..Default::default()
+            },
             draft: "Unsent".into(),
             ..Default::default()
         },
@@ -1950,10 +1959,13 @@ fn following_a_mismatched_thread_does_not_start_a_turn() {
     let id = ws.restore(
         "/work".into(),
         Record {
-            conversation: Some(ConversationRef {
-                provider: "codex".into(),
-                native_id: "expected".into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "codex".into(),
+                    native_id: "expected".into(),
+                }),
+                ..Default::default()
+            },
             draft: "Unsent".into(),
             ..Default::default()
         },

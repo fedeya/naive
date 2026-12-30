@@ -165,7 +165,10 @@ async fn history_reads_what_claude_code_saved() {
         let id = ws.restore(
             "/app".into(),
             Record {
-                conversation,
+                meta: naive_core::SessionMeta {
+                    conversation,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );
@@ -249,10 +252,13 @@ async fn claude_history_pages_across_blocks_at_human_prompts() {
     let id = ws.restore(
         "/app".into(),
         Record {
-            conversation: Some(ConversationRef {
-                provider: "claude".into(),
-                native_id: SAVED.into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "claude".into(),
+                    native_id: SAVED.into(),
+                }),
+                ..Default::default()
+            },
             ..Default::default()
         },
     );
@@ -295,10 +301,13 @@ async fn history_never_waits_for_agents_that_start_meanwhile() {
         let id = ws.restore(
             "/app".into(),
             Record {
-                conversation: Some(ConversationRef {
-                    provider: "claude".into(),
-                    native_id: format!("missing-{round}"),
-                }),
+                meta: naive_core::SessionMeta {
+                    conversation: Some(ConversationRef {
+                        provider: "claude".into(),
+                        native_id: format!("missing-{round}"),
+                    }),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );

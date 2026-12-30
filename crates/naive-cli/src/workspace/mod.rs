@@ -861,29 +861,23 @@ impl Hub {
             C::CreateSession {
                 uuid,
                 cwd,
-                project,
                 parent_uuid,
-                stage,
-                backend,
-                options,
-                title,
-                links,
+                meta,
                 prepare,
-                conversation,
             } => {
                 if uuid.is_some_and(|u| app.sessions().iter().any(|s| s.uuid == u)) {
                     return Err("Duplicate session".into());
                 }
                 let new = NewSession {
                     host: None,
-                    conversation,
-                    project: project.map(|p| p.0),
+                    conversation: meta.conversation,
+                    project: meta.project,
                     parent: parent_uuid.map(session).transpose()?,
-                    stage,
-                    backend,
-                    options,
-                    title,
-                    links,
+                    stage: meta.stage,
+                    backend: meta.backend,
+                    options: meta.options,
+                    title: meta.title,
+                    links: meta.links,
                     prepare,
                     background: true,
                     prompt: None,
@@ -1207,7 +1201,10 @@ mod tests {
                 let id = app.workspace_mut().restore(
                     dir.path().into(),
                     naive_core::Record {
-                        conversation: Some(conversation.clone()),
+                        meta: naive_core::SessionMeta {
+                            conversation: Some(conversation.clone()),
+                            ..Default::default()
+                        },
                         activity: 1,
                         ..Default::default()
                     },
@@ -1215,8 +1212,13 @@ mod tests {
                 let session = app.sessions()[id.index()].uuid;
                 assert!(app.current().is_none());
                 let request = if older {
-                    app.workspace_mut()
-                        .replace_history(id, vec![turn("saved")], true);
+                    let _ = app.workspace_mut().load_history(id);
+                    app.workspace_mut().apply(AgentEvent::History {
+                        session: id,
+                        conversation: conversation.clone(),
+                        older: Some("cursor-1".into()),
+                        result: Ok(vec![turn("saved")]),
+                    });
                     hub.peers.get_mut(&1).unwrap().sessions.insert(session, 1);
                     C::LoadOlder(session)
                 } else {
@@ -1336,10 +1338,13 @@ mod tests {
         let id = app.workspace_mut().restore(
             dir.path().into(),
             naive_core::Record {
-                conversation: Some(naive_client::ConversationRef {
-                    provider: "echo".into(),
-                    native_id: "thread".into(),
-                }),
+                meta: naive_core::SessionMeta {
+                    conversation: Some(naive_client::ConversationRef {
+                        provider: "echo".into(),
+                        native_id: "thread".into(),
+                    }),
+                    ..Default::default()
+                },
                 activity: 1,
                 ..Default::default()
             },
@@ -1424,7 +1429,10 @@ mod tests {
         let id = app.workspace_mut().restore(
             dir.path().into(),
             naive_core::Record {
-                conversation: Some(conversation.clone()),
+                meta: naive_core::SessionMeta {
+                    conversation: Some(conversation.clone()),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         );

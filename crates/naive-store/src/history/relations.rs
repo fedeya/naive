@@ -1,5 +1,5 @@
 use super::{SearchReader, Store, decode, encode, now};
-use naive_client::{NewRelation, RelationDirection, RelationQuery, TurnRelation, Uuid};
+use naive_core::{NewRelation, RelationDirection, RelationQuery, TurnRelation, Uuid};
 use sqlx::{Error, Result};
 
 macro_rules! relations {

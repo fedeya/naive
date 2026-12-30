@@ -286,7 +286,10 @@ async fn segments(paginated: bool) {
                     end: 2,
                 },
             ],
-            conversation: Some(thread("codex")),
+            meta: naive_core::SessionMeta {
+                conversation: Some(thread("codex")),
+                ..Default::default()
+            },
             activity: 3,
             ..naive_core::Record::new()
         },
@@ -1774,7 +1777,10 @@ async fn unsupported_legacy_head_allows_submit_and_keeps_the_import_cursor() {
         let id = initial.workspace_mut().restore(
             "/work".into(),
             naive_core::Record {
-                conversation: Some(thread("echo")),
+                meta: naive_core::SessionMeta {
+                    conversation: Some(thread("echo")),
+                    ..Default::default()
+                },
                 previous_conversations: if switched {
                     vec![naive_client::Segment {
                         conversation: thread("codex"),

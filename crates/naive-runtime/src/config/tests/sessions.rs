@@ -13,25 +13,23 @@ fn restored(count: usize) -> (Runtime, App, Command) {
     let key = window_key(&config.keymap, "<prefix>s");
     let sessions = (1..=count).map(|n| SavedSession {
         directory: format!("/work/project-{n}").into(),
-        project: None,
+        meta: naive_client::SessionMeta {
+            title: Some(format!("task {n}")),
+            conversation: Some(conversation(n)),
+            ..Default::default()
+        },
         pending: false,
-        title: Some(format!("task {n}")),
         draft: String::new(),
         previous_conversations: vec![],
         provider_options: Default::default(),
-        conversation: Some(conversation(n)),
         anchor: None,
         anchor_item_id: None,
         activity: 1,
         summary: Default::default(),
         anchor_window: None,
         updated_at: 0,
-        options: Default::default(),
-        backend: None,
         uuid: naive_client::Uuid::now_v7(),
         parent_uuid: None,
-        stage: None,
-        links: Default::default(),
         context: None,
         deleted: false,
     });

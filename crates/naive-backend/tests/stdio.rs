@@ -105,10 +105,13 @@ async fn unknown_and_mismatched_providers_never_receive_saved_threads() {
         "/work".into(),
         Record {
             draft: "draft".into(),
-            conversation: Some(ConversationRef {
-                provider: "missing".into(),
-                native_id: "thread".into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "missing".into(),
+                    native_id: "thread".into(),
+                }),
+                ..Default::default()
+            },
             ..Default::default()
         },
     );
@@ -396,10 +399,13 @@ async fn codex_retry_uses_worker_timer_without_spawning_sleep() {
     let id = ws.restore(
         dir.path().into(),
         Record {
-            conversation: Some(ConversationRef {
-                provider: "codexretry".into(),
-                native_id: "native".into(),
-            }),
+            meta: naive_core::SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "codexretry".into(),
+                    native_id: "native".into(),
+                }),
+                ..Default::default()
+            },
             ..Default::default()
         },
     );

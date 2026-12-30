@@ -1,5 +1,6 @@
 use super::*;
 use WorkspaceCommand::*;
+use std::collections::BTreeMap;
 
 fn client() -> App {
     let mut app = App::default();
@@ -46,15 +47,17 @@ fn opening_and_importing_emit_only_new_sessions_with_their_initial_metadata() {
             host: None,
             uuid,
             cwd: "/tree".into(),
-            project: Some("/work".into()),
             parent_uuid: Some(parent_uuid),
-            stage: Some("imported".into()),
-            backend: Some("one".into()),
-            options: Settings::new(),
-            title: Some("example".into()),
-            links,
+            meta: SessionMeta {
+                project: Some("/work".into()),
+                stage: Some("imported".into()),
+                backend: Some("one".into()),
+                options: Settings::new(),
+                title: Some("example".into()),
+                links,
+                conversation: Some(conversation),
+            },
             prepare: false,
-            conversation: Some(conversation)
         }]
     );
 }
@@ -361,10 +364,13 @@ fn follow_up_keeps_the_origin_and_leaves_the_draft_local() {
     let id = app.workspace_mut().restore(
         "/work".into(),
         Record {
-            conversation: Some(ConversationRef {
-                provider: "one".into(),
-                native_id: "thread".into(),
-            }),
+            meta: SessionMeta {
+                conversation: Some(ConversationRef {
+                    provider: "one".into(),
+                    native_id: "thread".into(),
+                }),
+                ..Default::default()
+            },
             draft: "local".into(),
             ..Record::new()
         },
