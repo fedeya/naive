@@ -1,6 +1,6 @@
 //! Convert scoped Lua callbacks to typed events. Adapters never construct a
 //! local session ID or select a destination for another run's messages.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use mlua::{
     AnyUserData, Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataFields,
@@ -15,10 +15,17 @@ use serde_json::Value;
 
 use crate::{Provider, process};
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TimerRequest {
+    Schedule(u64, std::time::Duration),
+    Cancel(u64),
+}
+
 #[derive(Debug)]
 pub(crate) enum Output {
     Send(Value),
     Process(process::Request),
+    Timer(TimerRequest),
     Event(AgentEvent),
     Options(Vec<OptionSpec>),
 }
@@ -35,6 +42,13 @@ struct Queue {
 struct Callbacks {
     serial: u64,
     live: HashMap<u64, (Function, Function)>,
+}
+
+/// Lua callbacks of each pending timer.
+#[derive(Default)]
+struct Timers {
+    serial: u64,
+    live: HashMap<u64, Function>,
 }
 
 struct Process(u64);
@@ -126,6 +140,31 @@ fn spawn(lua: &Lua, (argv, options): (Vec<String>, Table)) -> Result<Process> {
     };
     push(lua, Output::Process(process::Request::Start(id, spec)));
     Ok(Process(id))
+}
+
+fn after(lua: &Lua, (ms, callback): (u64, Function)) -> Result<Function> {
+    let delay = std::time::Duration::from_millis(ms);
+    if std::time::Instant::now().checked_add(delay).is_none() {
+        return Err(mlua::Error::runtime("Timer delay out of range"));
+    }
+    let id = {
+        let mut timers = lua.app_data_mut::<Timers>().unwrap();
+        timers.serial += 1;
+        let id = timers.serial;
+        timers.live.insert(id, callback);
+        id
+    };
+    push(lua, Output::Timer(TimerRequest::Schedule(id, delay)));
+    lua.create_function(move |lua, ()| {
+        let removed = lua
+            .app_data_mut::<Timers>()
+            .and_then(|mut timers| timers.live.remove(&id))
+            .is_some();
+        if removed {
+            push(lua, Output::Timer(TimerRequest::Cancel(id)));
+        }
+        Ok(())
+    })
 }
 
 fn push(lua: &Lua, output: Output) {
@@ -509,9 +548,24 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
 
 /// Drive a Lua backend synchronously for headless clients or adapter tests.
 /// No transport is attached, so process requests and outgoing RPCs are errors.
-pub struct InMemory(Protocol);
+/// Timers scheduled with `naive.after` advance with [`Self::advance`].
+pub struct InMemory {
+    protocol: Protocol,
+    clock_ms: u64,
+    timers: BTreeMap<(u64, u64), ()>,
+    timer_deadlines: HashMap<u64, u64>,
+}
 
 impl InMemory {
+    fn from_protocol(protocol: Protocol) -> Self {
+        Self {
+            protocol,
+            clock_ms: 0,
+            timers: BTreeMap::new(),
+            timer_deadlines: HashMap::new(),
+        }
+    }
+
     pub fn new(lua: Lua, name: String, module: String) -> Result<Self> {
         let path = lua.globals().get::<Table>("package")?.get("path")?;
         let provider = Provider {
@@ -522,12 +576,24 @@ impl InMemory {
             flags: Default::default(),
         };
         let mut backend = Protocol::connect(&provider, provider.load_in(lua)?)?;
-        if backend.command.is_some() || !backend.ready() || !backend.drain().is_empty() {
+        if backend.command.is_some() || !backend.ready() {
             return Err(mlua::Error::runtime(
                 "Expected a synchronous Lua backend without I/O",
             ));
         }
-        Ok(Self(backend))
+        let initial = backend.drain();
+        let mut memory = Self::from_protocol(backend);
+        for item in initial {
+            match item {
+                Output::Timer(request) => memory.apply_timer(request),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "Expected a synchronous Lua backend without I/O",
+                    ));
+                }
+            }
+        }
+        Ok(memory)
     }
 
     /// A separate, bundled reader for explicitly selected local records. Never
@@ -544,45 +610,96 @@ impl InMemory {
         let api = lua.globals().get::<Table>("naive")?;
         api.set("system", lua.create_function(system)?)?;
         api.set("threads", lua.to_value(threads)?)?;
-        Ok(Self(Protocol::connect(&provider, (lua, module))?))
+        Ok(Self::from_protocol(Protocol::connect(
+            &provider,
+            (lua, module),
+        )?))
     }
 
     pub fn capabilities(&self) -> Capabilities {
-        self.0.capabilities
+        self.protocol.capabilities
     }
 
     pub fn options(&mut self) -> Result<Vec<Vec<OptionSpec>>> {
-        self.0
-            .describe()?
-            .into_iter()
-            .map(|item| match item {
-                Output::Options(specs) => Ok(specs),
-                _ => Err(mlua::Error::runtime(
-                    "In-memory options may only publish option specs",
-                )),
-            })
-            .collect()
+        let mut published = Vec::new();
+        for item in self.protocol.describe()? {
+            match item {
+                Output::Options(specs) => published.push(specs),
+                Output::Timer(request) => self.apply_timer(request),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "In-memory options may only publish option specs",
+                    ));
+                }
+            }
+        }
+        Ok(published)
     }
 
     pub fn command(&mut self, provider: &str, action: Action) -> Result<Vec<AgentEvent>> {
-        self.0.provider = provider.to_owned();
-        Self::events(self.0.command(action)?)
+        self.protocol.provider = provider.to_owned();
+        let output = self.protocol.command(action)?;
+        self.collect(output)
     }
 
     pub fn receive(&mut self, message: Value) -> Result<Vec<AgentEvent>> {
-        Self::events(self.0.receive(message)?)
+        let output = self.protocol.receive(message)?;
+        self.collect(output)
     }
 
-    fn events(output: Vec<Output>) -> Result<Vec<AgentEvent>> {
-        output
-            .into_iter()
-            .map(|item| match item {
-                Output::Event(event) => Ok(event),
-                _ => Err(mlua::Error::runtime(
-                    "In-memory backends may only emit agent events",
-                )),
-            })
-            .collect()
+    pub fn pending_timers(&self) -> usize {
+        self.timers.len()
+    }
+
+    pub fn advance(&mut self, duration: std::time::Duration) -> Result<Vec<AgentEvent>> {
+        let delta = duration.as_millis().min(u64::MAX as u128) as u64;
+        let target = self.clock_ms.saturating_add(delta);
+        let mut events = Vec::new();
+        while self
+            .timers
+            .first_key_value()
+            .is_some_and(|(&(when, _), _)| when <= target)
+        {
+            let ((when, id), _) = self.timers.pop_first().unwrap();
+            self.timer_deadlines.remove(&id);
+            self.clock_ms = when;
+            let output = self.protocol.fire_timer(id)?;
+            events.extend(self.collect(output)?);
+        }
+        self.clock_ms = target;
+        Ok(events)
+    }
+
+    fn apply_timer(&mut self, request: TimerRequest) {
+        match request {
+            TimerRequest::Schedule(id, delay) => {
+                let delta = delay.as_millis().min(u64::MAX as u128) as u64;
+                let when = self.clock_ms.saturating_add(delta);
+                self.timers.insert((when, id), ());
+                self.timer_deadlines.insert(id, when);
+            }
+            TimerRequest::Cancel(id) => {
+                if let Some(when) = self.timer_deadlines.remove(&id) {
+                    self.timers.remove(&(when, id));
+                }
+            }
+        }
+    }
+
+    fn collect(&mut self, output: Vec<Output>) -> Result<Vec<AgentEvent>> {
+        let mut events = Vec::new();
+        for item in output {
+            match item {
+                Output::Event(event) => events.push(event),
+                Output::Timer(request) => self.apply_timer(request),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "In-memory backends may only emit agent events",
+                    ));
+                }
+            }
+        }
+        Ok(events)
     }
 }
 
@@ -614,9 +731,10 @@ impl Protocol {
     fn connect(provider: &Provider, (lua, module): (Lua, Table)) -> Result<Self> {
         lua.set_app_data(Queue::default());
         lua.set_app_data(Callbacks::default());
-        lua.globals()
-            .get::<Table>("naive")?
-            .set("spawn", lua.create_function(spawn)?)?;
+        lua.set_app_data(Timers::default());
+        let naive = lua.globals().get::<Table>("naive")?;
+        naive.set("spawn", lua.create_function(spawn)?)?;
+        naive.set("after", lua.create_function(after)?)?;
         let send = lua.create_function(|lua, message: Table| {
             push(
                 lua,
@@ -677,7 +795,7 @@ impl Protocol {
         self.lua.app_data_ref::<Queue>().unwrap().ready
     }
 
-    /// Whether a process of this backend can still make progress on its own.
+    /// Whether a process or timer of this backend can still make progress on its own.
     pub fn waiting(&self) -> bool {
         !self
             .lua
@@ -685,6 +803,19 @@ impl Protocol {
             .unwrap()
             .live
             .is_empty()
+            || !self.lua.app_data_ref::<Timers>().unwrap().live.is_empty()
+    }
+
+    pub fn fire_timer(&mut self, id: u64) -> Result<Vec<Output>> {
+        let callback = self
+            .lua
+            .app_data_mut::<Timers>()
+            .and_then(|mut timers| timers.live.remove(&id));
+        let Some(callback) = callback else {
+            return Ok(vec![]);
+        };
+        callback.call::<()>(())?;
+        Ok(self.drain())
     }
 
     pub fn process(&mut self, id: u64, event: process::Event) -> Result<Vec<Output>> {

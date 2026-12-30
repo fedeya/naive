@@ -87,12 +87,15 @@ require("naive.ui")
         )
 
     def test_runtime_entry_points(self):
-        backend = "crates/naive-backend/src/process.rs"
+        transport = "crates/naive-backend/src/transport.rs"
         call = "rt.block_on(work())"
-        self.assertTrue(problems(backend, f"fn capture() {{ {call} }}"))
+        self.assertTrue(problems(transport, f"fn connect() {{ {call} }}"))
         worker = f"std::thread::Builder::new().spawn(move || {call})"
-        self.assertFalse(problems(backend, f"fn capture() {{ {worker} }}"))
-        self.assertTrue(problems(backend, f"fn other() {{ {worker} }}"))
+        self.assertFalse(problems(transport, f"fn connect() {{ {worker} }}"))
+        self.assertTrue(problems(transport, f"fn other() {{ {worker} }}"))
+        self.assertTrue(
+            problems("crates/naive-backend/src/process.rs", f"fn capture() {{ {worker} }}")
+        )
 
     def test_sync_worker(self):
         self.assertFalse(
