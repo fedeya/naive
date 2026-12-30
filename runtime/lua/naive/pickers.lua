@@ -99,6 +99,41 @@ function M.new_session(backend, options, path, host)
   end, hosts)
 end
 
+---@param path? string
+function M.move(path)
+  local session = naive.sessions.list({ active = true })[1]
+  if not session then return naive.notify("Open a session first") end
+  if not session.ready then return naive.notify("This session is still preparing its directory") end
+  local id, prev_cwd, prev_root, moving = session.id, session.cwd, session.root, false
+  local function apply(target)
+    if moving then return end
+    moving = true
+    naive.sessions.move(id, { cwd = target, project = true }, function(moved, reason)
+      moving = false
+      if not moved then
+        return naive.notify("Could not move session · " .. (reason or "unknown error"))
+      end
+      if not path then naive.ui.close() end
+      local live = naive.sessions.list({ id = id })[1]
+      local cwd = live and live.cwd or target
+      local label = cwd:match("([^/]+)/?$") or cwd
+      if live and live.cwd == prev_cwd and live.root == prev_root then
+        return naive.notify("Already in " .. label)
+      end
+      naive.notify("Moved to " .. label)
+    end)
+  end
+  if path then return apply(path) end
+  local host = session.host or false
+  directories(function(done)
+    naive.projects.list(done, { host = host })
+  end, {
+    header = "Move session", prompt = "Choose project", action = "move",
+  }, function(project)
+    apply(project.path)
+  end, { host })
+end
+
 local function open_hit(hit)
   naive.sessions.focus(hit.session)
   turns.reveal(hit.session, hit.uuid, hit.turn_uuid)

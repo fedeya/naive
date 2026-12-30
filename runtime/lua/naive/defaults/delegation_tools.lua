@@ -102,6 +102,13 @@ register("move_to_worktree", "Move this session to a new Git branch and worktree
   [[When the user wants your work isolated in a worktree, call move_to_worktree instead of creating one yourself, so that Naive follows you there. Use delegate_task with isolation="worktree" for a task that another agent runs.]],
   { title = "Move session to worktree", read_only = false, destructive = true, idempotent = false, open_world = false })
 
+register("move_to_project", "Move this session to another project directory, updating both its working directory and its project in Naive. Commands in the background do not move. Call it last and end your turn. Naive then sends you a message to continue there.",
+  {
+    path = text("Absolute path to the target project directory (or ~/...). Use list_projects to find a project path by name."),
+  }, { "path" }, moves.project,
+  [[When the user wants this session moved to a project (for example from a "No project" session to a repository), call list_projects if you need the path, then call move_to_project and end your turn so Naive updates both the working directory and the project.]],
+  { title = "Move session to project", read_only = false, destructive = true, idempotent = false, open_world = false })
+
 local function schedule(ctx, args)
   local count = 0
   for _, name in ipairs({ "every_minutes", "time", "run_at", "pull_request", "session_id" }) do

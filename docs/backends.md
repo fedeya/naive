@@ -64,7 +64,7 @@ group:hook(naive.sessions.before_submit, function(event)
 end)
 ```
 
-Set `event.resume = true` to reuse this session's most recent thread for the selected agent when `session.unseen_turns` is present. To quote chat, read `naive.sessions.turns(session.id)` and filter by `turn.accepted` to skip failed sends and the pending prompt. Naive frames `event.context` separately from `event.text` in the user message and removes that frame when reading history. If you implement `history`, preserve the complete prompt there. The receiving provider can store both fields.
+Set `event.resume = true` to reuse this session's most recent thread for the selected agent when `session.unseen_turns` is present, or `event.resume = false` to start a fresh thread on the next turn. To quote chat, read `naive.sessions.turns(session.id)` and filter by `turn.accepted` to skip failed sends and the pending prompt. Naive frames `event.context` separately from `event.text` in the user message and removes that frame when reading history. If you implement `history`, preserve the complete prompt there. The receiving provider can store both fields.
 
 ## Module contract
 

@@ -352,7 +352,7 @@ fn native_events_use_the_local_session_in_each_role() {
             seen = {}
             naive.sessions.events.request:on(function(e) seen.request = e.request_id end)
             naive.sessions.events.finished:on(function(e) seen.finish, seen.turn = e.outcome, e.turn_uuid end)
-            naive.sessions.events.moved:on(function(e) seen.move = {e.from, e.followed, e.session.cwd} end)
+            naive.sessions.events.moved:on(function(e) seen.move = {e.from, e.from_root, e.followed, e.session.cwd} end)
         "#,
             role,
         );
@@ -368,13 +368,14 @@ fn native_events_use_the_local_session_in_each_role() {
             },
             SessionEvent::Moved {
                 from: "/old".as_ref(),
+                from_root: "/root".as_ref(),
                 followed: true,
             },
         ] {
             side.runtime.emit_session(&mut side.app, id, event);
         }
         timers(&mut side);
-        side.lua(r#"eq({request="r1", finish="interrupted", turn="00000000-0000-0000-0000-000000000000", move={"/old", true, "/work"}}, seen)"#);
+        side.lua(r#"eq({request="r1", finish="interrupted", turn="00000000-0000-0000-0000-000000000000", move={"/old", "/root", true, "/work"}}, seen)"#);
     }
 }
 

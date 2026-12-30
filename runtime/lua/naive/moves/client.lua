@@ -10,7 +10,9 @@ end, { desc = "Tell when a session follows its agent" })
 
 naive.transcript.origins["naive.move"] = function(item, view)
   local data = item.data.origin.data
-  local label = data.failed and "Could not move to a worktree  " or "Moved to  "
+  local label = data.failed
+    and (data.project and "Could not move to project  " or "Could not move to a worktree  ")
+    or "Moved to  "
   local room = view.width - 2 * naive.transcript.gutter - naive.str.width(label) - 4
   local detail = data.failed or data.cwd
   return {

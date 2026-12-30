@@ -44,6 +44,7 @@ pub enum WorkspaceCommand {
     MoveSession {
         session: Uuid,
         cwd: PathBuf,
+        project: Option<PathBuf>,
     },
     SetLink {
         session: Uuid,

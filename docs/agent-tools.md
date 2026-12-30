@@ -100,6 +100,15 @@ Tell an agent to "continue this in a worktree" and it calls `move_to_worktree`, 
 
 It uses the same `delegation.checkout` as [delegated tasks](#give-a-task-its-own-worktree). To take it away from agents, call `naive.tools.remove("move_to_worktree")`. The [moves module](../runtime/lua/naive/moves.lua) contains these rules.
 
+### Move the session to a project
+
+Tell an agent to "move this session to naive" (for example from a "No project" session) and it can look up the path with `list_projects` and call `move_to_project` with `{ path = "/path/to/project" }`. When the turn ends, Naive [moves the session](projects.md#when-a-session-moves), updates both its working directory and its project in the sidebar, and sends the agent a message to continue there.
+
+- The path must point to an existing directory (leading `~/` is expanded).
+- Commands in the background do not move.
+- To move a session yourself without asking the agent, run `:move`.
+- To take the tool away from agents, call `naive.tools.remove("move_to_project")`.
+
 ### Messages between sessions
 
 `send_message` reaches another writable session in any project of this workspace by its exact `session_id`. Use a session mention or find the UUID with `list_sessions` or `search_sessions`. Those tools default to the current project. Once you have the UUID, send only `session_id` and `message`.

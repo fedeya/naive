@@ -1022,7 +1022,18 @@ impl Hub {
                 }
                 Effect::None
             }
-            C::MoveSession { session: uuid, cwd } => app.relocate(session(uuid)?, cwd.0, false)?.1,
+            C::MoveSession {
+                session: uuid,
+                cwd,
+                project,
+            } => {
+                let project = match project {
+                    Some(path) if path.0 == cwd.0 => naive_client::MoveProject::Directory,
+                    Some(path) => naive_client::MoveProject::Path(path.0),
+                    None => naive_client::MoveProject::Keep,
+                };
+                app.relocate(session(uuid)?, cwd.0, project, false)?.1
+            }
             C::PrepareCheckout(uuid) => {
                 let id = session(uuid)?;
                 if !app.begin_setup(id) {

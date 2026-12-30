@@ -641,7 +641,7 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
             }),
         ));
         ws.apply(AgentEvent::turn(run, Change::Finished(Outcome::Completed)));
-        ws.relocate(session, "/trees/one".into());
+        ws.relocate(session, "/trees/one".into(), None);
         request
     };
     let start = send(

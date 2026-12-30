@@ -373,6 +373,8 @@ pub enum ClientRequest {
     MoveSession {
         session: Uuid,
         cwd: HostPath,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<HostPath>,
     },
     DeleteSession(Uuid),
     PrepareCheckout(Uuid),

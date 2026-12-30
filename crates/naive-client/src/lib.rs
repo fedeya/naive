@@ -304,10 +304,19 @@ pub enum UiEvent {
     Timer,
 }
 
-/// A session that now works in another directory.
+/// Whether a move also changes the session's project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveProject {
+    Keep,
+    Directory,
+    Path(PathBuf),
+}
+
+/// A session that now works in another directory or project.
 pub struct Move {
     pub session: SessionId,
     pub from: PathBuf,
+    pub from_root: PathBuf,
     /// Its agent was already there.
     pub followed: bool,
 }
@@ -466,7 +475,7 @@ pub struct App {
     launching: HashMap<u64, NewSession>,
     launched: Vec<(u64, Result<SessionId, String>)>,
     /// Moves whose directory the host is resolving.
-    moving: HashMap<u64, (SessionId, bool)>,
+    moving: HashMap<u64, (SessionId, MoveProject, bool)>,
     moves: Vec<(u64, Result<Option<Move>, String>)>,
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
@@ -730,16 +739,27 @@ impl App {
                 effect
             }
             Msg::Resolved(id, result) if self.moving.contains_key(&id) => {
-                let (session, followed) = self.moving.remove(&id).unwrap();
+                let (session, project, followed) = self.moving.remove(&id).unwrap();
                 let result = result.map(|directory| {
-                    let from = self.projection.workspace.relocate(session, directory)?;
+                    let target_project = match project {
+                        MoveProject::Keep => None,
+                        MoveProject::Directory => Some(directory.clone()),
+                        MoveProject::Path(path) => Some(path),
+                    };
+                    let (from, from_root) = self.projection.workspace.relocate(
+                        session,
+                        directory,
+                        target_project.clone(),
+                    )?;
                     self.record(session, |s| WorkspaceCommand::MoveSession {
                         session: s.uuid,
                         cwd: s.directory.clone(),
+                        project: target_project,
                     });
                     Some(Move {
                         session,
                         from,
+                        from_root,
                         followed,
                     })
                 });
@@ -1893,7 +1913,7 @@ impl App {
         if let Some(new) = self.launching.get(&token) {
             return new.host.as_deref();
         }
-        if let Some((id, _)) = self.moving.get(&token) {
+        if let Some((id, ..)) = self.moving.get(&token) {
             return self.sessions()[id.index()].host.as_deref();
         }
         self.view
@@ -1993,6 +2013,7 @@ impl App {
         &mut self,
         id: SessionId,
         path: PathBuf,
+        project: MoveProject,
         followed: bool,
     ) -> Result<(u64, Effect), String> {
         if self
@@ -2007,7 +2028,7 @@ impl App {
             return Err("This session is in use elsewhere".into());
         }
         self.serial += 1;
-        self.moving.insert(self.serial, (id, followed));
+        self.moving.insert(self.serial, (id, project, followed));
         Ok((self.serial, Effect::Open(self.serial, path)))
     }
 

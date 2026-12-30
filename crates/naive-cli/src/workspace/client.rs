@@ -496,9 +496,14 @@ impl Client {
                 options,
                 remember,
             },
-            W::MoveSession { session, cwd } => C::MoveSession {
+            W::MoveSession {
+                session,
+                cwd,
+                project,
+            } => C::MoveSession {
                 session,
                 cwd: HostPath(cwd),
+                project: project.map(HostPath),
             },
             W::SetLink {
                 session,

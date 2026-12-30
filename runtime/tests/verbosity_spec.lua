@@ -382,6 +382,11 @@ t.describe("Agent updates and continuations", function()
     moved.prompt.data.origin.data.failed = "no commit"
     assert(not views.summary.join(human, moved))
 
+    move_tool.data = { tool = "mcp__naive__move_to_project" }
+    moved.prompt.data.origin.continues = true
+    moved.prompt.data.origin.data = { cwd = "/pro/app", project = true }
+    assert(views.summary.join(human, moved))
+
     local custom = {
       uuid = "turn-3",
       prompt = {

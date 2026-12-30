@@ -509,18 +509,21 @@ A source is a function, so it can also prepare a directory without Git. It recei
 
 ### When a session moves
 
-Some agents can leave for another directory, for example with Claude Code's `EnterWorktree` or OpenCode's `session.move`. Naive follows them and shows a notice with the name of the new directory. An agent can also [ask Naive for a worktree](agent-tools.md#move-the-session-to-a-worktree).
+Some agents can leave for another directory, for example with Claude Code's `EnterWorktree` or OpenCode's `session.move`. Naive follows them and shows a notice with the name of the new directory. An agent can also [ask Naive for a worktree](agent-tools.md#move-the-session-to-a-worktree) or [move to another project](agent-tools.md#move-the-session-to-a-project).
 
-The next turn, new shells and the editor use the new directory. Open terminals stay where they are. The session remains in its project in the sidebar.
+Run `:move` (or `:move <project>`) to move the active session to another project yourself, including from a "No project" session to a real repository.
+
+The next turn, new shells and the editor use the new directory. Open terminals stay where they are. Worktree moves keep the session in its project in the sidebar; project moves also update its project. When a Claude Code session changes projects, the [`claude_moves` listeners](../runtime/lua/naive/claude_moves.lua) start a fresh Claude thread in the new directory with the conversation context from earlier turns.
 
 To keep sessions in place, clear the listeners. The agent can then work in a different directory from the one that Naive shows.
 
 ```lua
 naive.scope("moves", { clear = true })
 naive.tools.remove("move_to_worktree")
+naive.tools.remove("move_to_project")
 ```
 
-To move a session from a plugin, call `naive.sessions.move`. This action moves the active one to a directory of your choice.
+To move a session from a plugin, call `naive.sessions.move`. Pass `project = true` to also set the session's project to the resolved directory, or an absolute `project` path. This action moves the active one to a directory of your choice.
 
 ```lua
 naive.commands.add("elsewhere", function()
