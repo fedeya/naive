@@ -9,6 +9,7 @@ local dialogs = require("naive.review.dialogs")
 local images = require("naive.review.images")
 local markdown = require("naive.markdown")
 local order = require("naive.review.order")
+local render = require("naive.diff.render")
 local M = {}
 local resources, windows = naive.resources, naive.windows
 local tabs = {
@@ -723,9 +724,18 @@ bind = function(model, buffer, key)
     end, { buffer = buffer, desc = "Patch hunk" })
   end
   if not patch then return end
+  map("s", "Toggle side-by-side / unified view", function(pr)
+    if render.toggle_layout(pr, "review") then
+      document.get(pr)
+      ui.redraw()
+    end
+  end)
+  map("F", "Toggle file sidebar", render.toggle_rail)
   map("gK", "Request, cancel or toggle reading order", reading_order)
   map("]k", "Next step", function(pr, item) return jump_step(pr, item, 1) end)
   map("[k", "Previous step", function(pr, item) return jump_step(pr, item, -1) end)
+  map("]h", "Next hunk", function(pr, item) return diff.jump(pr, item, 1) end)
+  map("[h", "Previous hunk", function(pr, item) return diff.jump(pr, item, -1) end)
   map("]c", "Next hunk", function(pr, item) return diff.jump(pr, item, 1) end)
   map("[c", "Previous hunk", function(pr, item) return diff.jump(pr, item, -1) end)
   for level, label in ipairs({ "Summary", "Files", "Hunks", "Full patch" }) do
@@ -821,6 +831,20 @@ local function footer(pr, width)
   return bar(pr, line, "footer")
 end
 
+local function rail_entries(pr)
+  local open, entries = {}, {}
+  for _, thread in ipairs(pr.threads or {}) do
+    if not thread.isResolved and not thread.isOutdated then open[thread.path] = true end
+  end
+  for i, file in ipairs(pr.files or {}) do
+    entries[i] = {
+      path = file.filename, status = file.status, has_comment = open[file.filename] == true,
+      additions = file.additions, deletions = file.deletions,
+    }
+  end
+  return entries
+end
+
 function M.view(pr, width, height)
   pr.snapshot:get()
   if (pr.tab == "Checks" and pr.checks and pr.checks.pending)
@@ -828,11 +852,38 @@ function M.view(pr, width, height)
     pr.request_clock(true)
     pr.clock:get()
   end
+  local layout = render.layout(pr, width, pr.tab == "Diff" and #(pr.files or {}) or 0)
+  if pr.tab == "Diff" then
+    local cached = pr.documents[document.key(pr)]
+    if cached and (cached.layout ~= layout.effective_layout or (layout.effective_layout == "split" and cached.width ~= layout.doc_width)) then
+      pr.prepare(document.key(pr) .. ":" .. layout.effective_layout .. ":" .. layout.doc_width, pr)
+    end
+  end
+
+  local body = document.mount(pr)
+  if layout.show_rail then
+    local state = naive.ui.document_state(pr.id)
+    local row = state and state.cursor and pr.document and pr.document.targets[state.cursor.item]
+    body = render.wrap_rail(layout, rail_entries(pr), body, {
+      key = "review-rail",
+      dim_with = pr.reader,
+      active_index = (row and row.file) or 1,
+      on_select = function(index)
+        local file = pr.files and pr.files[index]
+        if not file or not active(pr) then return end
+        local folds = { Changes = false, [file.key] = false }
+        for _, hunk in ipairs(file.hunks or {}) do folds[hunk.key] = false end
+        pr.navigation[pr.buffers[document.key(pr)]] = { item = file.key, folds = folds }
+        ui.redraw()
+      end,
+    })
+  end
+
   local panel = {
     width = width,
     header(pr, width),
     tab_bar(pr, width),
-    document.mount(pr),
+    body,
   }
   local threads = pr.tab == "Diff" or pr.tab == "Comments"
   local message, style = pr.error or (threads and pr.errors.threads), "warning"

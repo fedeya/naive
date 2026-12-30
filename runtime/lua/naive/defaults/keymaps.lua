@@ -61,7 +61,7 @@ window("l", "<Cmd>panels.right<CR>", { desc = "Focus right" })
 
 map("n", "gt", naive.tabs.next, { desc = "Next tab" })
 map("n", "gT", naive.tabs.previous, { desc = "Previous tab" })
-map("n", "gd", windows.diff_right)
+map("n", "gd", require("naive.diff").open, { desc = "Review local git diff" })
 map("n", "gr", require("naive.review").menu, { desc = "Pull request review" })
 map("n", "gl", require("naive.links").pick, { desc = "Open agent link" })
 naive.keymap.set({ "n", "x" }, "gx", require("naive.links").open_at, { desc = "Open link under cursor", default = true })
