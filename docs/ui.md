@@ -1491,7 +1491,7 @@ The bundled workspace owns a `require("naive.panes")` tree per session. Its root
 The numbered bar shows root windows. The unnumbered bar belongs to its pane. Clicking a tab selects it in that bar.
 
 - `<prefix>` (default `Ctrl-a`) targets root windows even from a review. Use `c` to open a shell, `1`–`9` to select a window, `[` and `]` to cycle, `L` or standalone `F12` to return to the previous window, `X` to close, `,` to rename and `B` to toggle the numbered bar.
-- In normal mode, `gt` and `gT` cycle the focused pane's tabs. If the pane has only one tab or no nested group, they cycle root windows. Use `:tabclose` to close the focused tab.
+- In normal mode, `H` or `gT` selects the previous tab in the focused pane and `L` or `gt` selects the next. If the pane has only one tab or no nested group, they cycle root windows. Press `g<Tab>` to alternate between the two most recently visited tabs in the focused group. Use `:tabclose` to close the focused tab.
 
 `naive.tabs` accepts an optional final table on `select(index, opts)`, `rename(name, opts)`, `next`, `previous`, `last`, `close`, `toggle_bar`, `current`, `count`, `list` and `visible`. The default `{ scope = "focused" }` uses the nearest tab group or the root if there is none. Only `next` and `previous` skip a single-tab group. Use `{ scope = "root" }` for the session root, for example `naive.tabs.select(2, { scope = "root" })`. The session queries `list(id)` and `visible(id)` read that session's root. Replace the former boolean root argument with the options table.
 

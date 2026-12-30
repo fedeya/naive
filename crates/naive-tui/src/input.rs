@@ -363,7 +363,9 @@ fn key_command(
         return pending.push_for(app, ch, binding);
     }
     if app.mode() == Mode::Normal && key.code == Tab && key.modifiers.is_empty() {
-        pending.clear();
+        if pending.busy() {
+            return pending.push_for(app, '\t', binding);
+        }
         if let Some(cmd) = pending.push_for(app, '\t', binding) {
             return Some(cmd);
         }
@@ -594,6 +596,20 @@ mod tests {
             app.keymap
                 .set("<leader><C-w>", Some("projects.pick"))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn tab_completes_a_normal_mapping_before_ctrl_i_fallback() {
+        let mut app = App::default();
+        app.keymap.set("<C-i>", Some("sessions.new")).unwrap();
+        app.keymap.set("z<Tab>", Some("projects.pick")).unwrap();
+        let mut pending = PendingKeys::default();
+        assert_eq!(press(&app, &mut pending, KeyCode::Char('z')), None);
+        assert_eq!(press(&app, &mut pending, KeyCode::Tab), Some(Command::Pick));
+        assert_eq!(
+            press(&app, &mut pending, KeyCode::Tab),
+            Some(Command::NewSession)
         );
     }
 

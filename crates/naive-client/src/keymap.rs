@@ -115,6 +115,7 @@ impl Keys {
 
 fn encode_key(key: Key, out: &mut String) {
     match key {
+        Key::Char('\t') => out.push_str("<Tab>"),
         Key::Char(ch) => out.push(ch),
         Key::Ctrl(ch) => {
             out.push_str("<C-");
@@ -145,6 +146,10 @@ fn parse_tokens(text: &str, allow_special: bool) -> Result<Vec<Key>, String> {
             && let Some(end) = rest.find('>')
         {
             let token = &rest[..=end];
+            if rest == "<Tab>" && !out.is_empty() {
+                out.push(Key::Char('\t'));
+                break;
+            }
             if token == "<CR>" {
                 out.push(Key::Enter);
                 rest = &rest[end + 1..];

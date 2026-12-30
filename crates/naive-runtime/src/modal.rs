@@ -272,6 +272,10 @@ impl Grammar {
                 let default = edit.get::<bool>("default")?;
                 let key = if key == "<CR>" && !default {
                     "\r".into()
+                } else if let Some(prefix) = key.strip_suffix("<Tab>")
+                    && !prefix.is_empty()
+                {
+                    format!("{prefix}\t")
                 } else {
                     key
                 };

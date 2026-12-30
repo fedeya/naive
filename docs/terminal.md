@@ -39,7 +39,7 @@ This setting applies to empty sessions. Saved conversations, drafts, side chats 
 | `Ctrl-a X` | Close a tab. Resume hidden programs with `Ctrl-a o`. Closing the agent tab keeps the conversation and draft. |
 | `Ctrl-a b` / `Ctrl-a B` | Toggle the sidebar or the tab bar across sessions. |
 
-Tab commands under `<prefix>` (default `Ctrl-a`) and `F12` always target numbered session windows. In normal mode, `gt` / `gT` cycle the focused pane’s tabs, falling back to session windows if the pane has fewer than two tabs. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`.
+Tab commands under `<prefix>` (default `Ctrl-a`) and `F12` always target numbered session windows. In normal mode, `H` / `L` (or `gT` / `gt`) cycle backward or forward through the focused pane’s tabs, falling back to session windows if the pane has fewer than two tabs. Press `g<Tab>` to return to the last tab visited in the focused group. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`.
 
 Opening a second tab shows the tab bar beside the sidebar, above the main windows. Drag the sidebar divider to resize it for all tabs in this client. Zooming a split fills the main area and keeps the sidebar visible. On macOS and Linux the automatic title follows the focused pane's foreground process when available. Each terminal uses its entire pane, including the last row. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
 

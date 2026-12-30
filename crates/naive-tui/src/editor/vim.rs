@@ -195,7 +195,11 @@ impl Vim {
         let insert = app.mode() == Mode::Insert;
         if let Event::Key(k) = event
             && k.kind != KeyEventKind::Release
-            && ((!insert && k.code == Tab && k.modifiers.is_empty() && app.keymap.has_control('i'))
+            && ((!insert
+                && k.code == Tab
+                && k.modifiers.is_empty()
+                && !self.busy()
+                && app.keymap.has_control('i'))
                 || crate::input::control_char(*k).is_some_and(|c| {
                     (insert && hits.controls.contains(&(app.panel(), c)))
                         || (!insert && app.keymap.has_control(c))
@@ -348,6 +352,7 @@ impl Vim {
                 self.inserting = false;
                 let ch = match k.code {
                     Esc if self.busy() => '\x1b',
+                    Tab if multiline && k.modifiers.is_empty() && self.busy() => '\t',
                     Char('v') if ctrl && multiline => '\x16',
                     Char('r') if ctrl => '\u{12}',
                     Char('o' | 'O') if !multiline && !self.busy() => return None,

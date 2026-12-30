@@ -125,7 +125,10 @@ impl Grammar {
         let mut candidates = std::collections::BTreeMap::new();
         for layer in 0..3 {
             self.visit(frame.as_ref(), mode, layer, |key, entry| {
-                if key.starts_with(prefix) && key != prefix && !key.contains(char::is_control) {
+                if key.starts_with(prefix)
+                    && key != prefix
+                    && !key.contains(|c: char| c.is_control() && c != '\t')
+                {
                     candidates
                         .entry(key.to_owned())
                         .or_insert_with(|| entry.clone());
@@ -138,7 +141,7 @@ impl Grammar {
                 let suffix = &key[prefix.len()..];
                 let desc = entry.get::<Option<String>>(3)?.or(entry.get("motion")?);
                 let hint = self.lua.create_table()?;
-                hint.set("keys", suffix)?;
+                hint.set("keys", suffix.replace('\t', "<Tab>"))?;
                 hint.set("desc", desc)?;
                 matches.raw_push(hint)?;
             }

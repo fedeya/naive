@@ -30,7 +30,7 @@ local labels = {
 local function tokens(keys)
   local list, i, len = {}, 1, #keys
   while i <= len do
-    local tok = keys:match("^<[Cc]%-.>", i) or (keys:sub(i, i + 3) == "<CR>" and "<CR>")
+    local tok = keys:match("^<[Cc]%-.>", i) or keys:match("^<CR>", i) or keys:match("^<Tab>", i)
     if tok then
       list[#list + 1] = tok
       i = i + #tok
@@ -50,6 +50,7 @@ local function format_token(token)
   local ctrl = token:match("^<[Cc]%-(.)>$")
   if ctrl then return "Ctrl-" .. (ctrl == "6" and "^" or ctrl:lower()) end
   if token == "<CR>" then return "Enter" end
+  if token == "<Tab>" then return "Tab" end
   return token
 end
 

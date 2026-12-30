@@ -72,7 +72,8 @@ For a shell outside any session, press `Ctrl-a c` at the initial project picker 
 | `Space t` | Focus the matching shell or open a shell tab in this worktree. |
 | `Space e` | Focus Neovim or open an editor tab in this worktree. |
 | `Ctrl-a o`, `:open` | Resume a running terminal in its tab or split. Use `:edit ~/.config` to open a directory in Neovim. |
-| `gt` / `gT` | Switch to the next or previous tab in this session. |
+| `H` / `L` (or `gT` / `gt`) | Cycle backward or forward through the focused pane’s tabs. With just one tab, cycle through session windows. |
+| `g<Tab>` | Switch back to the last tab visited in the focused group. |
 | `F12` | Switch to the previous tab in this session, like `Ctrl-a L`. |
 | `Ctrl-\` then `Ctrl-n` | Enter normal mode in the terminal pane. |
 
@@ -135,7 +136,7 @@ Run `:events` to inspect [event listeners and groups](ui.md#event-listeners). Th
 
 ## Controls
 
-Normal mode follows Neovim conventions: `Ctrl-w` for windows, `Ctrl-^` (or `Ctrl-6`) for the last session, `Ctrl-o` / `Ctrl-i` for the jump list, `gt` / `gT` for tabs, `[` / `]` for cycling, `g` for jumps and `ga` for agent controls. `<leader>` (`Space` by default) stays small with five essentials (`Space Space` smart switcher, `Space n`, `Space r`, `Space e`, `Space t`), and you can disable it with `require("naive.defaults").setup { leader = false }`. Pause for 300 ms after any prefix (`Space`, `Ctrl-w`, `g`, `ga`, `[` or `]`) to see the [Lua key preview](ui.md#key-preview). Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus.
+Normal mode follows Neovim conventions: `Ctrl-w` for windows, `Ctrl-^` (or `Ctrl-6`) for the last session, `Ctrl-o` / `Ctrl-i` for the jump list, `H` / `L` or `gT` / `gt` for tabs, `g<Tab>` for the last visited tab, `[` / `]` for cycling, `g` for jumps and `ga` for agent controls. `<leader>` (`Space` by default) stays small with five essentials (`Space Space` smart switcher, `Space n`, `Space r`, `Space e`, `Space t`), and you can disable it with `require("naive.defaults").setup { leader = false }`. Pause for 300 ms after any prefix (`Space`, `Ctrl-w`, `g`, `ga`, `[` or `]`) to see the [Lua key preview](ui.md#key-preview). Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus.
 
 **Use `<prefix>` (default `Ctrl-a`) from any mode**, including a prompt, picker, shell or Neovim. `Ctrl-a` carries the tmux-style global shortcuts independently of `<leader>`. Try `Ctrl-a d` to detach, `Ctrl-a s` to find a session, `Ctrl-a p` for projects, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
 
@@ -167,7 +168,8 @@ You can also ask an agent to [delegate tasks to other agents and models](agent-t
 | `[s` / `]s` | Move to the previous or next session row of the [sidebar](projects.md#the-sidebar), skipping what is folded. |
 | `[p` / `]p` | Unfold the previous or next project in the sidebar without leaving the session. |
 | `[r` / `]r` | Jump to the previous or next session with a pending request across projects. |
-| `gt` / `gT` | Switch to the next or previous tab in this session. |
+| `H` / `L` (or `gT` / `gt`) | Cycle backward or forward through the focused pane’s tabs. With just one tab, cycle through session windows. |
+| `g<Tab>` | Switch back to the last tab visited in the focused group. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline when the completion menu is closed and `Esc` keeps focus in the prompt in normal mode. |
 | `j` / `k`, `gj` / `gk` | Move by display row or logical line. Use `{` and `}` for conversation blocks. |
 | `Ctrl-u` / `Ctrl-d` | Move up or down half a page. |
