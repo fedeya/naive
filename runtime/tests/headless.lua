@@ -11,6 +11,14 @@ do
   app:open("/work/project")
   app:feed("<Esc>iquestion<Esc>q")
   assert(app:inspect().mode == "Normal")
+  app:lua([[
+    local ok = naive.try_action(function()
+      naive.windows.split("right")
+      error("cancel")
+    end)
+    assert(not ok)
+  ]])
+  assert(app:lua("=#naive.windows.list()") == "1")
   app:feed(":vsplit<CR>")
   assert(app:lua("=#naive.windows.list()") == "2")
   app:feed(":q<CR>")
@@ -18,6 +26,137 @@ do
   app:feed(":q<CR>")
   assert(app:inspect().session == 1)
   assert(app:lua('=naive.sessions.draft(1)') == '"question"')
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/home")
+  app:feed("<Esc>:vsplit<CR><C-h>:q<CR>")
+  app:lua([[
+    W,T=naive.windows,naive.tabs
+    survivor=W.current()
+    assert(survivor.resource.kind=="conversation" and not T.shell_only(1))
+    assert(T.list(1)[1].key==nil)
+    T.agent()
+  ]])
+  app:lua("assert(W.current().id==survivor.id and #W.list()==1)")
+  app:feed("<Esc>:vsplit<CR><C-w>z")
+  app:lua("assert(W.current().zoomed); W.close(survivor.id)")
+  app:lua("assert(not W.current().zoomed and not T.tree().zoomed and not T.shell_only(1))")
+end
+
+do
+  local app = naive.headless.new { width = 140, height = 30 }
+  app:open("/work/maximized")
+  app:feed("<Esc>:vsplit<CR>")
+  app:lua([[
+    W, T = naive.windows, naive.tabs
+    first = W.current().id
+    W.open(W.current().resource, {tab=true})
+  ]])
+  app:feed(":vsplit<CR>")
+  app:lua([[
+    second = W.current().id
+    W.place(second, {maximized=true})
+  ]])
+  app:lua([[assert(W.current().zoomed); W.place(first, {maximized=true})]])
+  app:lua([[
+    assert(W.current().id == first and W.current().zoomed)
+    local resource = naive.resources.create {
+      render = function(win) return naive.ui.document {key="log", buffer=win.primary} end,
+    }
+    W.open(naive.buffers.get_or_create(resource, "log"), {float=true})
+  ]])
+  app:lua([[assert(W.current().floating); overlay = W.current().id; T.select(2)]])
+  app:lua([[assert(W.current().id == second and W.current().zoomed); W.close(overlay)]])
+  app:lua([[assert(W.current().id == second and W.current().zoomed); T.select(1)]])
+  app:lua([[assert(W.current().id == first and W.current().zoomed); W.place(first, {split="down"})]])
+  app:lua([[assert(not W.current().zoomed); T.select(2)]])
+  app:lua([[assert(W.current().id == second and W.current().zoomed); T.select(1)]])
+  app:lua([[assert(not W.current().zoomed); W.close(second)]])
+  app:lua([[assert(not W.current().zoomed); T.select(2)]])
+  app:lua([[assert(not W.current().zoomed and not T.tree().zoomed)]])
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/reveal")
+  app:feed("<Esc>")
+  app:lua([[
+    W = naive.windows
+    sibling = W.current().id
+    W.open(W.current().resource, {maximized=true})
+  ]])
+  app:lua([[assert(W.current().zoomed); W.focus(sibling)]])
+  app:lua([[assert(not W.current().zoomed); W.open(W.current().resource, {tab=true})]])
+  app:lua([[naive.tabs.select(1)]])
+  app:lua([[assert(W.current().id == sibling and not naive.tabs.tree().zoomed)]])
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/guard")
+  app:feed("<Esc><prefix>%<C-h><C-w>z")
+  app:lua([[
+    W=naive.windows
+    local term = naive.terminals.list()[1].resource
+    local tree = naive.tabs.tree()
+    local ok, err = pcall(tree.adopt, tree, "duplicate", W.current().group, "right", term)
+    assert(not ok and tostring(err):find("duplicate terminal") and not tree:get("duplicate"))
+    ok, err = pcall(W.set_resource, W.current().id, term)
+    assert(not ok and tostring(err):find("duplicate terminal"), tostring(err))
+  ]])
+  app:feed("<C-w>z")
+  app:lua("assert(#W.list()==2 and W.current().resource.kind=='conversation')")
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/wrapper")
+  app:lua([[
+    local ui = naive.ui
+    local default = ui.root()
+    ui.root(function(ctx) return default(ctx) end)
+  ]])
+  app:feed("<Esc>:vsplit<CR>")
+  app:lua([[
+    local a,b=table.unpack(naive.windows.list())
+    assert(naive.tabs.bundled() and a.group~=b.group)
+    assert(naive.tabs.tree():parent(a.group)==naive.tabs.tree():parent(b.group))
+  ]])
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/lifecycle")
+  app:lua([[
+    W=naive.windows
+    W.opened:on(function(e) opened=e end)
+    W.closed:on(function(e) closed=e end)
+    W.open(W.current().resource,{tab=true})
+  ]])
+  eventually(app, function() return app:lua("=opened~=nil")=="true" end)
+  app:lua([[
+    local id=W.current().id
+    assert(opened.session==1 and opened.key==W.current().group)
+    local resource=naive.resources.create {title="Replacement",render=function(win)
+      return naive.ui.document {key="replacement",buffer=naive.buffers.get_or_create(win.resource,"primary")}
+    end}
+    initial={position=42}
+    W.open(resource,{replace=id,state=initial})
+  ]])
+  app:lua("assert(W.current().state==initial); W.close()")
+  eventually(app, function() return app:lua("=closed~=nil")=="true" end)
+  app:lua("assert(closed.key==opened.key and closed.session==opened.session)")
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/neighbor")
+  app:feed("<Esc><prefix>c")
+  app:lua("first_shell = naive.windows.current().id")
+  app:feed("<prefix>c<prefix>1<prefix>X")
+  app:lua("assert(naive.tabs.count() == 2 and naive.windows.current().id == first_shell)")
 end
 
 local a = naive.headless.new()
@@ -1556,6 +1695,42 @@ do
 end
 
 do
+  local app = naive.headless.new { width = 140, height = 30 }
+  app:open("/work/restart")
+  app:lua([[
+    local session = naive.sessions.list({active=true})[1]
+    local function leaf(key)
+      return { kind = "window", key = key, resource = session.conversation }
+    end
+    local tree = require("naive.panes").new("workspace:9", {
+      kind = "tabs", name = "session", key = "workspace:9:tabs", history = 2,
+      children = {
+        { kind = "split", key = "workspace:9:1", zoom = "tab:1", size = 0.4,
+          children = { leaf("tab:1"), leaf("workspace:9:2") } },
+        { kind = "overlay", key = "workspace:9:3", return_zoom = "tab:2",
+          children = { leaf("tab:2"), leaf("workspace:9:4") } },
+      },
+    })
+    tree.zoomed, tree.home = "tab:1", "tab:2"
+    local original = naive.tabs.tree()
+    naive.tabs.restore(session.id, tree)
+    local data = assert(naive.resources._pack())
+    naive.tabs.restore(session.id, original)
+    naive.resources._unpack(data)
+  ]])
+  app:wait(60)
+  app:lua([[
+    local tree = naive.tabs.tree()
+    local pair, overlay = table.unpack(tree.root.children)
+    local first, second = pair.children[1].key, overlay.children[1].key
+    assert(first ~= second and first:match("^workspace:1:%d+$") and second:match("^workspace:1:%d+$"))
+    assert(tree.zoomed == first and pair.zoom == first and naive.windows.current().group == first)
+    assert(tree.home == second and overlay.return_zoom == second)
+    assert(pair.key == "workspace:1:1" and pair.size == 0.4 and tree.root.history == 2)
+  ]])
+end
+
+do
   local app = naive.headless.new({ width = 165, height = 24 })
   app:open("/work/first")
   app:open("/work/second")
@@ -1569,7 +1744,9 @@ do
   app:lua("right = w.current(); w.set_resource(left.id, first)")
   app:lua([[
     assert(w.current().id == right.id and w.get(left.id).resource == first)
-    assert(w.get(left.id).group == right.group and w.session() == 1)
+    local tree = naive.tabs.tree()
+    assert(w.get(left.id).group ~= right.group and w.session() == 1)
+    assert(tree:parent(left.group).kind == "split" and tree:parent(left.group) == tree:parent(right.group))
     w.set_resource(left.id, left.resource)
   ]])
   app:lua("assert(w.current().id == right.id and w.get(left.id).resource == left.resource)")
@@ -1590,7 +1767,9 @@ do
     assert(naive.resources.visible(a.draft_resource) and naive.resources.visible(b.draft_resource))
     assert(naive.sessions.draft(a.id) == "Parent follow-up" and naive.sessions.draft(b.id) == "Child follow-up")
     local left, right = table.unpack(naive.windows.list())
-    assert(left.group == right.group and #naive.windows.list() == 2)
+    local tree = naive.tabs.tree()
+    assert(left.group ~= right.group and #naive.windows.list() == 2)
+    assert(tree:parent(left.group).kind == "split" and tree:parent(left.group) == tree:parent(right.group))
   ]])
   app:notify("reply", { session = 2, text = "Child finished" })
   app:notify("reply", { session = 1, text = "Parent finished" })
@@ -1919,7 +2098,7 @@ eventually(review, function() return review:lua("=reads >= 2") == "true" end)
 review:lua("assert(reads == 2 and files == 1 and stacks == 1)")
 assert(review:screen():find("▎ new", 1, true), review:screen())
 review:click(77, 3)
-assert(not review:screen():find("+new", 1, true), review:screen())
+assert(not review:screen():find("▎ new", 1, true), review:screen())
 review:click(84, 1)
 assert(review:screen():find("Looks good!") and review:screen():find("src/main.lua:1"), review:screen())
 assert(review:screen():find("Good catch") and review:screen():find("Outdated"), review:screen())

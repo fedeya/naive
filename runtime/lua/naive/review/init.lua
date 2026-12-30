@@ -474,11 +474,8 @@ function M.open(url)
   local path = url:match("^https://github%.com/(.+)$")
   local uri = path and "github://" .. path:gsub("/$", "")
   if not uri or not parse(uri) or windows.session() == 0 then return false end
-  local previous = current()
   local resource = resources.get_or_create { uri = uri }
-  windows.open(resource, {
-    split = "right", reuse = true, replace = previous and previous.id,
-  })
+  windows.open(resource, { reuse = true })
   return true
 end
 
@@ -893,8 +890,17 @@ function M.view(pr, width, height)
   end
   message = message or pr.message
   if message and height >= 5 then
-    local text = naive.str.truncate(" " .. message:gsub("%c", " "), width)
-    panel[#panel + 1] = bar(pr, { ui.span(text, style or "warning") }, "status")
+    local text = " " .. message:gsub("%c", " ")
+    local lines = {}
+    if height >= 6 and naive.str.width(text) > width then
+      local summary, detail = text:match("^(.*)( · .+)$")
+      if summary and naive.str.width(detail) <= width then
+        lines[1] = { ui.span(naive.str.truncate(summary, width), style or "warning") }
+        text = detail
+      end
+    end
+    lines[#lines + 1] = { ui.span(naive.str.truncate(text, width), style or "warning") }
+    panel[#panel + 1] = ui.text(lines, { key = "review-status", height = #lines, dim_with = pr.reader })
   end
   panel[#panel + 1] = footer(pr, width)
   return ui.column(panel)

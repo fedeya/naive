@@ -455,7 +455,7 @@ local resource = {
       return
     end
     return {
-      title = "Epic",
+      title = "Goal",
       setup = function(resource)
         buffer = naive.buffers.get_or_create(resource, "outline")
         draft = naive.buffers.get_or_create(resource, "reply")
@@ -685,10 +685,16 @@ local function show()
         if not notes then
           return naive.notify(reason or "Notes not found")
         end
-        return naive.windows.open(
-          naive.resources.get_or_create { uri = "epic://" .. id },
-          { split = "right", reuse = true }
-        )
+        local uri = "epic://" .. id
+        local tree = naive.tabs.bundled() and naive.tabs.tree()
+        if tree then
+          for _, win in ipairs(naive.windows.list()) do
+            if win.uri == uri and tree:get(win.group) then
+              return naive.windows.focus(win.id)
+            end
+          end
+        end
+        return naive.windows.open(naive.resources.get_or_create { uri = uri }, { reuse = true })
       end
     end
     if session.links[link] then
@@ -735,6 +741,10 @@ function M.setup(opts)
   end
   naive.resources.register("epic", resource)
   naive.commands.add("epic", function(text)
+    if not text or text == "" then
+      local session = active()
+      if session and epic.find(naive.sessions.list(), session.id) then return show() end
+    end
     start(text and epic.squash(text) or "")
   end, { desc = "Turn this session into an epic", args = "optional" })
   naive.commands.add("epics", show, { desc = "Show the tasks and notes of an epic" })

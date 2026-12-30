@@ -1347,9 +1347,23 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
     assert!(!app.terminal_visible(first));
+    run(&mut rt, &mut app, Command::ToggleTerminal);
+    rt.compose(&mut app, 100, 24);
+    assert!(app.terminal_visible(next));
+    run(&mut rt, &mut app, Command::ToggleTerminal);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.panel(), right_id);
+    assert!(!app.terminal_visible(first));
     app.open("/beta".into());
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.terminal_windows().count(), 2);
+    assert_eq!(app.terminal_windows().count(), 3);
+    assert_eq!(
+        rt.lua
+            .load(format!("return #naive.tabs.list({})", alpha.index() + 1))
+            .eval::<usize>()
+            .unwrap(),
+        3
+    );
     assert!(!app.terminal_visible(right) && !app.terminal_visible(next));
     run(&mut rt, &mut app, Command::Alternate);
     rt.compose(&mut app, 100, 24);
@@ -1416,6 +1430,27 @@ fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
     assert_eq!(app.terminal_windows().count(), 0);
     assert_eq!(app.mode(), Mode::Normal);
     assert!(app.sessions().is_empty());
+}
+
+#[test]
+fn shell_startup_after_a_composed_frame_keeps_only_the_shell_tab() {
+    let mut rt = parse(r#"naive.g.default_tab = "shell""#).unwrap().runtime;
+    let mut app = App::default();
+    rt.bind_hooks(&mut app);
+    let Effect::Terminal(spec, placement) = app.open("/alpha".into()) else {
+        panic!()
+    };
+    rt.compose(&mut app, 100, 24);
+    app.show_terminal(spec, placement).unwrap();
+    rt.compose(&mut app, 100, 24);
+    assert!(
+        rt.lua
+            .load("return naive.tabs.shell_only(1) and naive.tabs.count() == 1")
+            .eval::<bool>()
+            .unwrap()
+    );
+    assert!(app.focused_terminal().is_some());
+    assert_eq!(app.mode(), Mode::Terminal);
 }
 
 #[test]
@@ -1677,17 +1712,34 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
 
 #[test]
 fn plugin_split_survives_the_exit_of_its_terminal_tab_root() {
-    terminal_tab_exit(false);
+    terminal_tab_exit(false, false);
 }
 
 #[test]
 fn plugin_float_becomes_a_regular_leaf_on_terminal_exit() {
-    terminal_tab_exit(true);
+    terminal_tab_exit(true, false);
 }
 
-fn terminal_tab_exit(floating: bool) {
+#[test]
+fn migrated_terminal_exit_preserves_split_and_overlay() {
+    terminal_tab_exit(false, true);
+    terminal_tab_exit(true, true);
+}
+
+fn terminal_tab_exit(floating: bool, bundled: bool) {
     use naive_client::{TerminalPlacement, TerminalSpec};
-    let config = parse(include_str!("../../../../../examples/results.lua")).unwrap();
+    let layout = if bundled {
+        r#"naive.keymap.set("n","<leader>F",function()
+            naive.windows.place(naive.windows.current().id,{float=true})
+        end)"#
+    } else {
+        r#"naive.ui.root(function(ctx) return naive.ui.windows{key="test",resource=ctx.session.conversation} end)"#
+    };
+    let config = parse(&format!(
+        "{}\n{layout}",
+        include_str!("../../../../../examples/results.lua")
+    ))
+    .unwrap();
     let mut rt = config.runtime;
     let mut app = App::default();
     app.open("/a".into());
@@ -1710,9 +1762,22 @@ fn terminal_tab_exit(floating: bool) {
     assert!(app.panels.get(list).unwrap().list.is_some());
     let owner = app.panels.owner(list);
     if floating {
-        app.place_window(owner.get(), "float").unwrap();
+        if bundled {
+            run(&mut rt, &mut app, leader_callback(&config.keymap, 'F'));
+        } else {
+            app.place_window(owner.get(), "float").unwrap();
+        }
         rt.compose(&mut app, 131, 25);
-        assert!(app.panels.window(owner).unwrap().floating);
+        if bundled {
+            assert!(
+                rt.lua
+                    .load("return naive.tabs.tree():parent(naive.tabs.key()).kind == 'overlay'")
+                    .eval::<bool>()
+                    .unwrap()
+            );
+        } else {
+            assert!(app.panels.window(owner).unwrap().floating);
+        }
     }
     assert!(app.terminal_visible(resource));
     app.terminal_exited(resource);
@@ -1725,11 +1790,21 @@ fn terminal_tab_exit(floating: bool) {
     );
     assert_eq!(app.panel(), list);
     assert_eq!(app.mode(), Mode::Normal);
-    run(
-        &mut rt,
-        &mut app,
-        Command::Window(naive_client::WindowAction::Close),
-    );
+    if bundled {
+        assert!(
+            rt.lua
+                .load("return naive.tabs.tree():parent(naive.tabs.key()).kind == 'tabs'")
+                .eval::<bool>()
+                .unwrap()
+        );
+        run(&mut rt, &mut app, window_key(&config.keymap, "<C-w>c"));
+    } else {
+        run(
+            &mut rt,
+            &mut app,
+            Command::Window(naive_client::WindowAction::Close),
+        );
+    }
     rt.compose(&mut app, 130, 25);
     assert!(app.panels.get(list).is_none());
     assert_eq!(app.panel(), app.panels.transcript());
@@ -1794,12 +1869,337 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
 }
 
 #[test]
+fn restart_keeps_a_hidden_replacement_when_the_next_shell_reuses_its_native_key() {
+    use naive_client::{TerminalPlacement, TerminalSpec};
+    let plugin = r#"
+        naive.resources.register("reports", {
+          open = function()
+            return { render = function(win)
+              rendered = { group = win.group, uri = win.resource.uri, label = win.state.label }
+              return require("naive.ui.rows").view(win.resource, "report"):document(
+                {{ id = "label", text = {naive.ui.span(win.state.label)} }}, {key = "report"})
+            end }
+          end,
+          save = function(state) return state.label end,
+          restore = function(_, label) return { state = { label = label } } end,
+        })
+        naive.keymap.set("n", "<leader>R", function()
+          local win = naive.windows.current()
+          assert(win.group == "tab:1" and win.resource.kind == "terminal")
+          local report = naive.resources.get_or_create { uri = "reports://saved" }
+          naive.windows.open(report, { replace = win.id, state = { label = "Saved report" } })
+        end)
+        naive.keymap.set("n", "<leader>U", function() naive.restart() end)
+    "#;
+    let shell = |rt: &mut Runtime, app: &mut App| {
+        app.show_terminal(
+            TerminalSpec {
+                host: None,
+                cwd: "/work".into(),
+                argv: vec![],
+            },
+            TerminalPlacement::Window,
+        )
+        .unwrap();
+        rt.compose(app, 120, 30);
+        assert_eq!(app.mode(), Mode::Terminal);
+    };
+    let config = parse(plugin).unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    rt.compose(&mut app, 120, 30);
+    shell(&mut rt, &mut app);
+    run(&mut rt, &mut app, Command::Normal);
+    run(&mut rt, &mut app, leader_callback(&config.keymap, 'R'));
+    rt.compose(&mut app, 120, 30);
+    run(&mut rt, &mut app, window_key(&config.keymap, "<prefix>1"));
+    rt.compose(&mut app, 120, 30);
+    let Effect::Restart {
+        data: Some(data), ..
+    } = run(&mut rt, &mut app, leader_callback(&config.keymap, 'U'))
+    else {
+        panic!("{:?}", app.notice());
+    };
+    assert!(
+        data.contains("tab:1") && data.contains("Saved report"),
+        "{data}"
+    );
+    let (mut app, first) = App::restore(app.saved_state());
+    let config = parse(plugin).unwrap();
+    let mut rt = config.runtime;
+    rt.restarted(data).unwrap();
+    run(&mut rt, &mut app, first);
+    for _ in 0..6 {
+        rt.update(&mut app, Msg::Timer);
+        rt.compose(&mut app, 120, 30);
+    }
+    rt.lua
+        .load("assert(rendered == nil and #naive.tabs.tree().root.children == 2)")
+        .exec()
+        .unwrap();
+    shell(&mut rt, &mut app);
+    let terminal = app.panel();
+    rt.lua
+        .load(
+            r#"
+        local root = naive.tabs.tree().root
+        assert(#root.children == 3 and root.active == 3, "new shell must get a separate tab")
+        assert(root.children[3].key == "tab:1" and rendered == nil)
+    "#,
+        )
+        .exec()
+        .unwrap();
+    run(&mut rt, &mut app, window_key(&config.keymap, "<prefix>2"));
+    rt.compose(&mut app, 120, 30);
+    rt.lua
+        .load(
+            r#"
+        local report = naive.tabs.tree().root.children[2]
+        assert(report.key:match("^workspace:%d+:%d+$") and rendered.group == report.key)
+        assert(rendered.uri == "reports://saved" and rendered.label == "Saved report")
+    "#,
+        )
+        .exec()
+        .unwrap();
+    run(&mut rt, &mut app, window_key(&config.keymap, "<prefix>3"));
+    rt.compose(&mut app, 120, 30);
+    assert_eq!(app.panel(), terminal);
+    assert_eq!(app.mode(), Mode::Terminal);
+    assert_eq!(app.notice(), None);
+}
+
+#[test]
+fn restart_preserves_session_owners_of_same_uri_in_one_workspace() {
+    let source = r#"
+        local W, R = naive.windows, naive.resources
+        local uri = "reports://suite"
+        reports = {}
+        R.register("reports", {
+          open = function()
+            local owner = W.session()
+            return { render = function(win)
+              local name = win.state.name
+              reports[name] = {resource=win.resource, opened=owner, restored=win.state.restored}
+              return require("naive.ui.rows").view(win.resource, "label"):document(
+                {{id="row",text={naive.ui.span(name)}}}, {key="report"})
+            end }
+          end,
+          save = function(state) return state.name end,
+          restore = function(_, name)
+            return {state={name=name, restored=W.session()}}
+          end,
+        })
+        naive.keymap.set("n", "<leader>A", function()
+          home = W.current().id
+          W.open(R.get_or_create {uri=uri}, {split="right", state={name="parent"}})
+        end)
+        naive.keymap.set("n", "<leader>B", function()
+          W.open(naive.sessions.list({id=1})[1].conversation, {split="down"})
+        end)
+        naive.keymap.set("n", "<leader>C", function()
+          assert(W.session()==1)
+          W.open(R.get_or_create {uri=uri}, {split="right", state={name="child"}})
+        end)
+        naive.keymap.set("n", "<leader>D", function()
+          W.open(R.get_or_create {uri="reports://shared", scope="client"}, {split="down", state={name="shared"}})
+        end)
+        naive.keymap.set("n", "<leader>H", function() W.focus(home) end)
+        naive.keymap.set("n", "<leader>T", function() W.open(W.current().resource, {tab=true}) end)
+        naive.keymap.set("n", "<leader>U", function() naive.restart() end)
+    "#;
+    let config = parse(source).unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/child".into());
+    app.open("/parent".into());
+    rt.compose(&mut app, 200, 48);
+    for key in ['A', 'B', 'C', 'D', 'H', 'T'] {
+        run(&mut rt, &mut app, leader_callback(&config.keymap, key));
+        rt.compose(&mut app, 200, 48);
+        assert_eq!(app.notice(), None);
+    }
+    rt.lua
+        .load("assert(reports.parent.resource.session==2 and reports.child.resource.session==1)")
+        .exec()
+        .unwrap();
+    let restart = |rt: &mut Runtime, app: &mut App| {
+        let Effect::Restart {
+            data: Some(data), ..
+        } = run(rt, app, leader_callback(&config.keymap, 'U'))
+        else {
+            panic!("{:?}", app.notice());
+        };
+        assert_eq!(data.matches("reports://suite").count(), 2, "{data}");
+        data
+    };
+    let restore = |saved, data| {
+        let (mut restored, first) = App::restore(saved);
+        let mut fresh = parse(source).unwrap().runtime;
+        fresh.restarted(data).unwrap();
+        run(&mut fresh, &mut restored, first);
+        for _ in 0..6 {
+            fresh.update(&mut restored, Msg::Timer);
+            fresh.compose(&mut restored, 200, 48);
+        }
+        assert_eq!(restored.notice(), None);
+        (fresh, restored)
+    };
+    let data = restart(&mut rt, &mut app);
+    let (mut rt, mut app) = restore(app.saved_state(), data);
+    rt.lua.load("assert(next(reports) == nil)").exec().unwrap();
+    for deleted in [false, true] {
+        let data = restart(&mut rt, &mut app);
+        let mut saved = app.saved_state();
+        saved.sessions.swap(0, 1);
+        saved.sessions[1].deleted = deleted;
+        saved.active = Some(0);
+        let (mut fresh, mut restored) = restore(saved, data);
+        run(
+            &mut fresh,
+            &mut restored,
+            window_key(&config.keymap, "<prefix>1"),
+        );
+        fresh.compose(&mut restored, 200, 48);
+        assert_eq!(restored.notice(), None);
+        fresh.lua.globals().set("deleted", deleted).unwrap();
+        fresh
+            .lua
+            .load(
+                r#"
+          local a, b = reports.parent, reports.child
+          assert(reports.shared and not reports.shared.resource.session)
+          assert(a and a.resource.session==1 and a.opened==1 and a.restored==1)
+          if deleted then
+            assert(not b, "missing owner was reassigned")
+          else
+            assert(b and b.resource~=a.resource, "session-specific views shared a resource")
+            assert(b.resource.session==2 and b.opened==2 and b.restored==2)
+          end
+        "#,
+            )
+            .exec()
+            .unwrap();
+    }
+}
+
+#[test]
+fn restart_keeps_grouped_views_and_divider_and_skips_an_unavailable_tab() {
+    check_grouped_restart(false);
+}
+
+#[test]
+fn restart_keeps_an_unmounted_tab_without_initial_state_across_two_restarts() {
+    check_grouped_restart(true);
+}
+
+fn check_grouped_restart(twice: bool) {
+    let source = r#"
+        naive.tabs.register(function(req)
+          if req.uri:match("^reports:") then return {group="reports"} end
+        end)
+        naive.resources.register("reports", {
+          open = function(uri)
+            if unavailable and uri == "reports://old" then return end
+            return { render = function(win)
+              if stateless and uri=="reports://one" then win.state.label="one" end
+              return require("naive.ui.rows").view(win.resource,"label"):document(
+                {{id="row", text={naive.ui.span(win.state.label)}}}, {key="row"})
+            end }
+          end,
+          save = function(state) return state.label end,
+          restore = function(_, label)
+            if stateless and label=="one" then return {split="right"} end
+            return {state={label=label}}
+          end,
+        })
+        for key, name in pairs({A="one", B="old", C="two"}) do
+          naive.keymap.set("n", "<leader>"..key, function()
+            naive.windows.open(naive.resources.get_or_create{uri="reports://"..name}, {state={label=name}})
+          end)
+        end
+        naive.keymap.set("n", "<leader>U", function() naive.restart() end)
+        naive.keymap.set("n", "<leader>Y", function()
+          local tree = naive.tabs.tree()
+          local set = tree:group("reports")
+          assert(#set.children==2 and set.active==2)
+          assert(naive.windows.current().state.label=="two")
+          assert(tree.root.children[1].size < 0.49, tree.root.children[1].size)
+          naive.tabs.previous()
+        end)
+        naive.keymap.set("n", "<leader>Z", function()
+          assert(naive.windows.current().state.label=="one")
+          checked=true
+        end)
+    "#;
+    let mut config = parse(source).unwrap();
+    let mut app = App::default();
+    app.open("/work".into());
+    let rt = &mut config.runtime;
+    rt.compose(&mut app, 160, 30);
+    for key in ['A', 'B', 'C'] {
+        run(rt, &mut app, leader_callback(&config.keymap, key));
+        rt.compose(&mut app, 160, 30);
+        assert_eq!(app.notice(), None);
+    }
+    rt.try_window_action(&mut app, naive_client::WindowAction::Resize(10))
+        .unwrap();
+    rt.compose(&mut app, 160, 30);
+    let restarts = if twice { 2 } else { 1 };
+    for _ in 0..restarts {
+        let Effect::Restart {
+            data: Some(data), ..
+        } = run(
+            &mut config.runtime,
+            &mut app,
+            leader_callback(&config.keymap, 'U'),
+        )
+        else {
+            panic!("{:?}", app.notice())
+        };
+        let first;
+        (app, first) = App::restore(app.saved_state());
+        config = parse(&format!("unavailable=true\nstateless={twice}\n{source}")).unwrap();
+        let rt = &mut config.runtime;
+        rt.restarted(data).unwrap();
+        run(rt, &mut app, first);
+        for _ in 0..6 {
+            rt.update(&mut app, Msg::Timer);
+            rt.compose(&mut app, 160, 30);
+        }
+    }
+    let rt = &mut config.runtime;
+    for key in ['Y', 'Z'] {
+        run(rt, &mut app, leader_callback(&config.keymap, key));
+        rt.compose(&mut app, 160, 30);
+        assert_eq!(app.notice(), None);
+    }
+    assert!(
+        rt.lua.globals().get::<bool>("checked").unwrap(),
+        "{:?}",
+        app.notice()
+    );
+    assert_eq!(app.window_leaves().len(), 3);
+}
+
+#[test]
 fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
+    check_report_restart(false);
+}
+
+#[test]
+fn restart_rebinds_a_replaced_home_window_with_its_saved_state_and_primary_document() {
+    check_report_restart(true);
+}
+
+fn check_report_restart(replace_home: bool) {
     let plugin = r#"
         naive.resources.register("tests", {
           open = function(uri)
             assert(uri == "tests://suite")
             return { render = function(win)
+              rendered = { uri = win.resource.uri, label = win.state.label, group = win.group,
+                primary = win.primary and win.primary.key, secret = win.state.secret }
               local view=require("naive.ui.rows").view(win.resource,"tests")
               return view:document({{id="label",text={naive.ui.span(win.state.label)}}},{key="tests"})
             end }
@@ -1813,11 +2213,23 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
         naive.on_restart(function(data) payload = data end)
         naive.keymap.set("n", "<leader>T", function()
           local report = naive.resources.get_or_create { uri = "tests://suite" }
-          naive.windows.open(report, { state = { label = "Reopened", secret = "omit-me" } })
+          local state = { label = "Reopened", secret = "omit-me" }
+          if replace_home then
+            local buffer = naive.buffers.get_or_create(report, "tests")
+            naive.windows.set_resource(naive.windows.current().id, buffer, state)
+          else
+            naive.windows.open(report, { state = state })
+          end
         end)
         naive.keymap.set("n", "<leader>U", function() naive.restart { data = "update:opaque" } end)
     "#;
     let mut config = parse(plugin).unwrap();
+    config
+        .runtime
+        .lua
+        .globals()
+        .set("replace_home", replace_home)
+        .unwrap();
     let mut app = App::default();
     app.open("/work".into());
     let rt = &mut config.runtime;
@@ -1850,7 +2262,33 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
         rt.lua.globals().get::<String>("restored").unwrap(),
         "Reopened"
     );
-    assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
+    assert_eq!(
+        app.window_leaves().len(),
+        if replace_home { 1 } else { 2 },
+        "{:?}",
+        app.notice()
+    );
+    rt.lua
+        .load(
+            r#"
+        assert(rendered and rendered.uri == "tests://suite", "saved report was not rendered")
+        assert(rendered.label == "Reopened" and rendered.secret == nil)
+    "#,
+        )
+        .exec()
+        .unwrap();
+    if replace_home {
+        rt.lua
+            .load(
+                r#"
+            assert(rendered.group == "workspace:1" and rendered.primary == "tests")
+            assert(naive.tabs.tree():get(rendered.group).resource.uri == rendered.uri)
+        "#,
+            )
+            .exec()
+            .unwrap();
+    }
+    assert_eq!(app.notice(), None);
     assert!(app.panels.get(app.panel()).unwrap().list.is_some());
 }
 
@@ -3472,4 +3910,179 @@ fn layout_nested_minima_clamp_drag_and_one_action_releases_the_subtree() {
     assert_ne!(panes[0].id, ids[0]);
     assert_ne!(panes[1].id, ids[1]);
     assert_eq!([panes[0].bounds.width, panes[1].bounds.width], [30, 29]);
+}
+
+#[test]
+fn hidden_terminal_split_reveals_the_original_leaf() {
+    use naive_client::{TerminalPlacement::Split, TerminalSpec, TerminalSplit};
+    for hidden in ["zoom", "narrow", "tab"] {
+        let config = parse("").unwrap();
+        let mut rt = config.runtime;
+        let mut app = App::default();
+        app.open("/work".into());
+        rt.compose(&mut app, 120, 26);
+        let home = app.panel();
+        let shell = TerminalSpec {
+            host: None,
+            cwd: "/work".into(),
+            argv: vec![],
+        };
+        let mut split = TerminalSplit {
+            target: home,
+            side_by_side: true,
+        };
+        app.show_terminal(shell.clone(), Split(split)).unwrap();
+        let id = app.panel();
+        let resource = app.terminals()[0].resource;
+        rt.compose(&mut app, 120, 26);
+        run(&mut rt, &mut app, Command::Normal);
+        run(&mut rt, &mut app, Command::FocusPanel(home));
+        let width = if hidden == "narrow" { 22 } else { 120 };
+        if hidden == "zoom" {
+            run(&mut rt, &mut app, window_key(&config.keymap, "<C-w>z"));
+        } else if hidden == "tab" {
+            app.show_terminal(shell.clone(), naive_client::TerminalPlacement::Window)
+                .unwrap();
+        }
+        rt.compose(&mut app, width, 26);
+        if hidden == "tab" {
+            split.target = app.panel();
+        }
+        assert!(!app.terminal_visible(resource), "{hidden}");
+        assert_eq!(
+            app.show_terminal(
+                shell,
+                naive_client::TerminalPlacement::Resume(resource, Some(split))
+            ),
+            Ok(None),
+            "{hidden}"
+        );
+        rt.compose(&mut app, width, 26);
+        assert_eq!(app.panel(), id, "{hidden}");
+        assert!(app.terminal_visible(resource));
+        rt.compose(&mut app, 120, 26);
+        assert_eq!(
+            app.window_leaves()
+                .iter()
+                .filter(|w| app
+                    .window_terminal(w.id)
+                    .is_some_and(|t| t.resource == resource))
+                .count(),
+            1
+        );
+        assert_eq!(app.notice(), None);
+    }
+}
+
+#[test]
+fn ipc_zoom_uses_the_migrated_split_and_reports_failure_without_a_split() {
+    use naive_client::{TerminalPlacement, TerminalSpec, TerminalSplit, WindowAction::Zoom};
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    rt.compose(&mut app, 120, 26);
+    let home = app.panel();
+    assert!(rt.try_window_action(&mut app, Zoom).is_err());
+    app.show_terminal(
+        TerminalSpec {
+            host: None,
+            cwd: "/work".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Split(TerminalSplit {
+            target: home,
+            side_by_side: true,
+        }),
+    )
+    .unwrap();
+    let shell = app.panel();
+    rt.compose(&mut app, 120, 26);
+    for zoom in [true, false] {
+        rt.try_window_action(&mut app, Zoom).unwrap();
+        let panes = rt.compose(&mut app, 120, 26);
+        assert_eq!(panes.iter().any(|p| p.id == home), !zoom);
+        assert_eq!(app.panel(), shell);
+        assert_eq!(app.mode(), Mode::Terminal);
+        assert_eq!(app.notice(), None);
+    }
+}
+
+#[test]
+fn terminal_tab_capture_survives_switches_in_both_modes() {
+    use naive_client::{TerminalPlacement, TerminalSpec};
+    let config = parse("").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    rt.compose(&mut app, 120, 26);
+    run(&mut rt, &mut app, Command::Insert);
+    app.show_terminal(
+        TerminalSpec {
+            host: None,
+            cwd: "/work".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Window,
+    )
+    .unwrap();
+    rt.compose(&mut app, 120, 26);
+    let shell = app.panel();
+    for mode in [Mode::Terminal, Mode::Normal] {
+        if mode == Mode::Normal {
+            run(&mut rt, &mut app, Command::Normal);
+        }
+        run(&mut rt, &mut app, window_key(&config.keymap, "<prefix>1"));
+        rt.compose(&mut app, 120, 26);
+        assert_eq!(app.mode(), Mode::Insert);
+        assert_eq!(app.panel(), app.panels.prompt());
+        run(&mut rt, &mut app, window_key(&config.keymap, "<prefix>2"));
+        rt.compose(&mut app, 120, 26);
+        assert_eq!(app.panel(), shell);
+        assert_eq!(app.mode(), mode);
+    }
+}
+
+#[test]
+fn restart_rejects_malformed_session_roots_before_installing_them() {
+    for bad in ["leaf", "key", "index"] {
+        let mut app = App::default();
+        app.open("/work".into());
+        let uuid = app.current().unwrap().uuid.to_string();
+        let leaf = serde_json::json!({"kind":"window","key":"workspace:1","resource":{"conversation":uuid}});
+        let root = if bad == "leaf" {
+            leaf
+        } else {
+            serde_json::json!({
+                "kind":"tabs","name":"session","key":if bad=="key" {"foreign"} else {"workspace:1:tabs"},
+                "children":[leaf],"active":if bad=="index" {2} else {1}
+            })
+        };
+        let records=serde_json::json!([{"session":uuid,"layout":{"prefix":"workspace:1","serial":0,"root":root}}]).to_string();
+        let (mut app, first) = App::restore(app.saved_state());
+        let mut rt = parse("naive.notify = function(text) notice = text end")
+            .unwrap()
+            .runtime;
+        rt.restarted(format!("naive:views:1:{}:{records}0", records.len()))
+            .unwrap();
+        run(&mut rt, &mut app, first);
+        rt.update(&mut app, Msg::Timer);
+        rt.compose(&mut app, 120, 26);
+        rt.lua.load("original=naive.tabs.tree()").exec().unwrap();
+        for _ in 0..4 {
+            rt.update(&mut app, Msg::Timer);
+            rt.compose(&mut app, 120, 26);
+        }
+        assert!(
+            rt.lua
+                .load("return original==naive.tabs.tree()")
+                .eval::<bool>()
+                .unwrap(),
+            "{bad}"
+        );
+        assert_eq!(app.panel(), app.panels.transcript());
+        assert_eq!(
+            rt.lua.globals().get::<String>("notice").unwrap(),
+            "Skipping invalid pane layout"
+        );
+    }
 }

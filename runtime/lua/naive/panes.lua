@@ -52,6 +52,15 @@ local function current(tree)
   return win and tree:get(win.group) or selected(tree.root)
 end
 
+function Tree:parent(key, kind)
+  local _, path = locate(self.root, key)
+  if not path then return end
+  for i = #path, 1, -1 do
+    local step = path[i]
+    if not kind or step.parent.kind == kind then return step.parent, step.index end
+  end
+end
+
 local function enclosing(tree)
   if not tree.root then
     return
@@ -95,20 +104,25 @@ local function remember(tree)
   end
 end
 
-function Tree:focus(key)
+function Tree:activate(key)
   local node, path = locate(self.root, key)
   if not node or not path then
     return
   end
-  remember(self)
   local leaf = selected(node)
-  windows.focus_group(leaf.key)
   for _, step in ipairs(path) do
     activate(step.parent, step.index)
   end
   if self.zoomed and not locate(self:get(self.zoomed), leaf.key) then
     self.zoomed = nil
   end
+  return leaf
+end
+
+function Tree:focus(key)
+  remember(self)
+  local leaf = self:activate(key)
+  if leaf then windows.focus_group(leaf.key) end
   return leaf
 end
 
@@ -182,7 +196,7 @@ local function terminals(node, skip)
     return
   end
   if node.kind == "window" then
-    if node.resource.kind == "terminal" then
+    if node.resource and node.resource.kind == "terminal" then
       return { [node.resource] = true }
     end
     return
@@ -298,7 +312,7 @@ local function retire(node)
   end
 end
 
-local function detach(tree, path)
+local function detach(tree, path, release)
   local step = table.remove(path)
   if not step then
     tree.root = nil
@@ -309,13 +323,13 @@ local function detach(tree, path)
   table.remove(items, index)
   if parent.kind ~= "tabs" then
     if parent.kind == "split" then
-      windows.release_split(parent.key)
+      (release or windows.release_split)(parent.key)
     end
     replace(tree, path, items[1])
     return items[1]
   end
   if #items == 0 then
-    return detach(tree, path)
+    return detach(tree, path, release)
   end
   local function adjust(i)
     if i and i ~= index then
@@ -323,9 +337,18 @@ local function detach(tree, path)
     end
   end
   local active, history = adjust(parent.active), adjust(parent.history)
-  parent.active = active or history or math.min(index, #items)
+  parent.active = active or math.min(index, #items)
   parent.history = active and history or nil
   return items[parent.active]
+end
+
+function Tree:forget(key, release)
+  local node, path = locate(self.root, key)
+  if not node then return end
+  windows.untrack(node)
+  local survivor = detach(self, path, release)
+  if not self:get(self.zoomed) then self.zoomed = nil end
+  return survivor
 end
 
 function Tree:close(key)
@@ -353,7 +376,7 @@ function Tree:close(key)
   ui.redraw()
 end
 
-local function insert(tree, target, child, opts, moving)
+local function insert(tree, target, child, opts, moving, external)
   local tab = opts.group ~= nil
   check_destination(tree, target, child, tab, moving and child)
   local pair
@@ -371,7 +394,7 @@ local function insert(tree, target, child, opts, moving)
   end
   if moving then
     detach(tree, moving)
-  else
+  elseif child.resource or child.children then
     track(tree, child)
   end
   if pair then
@@ -380,7 +403,29 @@ local function insert(tree, target, child, opts, moving)
   else
     table.insert(target.children, child)
   end
+  if external then return tree:activate(child.key) end
   return tree:focus(child.key)
+end
+
+function Tree:bind(key, resource)
+  local node = assert(self:get(key))
+  assert(node.kind == "window" and not node.resource, "expected an unbound window")
+  check_destination(self, node, { kind = "window", resource = resource }, true)
+  node.resource = resource
+  track(self, node)
+end
+
+function Tree:adopt(key, target, direction, resource)
+  assert(not self:get(key), "duplicate pane key")
+  local child = { kind = "window", key = key, resource = resource }
+  if not self.root then
+    if resource then track(self, child) end
+    self.root = { kind = "tabs", key = self.prefix .. ":tabs", name = "session", active = 1, children = { child } }
+    return child
+  end
+  if target then assert(self:get(target), "unknown target") end
+  return insert(self, self:get(target) or self.root, child,
+    { group = not target and self.root.name or nil, split = direction }, nil, true)
 end
 
 function Tree:split(target, subtree, opts)
@@ -497,7 +542,7 @@ end
 
 function Tree:open(resource, opts)
   local placement, source = route(self, resource, opts or {})
-  if resource.kind == "terminal" then
+  if resource.kind == "terminal" and not placement.duplicate then
     local existing = find(self.root, function(n)
       return n.resource == resource
     end, {})
@@ -508,7 +553,7 @@ function Tree:open(resource, opts)
   local name = placement.group
   local group = name and self:group(name)
   local explicit = placement.split or placement.overlay
-  if group and not explicit then
+  if group and not explicit and not placement.duplicate then
     local hit
     for _, tab in ipairs(group.children) do
       if tab.resource == resource then
@@ -606,6 +651,7 @@ function M.restore(state, decode)
 end
 
 local function label(node)
+  if node.label and node.label ~= "" then return node.label end
   while node.kind == "split" and not node.title do
     node = node.children[1]
   end
@@ -663,6 +709,7 @@ local function measure(node, ctx, opts)
       plan.height = a.height + b.height + 1
     end
   end
+  plan.width = math.max(plan.width, node.min_width or 1)
   return plan
 end
 
@@ -677,13 +724,15 @@ local function draw(tree, plan, width, height, scope)
       title = node.title,
       follow = node.follow,
       projection = node.projection,
-      render = node.render,
+      render = node.render or scope.render,
     }
   end
   if node.kind == "tabs" then
     if plan.bar and height > 1 then
       local header
-      if type(node.bar) == "function" then
+      if node == tree.root and scope.header then
+        header = scope.header
+      elseif type(node.bar) == "function" then
         header = node.bar(node, function(index)
           if tree:get(node.key) == node then
             tree:select(index, node.key)
@@ -739,7 +788,7 @@ function Tree:render(ctx, opts)
   end
   local plan = measure(node, ctx, opts)
   return ui.responsive(function(width, height)
-    return draw(self, plan, math.min(width, opts.width or width), math.min(height, opts.height or height), {})
+    return draw(self, plan, math.min(width, opts.width or width), math.min(height, opts.height or height), { render = opts.render, header = opts.header })
   end)
 end
 

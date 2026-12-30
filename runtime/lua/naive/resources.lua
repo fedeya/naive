@@ -1,4 +1,4 @@
-return function(lent, request)
+return function(lent, request, layout)
   local M, ui, windows = {}, naive.ui, naive.windows
   local events = require("naive.events")
   local specs = setmetatable({}, { __mode = "k" })
@@ -111,7 +111,9 @@ return function(lent, request)
   local function reading(win)
     if win.state and win.state.reading then win.state.reading(win) end
   end
+  local tracked = setmetatable({}, { __mode = "v" })
   local function snapshot(win)
+    if naive.tabs and naive.tabs.bundled() then naive.tabs.decorate(win) end
     local view = views[win.id]
     win.uri = win.resource.uri
     win.state = view and view.state
@@ -170,8 +172,11 @@ return function(lent, request)
   end
 
   function windows.close(id)
-    if id == nil then return request { action = "close" } end
-    request { action = "close_window", id = id }
+    layout(function()
+      if naive.tabs.bundled() and naive.tabs.close_window(id) then return end
+      if id == nil then return request { action = "close" } end
+      request { action = "close_window", id = id }
+    end)
   end
 
   local function detach(id, view)
@@ -197,7 +202,6 @@ return function(lent, request)
     assert(not session or not entry.session or entry.session == session, "resource belongs to another session")
   end
 
-  local tracked = setmetatable({}, { __mode = "v" })
   local guards = setmetatable({}, { __mode = "k" })
 
   function windows.track(spec, validate)
@@ -210,7 +214,7 @@ return function(lent, request)
     guards[spec] = nil
   end
 
-  function windows.set_resource(id, resource)
+  function windows.set_resource(id, resource, state)
     local win = assert(windows.get(id), "window closed")
     local primary = documents.buffer(resource)
     if primary then resource = primary.resource end
@@ -221,7 +225,7 @@ return function(lent, request)
     request {
       action = "set_resource", id = id, resource = resource,
       mounted = function()
-        attach(id, resource).primary = primary
+        attach(id, resource, state).primary = primary
         if spec then spec.resource = resource end
       end,
     }
@@ -235,29 +239,37 @@ return function(lent, request)
   end
 
   function windows.place(id, opts)
-    request { action = "place_window", id = id, placement = assert(placement(opts), "expected a placement") }
+    local mode = assert(placement(opts), "expected a placement")
+    layout(function()
+      if naive.tabs.bundled() and naive.tabs.place(id, mode) then return end
+      request { action = "place_window", id = id, placement = mode }
+    end)
   end
 
   function windows.open(resource, opts)
     opts = opts or {}
     local primary = documents.buffer(resource)
     if primary then resource = primary.resource end
+    ---@cast resource Naive.WindowResource
     local place = placement(opts)
     assert(not (opts.float and (opts.tab or opts.replace)), "a float needs a sibling")
     assert(not opts.float or primary, "expected a buffer for a floating window")
     assert(not (opts.tab and (opts.split or opts.replace)), "choose a tab, a split or a replacement")
     assert(not opts.state or type(opts.state) == "table", "expected initial window state")
     ui._check_window(resource, windows.session())
-    if opts.reuse then
+    if opts.reuse and not (opts.split and naive.tabs.bundled()) then
       local win = windows.find { resource = resource, primary = primary }
       if win then return windows.focus(win.id) end
     end
-    request {
-      action = "open_resource", resource = resource, tab = opts.tab, right = opts.split ~= "down",
-      replace = opts.replace,
-      placement = not opts.split and place or nil,
-      mounted = function(id) attach(id, resource, opts.state).primary = primary end,
-    }
+    layout(function()
+      if naive.tabs.bundled() and naive.tabs.open(resource, opts, primary) then return end
+      request {
+        action = "open_resource", resource = resource, tab = opts.tab, right = opts.split ~= "down",
+        replace = opts.replace,
+        placement = not opts.split and place or nil,
+        mounted = function(id) attach(id, resource, opts.state).primary = primary end,
+      }
+    end)
   end
 
   function windows.visible(id)
@@ -266,7 +278,16 @@ return function(lent, request)
     return win ~= nil and win.visible
   end
 
-  local restart = require("naive.resources_restart")(provider_for, specs, views)
+  local function enter_owner(owner)
+    if owner.id == lent.session then return end
+    local session, conversation = lent.session, lent.conversation
+    lent.session, lent.conversation = owner.id, owner.conversation
+    return setmetatable({}, { __close = function()
+      lent.session, lent.conversation = session, conversation
+    end })
+  end
+
+  local restart = require("naive.resources_restart")(provider_for, specs, views, enter_owner)
   M._pack, M._unpack = restart.pack, restart.unpack
 
   function ui._finish_windows(live, retained, session, drawn, frames, composed)
@@ -313,7 +334,12 @@ return function(lent, request)
   end
 
   function M._prepare(win)
-    local view = attach(win.id, win.resource)
+    local pane = tracked[win.group]
+    local view = attach(win.id, win.resource, pane and pane.initial)
+    if pane then
+      if pane.primary then view.primary = pane.primary end
+      pane.initial, pane.primary, pane.saved = nil, nil, nil
+    end
     win.primary = view.primary
     win.uri, win.state, win.key = win.resource.uri, view.state, key
     reading(win)

@@ -94,7 +94,7 @@ local function display(session, direction, origin)
   if direction == "tab" then
     windows.open(session.conversation, { tab = true })
   elseif direction then
-    local existing = win and windows.find { group = win.group, resource = session.conversation }
+    local existing = win and windows.find { visible = true, resource = session.conversation }
     if existing then return windows.focus(existing.id) end
     windows.open(session.conversation, { split = direction })
   elseif win then

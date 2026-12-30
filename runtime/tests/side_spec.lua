@@ -61,6 +61,9 @@ end
 t.it("returns to the turn a session came from, even in a page not loaded yet", function()
   local seen = fixture()
   side.parent()
+  local jumps = require("naive.jumplist").list()
+  t.eq(2, jumps[1].session)
+  t.eq(9, jumps[1].window)
   t.eq({ sessions = { 2 }, direction = "incoming" }, seen.query)
   seen.answer {
     from("messaged", 1, "latest"),

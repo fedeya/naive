@@ -176,10 +176,15 @@ impl App {
     }
 
     pub(crate) fn open_terminal_window(&mut self, resource: ResourceId, startup: bool) {
-        self.open_group(resource, startup);
+        self.open_group(resource, startup, None);
     }
 
-    fn open_group(&mut self, resource: ResourceId, startup: bool) -> (String, WindowId) {
+    pub(super) fn open_group(
+        &mut self,
+        resource: ResourceId,
+        startup: bool,
+        split: Option<(String, bool)>,
+    ) -> (String, WindowId) {
         let key = loop {
             self.view.windows.next_tab += 1;
             let key = format!("tab:{}", self.view.windows.next_tab);
@@ -192,6 +197,7 @@ impl App {
             session: self.view.active,
             key: key.clone(),
             startup,
+            split,
         });
         (key, id)
     }
@@ -210,6 +216,11 @@ impl App {
             return false;
         };
         let (id, key) = (view.id, view.group.to_owned());
+        self.resume_leaf(id, key);
+        true
+    }
+
+    pub(super) fn resume_leaf(&mut self, id: WindowId, key: String) {
         let previous = self.view.active;
         self.remember_capture();
         self.focus_panel(id);
@@ -226,8 +237,8 @@ impl App {
             session: self.view.active,
             key,
             startup: false,
+            split: None,
         });
-        true
     }
 
     pub fn terminal_layout(&self) -> bool {
@@ -317,7 +328,15 @@ impl App {
         selected: WindowId,
         resume: Option<(WindowId, Mode)>,
     ) {
-        let (mut target, mode) = resume.unwrap_or((selected, Mode::Normal));
+        let (mut target, mode) = if self.window_terminal(selected).is_some() {
+            resume
+                .filter(|&(target, mode)| {
+                    target == selected && matches!(mode, Mode::Terminal | Mode::Normal)
+                })
+                .unwrap_or((selected, Mode::Terminal))
+        } else {
+            resume.unwrap_or((selected, Mode::Normal))
+        };
         if target == self.panels.native_prompt() {
             target = visible
                 .iter()
@@ -479,7 +498,7 @@ impl App {
             next
         } else {
             self.remember_capture();
-            self.open_group(resource, false).1
+            self.open_group(resource, false, None).1
         };
         self.select_window(id);
         if let Some(place) = placement {

@@ -555,6 +555,7 @@ do
   app:lua("assert(#naive.sessions.turns(2)==5)")
   assert(not app:screen():find("Which pass?", 1, true), app:screen())
   assert(not app:screen():find("Needs your decision", 1, true), app:screen())
+  app:lua("goal_window = naive.windows.current().id")
   app:feed("ggjgd")
   app:wait(120)
   assert(app:inspect().session == 2, app:screen())
@@ -562,6 +563,8 @@ do
   shows("1/4 deliverables")
   app:resize(72, 20)
   app:feed("<Esc>:epics<CR>")
+  app:lua("assert(naive.windows.current().id == goal_window and naive.tabs.count() == 1)")
+  shows("  Sessions ")
   shows("Reviews  1")
   app:feed("ggjza")
   shows("Check the video")
@@ -612,6 +615,101 @@ do
     local reply = naive.sessions.turns(1)[2].prompt
     assert(reply:find("Keep the old endpoint?",1,true) and reply:find("Keep it",1,true),reply)
   ]])
+end
+do
+  local client = naive.headless.new { width = 238, height = 30 }
+  client:open("/work/atlas")
+  client:submit("Compare changes")
+  client:lua([[
+    local session = naive.sessions.list({active=true})[1]
+    naive.tools.call(session,nil,"start_epic",{title="Session switcher", items={{section="Plan",text="Compare changes"}}})
+    W, T = naive.windows, naive.tabs
+    local api = require("naive.review.api")
+    api.read = function(pr, done)
+      done({ title="Patch "..pr.number,headRefName="feature",baseRefName="main",headRefOid="abc",
+        baseRefOid="b",state="OPEN",additions=2,deletions=0,changedFiles=2 })
+    end
+    api.stack = function(_, done) done({}) end
+    api.files = function(_, done)
+      done({ {filename="one.lua", additions=1, deletions=0, patch="@@ -0,0 +1 @@\n+first"},
+        {filename="two.lua", additions=1, deletions=0, patch="@@ -0,0 +1 @@\n+second"} })
+    end
+    api.threads = function(_, done) done({}) end
+    naive.sessions.set_draft(1,"Keep the draft")
+  ]])
+  client:notify("reply",{session=1,text="[PR #141](https://github.com/demo/atlas/pull/141)\n\n[PR #155](https://github.com/demo/atlas/pull/155)\n\n"..("More details\n"):rep(45)})
+  client:feed("<Esc>gg")
+  local function click(number)
+    local y=0
+    for row in client:screen():gmatch("([^\n]*)\n") do
+      if row:find("PR #"..number.." (",1,true) then client:click(number==155 and 40 or 38,y) return end
+      y=y+1
+    end
+    error(client:screen())
+  end
+  client:lua("left=W.current(); assert(not left.following)")
+  click(141)
+  client:wait(60)
+  client:feed("gdz4gg]c")
+  assert(client:screen():find("▎ first", 1, true))
+  client:feed("za")
+  assert(not client:screen():find("▎ first", 1, true))
+  client:lua([[
+    first=W.current()
+    assert(first.state.tab=="Diff" and naive.ui.document_state(naive.ui.cursor().list).cursor.item:find("hunk"))
+    hunk = naive.ui.document_state(naive.ui.cursor().list).cursor.item
+  ]])
+  client:drag(134,5,118,5)
+  client:drag(30,5,34,5)
+  client:lua("pair=T.tree().root.children[1]; ratio=W.split_size(pair.key); assert(ratio and W.split_size('workspace.sessions')==34)")
+  client:feed(":epic<CR>")
+  client:lua('assert(W.current().uri:find("epic://") and T.count()==2)')
+  click(155)
+  client:wait(60)
+  client:lua("last=W.current(); assert(last.uri:find('155') and T.count()==3)")
+  click(141)
+  assert(not client:screen():find("▎ first", 1, true))
+  client:lua([[
+    assert(W.current().id==first.id and W.current().state==first.state and naive.ui.document_state(naive.ui.cursor().list).cursor.item==hunk)
+    assert(W.split_size(pair.key)==ratio and W.get(left.id).visible and not W.get(left.id).following)
+    assert(naive.sessions.draft(1)=="Keep the draft")
+  ]])
+  client:feed(":vsplit<CR>")
+  client:lua([[
+    local copy = W.current()
+    assert(copy.id ~= first.id and copy.resource == first.resource)
+    assert(W.get(left.id).visible and W.get(first.id).visible)
+    assert(T.tree():parent(copy.group) == T.tree():parent(first.group))
+    W.close()
+  ]])
+  client:feed("<prefix>]")
+  client:lua('assert(W.current().uri:find("epic://"))')
+  client:feed("<prefix>[<prefix>3:toright<CR>")
+  client:lua([[
+    assert(W.current().id==last.id and W.get(first.id).visible and W.get(left.id).visible)
+    assert(T.count()==2 and T.tree():parent(last.group)==T.tree():parent(first.group))
+  ]])
+  client:feed(":tofloat<CR>")
+  client:lua("assert(W.current().id==last.id and W.current().floating)")
+  client:feed(":totab<CR>")
+  client:lua("assert(W.current().state==last.state and not W.current().floating and T.count()==3)")
+  client:lua("W.open(left.resource,{tab=true})")
+  client:lua("extra=W.current(); T.select(1,true)")
+  client:feed("<C-o>")
+  client:wait(60)
+  client:lua("assert(W.current().id==extra.id, 'jump back from context must restore the root tab')")
+  client:feed("<C-i>")
+  client:wait(60)
+  client:lua("assert(W.current().id==last.id, 'jump forward must restore the nested tab')")
+  client:lua("assert(T.visible() and T.visible(1)); T.toggle_bar()")
+  client:lua("assert(not T.visible() and T.visible(1)); T.toggle_bar()")
+  client:lua("T.select(1)")
+  client:feed("<prefix>X")
+  client:lua('assert(W.current().uri:find("epic://"))')
+  client:feed("<prefix>X<prefix>X")
+  client:lua("assert(W.current().id==left.id and T.count()==2); T.next()")
+  client:feed("<prefix>X")
+  client:lua("assert(W.current().id==left.id and T.count()==1 and #W.list()==1 and not T.tree():group('context'))")
 end
 
 do

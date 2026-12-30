@@ -913,6 +913,23 @@ impl Runtime {
         app: &mut App,
         action: WindowAction,
     ) -> Result<(), &'static str> {
+        if matches!(action, WindowAction::Zoom) {
+            let zoom = self
+                .hooks
+                .get::<Function>("zoom")
+                .map_err(|_| "Zoom unavailable")?;
+            let pending = self
+                .invoke(app, zoom, false, ())
+                .map_err(|_| "Cannot zoom window")?;
+            if !pending
+                .contains_key("window")
+                .map_err(|_| "Cannot zoom window")?
+            {
+                self.apply(app, pending).map_err(|_| "Cannot zoom window")?;
+                self.scene.refresh();
+                return Ok(());
+            }
+        }
         app.window_action(action)?;
         self.scene
             .invalidate(app, &Msg::Command(Command::Window(action)));
@@ -933,6 +950,13 @@ impl Runtime {
             session_start(&lua, &hooks, session).map_err(|err| format!("Lua · {err}"))
         }));
         let hooks = self.hooks.clone();
+        app.handles_split = Some(Box::new(move |key, candidate| {
+            hooks
+                .get::<Function>("handles_split")
+                .and_then(|handler| handler.call((key, candidate)))
+                .unwrap_or(false)
+        }));
+        let hooks = self.hooks.clone();
         app.listener = Some(Box::new(move |event| {
             use naive_client::Event::*;
             let id = |session: Option<SessionId>| session.map_or(0, |s| s.index() + 1);
@@ -942,7 +966,13 @@ impl Runtime {
                     session,
                     key,
                     startup,
-                } => hook("open").and_then(|f| f.call::<()>((id(session), key, startup))),
+                    split,
+                } => hook("open").and_then(|f| {
+                    let (target, direction) = split
+                        .map(|(key, right)| (Some(key), Some(if right { "right" } else { "down" })))
+                        .unwrap_or_default();
+                    f.call::<()>((id(session), key, startup, target, direction))
+                }),
                 WindowClosed(key) => hook("close").and_then(|f| f.call(key)),
                 TerminalToggle(session) => hook("toggle").and_then(|f| f.call(id(session))),
                 SessionClosed(session) => {

@@ -373,7 +373,7 @@ local function select_tab(session_id, tab)
   end
   for i, item in ipairs(naive.tabs.list(session_id)) do
     if (item.key or false) == tab then
-      naive.tabs.select(i)
+      naive.tabs.select(i, true)
       return true
     end
   end

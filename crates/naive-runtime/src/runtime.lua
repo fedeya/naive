@@ -1,4 +1,5 @@
 ---@class Naive.Lent
+---@field split_size? fun(key:string): number?, string?
 ---@field outside_render fun(name: string)
 ---@field load fun(publish: function, key: string|integer, value: any)
 ---@field optional table<string, Naive.PluginSource>
@@ -85,6 +86,7 @@ naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 ---@field setup? {id: integer, step?: string, reason?: string}
 ---@field wait? {ms: integer, done: fun()}
 ---@field commit? function[]
+---@field layout? fun()
 ---@field redraw? boolean
 ---@field clipboard? string
 ---@field edit? boolean
@@ -662,6 +664,9 @@ function naive.after_action(callback)
   pending.commit = pending.commit or {}
   table.insert(pending.commit, callback)
 end
+function naive.windows.split_size(key)
+  return assert(lent.split_size, "call from an action callback")(key)
+end
 function naive.windows.resource(key)
   return assert(lent.window_resource, "call from an action callback")(key)
 end
@@ -732,13 +737,17 @@ function hooks.net(id, kind, value, peer)
   if handler then return handler(value, peer) end
 end
 
+naive.windows.handles_split = hook("handles_split")
 naive.windows.on_open = hook("open_group")
 naive.windows.on_close = hook("close_group")
 local opened = {}
-function hooks.open(session, key, startup)
+local function register_window(session, key, startup)
   opened[key] = opened[key] or session
   naive.windows.opened:emit({ session = session, key = key, startup = startup })
-  if hooks.open_group then hooks.open_group(session, key, startup) end
+end
+function hooks.open(session, key, startup, target, direction)
+  register_window(session, key, startup)
+  if hooks.open_group then hooks.open_group(session, key, startup, target, direction) end
 end
 function hooks.close(key)
   local session = opened[key] or 0
@@ -750,22 +759,29 @@ naive.sessions.on_enter = hook("enter")
 naive.sessions.on_delete = hook("delete")
 naive.terminals.on_toggle = hook("toggle")
 
+local function layout(callback)
+  assert(pending, "call this function from an action callback")
+  assert(not pending.layout, "duplicate request: window")
+  pending.layout = callback
+end
+
 naive.resources = require("naive.resources")(lent, function(spec)
   request("window", spec)
-end)
+end, layout)
 if naive.role == "daemon" then
   hooks.enter = function() return true end
   hooks.delete = function() return {} end
   hooks.toggle = function() end
 else
   naive.tabs = require("naive.tabpages")
+  naive.tabs.opened = register_window
 end
 
 ---@param direction Naive.Split
 function naive.windows.split(direction)
   assert(direction == "right" or direction == "down", "expected right or down")
   local win = naive.windows.current()
-  if win and win.primary then return naive.windows.open(win.primary, { split = direction }) end
+  if win and (win.primary or naive.tabs.bundled()) then return naive.windows.open(win.primary or win.resource, { split = direction }) end
   request("window", { action = direction })
 end
 ---@param cursor integer
@@ -817,8 +833,15 @@ function naive.windows.resize_cells(direction, cells)
 end
 
 for _, action in ipairs({ "swap", "zoom" }) do
-  naive.windows[action] = function() request("window", { action = action }) end
+  naive.windows[action] = function()
+    layout(function()
+      if naive.tabs.bundled() and naive.tabs.action(action, pending and pending.panel) then return end
+      request("window", { action = action })
+    end)
+  end
 end
+
+function hooks.zoom() naive.windows.zoom() end
 
 ---@return Naive.Request[]
 function naive.requests.list()
@@ -1249,7 +1272,7 @@ function naive.try_action(callback)
   local ok, value = pcall(callback)
   if not ok then pending = previous end
   naive.ui.redraw()
-  local busy = pending.float or pending.window or pending.focus or pending.list_cursor or pending.open
+  local busy = pending.float or pending.layout or pending.focus_group or pending.window or pending.focus or pending.list_cursor or pending.open
     or pending.discover or pending.draft or pending.response
   return ok, value, not not busy
 end
@@ -1279,6 +1302,10 @@ local function invoke(callback, requests, float, tool, ...)
     calling_tool = false
   else
     ok, value = pcall(tasks._invoke, callback, ...)
+  end
+  if ok and pending.layout then
+    local applied, err = pcall(pending.layout)
+    if not applied then ok, value = false, err end
   end
   if ok and lent.finish_buffers then ok, value = pcall(lent.finish_buffers, value) end
   local result = pending
