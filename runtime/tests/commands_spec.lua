@@ -74,7 +74,8 @@ t.describe("Commands", function()
   t.it("fills missing labels from commands and preserves explicit labels", function(app)
     assert(naive.commands == require("naive.commands"))
     local text = app:key_preview("g").text
-    assert(text:find("c  Check project") and text:find("x  My label"), text)
+    assert(text:find("c    Check project") and text:find("x    My label"), text)
+    assert(text:find("Tab  Last tab"), text)
   end)
 end)
 

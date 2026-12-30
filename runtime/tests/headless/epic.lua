@@ -720,7 +720,7 @@ do
   client:lua('assert(T.list(root)[1].name=="Workspace" and T.list()[1].name=="")')
   client:feed("gt:tabclose<CR>")
   client:lua("assert(T.count()==1 and T.count(root)==2 and not T.visible() and T.visible(root))")
-  for _, keys in ipairs({"gt", "gT"}) do
+  for _, keys in ipairs({"gt", "gT", "H", "L"}) do
     client:feed(keys)
     client:lua("assert(W.current().id==shell and T.current(root)==2)")
     client:feed("<prefix>1")
@@ -740,6 +740,17 @@ do
     assert(W.split_size(pair.key)==ratio and W.get(left.id).visible and not W.get(left.id).following)
     assert(naive.sessions.draft(1)=="Keep the draft")
   ]])
+  client:lua('naive.keymap.set("n", "H", function() custom_hit = true end)')
+  client:feed("H")
+  client:lua('assert(custom_hit and W.current().id==first.id); naive.keymap.del("n", "H")')
+  client:feed("H")
+  client:lua("assert(W.current().id==last.id)")
+  client:feed("g<Tab>")
+  client:lua("assert(W.current().id==first.id)")
+  client:feed("g<Tab>")
+  client:lua("assert(W.current().id==last.id)")
+  client:feed("L")
+  client:lua("assert(W.current().id==first.id)")
   client:feed(":vsplit<CR>")
   client:lua([[
     local copy = W.current()

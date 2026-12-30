@@ -309,6 +309,7 @@ edit:open("/work/change")
 edit:lua([[
   local map = naive.keymap.set
   naive.keymap.del("n", "w")
+  map("n", "z<Tab>", function() tab_hit = true end)
   map("n", "Z", "ciwNEW<Esc>")
   map("n", "X", "ciwhello<Esc>")
   map("n", "F", "afoo<Esc>")
@@ -334,6 +335,8 @@ local original = "one two three"
 changed("ione two three<Esc>gg0Z", "NEW two three")
 changed("w.", "NEW NEW three")
 changed("uu", original)
+changed("z<Tab>", original)
+edit:lua("assert(tab_hit)")
 changed("gg0X", "hello two three")
 changed("F", "hellofoo two three")
 changed("i!<Esc>u", "hellofoo two three")
