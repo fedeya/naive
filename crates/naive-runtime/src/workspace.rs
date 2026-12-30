@@ -131,7 +131,7 @@ pub(crate) struct Scene {
     split_focus: Option<PanelId>,
     /// Labels by slot, and the sessions they were computed for.
     projects: Vec<String>,
-    labeled: (usize, usize),
+    labeled: (usize, usize, u64),
 }
 
 enum TextSource {
@@ -299,7 +299,11 @@ impl Scene {
         app.remember_capture();
         self.split_focus = None;
         app.clear_layout_splits();
-        let sessions = (app.sessions().len(), app.live_sessions().count());
+        let sessions = (
+            app.sessions().len(),
+            app.live_sessions().count(),
+            app.workspace().project_revision(),
+        );
         if self.labeled != sessions {
             self.labeled = sessions;
             let labels = app.project_labels();

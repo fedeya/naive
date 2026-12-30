@@ -209,6 +209,7 @@ pub enum SessionEvent<'a> {
     BackendChanged(&'a str),
     Moved {
         from: &'a std::path::Path,
+        from_root: &'a std::path::Path,
         followed: bool,
     },
 }
@@ -1108,9 +1109,11 @@ impl Runtime {
             SessionEvent::BackendChanged(from) => {
                 emit.call(("session.backend_changed", item, from))
             }
-            SessionEvent::Moved { from, followed } => {
-                emit.call(("session.moved", item, from, followed))
-            }
+            SessionEvent::Moved {
+                from,
+                from_root,
+                followed,
+            } => emit.call(("session.moved", item, from, followed, from_root)),
         }
     }
 
@@ -1467,6 +1470,7 @@ impl Runtime {
                     moved.session,
                     SessionEvent::Moved {
                         from: &moved.from,
+                        from_root: &moved.from_root,
                         followed: moved.followed,
                     },
                 );
@@ -2553,8 +2557,12 @@ impl Runtime {
                 ));
             }
             let id = session_id(app, to.get("id")?)?;
+            let project = move_project(&to)?;
             let done = to.get::<Option<Function>>("done")?;
-            match (app.relocate(id, to.get("cwd")?, to.get("followed")?), done) {
+            match (
+                app.relocate(id, to.get("cwd")?, project, to.get("followed")?),
+                done,
+            ) {
                 (Ok((token, effect)), done) => {
                     if let Some(done) = done {
                         self.moving.insert(token, done);
@@ -2905,6 +2913,23 @@ fn project_path(spec: &Table) -> mlua::Result<Option<PathBuf>> {
         return Err(mlua::Error::runtime("A project needs an absolute path"));
     }
     Ok(project)
+}
+
+fn move_project(spec: &Table) -> mlua::Result<naive_client::MoveProject> {
+    match spec.get::<Value>("project")? {
+        Value::Nil | Value::Boolean(false) => Ok(naive_client::MoveProject::Keep),
+        Value::Boolean(true) => Ok(naive_client::MoveProject::Directory),
+        Value::String(value) => {
+            let path = PathBuf::from(value.to_str()?.as_ref());
+            if !path.is_absolute() {
+                return Err(mlua::Error::runtime("A project needs an absolute path"));
+            }
+            Ok(naive_client::MoveProject::Path(path))
+        }
+        _ => Err(mlua::Error::runtime(
+            "Expected a boolean or an absolute project path",
+        )),
+    }
 }
 
 /// Sessions given by ID or UUID.

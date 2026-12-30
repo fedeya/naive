@@ -1247,12 +1247,18 @@ function naive.sessions.place(id, checkout)
   request("place", { id = session_id(id), cwd = checkout.cwd, project = checkout.project })
 end
 ---@param id Naive.SessionId
----@param opts {cwd: string, followed?: boolean}
+---@param opts {cwd: string, project?: string|boolean, followed?: boolean}
 ---@param done? fun(moved: boolean, reason?: string)
 function naive.sessions.move(id, opts, done)
   assert(done == nil or type(done) == "function", "expected a move callback")
-  assert(type(opts.cwd) == "string" and opts.cwd:sub(1, 1) == "/", "expected an absolute directory")
-  request("move", { id = session_id(id), cwd = opts.cwd, followed = opts.followed == true, done = done })
+  assert(type(opts.cwd) == "string" and opts.cwd ~= "", "expected a directory")
+  assert(opts.project == nil or type(opts.project) == "boolean"
+    or (type(opts.project) == "string" and opts.project:sub(1, 1) == "/"),
+    "expected a boolean or an absolute project path")
+  request("move", {
+    id = session_id(id), cwd = opts.cwd, project = opts.project,
+    followed = opts.followed == true, done = done,
+  })
 end
 ---@param id Naive.SessionId
 ---@param step string
@@ -1452,9 +1458,13 @@ local fields = {
 local extras = {
   ["session.start"] = "turn_uuid", ["session.finish"] = "turn_uuid", ["session.moved"] = "followed",
 }
-return invoke, function(name, session, value, extra)
+local more = {
+  ["session.moved"] = "from_root",
+}
+return invoke, function(name, session, value, extra, third)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
   if extras[name] then event[extras[name]] = extra end
+  if more[name] then event[more[name]] = third end
   naive._route(name, event)
 end, hooks

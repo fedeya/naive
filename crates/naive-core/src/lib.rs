@@ -729,11 +729,16 @@ pub struct Workspace {
     local_history: bool,
     sessions: Vec<Session>,
     summary_revision: u64,
+    project_revision: u64,
 }
 
 impl Workspace {
     pub fn summary_revision(&self) -> u64 {
         self.summary_revision
+    }
+
+    pub fn project_revision(&self) -> u64 {
+        self.project_revision
     }
 
     pub(crate) fn touch_summary(&mut self, id: SessionId) {
@@ -766,10 +771,12 @@ impl Workspace {
     }
     pub fn project(&mut self, id: SessionId, directory: PathBuf, record: Record) {
         let s = &mut self.sessions[id.0];
+        let old_project = s.project().to_owned();
         s.directory = directory;
         s.title = record.title;
         s.links = record.links;
         s.project = record.project;
+        let project_changed = s.project() != old_project;
         s.stage = record.stage;
         s.backend = record.backend;
         if s.options != record.options {
@@ -783,6 +790,9 @@ impl Workspace {
         s.conversation = record.conversation;
         s.parent = record.parent;
         s.revision += 1;
+        if project_changed {
+            self.project_revision += 1;
+        }
         self.touch_summary(id);
     }
 
@@ -999,19 +1009,29 @@ impl Workspace {
         let Some(session) = self.sessions.get_mut(id.0).filter(|s| s.setup.is_some()) else {
             return false;
         };
-        let project = project.unwrap_or_else(|| session.project().to_owned());
+        let old_project = session.project().to_owned();
+        let project = project.unwrap_or_else(|| old_project.clone());
         session.project = Some(project).filter(|project| *project != directory);
         session.directory = directory;
         session.setup = None;
+        if session.project() != old_project {
+            self.project_revision += 1;
+        }
         self.touch_summary(id);
         true
     }
 
-    /// Change where a session works from its next turn on. It still belongs to
-    /// the same project. Returns the previous directory if it changed.
-    pub fn relocate(&mut self, id: SessionId, directory: PathBuf) -> Option<PathBuf> {
+    /// Change where a session works from its next turn on. Keeps its project
+    /// unless another one is named. Returns the previous directory and project
+    /// if either changed.
+    pub fn relocate(
+        &mut self,
+        id: SessionId,
+        directory: PathBuf,
+        project: Option<PathBuf>,
+    ) -> Option<(PathBuf, PathBuf)> {
         let session = self.sessions.get(id.0)?;
-        let project = session.project().to_owned();
+        let project = project.unwrap_or_else(|| session.project().to_owned());
         self.set_directory(id, directory, project)
     }
 
@@ -1020,7 +1040,7 @@ impl Workspace {
         id: SessionId,
         directory: PathBuf,
         project: PathBuf,
-    ) -> Option<PathBuf> {
+    ) -> Option<(PathBuf, PathBuf)> {
         let session = self
             .sessions
             .get_mut(id.0)
@@ -1028,10 +1048,14 @@ impl Workspace {
         if session.directory == directory && session.project() == project {
             return None;
         }
+        let old_project = session.project().to_owned();
         session.project = Some(project).filter(|project| *project != directory);
         let old = std::mem::replace(&mut session.directory, directory);
+        if session.project() != old_project {
+            self.project_revision += 1;
+        }
         self.touch_summary(id);
-        Some(old)
+        Some((old, old_project))
     }
 
     pub fn restore_queued(&mut self, id: SessionId) {

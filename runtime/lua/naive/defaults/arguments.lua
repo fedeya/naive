@@ -82,7 +82,7 @@ local function complete(name, tail, ctx)
   local values, prefix, key, query = parse(name, tail)
   if not values then return {}, prefix end
   local new, switch, scratch = name == "new", name == "agent", name == "scratch"
-  local directory = name == "shell" or name == "edit" or name == "projects"
+  local directory = name == "shell" or name == "edit" or name == "projects" or name == "move"
   if directory then
     if next(values) or key and key ~= "project" then return {}, "Expected a single project" end
     key = "project"

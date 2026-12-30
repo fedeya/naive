@@ -246,7 +246,7 @@
 ---@field create fun(opts: Naive.CreateSession, done?: fun(session?: Naive.Session, reason?: string)) Calls done with the new session or why it was refused. Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
 ---@field prepare fun(id: Naive.SessionId) Start the checkout source for a waiting session. Does nothing if already running or ready.
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
----@field move fun(id: Naive.SessionId, opts: {cwd: string, followed?: boolean}, done?: fun(moved: boolean, reason?: string)) Work in another directory from the next turn on. The callback receives true once it does, or false and why not. The session keeps its project and open terminals stay where they are. Set followed if its agent is already there.
+---@field move fun(id: Naive.SessionId, opts: {cwd: string, project?: string|boolean, followed?: boolean}, done?: fun(moved: boolean, reason?: string)) Work in another directory from the next turn on. The callback receives true once it does, or false and why not. Keeps the session's project unless project is true (use the resolved cwd) or an absolute path. Open terminals stay where they are. Set followed if its agent is already there.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
 ---@field set_backend fun(name: string, options?: table<string,string>) Choose who answers the next prompt between turns.
@@ -1027,7 +1027,7 @@
 ---@class Naive.SubmitEvent: Naive.SessionEvent
 ---@field text string Outgoing user message.
 ---@field context? string Extra text framed separately from the prompt.
----@field resume? boolean Resume the selected agent's previous thread on a switch.
+---@field resume? boolean Resume the selected agent's previous thread on a switch, or set false to start a fresh thread.
 ---@field cancelled? boolean Stop the submission.
 
 ---@class Naive.PrepareEvent: Naive.SessionEvent
@@ -1041,6 +1041,7 @@
 
 ---@class Naive.MoveEvent: Naive.SessionEvent
 ---@field from string Previous directory.
+---@field from_root string Previous project root.
 ---@field followed boolean Whether the agent was already there.
 
 ---@class Naive.BackendEvent: Naive.SessionEvent

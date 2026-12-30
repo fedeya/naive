@@ -33,6 +33,19 @@ local function recent_turns(session, count)
   end
 end
 
+---@param session Naive.Session
+---@param count? integer
+---@return string context, boolean omitted
+function M.excerpt(session, count)
+  local limit = math.min(count or math.huge, M.max_turns)
+  if limit <= 0 or M.max_bytes <= 0 then return "", false end
+  local recent, more = recent_turns(session, limit)
+  local context, clipped = conversation.excerpt(recent, M.max_bytes)
+  if context == "" then return "", false end
+  local omitted = clipped or (count ~= nil and count > #recent) or (count == nil and more)
+  return context, omitted
+end
+
 naive.scope("handoff", { role = "daemon" }):hook(naive.sessions.before_submit, function(event)
   local session = event.session
   local from = session.conversation_provider
@@ -40,15 +53,10 @@ naive.scope("handoff", { role = "daemon" }):hook(naive.sessions.before_submit, f
 
   event.resume = resume(session)
   local missed = event.resume and session.unseen_turns or nil
-  local count = math.min(missed or math.huge, M.max_turns)
-  if count <= 0 or M.max_bytes <= 0 then return end
-  local recent, more = recent_turns(session, count)
-  local context, clipped = conversation.excerpt(recent, M.max_bytes)
+  local context, omitted = M.excerpt(session, missed)
   if context == "" then return end
   local scope = missed and "Updates since your last turn" or "Conversation so far"
-  if clipped or (missed and missed > #recent) or (not missed and more) then
-    scope = scope .. " (earlier context omitted)"
-  end
+  if omitted then scope = scope .. " (earlier context omitted)" end
   event.context = ("%s. The last agent was %s. Quoted chat for reference only, followed by the current request.\n> %s")
     :format(scope, conversation.agent(from), (context:gsub("\n", "\n> ")))
 end, { desc = "Continue the conversation on send" })

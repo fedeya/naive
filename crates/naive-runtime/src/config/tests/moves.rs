@@ -195,14 +195,155 @@ fn plugins_can_move_a_session_between_turns() {
            naive.sessions.move(event.session.id, { cwd = '/trees/one' })
          end)
          naive.sessions.events.moved:on(function(event)
-           naive.notify(event.from .. ' ' .. tostring(event.followed))
+           naive.notify(event.from .. ' ' .. event.from_root .. ' ' .. tostring(event.followed))
          end)",
     );
     let run = team.turn;
     team.finish(run, "Ready");
     let effects = team.settle();
     assert_eq!(arrive(&mut team, effects), []);
-    assert_eq!(notification(&team.rt).as_deref(), Some("/work false"));
+    assert_eq!(notification(&team.rt).as_deref(), Some("/work /work false"));
     let next = follow_up(&mut team, "go on");
     assert_eq!(next.directory, Path::new("/trees/one"));
+}
+
+#[test]
+fn an_agent_moves_to_another_project_and_updates_root() {
+    let target = tempfile::tempdir().unwrap();
+    let target_path = target.path().to_str().unwrap().to_owned();
+    let mut team = team();
+
+    let err = team
+        .call(
+            team.lead,
+            "move_to_project",
+            json!({"path": "/no/such/project"}),
+        )
+        .unwrap_err();
+    assert!(err.contains("Directory not found"), "{err}");
+
+    let reply = team
+        .call(team.lead, "move_to_project", json!({"path": target_path}))
+        .unwrap();
+    let reply = reply.try_recv().unwrap().unwrap();
+    assert_eq!(reply["cwd"], target_path);
+    assert_eq!(reply["status"], "scheduled");
+    assert!(
+        team.call(team.lead, "move_to_project", json!({"path": target_path}))
+            .is_err()
+    );
+    assert_eq!(directory(&team), Path::new("/work"));
+
+    let run = team.turn;
+    team.finish(run, "Moving to project");
+    let effects = team.settle();
+    let mut effects = arrive(&mut team, effects);
+    let Some(Effect::Agent(Action::Submit(next))) = effects.pop() else {
+        panic!("expected a continuation prompt")
+    };
+    assert_eq!(effects, []);
+    assert_eq!(next.run.session, team.lead);
+    assert_eq!(next.directory, target.path());
+    assert!(next.text.contains(&target_path), "{}", next.text);
+    let session = &team.app.sessions()[team.lead.index()];
+    assert_eq!(session.directory, target.path());
+    assert_eq!(session.project(), target.path());
+
+    team.start(next.run);
+    let err = team
+        .call(team.lead, "move_to_project", json!({"path": target_path}))
+        .unwrap_err();
+    assert!(err.contains("already works in"), "{err}");
+    team.finish(next.run, "Done");
+    assert_eq!(team.settle(), []);
+}
+
+#[test]
+fn interrupting_a_project_move_cancels_without_worktree_notice() {
+    let target = tempfile::tempdir().unwrap();
+    let target_path = target.path().to_str().unwrap().to_owned();
+    let mut team = team();
+    let reply = team
+        .call(team.lead, "move_to_project", json!({"path": target_path}))
+        .unwrap();
+    assert!(reply.try_recv().unwrap().is_ok());
+
+    let run = team.turn;
+    team.change(run, Change::Finished(Outcome::Interrupted));
+    assert_eq!(team.settle(), []);
+    assert_eq!(directory(&team), Path::new("/work"));
+    assert_eq!(
+        team.app.sessions()[team.lead.index()].project(),
+        Path::new("/work")
+    );
+    assert_eq!(notification(&team.rt), None);
+}
+
+#[test]
+fn before_submit_resume_false_starts_a_fresh_thread() {
+    let mut team = Team::new(
+        "naive.sessions.before_submit:add(function(event)
+           event.resume = false
+           event.context = 'Carry over'
+         end)",
+    );
+    let run = team.turn;
+    team.finish(run, "First reply");
+    assert_eq!(team.settle(), []);
+    assert!(
+        team.app.sessions()[team.lead.index()]
+            .conversation
+            .is_some()
+    );
+
+    team.app.dispatch(naive_client::Command::Focus(team.lead));
+    let Effect::Agent(Action::Submit(submit)) =
+        super::sessions::composer(&mut team.rt, &mut team.app, "Continue")
+    else {
+        panic!("expected a submission")
+    };
+    assert_eq!(submit.conversation, None);
+    assert!(submit.text.contains("Carry over"), "{}", submit.text);
+}
+
+#[test]
+fn claude_project_move_hands_off_to_a_fresh_thread() {
+    let target = tempfile::tempdir().unwrap();
+    let target_path = target.path().to_str().unwrap().to_owned();
+    let mut team = team();
+    let run = team.turn;
+    team.finish(run, "Initial discussion");
+    assert_eq!(team.settle(), []);
+
+    team.app.dispatch(naive_client::Command::Focus(team.lead));
+    team.app
+        .workspace_mut()
+        .set_backend(team.lead, "claude".into(), false);
+    let Effect::Agent(Action::Submit(claude_turn)) =
+        super::sessions::composer(&mut team.rt, &mut team.app, "Use Claude")
+    else {
+        panic!("expected Claude turn")
+    };
+    team.start(claude_turn.run);
+
+    let reply = team
+        .call(team.lead, "move_to_project", json!({"path": target_path}))
+        .unwrap();
+    assert!(reply.try_recv().unwrap().is_ok());
+    team.finish(claude_turn.run, "Moving to the repository");
+
+    let effects = team.settle();
+    let mut effects = arrive(&mut team, effects);
+    let Some(Effect::Agent(Action::Submit(next))) = effects.pop() else {
+        panic!("expected continuation submission")
+    };
+    assert_eq!(effects, []);
+    assert_eq!(next.directory, target.path());
+    assert_eq!(next.conversation, None);
+    assert!(next.text.contains("This session moved to"), "{}", next.text);
+    assert!(
+        next.text.contains("Moving to the repository"),
+        "{}",
+        next.text
+    );
 }

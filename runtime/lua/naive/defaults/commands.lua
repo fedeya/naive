@@ -6,6 +6,7 @@ local windows = require("naive.windows")
 
 arguments.command("new", pickers.new_session, "New session")
 arguments.command("scratch", require("naive.projects").scratch, "New session without a project")
+arguments.command("move", pickers.move, "Move session to a project")
 add("smart", pickers.smart, "Switch session or project")
 add("sessions", pickers.sessions, "Find session")
 local jumplist = require("naive.jumplist")

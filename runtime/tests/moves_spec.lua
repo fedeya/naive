@@ -1,13 +1,32 @@
 local t = require("test")
 require("naive.opencode_moves")
+require("naive.claude_moves")
 
 local link = "naive:opencode:move"
+local claude_link = "naive:claude:handoff"
 
-local function fixture(provider)
+local function fixture(provider, opts)
+  opts = opts or {}
   local session = {
-    id = 1, provider = provider, conversation_provider = provider, native_id = "ses_1", cwd = "/trees/one", links = {},
+    id = 1,
+    provider = provider,
+    conversation_provider = opts.conversation_provider or provider,
+    native_id = opts.native_id ~= false and (opts.native_id or "ses_1") or nil,
+    unseen_turns = opts.unseen_turns,
+    cwd = opts.cwd or "/trees/one",
+    root = opts.root or "/work",
+    links = {},
   }
+  naive.sessions.list = function() return { session } end
   naive.sessions.set_link = function(_, key, value) session.links[key] = value end
+  naive.sessions.turns = function()
+    return {
+      {
+        index = 1, uuid = "t1", accepted = true, prompt = "Look at the bug",
+        items = { { kind = "message", text = "Found the root cause" } },
+      },
+    }
+  end
   naive.defer = function(_, fn) fn() end
   local commands, result = {}, { code = 0, stdout = "", stderr = "" }
   naive.system = function(command) commands[#commands + 1] = command return result end
@@ -16,7 +35,7 @@ end
 
 t.it("moves the OpenCode session once, before the next prompt", function()
   local session, commands = fixture("opencode")
-  naive.sessions.events.moved:emit({ session = session, from = "/work", followed = false })
+  naive.sessions.events.moved:emit({ session = session, from = "/work", from_root = "/work", followed = false })
   t.eq("pending", session.links[link])
   t.eq(0, #commands)
   naive.sessions.before_submit:run({ session = session, text = "go on" })
@@ -40,10 +59,61 @@ end)
 
 t.it("leaves other agents and followed moves alone", function()
   local session = fixture("codex")
-  naive.sessions.events.moved:emit({ session = session, from = "/work", followed = false })
+  naive.sessions.events.moved:emit({ session = session, from = "/work", from_root = "/work", followed = false })
   t.eq(nil, session.links[link])
   local other = fixture("opencode")
   other.links[link] = "pending"
-  naive.sessions.events.moved:emit({ session = other, from = "/work", followed = true })
+  naive.sessions.events.moved:emit({ session = other, from = "/work", from_root = "/work", followed = true })
   t.eq(nil, other.links[link])
+end)
+
+t.it("hands off a Claude session to a fresh thread when its project changes", function()
+  local session = fixture("claude", { cwd = "/pro/app", root = "/pro/app", native_id = "c1" })
+  naive.sessions.events.moved:emit({
+    session = session, from = "/data/.naive-scratch-12345678", from_root = "/data/.naive-scratch-12345678", followed = false,
+  })
+  t.eq("c1", session.links[claude_link])
+
+  local event = naive.sessions.before_submit:run({ session = session, text = "continue" })
+  t.eq(false, event.resume)
+  assert(event.context and event.context:find("This session moved to /pro/app", 1, true), event.context)
+  assert(event.context:find("Look at the bug", 1, true), event.context)
+  assert(event.context:find("Found the root cause", 1, true), event.context)
+
+  session.native_id = "c2"
+  naive.sessions.events.started:emit({ session = session, turn_uuid = "t2" })
+  t.eq(nil, session.links[claude_link])
+
+  local second = naive.sessions.before_submit:run({ session = session, text = "next" })
+  t.eq(nil, second.resume)
+  t.eq(nil, second.context)
+end)
+
+t.it("keeps resuming a Claude session when moving within the same project", function()
+  local session = fixture("claude", { cwd = "/trees/one", root = "/pro/app", native_id = "c1" })
+  naive.sessions.events.moved:emit({
+    session = session, from = "/pro/app", from_root = "/pro/app", followed = false,
+  })
+  t.eq(nil, session.links[claude_link])
+  local event = naive.sessions.before_submit:run({ session = session, text = "continue" })
+  t.eq(nil, event.resume)
+  t.eq(nil, event.context)
+end)
+
+t.it("skips Claude handoff when no thread has started yet", function()
+  local session = fixture("claude", { cwd = "/pro/app", root = "/pro/app", native_id = false })
+  naive.sessions.events.moved:emit({
+    session = session, from = "/data/.naive-scratch-12345678", from_root = "/data/.naive-scratch-12345678", followed = false,
+  })
+  t.eq(nil, session.links[claude_link])
+end)
+
+t.it("prevents resuming a stale scratch Claude thread after switching providers and back", function()
+  local session = fixture("claude", {
+    conversation_provider = "codex", cwd = "/pro/app", root = "/pro/app", native_id = "x1", unseen_turns = 1,
+  })
+  session.links[claude_link] = "c1"
+  local event = naive.sessions.before_submit:run({ session = session, text = "back to claude" })
+  t.eq(false, event.resume)
+  assert(event.context:find("This session moved to /pro/app", 1, true), event.context)
 end)

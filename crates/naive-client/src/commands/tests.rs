@@ -87,8 +87,31 @@ fn edits_survive_intervening_changes_and_failed_edits_stay_local() {
     for value in [Some("open"), Some("merged"), None] {
         assert!(app.set_link(id, "pr".into(), value.map(str::to_owned)));
     }
-    let (token, _) = app.relocate(id, "relative".into(), false).unwrap();
+    let (token, _) = app
+        .relocate(id, "relative".into(), MoveProject::Keep, false)
+        .unwrap();
     app.update(Msg::Resolved(token, Ok("/resolved".into())));
+    let (token, _) = app
+        .relocate(id, "/other".into(), MoveProject::Directory, false)
+        .unwrap();
+    app.update(Msg::Resolved(token, Ok("/other".into())));
+    assert_eq!(
+        app.current().unwrap().project(),
+        std::path::Path::new("/other")
+    );
+    let (token, _) = app
+        .relocate(
+            id,
+            "/trees/x".into(),
+            MoveProject::Path("/main".into()),
+            false,
+        )
+        .unwrap();
+    app.update(Msg::Resolved(token, Ok("/trees/x".into())));
+    assert_eq!(
+        app.current().unwrap().project(),
+        std::path::Path::new("/main")
+    );
     assert!(app.delete(id));
     assert_eq!(
         app.take_workspace_commands(),
@@ -115,7 +138,18 @@ fn edits_survive_intervening_changes_and_failed_edits_stay_local() {
             link(None),
             MoveSession {
                 session,
-                cwd: "/resolved".into()
+                cwd: "/resolved".into(),
+                project: None,
+            },
+            MoveSession {
+                session,
+                cwd: "/other".into(),
+                project: Some("/other".into()),
+            },
+            MoveSession {
+                session,
+                cwd: "/trees/x".into(),
+                project: Some("/main".into()),
             },
             DeleteSession { session }
         ]
