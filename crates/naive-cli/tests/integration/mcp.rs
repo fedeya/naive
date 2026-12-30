@@ -96,14 +96,29 @@ async fn exercise() {
     assert_eq!(info["serverInfo"]["name"], "naive");
     let list = request(2, "tools/list", json!({})).await;
     let listed_tools = list["tools"].as_array().unwrap();
-    assert_eq!(listed_tools.len(), 20);
+    assert_eq!(listed_tools.len(), 26);
     let delegate = listed_tools
         .iter()
-        .find(|tool| tool["name"] == "delegate_task");
+        .find(|tool| tool["name"] == "delegate_task")
+        .unwrap();
+    assert_eq!(delegate["inputSchema"]["required"], json!(["task"]));
+    assert_eq!(delegate["annotations"]["readOnlyHint"], json!(false));
+    assert_eq!(delegate["annotations"]["destructiveHint"], json!(true));
+    let list_sessions = listed_tools
+        .iter()
+        .find(|tool| tool["name"] == "list_sessions")
+        .unwrap();
+    assert_eq!(list_sessions["annotations"]["readOnlyHint"], json!(true));
     assert_eq!(
-        delegate.unwrap()["inputSchema"]["required"],
-        json!(["task"])
+        list_sessions["annotations"]["destructiveHint"],
+        json!(false)
     );
+    let pr_read = listed_tools
+        .iter()
+        .find(|tool| tool["name"] == "pull_request_read")
+        .unwrap();
+    assert_eq!(pr_read["annotations"]["readOnlyHint"], json!(true));
+    assert_eq!(pr_read["annotations"]["openWorldHint"], json!(true));
     let link = json!({"name":"link_pull_request","arguments":{"url":url}});
     let bad = request(
         3,
@@ -159,17 +174,18 @@ async fn exercise() {
     expanded.push(json!({
         "name": "custom_plugin_tool",
         "description": "Added between turns",
-        "inputSchema": {"type": "object", "properties": {}}
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"title": "Custom plugin", "readOnlyHint": true}
     }));
     let updated = server.configuration(session, expanded).unwrap();
     assert!(updated.changed);
     let refreshed_list = request(12, "tools/list", json!({})).await;
     let refreshed_tools = refreshed_list["tools"].as_array().unwrap();
-    assert!(
-        refreshed_tools
-            .iter()
-            .any(|tool| tool["name"] == "custom_plugin_tool")
-    );
+    let custom = refreshed_tools
+        .iter()
+        .find(|tool| tool["name"] == "custom_plugin_tool")
+        .unwrap();
+    assert_eq!(custom["annotations"]["readOnlyHint"], json!(true));
     assert_eq!(app.sessions()[0].links[url], "linked");
     assert!(app.current().unwrap().links.is_empty());
     assert_eq!(app.current().unwrap().id, other);

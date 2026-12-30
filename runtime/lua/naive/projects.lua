@@ -141,7 +141,7 @@ function M.recent()
       if not index then
         list[#list + 1] = session
         by_root[root] = #list
-      elseif session.visited >= list[index].visited then
+      elseif (session.visited or 0) >= (list[index].visited or 0) then
         list[index] = session
       end
     end

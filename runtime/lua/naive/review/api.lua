@@ -103,7 +103,7 @@ local overview = [[
                 id name status conclusion startedAt completedAt detailsUrl
                 checkSuite { status conclusion workflowRun { id runNumber workflow { name } } }
               }
-              ... on StatusContext { id context state }
+              ... on StatusContext { id context state targetUrl }
             }
           } } } }
         }

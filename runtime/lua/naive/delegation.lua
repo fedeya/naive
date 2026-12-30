@@ -180,7 +180,7 @@ local function start(ctx, args, prompt, reports)
       session_id = child.uuid, agent = agent, model = model and model.value,
       permissions = chosen.permissions, isolation = isolated and "worktree" or "none",
       cwd = not isolated and child.cwd or nil,
-      next = reports and "Naive will send you the result in a new message. Do not poll." or nil,
+      next = reports and "Continue other work or end your turn. Naive will send you the result in a new message. Do not poll." or nil,
     }
   end)
 end
@@ -224,7 +224,7 @@ local function task(ctx, uuid)
   return child
 end
 
-local waiting, added = {}, {}
+local waiting, added, pending_settle = {}, {}, {}
 
 ---@param list table<Naive.SessionId, Naive.AgentPrompt[]>
 ---@param id Naive.SessionId
@@ -366,6 +366,69 @@ function M.stop(ctx, args)
   return { session_id = child.uuid, status = "stopping" }
 end
 
+---@param ctx Naive.AgentContext
+---@param args {session_id: string}
+function M.interrupt(ctx, args)
+  local session = assert(naive.sessions.list({ id = ctx.session, writable = true })[1], "Unknown session")
+  local target = assert(args.session_id and naive.sessions.list({ uuid = args.session_id, writable = true })[1], "Unknown session")
+  assert(target.id ~= session.id, "Choose another session")
+  assert(not (target.parent == session.id and target.links[report]), "Use stop_task to stop a delegated task")
+  reaches(session, target)
+  if not target.busy then
+    return { session_id = target.uuid, status = target.status, interrupted = false }
+  end
+  assert(target.ready, "That session is still preparing its worktree. Try again shortly.")
+  local id = target.id
+  naive.defer(0, function()
+    local now = naive.sessions.list({ id = id, writable = true })[1]
+    if not now or not now.busy then return end
+    if not naive.sessions.interrupt(now.id) then
+      naive.notify("Could not interrupt " .. (now.title or "session"))
+    end
+  end, true)
+  return { session_id = target.uuid, status = "interrupting", interrupted = true }
+end
+
+---@param ctx Naive.AgentContext
+---@param args {session_id?: string, settled?: boolean}
+function M.settle(ctx, args)
+  local session = assert(naive.sessions.list({ id = ctx.session, writable = true })[1], "Unknown session")
+  local settled = args.settled ~= false
+  local target = session
+  if args.session_id and args.session_id ~= session.uuid then
+    target = assert(naive.sessions.list({ uuid = args.session_id, writable = true })[1], "Unknown session")
+    reaches(session, target)
+    if settled then
+      assert(not target.busy and target.status ~= "needs_input" and not moves.pending(target.id),
+        "Wait for or interrupt that session before settling it")
+    end
+    local id = target.id
+    naive.defer(0, function()
+      local now = naive.sessions.list({ id = id, writable = true })[1]
+      if not now then return end
+      reaches(session, now)
+      if settled and (now.busy or now.status == "needs_input" or moves.pending(now.id)) then return end
+      naive.sessions.set_stage(id, settled and "settled" or nil)
+    end, true)
+    return { session_id = target.uuid, settled = settled, stage = settled and "settled" or nil }
+  end
+  if not settled then
+    pending_settle[session.id] = nil
+    if session.stage == "settled" then
+      local id = session.id
+      naive.defer(0, function()
+        if naive.sessions.list({ id = id, writable = true })[1] then naive.sessions.set_stage(id) end
+      end, true)
+    end
+    return { session_id = session.uuid, settled = false }
+  end
+  pending_settle[session.id] = true
+  return {
+    session_id = session.uuid, settled = true, settles_when_turn_ends = true,
+    next = "This session will settle when your turn finishes.",
+  }
+end
+
 local outcomes = { done = "completed", interrupted = "interrupted", error = "failed" }
 
 local function answer(child, budget)
@@ -505,11 +568,20 @@ function M.deliver(id)
   naive.sessions.follow_up(id, prompt.text, { origin = prompt.origin })
 end
 
-local function deliver_pending(id)
+local function deliver_pending(id, outcome)
+  local wants_settle
+  if outcome ~= nil then
+    wants_settle = pending_settle[id]
+    pending_settle[id] = nil
+  end
   if M.flush(id) then return end
   local session = naive.sessions.list({ id = id })[1]
   if not session then return end
   if session.parent and session.links[report] == "pending" then M.deliver(session.parent) end
+  if wants_settle and outcome == "completed" and not session.busy and not moves.pending(id)
+    and #finished(id) == 0 and naive.sessions.list({ id = id, writable = true })[1] then
+    naive.sessions.set_stage(id, "settled")
+  end
   naive.defer(0, function() M.deliver(id) end, true)
 end
 
@@ -535,7 +607,7 @@ group:on(naive.sessions.events.finished, function(event)
   for _, item in ipairs(turn and turn.items or {}) do
     if item.kind == "prompt" then relate_authors(turn, item) end
   end
-  deliver_pending(id)
+  deliver_pending(id, event.outcome)
 end, { desc = "Deliver messages and task results" })
 
 group:on(naive.sessions.events.synced, function(event)
@@ -543,7 +615,7 @@ group:on(naive.sessions.events.synced, function(event)
   if waiting[id] and not naive.sessions.turns(id, { last = 0 }) then
     return naive.sessions.load(id, function() deliver_pending(id) end)
   end
-  deliver_pending(id)
+  deliver_pending(id, event.outcome)
 end, { desc = "Resume delivery after history sync" })
 
 return M

@@ -25,9 +25,13 @@ t.describe("Skills", function()
     t.eq(dir .. "/plugin/skills/changelog", skills[3].dir)
     t.eq("Update CHANGELOG.md for a user-visible change. Use it #before opening a pull request.",
       skills[3].description)
-    local _, text = naive.tools.describe(app:current())
+    local session = app:current()
+    local _, text = naive.tools.describe(session)
+    local intro = session.provider ~= ""
+      and ("You are running in Naive through " .. session.provider .. ". Naive tools operate on this session. Ordinary coding tasks need no Naive tools.")
+      or "You are running in Naive. Naive tools operate on this session. Ordinary coding tasks need no Naive tools."
     t.eq(table.concat({
-      "You are running in Naive. Naive tools operate on this session.",
+      intro,
       "",
       naive.skills.intro,
       "- release-notes: Write release notes from merged pull requests. Use before tagging a version. ("

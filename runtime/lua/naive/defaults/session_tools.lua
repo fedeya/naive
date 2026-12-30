@@ -1,4 +1,5 @@
 local conversation = require("naive.conversation")
+local projects = require("naive.projects")
 
 local scope = { type = "boolean", description = "Include other projects. Defaults to the calling session's project." }
 local offset = { type = "integer", minimum = 0, description = "Skip this many entries, newest first." }
@@ -57,7 +58,7 @@ local function select_sessions(ctx, args)
   return selected
 end
 
-local function register(name, description, properties, required, run)
+local function register(name, description, properties, required, run, instructions)
   properties.all_projects = scope
   properties.project = { type = "string", description = "Exact project name or absolute project root. Omit all_projects when set." }
   if name ~= "read_session" then
@@ -67,6 +68,11 @@ local function register(name, description, properties, required, run)
   end
   naive.tools.register(name, {
     description = description,
+    instructions = instructions,
+    annotations = {
+      title = name:gsub("_", " "):gsub("^%l", string.upper),
+      read_only = true, destructive = false, idempotent = true, open_world = false,
+    },
     input_schema = {
       type = "object", properties = properties, required = required, additionalProperties = false,
     },
@@ -152,7 +158,7 @@ register("read_session", "Read a page of quoted chat from a Naive session, oldes
     end
   end
   error("Unknown session in this scope")
-end)
+end, [[When the user references another session such as @[title](session:UUID), call read_session before answering about it (pass all_projects=true if it belongs to another project). To look back past a compaction in this session, find your own session_id with list_sessions and call read_session instead of reading transcript files on disk.]])
 
 local function match_metadata(row, query)
   for _, key in ipairs({ "title", "branch", "project", "cwd" }) do
@@ -259,3 +265,67 @@ register("search_sessions", "Find other Naive sessions by literal text in titles
     return scan()
   end)
 end)
+
+local project_fields = {
+  query = { type = "string", description = "Case-insensitive text in the project name or path." },
+  open_only = { type = "boolean", description = "Only projects that currently have an open session in Naive." },
+  limit = { type = "integer", minimum = 1, maximum = 100, description = "Results per page. Defaults to 50." },
+  offset = offset,
+}
+
+naive.tools.register("list_projects", {
+  description = "List projects known to Naive, with open projects first. Use it to find a project path or name.",
+  annotations = { title = "List projects", read_only = true, destructive = false, idempotent = true, open_world = false },
+  input_schema = { type = "object", properties = project_fields, additionalProperties = false },
+  run = function(ctx, args)
+    for key, value in pairs(args) do
+      local field = assert(project_fields[key], "Unknown argument: " .. key)
+      if field.type == "integer" then
+        assert(math.type(value) == "integer" and value >= field.minimum
+          and (not field.maximum or value <= field.maximum), "Invalid " .. key)
+      elseif field.type == "string" then
+        assert(type(value) == "string" and value:find("%S"), "Invalid " .. key)
+      else
+        assert(type(value) == field.type, "Invalid " .. key)
+      end
+    end
+    local query = args.query and naive.str.lower(args.query)
+    local function finish(items)
+      local matches = {}
+      for _, item in ipairs(items) do
+        local text = naive.str.lower(item.name .. "\n" .. item.path)
+        if (not args.open_only or item.open) and (not query or text:find(query, 1, true)) then
+          matches[#matches + 1] = item
+        end
+      end
+      local rows = naive.json.decode("[]")
+      local start = math.min(args.offset or 0, #matches)
+      local last = math.min(#matches, start + (args.limit or 50))
+      for i = start + 1, last do
+        local item = matches[i]
+        rows[#rows + 1] = {
+          name = item.name, path = item.path, open = item.open,
+          current = item.path == ctx.root,
+        }
+      end
+      return { projects = rows, total = #matches, next_offset = last < #matches and last or nil }
+    end
+    if args.open_only then
+      local items = {}
+      for _, s in ipairs(projects.recent()) do
+        if not s.host then
+          items[#items + 1] = { name = s.root:match("([^/]+)/?$") or s.root, path = s.root, open = true }
+        end
+      end
+      return finish(items)
+    end
+    local found, deadline = nil, os.time() + 15
+    naive.defer(0, function() projects.list(function(items) found = items end) end, true)
+    local function check()
+      if found then return finish(found) end
+      if os.time() >= deadline then error("Project discovery timed out", 0) end
+      return naive.tools.wait(50, check)
+    end
+    return check()
+  end,
+})

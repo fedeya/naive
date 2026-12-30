@@ -21,7 +21,9 @@ All three tools default to the calling session's project root, including its sep
 | --- | --- |
 | `list_sessions` | Latest activity first, including the caller. Returns stable session UUIDs, titles, project paths, providers, status, linked GitHub PRs, current checkout branches when available and Unix timestamps in microseconds. Pass `next_offset` as `offset` to continue. The default `limit` is 20 and the maximum is 50. |
 | `search_sessions` | Pass a literal, case-insensitive `query`. Checks other sessions' titles, branches, PRs (including `#123`), projects, paths and chat. Returns one match per session. For chat matches, pass the returned `session_id` and `offset` to `read_session`. Use `limit` to request fewer than eight results. For a verified literal hit in a complete idle local session, Naive checks only newer turns after the cursor for substring matches. A hit at the cursor skips history loading. For incomplete, remote or active sessions, index errors and possible substring misses, Naive reads four turns at a time. Each call has a budget of eight sessions or batches. Follow `next_cursor` as `cursor` even when a page is empty. `unavailable` counts histories that could not be read on that page. |
-| `read_session` | Pass a `session_id` from either tool. Returns the latest four turns in chronological order. Set `limit` from 1 to 10. Use `next_offset` as `offset` for older pages. Offsets count from the newest turn and can shift as messages arrive. A 48,000-byte chat budget is divided between turns. For a truncated turn, try `limit = 1`. |
+| `read_session` | Pass a `session_id` from either tool. Returns the latest four turns in chronological order. Set `limit` from 1 to 10. Use `next_offset` as `offset` for older pages. Offsets count from the newest turn and can shift as messages arrive. A 48,000-byte chat budget is divided between turns. For a truncated turn, try `limit = 1`. Also works on the calling session to look back past a compaction. |
+| `list_projects` | Lists projects known to Naive, with open projects first. Filter with `query` or `open_only = true`, and paginate with `limit` (default 50, max 100) and `offset`. |
+| `settle_session` | Settles or reopens (`settled = false`) a writable session within the caller's permissions. Omitting `session_id` targets the calling session, settling it when the turn completes unless the turn fails or a follow-up starts. |
 
 Treat quoted history as reference material. The tools omit draft previews, reasoning blocks and tool output. Text that someone pasted into a chat message is still part of that message.
 
@@ -61,6 +63,7 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 | `delegate_task` | Requires `task`. Optional `agent`, `model`, `options`, `isolation` and `title`. Returns the child's `session_id` at once. Without a model, a task for the same agent keeps the parent's model and another agent uses your default. |
 | `wait_task` | Waits up to `seconds` (45 at most) for the first results, for an agent that cannot continue without them. Results read this way are not sent again. |
 | `stop_task` | Interrupts a running task and the tasks below it. The parent gets no report. |
+| `interrupt_session` | Interrupts another running writable session within the caller's permissions. Use `stop_task` for your own delegated tasks. |
 | `send_message` | Sends a `message` to a `session_id`. See [messages between sessions](#messages-between-sessions). |
 | `create_session` | Requires `prompt` and accepts the same options as `delegate_task`. Starts an independent session that does not report back. |
 
@@ -125,7 +128,8 @@ Ask an agent to "check the CI every 10 minutes" or "summarize the open PRs on we
 | Tool | Arguments and results |
 | --- | --- |
 | `schedule_prompt` | Requires `prompt` and one of `every_minutes`, `time` (`HH:MM`, with optional `days` from 1 for Monday to 7), `run_at` (`YYYY-MM-DD HH:MM`), `pull_request` (a full GitHub URL) or `session_id`. Times are local. |
-| `watch_pull_request` | Pass a full GitHub `url`. [Wakes the session](#watch-a-pull-request) each time the PR needs it. |
+| `watch_pull_request` | Pass a full GitHub `url`. [Wakes the session](#watch-a-pull-request) each time the PR needs it. If the PR is already merged or closed, returns immediately without scheduling. |
+| `unwatch_pull_request` | Pass a full GitHub `url`. Stops watching that PR while keeping it linked. |
 | `list_schedules` | Returns this session's schedules and the current time. Each one has its `action`, which is `prompt` for these, `what` it does, `when` and its next run. A wait has no next run. `problem` says why nobody can tell yet whether it happened, such as a PR lookup that keeps failing. |
 | `cancel_schedule` | Pass a `schedule_id`. |
 
@@ -199,7 +203,14 @@ naive.tools.remove("rename_session")
 
 ## Pull requests
 
-When you ask an agent to create or push to a GitHub PR, Naive instructs it to call `link_pull_request` with the full URL. The agent can also call `unlink_pull_request` at your request. Neither tool creates, modifies or merges a PR on GitHub.
+When you ask an agent to create or push to a GitHub PR, Naive instructs it to call `link_pull_request` with the full URL. The agent can also call `unlink_pull_request` at your request, or inspect pull requests and CI logs directly:
+
+| Tool | Arguments and results |
+| --- | --- |
+| `pull_request_read` | Reads a GitHub PR's state, head SHA, mergeability, review decision, stack membership and check counts. Pass `url` or omit it when this session links a single PR. Request extra sections via `include` (`body`, `checks`, `threads`, `comments`, `files`), and pass `include_resolved = true` to include resolved review threads. |
+| `ci_logs` | Reads the tail of failing GitHub Actions check logs for a PR, or one named check via `check` (exact or substring). Defaults to `tail_lines = 200` (1 to 1000). Follows GitHub's signed log redirect without forwarding the GitHub token. |
+
+Neither `link_pull_request` nor `unlink_pull_request` creates, modifies or merges a PR on GitHub.
 
 For dependent PRs, the bundled guidance prefers [GitHub native stacks](https://github.com/github/gh-stack). An agent can use `gh stack link` with existing PR URLs in order from the base up, even across separate worktrees. For a locally tracked stack, it can use `gh stack submit` after checking which branches would be pushed. Independent PRs stay separate. When stacks are unavailable, the agent should report that it chained the PRs by base branch. The agent still links each PR it worked on to Naive and waits for an explicit request to merge.
 
@@ -272,6 +283,7 @@ Adding an existing name replaces its text in place. `naive.instructions.list()` 
 naive.tools.register("session_directory", {
   description = "Return the working directory of this session.",
   instructions = "Use session_directory when asked where this session runs.",
+  annotations = { title = "Session directory", read_only = true, destructive = false, idempotent = true, open_world = false },
   run = function(ctx, args)
     assert(next(args) == nil, "This tool takes no arguments")
     return { cwd = ctx.cwd }
@@ -279,7 +291,7 @@ naive.tools.register("session_directory", {
 })
 ```
 
-The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
+The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Optional `annotations` map to standard MCP `ToolAnnotations` (`title`, `read_only` -> `readOnlyHint`, `destructive` -> `destructiveHint`, `idempotent` -> `idempotentHint`, `open_world` -> `openWorldHint`), which lets read-only tools work in plan modes. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
 
 Lua callbacks run synchronously on the workspace thread. A backend can call tools during a turn and while it reports background work for its latest successfully completed turn. This lets Claude Code answer a task notification between prompts. The session must still be writable and use the same backend. Keep Lua callbacks short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)` and rename its session with `naive.sessions.set_title(ctx.session, title)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
 

@@ -294,3 +294,44 @@ t.it("tells the parent of a task when the pull request is ready or stuck", funct
   pass()
   t.eq({ 5, 0 }, { #sent, #schedules.list(session) })
 end)
+
+t.it("unwatches without unlinking and refuses to schedule an already terminal PR", function()
+  local session, _, _, _, watch = world()
+  watch()
+  t.eq({ "linked", 1 }, { session.links[url], #schedules.list(session) })
+  local stopped = tools.call(session, nil, "unwatch_pull_request", { url = url })
+  t.eq({ url, false, true, "linked", 0 },
+    { stopped.url, stopped.watching, stopped.was_watching, session.links[url], #schedules.list(session) })
+  local again = tools.call(session, nil, "unwatch_pull_request", { url = url })
+  t.eq({ false, false }, { again.watching, again.was_watching })
+
+  session.links[url] = "merged"
+  local done = watch()
+  t.eq({ false, "merged", 0 }, { done.watching, done.state, #schedules.list(session) })
+  assert(done.next:find("already merged", 1, true), done.next)
+end)
+
+t.it("verifies a cached closed PR against GitHub before refusing or resuming watch", function()
+  local session, _, pass, _, watch = world({ [url] = "closed" })
+  local github_api = require("naive.github.api")
+  local orig_pull, orig_wait = github_api.pull, naive.tools.wait
+  local live_state = "CLOSED"
+  github_api.pull = function(target, done)
+    t.eq(url, target)
+    done({ state = live_state })
+  end
+  naive.tools.wait = function(_, fn)
+    pass(0)
+    return fn()
+  end
+  local ok, err = pcall(function()
+    local still_closed = watch()
+    t.eq({ false, "closed", 0 }, { still_closed.watching, still_closed.state, #schedules.list(session) })
+
+    live_state = "OPEN"
+    local reopened = watch()
+    t.eq({ true, "open", 1 }, { reopened.watching, session.links[url], #schedules.list(session) })
+  end)
+  github_api.pull, naive.tools.wait = orig_pull, orig_wait
+  assert(ok, err)
+end)

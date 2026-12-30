@@ -802,10 +802,18 @@
 ---@field links table<string, string>
 ---@field tools table<string, boolean>
 
+---@class Naive.ToolAnnotations
+---@field title? string Human-readable title shown by MCP clients.
+---@field read_only? boolean True when the tool does not modify state (sent as MCP readOnlyHint).
+---@field destructive? boolean True when updates may be destructive (sent as MCP destructiveHint).
+---@field idempotent? boolean True when repeating a call has no extra effect (sent as MCP idempotentHint).
+---@field open_world? boolean True when the tool interacts with external entities (sent as MCP openWorldHint).
+
 ---@class Naive.Tool
 ---@field cwd? string Restrict the tool to one absolute session directory.
 ---@field program? string Fixed absolute executable. Requires cwd and a run callback returning argument strings.
 ---@field description string
+---@field annotations? Naive.ToolAnnotations MCP tool annotations.
 ---@field input_schema? table JSON Schema for the tool arguments.
 ---@field instructions? string|fun(ctx: Naive.AgentContext): string?
 ---@field run fun(ctx: Naive.AgentContext, args: table): unknown
