@@ -40,12 +40,11 @@ t.it("prefers native stacks for dependent PRs and keeps the merge decision with 
   assert(instructions:find("Only merge on explicit request", 1, true))
 end)
 
-t.it("serializes MCP annotations and meta and rejects invalid fields at registration", function(app)
+t.it("serializes MCP annotations and rejects invalid fields at registration", function(app)
   app:open("/one")
   naive.tools.register("annotated_probe", {
     description = "Inspect state",
     annotations = { title = "Probe", read_only = true, destructive = false, idempotent = true, open_world = false },
-    meta = { ["anthropic/alwaysLoad"] = true },
     run = function() return "ok" end,
   })
   local tools = naive.tools.list("/one")
@@ -56,7 +55,6 @@ t.it("serializes MCP annotations and meta and rejects invalid fields at registra
   end
   t.eq({ title = "Probe", readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = false },
     probe.annotations)
-  t.eq({ ["anthropic/alwaysLoad"] = true }, probe._meta)
   t.eq(true, read_session.annotations.readOnlyHint)
   t.eq(false, read_session.annotations.destructiveHint)
   assert(not pcall(naive.tools.register, "bad_ann", {
@@ -64,9 +62,6 @@ t.it("serializes MCP annotations and meta and rejects invalid fields at registra
   }))
   assert(not pcall(naive.tools.register, "bad_ann_type", {
     description = "Bad", annotations = { read_only = "yes" }, run = function() end,
-  }))
-  assert(not pcall(naive.tools.register, "bad_meta", {
-    description = "Bad", meta = { [1] = true }, run = function() end,
   }))
 end)
 

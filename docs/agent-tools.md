@@ -284,7 +284,6 @@ naive.tools.register("session_directory", {
   description = "Return the working directory of this session.",
   instructions = "Use session_directory when asked where this session runs.",
   annotations = { title = "Session directory", read_only = true, destructive = false, idempotent = true, open_world = false },
-  meta = { ["anthropic/alwaysLoad"] = true },
   run = function(ctx, args)
     assert(next(args) == nil, "This tool takes no arguments")
     return { cwd = ctx.cwd }
@@ -292,7 +291,7 @@ naive.tools.register("session_directory", {
 })
 ```
 
-The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Optional `annotations` map to standard MCP `ToolAnnotations` (`title`, `read_only` -> `readOnlyHint`, `destructive` -> `destructiveHint`, `idempotent` -> `idempotentHint`, `open_world` -> `openWorldHint`), which lets read-only tools work in plan modes. Optional `meta` is forwarded as MCP `_meta`. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
+The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Optional `annotations` map to standard MCP `ToolAnnotations` (`title`, `read_only` -> `readOnlyHint`, `destructive` -> `destructiveHint`, `idempotent` -> `idempotentHint`, `open_world` -> `openWorldHint`), which lets read-only tools work in plan modes. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
 
 Lua callbacks run synchronously on the workspace thread. A backend can call tools during a turn and while it reports background work for its latest successfully completed turn. This lets Claude Code answer a task notification between prompts. The session must still be writable and use the same backend. Keep Lua callbacks short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)` and rename its session with `naive.sessions.set_title(ctx.session, title)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
 

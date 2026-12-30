@@ -24,17 +24,6 @@ local function wire_annotations(spec)
   if next(out) then return out end
 end
 
-local function wire_meta(meta)
-  if meta == nil then return nil end
-  assert(type(meta) == "table", "expected a table for tool meta")
-  local out = {}
-  for key, value in pairs(meta) do
-    assert(type(key) == "string" and key ~= "", "expected string keys in tool meta")
-    out[key] = value
-  end
-  if next(out) then return out end
-end
-
 ---@param name string
 ---@param spec Naive.Tool
 function M.register(name, spec)
@@ -42,7 +31,6 @@ function M.register(name, spec)
   assert(type(spec.run) == "function" and type(spec.description) == "string", "expected a tool description and callback")
   assert(not spec.input_schema or spec.input_schema.type == "object", "expected an object schema")
   wire_annotations(spec.annotations)
-  wire_meta(spec.meta)
   if spec.program then
     assert(type(spec.program) == "string" and spec.program:sub(1, 1) == "/", "expected an absolute program path")
     assert(type(spec.cwd) == "string" and spec.cwd:sub(1, 1) == "/", "program tools require an absolute cwd")
@@ -90,7 +78,6 @@ function M.list(cwd)
         name = name, description = spec.description,
         inputSchema = spec.input_schema or { type = "object", properties = {}, additionalProperties = false },
         annotations = wire_annotations(spec.annotations),
-        _meta = wire_meta(spec.meta),
       }
     end
   end

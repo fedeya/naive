@@ -175,8 +175,7 @@ async fn exercise() {
         "name": "custom_plugin_tool",
         "description": "Added between turns",
         "inputSchema": {"type": "object", "properties": {}},
-        "annotations": {"title": "Custom plugin", "readOnlyHint": true},
-        "_meta": {"anthropic/alwaysLoad": true}
+        "annotations": {"title": "Custom plugin", "readOnlyHint": true}
     }));
     let updated = server.configuration(session, expanded).unwrap();
     assert!(updated.changed);
@@ -187,7 +186,6 @@ async fn exercise() {
         .find(|tool| tool["name"] == "custom_plugin_tool")
         .unwrap();
     assert_eq!(custom["annotations"]["readOnlyHint"], json!(true));
-    assert_eq!(custom["_meta"]["anthropic/alwaysLoad"], json!(true));
     assert_eq!(app.sessions()[0].links[url], "linked");
     assert!(app.current().unwrap().links.is_empty());
     assert_eq!(app.current().unwrap().id, other);

@@ -787,7 +787,6 @@
 ---@field program? string Fixed absolute executable. Requires cwd and a run callback returning argument strings.
 ---@field description string
 ---@field annotations? Naive.ToolAnnotations MCP tool annotations.
----@field meta? table<string, unknown> Extra MCP `_meta` entries (e.g. `["anthropic/alwaysLoad"] = true`).
 ---@field input_schema? table JSON Schema for the tool arguments.
 ---@field instructions? string|fun(ctx: Naive.AgentContext): string?
 ---@field run fun(ctx: Naive.AgentContext, args: table): unknown
