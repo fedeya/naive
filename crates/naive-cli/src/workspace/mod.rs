@@ -118,6 +118,7 @@ enum HistoryLoad {
 struct PendingHistory {
     id: u64,
     older_only: bool,
+    follow: bool,
     load: Option<HistoryLoad>,
 }
 
@@ -128,6 +129,9 @@ impl PendingHistory {
         {
             runtime.enqueue(match load {
                 HistoryLoad::Recent => app.load_history(id),
+                HistoryLoad::Follow if app.history_unsupported(app.backend(id)) => {
+                    app.load_history(id)
+                }
                 HistoryLoad::Follow => app.follow_history(id),
                 HistoryLoad::Older => app.load_older(id, 10),
             });
@@ -393,7 +397,10 @@ impl Hub {
                     E::TurnStarted(uuid, Box::new(s.shared_turn(&app.default_backend).unwrap()));
                 for (&peer, p) in &mut self.peers {
                     if p.sessions.contains_key(&uuid)
-                        && !self.pending.contains_key(&(peer, uuid))
+                        && self
+                            .pending
+                            .get(&(peer, uuid))
+                            .is_none_or(|request| request.older_only)
                         && p.session(uuid, &event)
                     {
                         self.resets.insert((peer, uuid));
@@ -450,6 +457,21 @@ impl Hub {
             if s.syncing || s.history == History::Loading || s.loading_older {
                 return true;
             }
+            let notice = if request.follow {
+                app.history_available(app.backend(sid)).err()
+            } else if !older && s.older_failed && s.turns.is_empty() {
+                s.conversation
+                    .as_ref()
+                    .and_then(|c| app.history_available(&c.provider).err())
+            } else {
+                None
+            };
+            if s.history != History::Ready
+                && let Some(reason) = notice
+            {
+                p.reply(id, Err(reason));
+                return false;
+            }
             if let History::Failed(reason) = &s.history {
                 p.reply(id, Err(reason.clone()));
                 return false;
@@ -478,6 +500,9 @@ impl Hub {
             };
             p.images(services::images(&event));
             p.send(&event, &[]);
+            if let Some(reason) = notice {
+                p.send(&E::Notice(reason), &[]);
+            }
             false
         });
         self.drop_failed(runtime)
@@ -719,6 +744,7 @@ impl Hub {
                         let mut pending = PendingHistory {
                             id,
                             older_only: older,
+                            follow: matches!(load, Some(HistoryLoad::Follow)),
                             load,
                         };
                         pending.start(app, runtime, sid);
@@ -1288,7 +1314,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unsupported_follow_loads_an_unloaded_session_before_notifying() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let mut runtime = config.runtime;
+        runtime.attach_bridge().unwrap();
+        let (mut agents, _, _) = Agents::local(config.backends, dir.path()).unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        app.workspace_mut().set_local_history(true);
+        let id = app.workspace_mut().restore(
+            dir.path().into(),
+            naive_core::Record {
+                conversation: Some(naive_client::ConversationRef {
+                    provider: "echo".into(),
+                    native_id: "thread".into(),
+                }),
+                activity: 1,
+                ..Default::default()
+            },
+        );
+        app.update(Msg::BackendCapabilities(
+            "echo".into(),
+            naive_core::Capabilities {
+                history: false,
+                interrupt: false,
+                steer: false,
+                respond: false,
+            },
+        ));
+        let session = app.sessions()[id.index()].uuid;
+        assert_eq!(app.sessions()[id.index()].history, History::Unloaded);
+        let (out, _wake) = Outbox::new();
+        let request = C::SubscribeSession {
+            session,
+            follow: true,
+        };
+        for input in [
+            Input::Join(1, 1, out, false),
+            Input::Frame(1, ClientFrame::Request { id: 7, request }, vec![]),
+        ] {
+            hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
+                .await;
+        }
+        hub.publish(&mut app, &mut runtime);
+        assert_eq!(app.sessions()[id.index()].history, History::Loading);
+        assert!(matches!(
+            runtime.update(&mut app, Msg::Wake).effect,
+            Effect::Agent(Action::LoadHistory { session: target, follow: false, .. }) if target == id
+        ));
+        let turn = naive_client::HistoricalTurn {
+            prompt: "saved".into(),
+            items: vec![],
+            outcome: naive_client::Outcome::Completed,
+            provider_change: None,
+            native_turn_id: None,
+            duration_ms: None,
+        };
+        app.update(Msg::Stored(naive_core::StoredPage {
+            session: id,
+            turns: vec![naive_client::Turn::historical(RunId::session(id), turn)],
+            before: None,
+            failed: None,
+            join_index: None,
+            recovered: None,
+        }));
+        hub.publish(&mut app, &mut runtime);
+        let events = hub.peers[&1].out.events();
+        assert!(events.iter().any(|event| matches!(event,
+            E::Reply { id: 7, result: Ok(R::SessionSnapshot(snapshot)) }
+            if snapshot.session == session && snapshot.turns[0].history.prompt == "saved"
+        )));
+        assert!(events.iter().any(|event| matches!(event,
+            E::Notice(reason) if reason == "echo does not support history"
+        )));
+    }
+
+    #[tokio::test]
     async fn older_history_failure_returns_an_error_instead_of_empty_page() {
+        check_older_failure(false).await;
+    }
+
+    #[tokio::test]
+    async fn turn_started_reaches_a_peer_while_older_history_fails() {
+        check_older_failure(true).await;
+    }
+
+    async fn check_older_failure(submit: bool) {
         let dir = tempfile::tempdir().unwrap();
         let mut config = naive_runtime::config::Source::Bundled
             .load_as(naive_runtime::Role::Daemon)
@@ -1323,17 +1437,6 @@ mod tests {
                 }]),
             });
         assert!(app.workspace_mut().load_older(id).is_some());
-        app.workspace_mut()
-            .apply(naive_client::AgentEvent::History {
-                session: id,
-                conversation,
-                older: None,
-                result: Err("offline".into()),
-            });
-        let s = app.workspace().get(id).unwrap();
-        assert_eq!(s.history, History::Ready);
-        assert!(s.older_failed);
-
         let (out, _wake) = Outbox::new();
         let peer = Peer {
             remote: false,
@@ -1350,9 +1453,33 @@ mod tests {
             PendingHistory {
                 id: 7,
                 older_only: true,
+                follow: false,
                 load: None,
             },
         );
+
+        if submit {
+            assert!(matches!(
+                app.submit_shared(id, "next".into(), None),
+                Effect::Agent(Action::Submit(_))
+            ));
+            hub.publish(&mut app, &mut config.runtime);
+            assert!(
+                hub.peers[&1].out.events().iter().any(|event| {
+                    matches!(event, E::TurnStarted(session, _) if *session == uuid)
+                })
+            );
+        }
+        app.workspace_mut()
+            .apply(naive_client::AgentEvent::History {
+                session: id,
+                conversation,
+                older: None,
+                result: Err("offline".into()),
+            });
+        let s = app.workspace().get(id).unwrap();
+        assert_eq!(s.history, History::Ready);
+        assert!(s.older_failed);
 
         hub.publish(&mut app, &mut config.runtime);
 

@@ -74,7 +74,7 @@ Two panes in the same client can show the same conversation. They share the draf
 
 The [current editor](../crates/naive-tui/src/editor.rs) keys its cursor by session. That works for one pane switching between projects. If we add multiple simultaneous draft editors, key it by `(WindowId, SessionId)` so each pane remembers where the user left off. Moving a cursor stays local. Editing text updates that client’s draft.
 
-Today, one background process keeps the workspace and [persists metadata through SQLite](persistence.md). [Terminals attached to that process](server.md) still share one UI client. They send input to the same view and see the same frames, navigation and focus. Separate workspaces can [use the same database](persistence.md#separate-workspaces), with one writer per session. Each backend remains authoritative for the conversation it ran.
+The [daemon](server.md) shares a workspace across terminals. Each terminal has its own client, navigation and focus. The daemon keeps the [authoritative local archive](persistence.md) in SQLite and stores large items and images in compressed blobs. Separate workspaces can [use the same database](persistence.md#separate-workspaces), with one writer per session. Backends execute prompts and can supply [optional history](backends.md#optional-provider-history) for import, recovery, live follow and manual sync.
 
 The [keymap](../crates/naive-client/src/keymap.rs) resolves normal-mode sequences to native actions or callback IDs. Each input stream holds its own partial sequence. The leader is a configurable key. A dialog has its own mode and key sequences. Dismissing it drops its pending filesystem requests and leaves the editing mode intact.
 
