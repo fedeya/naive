@@ -113,6 +113,7 @@ impl InputSpec {
             Some(Span {
                 text: text(&span, "text", "")?,
                 style: text(&span, "style", "text")?,
+                background: span.get::<Option<String>>("background")?,
                 ..Default::default()
             })
         } else {

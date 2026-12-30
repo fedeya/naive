@@ -223,6 +223,11 @@ pub enum AgentEvent {
     Directory { run: RunId, path: String },
     /// How much of the model's window the conversation fills, even after its turn.
     Context { run: RunId, context: ContextWindow },
+    /// Active option values reported by the backend for this run, even after its turn.
+    Options {
+        run: RunId,
+        options: crate::Settings,
+    },
     History {
         session: SessionId,
         conversation: ConversationRef,
@@ -776,6 +781,8 @@ impl Session {
         self.stamp_turn(&mut turn);
         self.turns.push(turn);
         self.background = (Some(run), 0);
+        self.options_run = Some(run);
+        self.dirty_options.clear();
         self.revision += 1;
     }
 
@@ -805,6 +812,8 @@ impl Session {
             .cloned();
         self.local.joined = None;
         let turn = self.turns.last_mut()?;
+        self.options_run = Some(turn.id);
+        self.dirty_options.clear();
         turn.status = Status::Sending;
         turn.progress = Some("sending".into());
         Some(Submission {

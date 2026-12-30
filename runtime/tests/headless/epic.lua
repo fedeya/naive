@@ -651,9 +651,9 @@ do
   click(141)
   client:wait(60)
   client:feed("gdz4gg]c")
-  assert(client:screen():find("+first", 1, true))
+  assert(client:screen():find("▎ first", 1, true))
   client:feed("za")
-  assert(not client:screen():find("+first", 1, true))
+  assert(not client:screen():find("▎ first", 1, true))
   client:lua([[
     first=W.current()
     assert(first.state.tab=="Diff" and naive.ui.document_state(naive.ui.cursor().list).cursor.item:find("hunk"))
@@ -734,7 +734,7 @@ do
   client:lua("last=W.current(); assert(last.uri:find('155') and T.count()==3)")
   assert(client:screen():find("  PR #141    Goal    PR #155", 1, true), client:screen())
   click(141)
-  assert(not client:screen():find("+first", 1, true))
+  assert(not client:screen():find("▎ first", 1, true))
   client:lua([[
     assert(W.current().id==first.id and W.current().state==first.state and naive.ui.document_state(naive.ui.cursor().list).cursor.item==hunk)
     assert(W.split_size(pair.key)==ratio and W.get(left.id).visible and not W.get(left.id).following)

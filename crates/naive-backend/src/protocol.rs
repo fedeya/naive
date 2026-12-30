@@ -9,7 +9,7 @@ use mlua::{
 use naive_core::{
     Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
     ItemInfo, ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction,
-    RunId,
+    RunId, Settings,
 };
 use serde_json::Value;
 
@@ -418,6 +418,28 @@ impl UserData for Run {
             push(lua, Output::Event(AgentEvent::Context { run, context }));
             Ok(())
         });
+        methods.add_method("options", |lua, run, values: Table| {
+            let mut options = Settings::new();
+            for pair in values.pairs::<String, String>() {
+                let (key, value) = pair?;
+                if key.trim().is_empty() || value.trim().is_empty() {
+                    return Err(mlua::Error::runtime(
+                        "Expected nonempty option keys and values",
+                    ));
+                }
+                options.insert(key, value);
+            }
+            if !options.is_empty() {
+                push(
+                    lua,
+                    Output::Event(AgentEvent::Options {
+                        run: run.id,
+                        options,
+                    }),
+                );
+            }
+            Ok(())
+        });
         methods.add_method("finish", |lua, run, (status, error, duration)| {
             let duration_ms = match duration {
                 mlua::Value::Integer(ms) => u64::try_from(ms).ok(),
@@ -527,6 +549,19 @@ impl InMemory {
 
     pub fn capabilities(&self) -> Capabilities {
         self.0.capabilities
+    }
+
+    pub fn options(&mut self) -> Result<Vec<Vec<OptionSpec>>> {
+        self.0
+            .describe()?
+            .into_iter()
+            .map(|item| match item {
+                Output::Options(specs) => Ok(specs),
+                _ => Err(mlua::Error::runtime(
+                    "In-memory options may only publish option specs",
+                )),
+            })
+            .collect()
     }
 
     pub fn command(&mut self, provider: &str, action: Action) -> Result<Vec<AgentEvent>> {

@@ -40,8 +40,12 @@ return function(c, light)
   groups["review.heading"] = { bg = blend(c.accent, c.panel, light and 0.1 or 0.12) }
   groups["review.tab"] = { bg = blend(c.accent, c.selection, 0.08) }
   groups["review.code"] = { bg = blend(c.text, c.panel, 0.06) }
-  groups["diff.added"] = { fg = "success", bg = blend(c.success, c.base, 0.12) }
-  groups["diff.removed"] = { fg = "error", bg = blend(c.error, c.base, 0.12) }
+  groups["diff.added"] = { fg = "success", bg = blend(c.success, c.base, light and 0.10 or 0.11) }
+  groups["diff.removed"] = { fg = "error", bg = blend(c.error, c.base, light and 0.10 or 0.11) }
+  groups["diff.added.word"] = { bg = blend(c.success, c.base, light and 0.34 or 0.40) }
+  groups["diff.removed.word"] = { bg = blend(c.error, c.base, light and 0.34 or 0.40) }
+  groups["diff.file"] = { bg = c.surface }
+  groups["diff.hunk"] = { bg = blend(c.info, c.base, light and 0.08 or 0.10) }
   groups["syntax.section"] = { fg = "special", bold = true }
   groups["syntax.comment"] = { fg = "muted", italic = true }
   groups["statusline.git"] = { fg = "accent", bg = "surface" }

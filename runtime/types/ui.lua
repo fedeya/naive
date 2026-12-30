@@ -14,6 +14,7 @@
 ---@field text string Logical text for search and copy.
 ---@field display? string Visible UTF-8 replacement without controls. Requires nonempty text and occupies one document stop.
 ---@field style? Naive.Style
+---@field background? Naive.Background Optional background highlight overriding only the cell background while keeping `style` foreground and modifiers.
 ---@field bold? boolean
 ---@field italic? boolean
 ---@field on_click? fun() Click action in workspace text.

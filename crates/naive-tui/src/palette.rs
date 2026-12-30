@@ -89,7 +89,14 @@ impl Palette {
     }
 
     pub fn span<'a>(&self, s: &'a Span) -> ratatui::text::Span<'a> {
-        self.styled(&s.text, &s.style, s.bold, s.italic)
+        let mut span = self.styled(&s.text, &s.style, s.bold, s.italic);
+        if let Some(name) = s.background.as_deref() {
+            let bg = self.bg(name);
+            if bg != Color::Reset {
+                span = span.bg(bg);
+            }
+        }
+        span
     }
 
     fn styled<'a>(
@@ -164,5 +171,37 @@ mod tests {
             span.style.add_modifier,
             Modifier::BOLD | Modifier::UNDERLINED | Modifier::REVERSED | Modifier::CROSSED_OUT
         );
+    }
+
+    #[test]
+    fn span_background_overrides_bg_without_replacing_foreground() {
+        let mut theme = Theme::default();
+        theme.styles.insert(
+            "syntax.string".into(),
+            naive_ui::Paint {
+                fg: Some([10, 200, 30]),
+                ..Default::default()
+            },
+        );
+        theme.styles.insert(
+            "diff.added.word".into(),
+            naive_ui::Paint {
+                fg: Some([255, 255, 255]),
+                bg: Some([20, 80, 40]),
+                ..Default::default()
+            },
+        );
+        let palette = Palette(theme.into());
+        let raw = Span {
+            text: "'ok'".into(),
+            style: "syntax.string".into(),
+            background: Some("diff.added.word".into()),
+            bold: false,
+            italic: true,
+        };
+        let span = palette.span(&raw);
+        assert_eq!(span.style.fg, Some(Color::Rgb(10, 200, 30)));
+        assert_eq!(span.style.bg, Some(Color::Rgb(20, 80, 40)));
+        assert!(span.style.add_modifier.contains(Modifier::ITALIC));
     }
 }

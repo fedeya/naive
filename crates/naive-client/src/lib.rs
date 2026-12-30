@@ -797,8 +797,13 @@ impl App {
                             persist: false,
                         };
                     }
-                    AgentEvent::Background { .. } | AgentEvent::Context { .. } => {
-                        let saved = matches!(event, AgentEvent::Context { .. });
+                    AgentEvent::Background { .. }
+                    | AgentEvent::Context { .. }
+                    | AgentEvent::Options { .. } => {
+                        let saved = matches!(
+                            event,
+                            AgentEvent::Context { .. } | AgentEvent::Options { .. }
+                        );
                         let changed = self.projection.workspace.apply(event);
                         return Update {
                             effect: Effect::None,

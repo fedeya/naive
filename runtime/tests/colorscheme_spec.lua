@@ -145,6 +145,8 @@ t.it("separates surfaces without borders after inactive panels dim", function()
       { "search bar and document panel", bg("search.bar"), bg("panel"), 48 },
       { "search bar and conversation", bg("search.bar"), bg("base"), 48 },
       { "undimmed dialog and selected row", bg("popover"), bg("picker.selected"), 38 },
+      { "word-diff addition and line wash", bg("diff.added.word"), bg("diff.added"), 30 },
+      { "word-diff deletion and line wash", bg("diff.removed.word"), bg("diff.removed"), 30 },
     }) do
       local found = distance(case[2], case[3])
       assert(found >= case[4], ("%s: %s differ by %d"):format(name, case[1], found))

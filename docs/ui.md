@@ -1401,7 +1401,7 @@ Sizes are recalculated on resize. Nested views share rounded cell boundaries. Fo
 | `ui.input { key = "search", height = 1, initial = "", on_submit = search }` | Edit one line. Press `i` or click to edit. `Enter` calls `search(value)`. |
 | `ui.document { key = "results", buffer = results }` | Mount a [shared read-only document](#shared-read-only-documents). |
 | `ui.text({ { label } }, { height = 1 })` | Draw [styled lines with clickable spans](#clickable-text). |
-| `ui.span("Ready", "accent")` | Style text, a document row or an input badge. |
+| `ui.span("Ready", "accent")` | Style text, a document row or an input badge. Set `background` on a span table to tint only its cells while keeping `style` foreground colors. |
 | `ui.windows { key = "review", resource = ctx.session.conversation }` | Mount a [conversation window](#conversation-windows) or a [live terminal](#terminal-windows). |
 | `ui.surface(id, opts)` | Place a native view using a handle from the render context. |
 

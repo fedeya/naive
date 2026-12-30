@@ -1037,6 +1037,62 @@ t.it("merges only a confirmed native prefix and refuses shifted dependencies", f
   t.eq(1, writes)
 end)
 
+t.it("renders PR diffs with word-diff backgrounds, diff.file/diff.hunk bars and aligned gutters", function()
+  local rows = require("naive.review.rows")
+  local pr = {
+    tab = "Diff",
+    data = { additions = 1, deletions = 1, changedFiles = 1 },
+    files = {
+      {
+        filename = "src/auth.lua",
+        additions = 1,
+        deletions = 1,
+        patch = "@@ -10,3 +10,3 @@ local function verify(token)\n   if not token then\n-    return false\n+    return nil, 'missing'\n   end",
+      },
+    },
+    threads = {},
+  }
+  diff.index(pr.files)
+  local items = rows(pr)
+  local saw_file, saw_hunk, saw_word_bg, saw_gutter_bar = false, false, false, false
+  for _, item in ipairs(items) do
+    if item.id == "file:src/auth.lua" then
+      t.eq("diff.file", item.line.background)
+      saw_file = true
+    elseif item.id == "hunk:10,10:src/auth.lua" then
+      t.eq("diff.hunk", item.line.background)
+      saw_hunk = true
+    elseif item.id == "patch:R11:hunk:10,10:src/auth.lua" then
+      if item.line.prefix_spans and item.line.prefix_spans[2] and item.line.prefix_spans[2].text == "▎ " then
+        saw_gutter_bar = true
+      end
+      for _, part in ipairs(item.line) do
+        if part.style == "syntax.string" and part.background == "diff.added.word" then
+          saw_word_bg = true
+        end
+      end
+    end
+  end
+  assert(saw_file, "expected diff.file background on PR file header")
+  assert(saw_hunk, "expected diff.hunk background on PR hunk header")
+  assert(saw_gutter_bar, "expected continuous aligned ▎ gutter bar on PR diff line")
+  assert(saw_word_bg, "expected syntax.string preserved over diff.added.word in PR diff")
+
+  pr.effective_layout, pr.doc_width = "split", 100
+  local split_items = rows(pr)
+  local saw_split_syntax = false
+  for _, item in ipairs(split_items) do
+    if item.split_row and item.line.new_line == 11 then
+      for _, part in ipairs(item.line) do
+        if part.style == "syntax.string" and part.background == "diff.added.word" then
+          saw_split_syntax = true
+        end
+      end
+    end
+  end
+  assert(saw_split_syntax, "expected PR review side-by-side mode to preserve syntax foreground over word-diff background")
+end)
+
 t.it("ticks pending Checks only on display, refreshes on return and cancels on disposal", function(app)
   app:open("/work/demo")
   local timers, queue, reads = {}, {}, 0
