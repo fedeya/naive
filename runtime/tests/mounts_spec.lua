@@ -318,7 +318,10 @@ t.it("says which computer a notice comes from and drops its progress on disconne
   t.eq({ "Fetching", "studio · Fetching" }, shown)
   receive({ type = "event", topic = "naive.notify", payload = { id = 1, close = true } }, nil)
   t.eq({ "Fetching" }, closed)
-  naive.dispatch("hosts.changed", { name = "studio", connected = false })
+  naive.hosts._changed("studio", "Studio")
+  flush()
+  naive.hosts._changed("studio", nil)
+  flush()
   t.eq({ "Fetching", "studio · Fetching" }, closed)
 end)
 
@@ -333,11 +336,9 @@ t.it("reports a finished turn for the session of the computer that sent it", fun
   package.loaded["naive.idle"] = nil
   require("naive.idle")
   local heard = {}
-  naive.emit = function(name, event)
-    if name == "session.idle" then
-      heard[#heard + 1] = event.session.id
-    end
-  end
+  naive.sessions.events.idle:on(function(event)
+    heard[#heard + 1] = event.session.id
+  end)
   local event = { type = "event", topic = "session.idle", payload = { session = "same", outcome = "completed" } }
   receive(event, "studio")
   receive(event)
@@ -660,4 +661,34 @@ t.it("follows an epic request to its own computer when a copy has the same sessi
     receive({ type = "reply", id = request("epic.notes", case[2]).id, payload = notes }, case[2])
     t.eq(case[1].id, replied)
   end
+end)
+
+t.it("keeps daemon toasts when the client clears idle and terminal announcements", function()
+  local receive = client()
+  package.loaded["naive.notifications"] = nil
+  require("naive.notifications")
+  local shown = {}
+  local notices <close> = t.stub(naive, {
+    notify = function(text)
+      shown[#shown + 1] = text
+      return { close = function() end }
+    end,
+  })
+  naive.scope("sounds", { clear = true }):close()
+  local function announce()
+    local idle = { announce = true, session = { id = 1, active = true } }
+    naive.sessions.events.idle:emit(idle)
+    naive._route("terminal.notification", { terminal = { focused = false }, title = "Shell", body = "Done" })
+    flush()
+  end
+  announce()
+  t.eq({ "Agent finished", "Shell · Done" }, shown)
+  naive.scope("notifications", { clear = true }):close()
+  announce()
+  t.eq({ "Agent finished", "Shell · Done" }, shown)
+  receive({ type = "event", topic = "naive.notify", payload = { id = 1, content = "Daemon error" } })
+  t.eq({ "Agent finished", "Shell · Done", "Daemon error" }, shown)
+  local progress = { key = 2, value = { content = "Syncing", opts = { duration = 0 } } }
+  receive({ type = "event", topic = "naive.notify.active", payload = progress })
+  t.eq("Syncing", shown[4])
 end)

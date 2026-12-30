@@ -6,7 +6,7 @@ local tracking = {}
 ---@type table<table, true>
 local dismissed = setmetatable({}, { __mode = "k" })
 
-scope:on("session.signal", function(event)
+scope:on(naive.sessions.events.signal, function(event)
   local s, data = event.session, event.data
   if data.kind ~= "prompt_suggestion" or type(data.text) ~= "string" then return end
   if s.status ~= "done" or s.background > 0 or s.provider ~= s.conversation_provider then return end

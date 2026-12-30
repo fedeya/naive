@@ -5,10 +5,10 @@ local drafts = {}
 local function track(session, item, state)
   if not drafts[session] then
     drafts[session] = {}
-    local stop
-    stop = naive.on("session.finish", function(event)
+    local scope = naive.scope()
+    scope:on(naive.sessions.events.finished, function(event)
       if event.session.id ~= session then return end
-      stop()
+      scope:close()
       for _, saved in pairs(drafts[session]) do
         if saved.dialog and ui.is_open(saved.dialog) then ui.close() end
       end

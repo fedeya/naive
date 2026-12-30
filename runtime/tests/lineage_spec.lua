@@ -6,7 +6,7 @@ local from, to = ("a"):rep(36), ("b"):rep(36)
 t.it("waits for the first turn of a session whose earlier turns are not loaded", function()
   local links = { ["naive:source"] = "my:kind:" .. from }
   local session = { id = 1, links = links, has_older = true }
-  naive.group("delegation"):clear()
+  naive.scope("delegation", { clear = true }):close()
   naive.defer = function(_, fn)
     fn()
   end
@@ -22,11 +22,11 @@ t.it("waits for the first turn of a session whose earlier turns are not loaded",
     saved = relation
     done(relation)
   end
-  naive.emit("session.start", { session = session })
+  naive._route("session.start", { session = session })
   t.eq(nil, saved)
   t.eq("my:kind:" .. from, links["naive:source"])
   session.has_older = false
-  naive.emit("session.start", { session = session })
+  naive._route("session.start", { session = session })
   t.eq({ from = from, to = to, kind = "my:kind" }, saved)
   t.eq(nil, links["naive:source"])
 end)

@@ -53,7 +53,7 @@ end
 
 local scope = naive.scope("schedules", { role = "daemon" })
 scope:on(schedules._added, function(on) if on == kind then poll.soon(0) end end)
-scope:on("github.merged", function(event)
+scope:on(api.merged, function(event)
   if naive.g.schedules == false then return end
   for _, url in ipairs(event.urls) do M.resolved(url, true) end
 end, { desc = "Run schedules that waited for a merge" })

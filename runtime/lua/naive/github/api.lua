@@ -1,5 +1,6 @@
 local graphql = require("naive.github.http").graphql
 local M = {}
+M.merged = naive.stream.new({ name = "github.merged", deferred = true })
 
 M.pull_url = "^https://github%.com/([%w_.-]+/[%w_.-]+)/pull/(%d+)$"
 

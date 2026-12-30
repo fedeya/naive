@@ -131,7 +131,7 @@ sounds.tones.soft = {
 sounds.completed = "soft"
 ```
 
-Run `:events` to inspect [event listeners and groups](ui.md#event-listeners). The [sounds plugin](../runtime/lua/naive/sounds.lua) registers both alerts in the `sounds` group. Use `naive.group("sounds"):clear()` to remove them before registering your own.
+Run `:events` to inspect [event listeners and groups](ui.md#event-listeners). The [sounds plugin](../runtime/lua/naive/sounds.lua) registers both alerts in the `sounds` group. Use `naive.scope("sounds", { clear = true }):close()` to remove them before registering your own.
 
 ## Controls
 

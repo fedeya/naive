@@ -16,14 +16,14 @@ end
 
 t.it("moves the OpenCode session once, before the next prompt", function()
   local session, commands = fixture("opencode")
-  naive.emit("session.moved", { session = session, from = "/work", followed = false })
+  naive.sessions.events.moved:emit({ session = session, from = "/work", followed = false })
   t.eq("pending", session.links[link])
   t.eq(0, #commands)
-  naive.dispatch("session.before_submit", { session = session, text = "go on" })
+  naive.sessions.before_submit:run({ session = session, text = "go on" })
   t.eq("opencode api POST /api/session/ses_1/move --data {\"directory\":\"/trees/one\"} --standalone",
     table.concat(commands[1], " "))
   t.eq(nil, session.links[link])
-  naive.dispatch("session.before_submit", { session = session, text = "again" })
+  naive.sessions.before_submit:run({ session = session, text = "again" })
   t.eq(1, #commands)
 end)
 
@@ -31,7 +31,7 @@ t.it("does not send a prompt to the old directory", function()
   local session, commands, result = fixture("opencode")
   session.links[link] = "pending"
   result.code, result.stderr = 1, "No such folder\nmore"
-  local ok, reason = pcall(naive.dispatch, "session.before_submit", { session = session, text = "go on" })
+  local ok, reason = pcall(naive.sessions.before_submit.run, naive.sessions.before_submit, { session = session, text = "go on" })
   t.eq(false, ok)
   assert(tostring(reason):find("could not move to /trees/one · No such folder", 1, true), reason)
   t.eq("pending", session.links[link])
@@ -40,10 +40,10 @@ end)
 
 t.it("leaves other agents and followed moves alone", function()
   local session = fixture("codex")
-  naive.emit("session.moved", { session = session, from = "/work", followed = false })
+  naive.sessions.events.moved:emit({ session = session, from = "/work", followed = false })
   t.eq(nil, session.links[link])
   local other = fixture("opencode")
   other.links[link] = "pending"
-  naive.emit("session.moved", { session = other, from = "/work", followed = true })
+  naive.sessions.events.moved:emit({ session = other, from = "/work", followed = true })
   t.eq(nil, other.links[link])
 end)

@@ -155,7 +155,7 @@ Set `IROH_SECRET` on the computer that shares. Without it, the address changes e
 
 ## How it works
 
-The [Lua plugin](../runtime/lua/naive/remote/init.lua) owns the transport registry, persisted choices and dialogs. The local client calls `naive.remote.share` through `naive.bridge` for status, invites, devices, revocation and shutdown. Daemon handlers check `naive.bridge.remote(peer)` using the connection identity supplied by Rust. The daemon starts `naive remote serve` as a service and restores sharing on `workspace.start`. Closing the gateway’s stdin ends it.
+The [Lua plugin](../runtime/lua/naive/remote/init.lua) owns the transport registry, persisted choices and dialogs. The local client calls `naive.remote.share` through `naive.bridge` for status, invites, devices, revocation and shutdown. Daemon handlers check `naive.bridge.remote(peer)` using the connection identity supplied by Rust. The daemon starts `naive remote serve` as a service and restores sharing when `naive.workspace.started` becomes true. Closing the gateway’s stdin ends it.
 
 The [tunnel](../crates/naive-remote/src/tunnel.rs) uses Noise XX with X25519, ChaChaPoly and BLAKE2s. Each Ed25519 identity signs its static Noise public key. Code pairing uses XXpsk0 with an 80-bit random code. Automatic pairing uses XX in a separate handshake mode. Each side pins the verified identity for future connections. The data directory contains the private identity in `remote-key.json`, outbound pairings and sharing settings in `remote.json`, and authorized devices in `remote-devices.json`. Revocation closes active streams for that identity. The gateway reads legacy device arrays and writes an object with `devices` and `revoked` on the next update. Older gateways cannot read the new object.
 

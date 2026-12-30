@@ -1,6 +1,5 @@
 return function(lent, entry_for)
   local api, ui = {}, naive.ui
-  local events = require("naive.events")
   api.prepare_item = lent.prepare_item
   api.markdown_blocks = lent.markdown_blocks
   function api.markdown(opts)
@@ -736,8 +735,8 @@ return function(lent, entry_for)
 
     function apply(result, operator, resume, range)
       if result.put then
-        if not events.listening("put") then return end
-        local event = naive.dispatch("put", {
+        if not naive.registers.put:has() then return end
+        local event = naive.registers.put:run({
           value = naive.registers.get(result.register), register = result.register,
           before = result.before, count = result.put, session = naive.windows.session(), buffer = buffer,
         })
@@ -794,7 +793,7 @@ return function(lent, entry_for)
       if result.text then
         local session = naive.windows.session()
         naive.registers.set({ text = result.text, kind = result.kind, session = session }, result.register)
-        naive.emit("yank", {
+        naive.registers.yank:emit({
           text = result.text, kind = result.kind, register = result.register, partial = partial,
           session = session, buffer = buffer,
         })

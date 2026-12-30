@@ -206,7 +206,7 @@ t.it("clears a reported failure after a successful lookup and releases the next 
   t.eq(nil, prompts.show(ctx).schedules[1].problem)
   assert(gh.held())
   cancelled = {}
-  naive.group("schedules"):clear()
+  naive.scope("schedules", { clear = true }):close()
   assert(next(cancelled))
   pass(at(12, 5))
   t.eq(5, gh.calls)
@@ -229,7 +229,7 @@ t.it("serializes unique URLs and ignores an outstanding lookup after scope clear
   t.eq(1, #requests)
   requests[1].done({ state = "OPEN" })
   t.eq(prefix .. "2", requests[2].url)
-  naive.group("schedules"):clear()
+  naive.scope("schedules", { clear = true }):close()
   requests[2].done({ state = "MERGED" })
   pass(at(12, 3))
   t.eq(2, #requests)
@@ -262,7 +262,7 @@ t.it("describes both GitHub pollers for startup and session entry in :events", f
     end,
   })
   require("naive.events").show()
-  for _, name in ipairs { "daemon.start", "session.enter" } do
+  for _, name in ipairs { "workspace.daemon_ready", "workspace.active_session" } do
     assert(rows[name .. " schedules · Check the pull requests that schedules wait for"], name)
     assert(rows[name .. " schedules · Check the pull requests that sessions watch"], name)
   end

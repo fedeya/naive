@@ -813,7 +813,7 @@ impl Workspace for Runtime {
             let event = self.lua.create_table()?;
             event.set("attached", focus.is_some())?;
             event.set("focused", focus == Some(true))?;
-            api.get::<Function>("emit")?
+            api.get::<Function>("_route")?
                 .call(("workspace.focus", event))
         };
         if let Err(error) = emit() {

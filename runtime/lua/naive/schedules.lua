@@ -322,8 +322,15 @@ function M.pick()
   end)
 end
 
-local group = naive.group("schedules", { clear = true, role = "daemon" })
-group:on("session.enter", function() M.check() end, { desc = "Resume schedules" })
-group:on("daemon.start", function() M.check() end, { desc = "Resume schedules" })
-naive.on_daemon(function() naive.bridge.on("naive.schedules.check", function() M.check() end) end)
+local group = naive.scope("schedules", { clear = true, role = "daemon" })
+group:watch(naive.workspace.active_session, function(value)
+  if value then M.check() end
+end, { name = "workspace.active_session", immediate = true, desc = "Resume schedules" })
+group:watch(naive.workspace.daemon_ready, function(value)
+  if value then M.check() end
+end, { name = "workspace.daemon_ready", immediate = true, desc = "Resume schedules" })
+naive.on_daemon(function()
+  group:defer(naive.bridge.on("naive.schedules.check", function() M.check() end))
+  group:defer(function() naive.cancel_timer(M.check) end)
+end)
 return M

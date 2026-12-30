@@ -22,7 +22,7 @@ function M.links(id, kind, links)
   return links
 end
 
-local group = naive.group("lineage", { clear = true, role = "daemon" })
+local group = naive.scope("lineage", { clear = true, role = "daemon" })
 
 ---The first turn that the agent accepted. A failed attempt before it is not
 ---saved.
@@ -86,7 +86,7 @@ local function relate(event)
   end)
 end
 
-group:on("session.start", relate, { desc = "Relate new sessions to the turn they came from" })
-group:on("session.finish", relate, { desc = "Retry a relation that was not saved" })
+group:on(naive.sessions.events.started, relate, { desc = "Relate new sessions to the turn they came from" })
+group:on(naive.sessions.events.finished, relate, { desc = "Retry a relation that was not saved" })
 
 return M

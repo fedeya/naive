@@ -103,7 +103,7 @@ function M.suggest(session)
   end
 end
 
-naive.group("titles", { clear = true, role = "daemon" }):on("session.start", function(event)
+naive.scope("titles", { clear = true, role = "daemon" }):on(naive.sessions.events.started, function(event)
   if naive.g.titles ~= false and event.untitled then
     M.suggest(event.session)
   else

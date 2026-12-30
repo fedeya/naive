@@ -713,13 +713,13 @@ impl Runtime {
 
     pub fn storage_ready(&self) -> mlua::Result<()> {
         let api: Table = self.lua.globals().get("naive")?;
-        api.get::<Function>("emit")?.call("storage.ready")
+        api.get::<Function>("_route")?.call("storage.ready")
     }
 
     pub fn workspace_start(&self, socket: &std::path::Path) -> mlua::Result<()> {
         let api: Table = self.lua.globals().get("naive")?;
         api.set("socket", socket.to_str())?;
-        api.get::<Function>("emit")?.call("workspace.start")
+        api.get::<Function>("_route")?.call("workspace.start")
     }
     /// Agents run in another process, so `naive.restart` leaves them working.
     pub fn keep_agents(&self) -> mlua::Result<()> {
@@ -1074,7 +1074,7 @@ impl Runtime {
             }
         };
         let api: Table = self.lua.globals().get("naive")?;
-        api.get::<Function>("emit")?.call((name, table))
+        api.get::<Function>("_route")?.call((name, table))
     }
 
     pub fn projection_changed(&mut self) {
@@ -1283,7 +1283,7 @@ impl Runtime {
                 let event = self.lua.create_table()?;
                 event.set("backend", name.as_str())?;
                 let api: Table = self.lua.globals().get("naive")?;
-                api.get::<Function>("emit")?
+                api.get::<Function>("_route")?
                     .call(("backend.options", event))
             };
             if let Err(error) = emit() {
@@ -1846,7 +1846,7 @@ impl Runtime {
                 let event = self.lua.create_table()?;
                 event.set("text", text)?;
                 let api: Table = self.lua.globals().get("naive")?;
-                api.get::<Function>("emit")?
+                api.get::<Function>("_route")?
                     .call::<()>(("selection.finish", event))?;
                 Ok(Effect::None)
             }
