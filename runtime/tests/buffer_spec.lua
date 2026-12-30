@@ -48,6 +48,9 @@ t.it("highlights plain snippets and styles Markdown without requiring a list", f
   local punct = naive.syntax.highlight('{"ok": true}', "json")[1]
   t.eq("syntax.punctuation", punct[1].style)
   t.eq("syntax.punctuation", punct[#punct].style)
+  local wrapped = naive.syntax.highlight("// 🇺🇸x\n\nok", "rs", 4)
+  t.eq({ 1, 1, 2, 3 }, { wrapped[1].line, wrapped[2].line, wrapped[3].line, wrapped[4].line })
+  t.eq("🇺🇸x", wrapped[2][1].text)
   t.eq("rs", naive.syntax.language("src/Main.RS"))
   t.eq("makefile", naive.syntax.language("dir/Makefile"))
   t.eq("make", naive.syntax.language("Makefile.in"))

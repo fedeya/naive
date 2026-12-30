@@ -129,7 +129,8 @@ fn style(kind: TokenKind) -> TextStyle {
 }
 
 /// Highlight the complete input before wrapping, preserving multiline tokens.
-pub fn highlight_rows(text: &str, language: &str, width: usize) -> Vec<TextRow> {
+/// Returns each wrapped row paired with its 1-based source line index.
+pub fn highlight_rows(text: &str, language: &str, width: usize) -> Vec<(usize, TextRow)> {
     let runs = [Run {
         text: text.into(),
         source: 0..text.len(),
@@ -142,11 +143,17 @@ pub fn highlight_rows(text: &str, language: &str, width: usize) -> Vec<TextRow> 
         highlight(&mut glyphs, language);
     }
     let mut out = Writer::default();
+    let mut lines = Vec::new();
+    let mut line = 1usize;
     for range in wrap(&glyphs, width.max(1), false) {
+        if range.start > 0 && glyphs[range.start - 1].text == "\n" {
+            line += 1;
+        }
         let start = glyphs.get(range.start).map_or(text.len(), |g| g.source);
         out.push(start, glyphs[range].iter().map(|g| (g.text, g.style)), None);
+        lines.push(line);
     }
-    out.rows
+    lines.into_iter().zip(out.rows).collect()
 }
 
 #[cfg(test)]
@@ -156,7 +163,7 @@ mod tests {
     #[test]
     fn highlights_variables_operators_and_punctuation() {
         let rows = highlight_rows("let out = format!(\"{}\", item);", "rust", 80);
-        let spans: Vec<_> = rows[0].spans().map(|(s, st)| (s, st.tone)).collect();
+        let spans: Vec<_> = rows[0].1.spans().map(|(s, st)| (s, st.tone)).collect();
         assert!(spans.contains(&("let", "syntax.keyword")));
         assert!(spans.contains(&("out", "syntax.variable")));
         assert!(spans.contains(&("=", "syntax.operator")));
@@ -164,10 +171,21 @@ mod tests {
         assert!(spans.contains(&(");", "syntax.punctuation")));
 
         let regex = highlight_rows("const re = /abc\\d+/gi;", "js", 80);
-        let spans: Vec<_> = regex[0].spans().map(|(s, st)| (s, st.tone)).collect();
+        let spans: Vec<_> = regex[0].1.spans().map(|(s, st)| (s, st.tone)).collect();
         assert!(spans.contains(&("re", "syntax.variable")));
         assert!(spans.contains(&("=", "syntax.operator")));
         assert!(spans.contains(&("/", "syntax.punctuation")));
         assert!(spans.contains(&("+", "syntax.operator")));
+    }
+
+    #[test]
+    fn tracks_source_lines_across_soft_wraps_empty_lines_and_flag_emoji() {
+        let rows = highlight_rows("// 🇺🇸x\n\nok", "rs", 4);
+        let summary: Vec<_> = rows
+            .iter()
+            .map(|(line, row)| (*line, row.text.as_str()))
+            .collect();
+        assert_eq!(summary, [(1, "// "), (1, "🇺🇸x"), (2, ""), (3, "ok")]);
+        assert!(rows[1].1.spans().all(|(_, st)| st.tone == "syntax.comment"));
     }
 }
