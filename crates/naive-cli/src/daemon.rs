@@ -243,7 +243,7 @@ fn spawn(source: &Source, log: &Path, data: Option<&str>) -> io::Result<Child> {
 
 /// Attach to the workspace and return its farewell.
 pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_tui::Farewell> {
-    let (data, _) = crate::prepare_workspace_data_dir(source, false)?;
+    let data = crate::prepare_workspace_data_dir(source)?;
     naive_store::private_dir(&data)?;
     let paths = Paths::new(&data, source)?;
     let deadline = Instant::now() + START;

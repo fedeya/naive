@@ -443,6 +443,84 @@ exec /bin/sh -c "$4"
         assert!(primary.child.wait().unwrap().success());
     }
 
+    #[tokio::main(flavor = "current_thread")]
+    async fn find_ephemeral_clean_dir(draft: &str) -> Option<std::path::PathBuf> {
+        let run =
+            std::path::PathBuf::from(format!("/tmp/naive-{}", rustix::process::getuid().as_raw()));
+        let entries = fs::read_dir(&run).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_none_or(|name| !name.starts_with("clean-"))
+            {
+                continue;
+            }
+            if !path.join("naive.db").exists() {
+                continue;
+            }
+            if let Ok(rows) = naive_store::read_sessions(&path).await
+                && rows.iter().any(|row| row.draft == draft)
+            {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn clean_standalone_preserves_sessions_across_restart_and_cleans_up_on_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let xdg_data = dir.join("xdg");
+        let xdg_config = dir.join("xdg_config");
+        fs::create_dir_all(dir.join("projects/alpha")).unwrap();
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        let zoxide = dir.join("bin/zoxide");
+        fs::write(&zoxide, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&zoxide, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let env = [
+            ("XDG_DATA_HOME", Some(xdg_data.as_path())),
+            ("XDG_CONFIG_HOME", Some(xdg_config.as_path())),
+            ("NAIVE_DATA_DIR", None),
+        ];
+        let marker = format!("keep-clean-restart-{}", std::process::id());
+        let mut terminal =
+            Terminal::start_with_env(dir, 100, &["--clean", "--standalone"], false, &env);
+        let mut grid = screen_with(100);
+        wait_visible(&terminal, &mut grid, "alpha");
+        terminal.send("\r");
+        wait_visible(&terminal, &mut grid, "Write a message");
+        terminal.paste(&marker);
+        wait_visible(&terminal, &mut grid, &marker);
+
+        terminal.send("\x03");
+        wait_visible(&terminal, &mut grid, "NORMAL");
+        terminal.send(":restart\r");
+        terminal.wait_reopened(&marker);
+
+        let ephemeral = find_ephemeral_clean_dir(&marker)
+            .expect("restarted --clean --standalone should keep its temporary database");
+
+        terminal.send("\x03");
+        terminal.wait("NORMAL");
+        terminal.send(":restart\r");
+        terminal.wait_reopened(&marker);
+        assert!(ephemeral.exists());
+
+        terminal.send("\x03");
+        terminal.wait("NORMAL");
+        terminal.send(":quit\r");
+        assert!(terminal.child.wait().unwrap().success());
+        assert!(
+            !ephemeral.exists(),
+            "temporary workspace directory was not removed on exit: {}",
+            ephemeral.display()
+        );
+    }
+
     #[test]
     fn restart_reopens_the_workspace_in_the_same_terminal() {
         for args in [&["--clean"][..], &["--clean", "--standalone"]] {

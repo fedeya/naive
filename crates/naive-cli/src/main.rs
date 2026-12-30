@@ -58,12 +58,80 @@ async fn shared(source: config::Source, restart: Option<String>) -> io::Result<(
     require_terminal()?;
     let executable = std::env::current_exe()?;
     let farewell = daemon::attach(&source, restart.as_deref()).await?;
-    finish(&executable, farewell)
+    finish(&executable, farewell, None)
 }
 
 #[cfg(not(unix))]
 fn shared(source: config::Source, restart: Option<String>) -> io::Result<()> {
-    standalone(source, restart)
+    standalone(source, restart, None)
+}
+
+struct EphemeralDir {
+    path: PathBuf,
+    name: String,
+}
+
+impl EphemeralDir {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for EphemeralDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn ephemeral_dir(root: &Path, prefix: &str, reuse: Option<&str>) -> io::Result<EphemeralDir> {
+    if let Some(name) = reuse {
+        let single_normal = matches!(
+            Path::new(name).components().collect::<Vec<_>>().as_slice(),
+            [std::path::Component::Normal(_)]
+        );
+        if !name.starts_with(prefix) || !single_normal {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid temporary workspace directory",
+            ));
+        }
+        let path = root.join(name);
+        let info = std::fs::symlink_metadata(&path)?;
+        #[cfg(unix)]
+        let valid = {
+            use std::os::unix::fs::MetadataExt;
+            info.is_dir()
+                && info.uid() == rustix::process::getuid().as_raw()
+                && info.mode() & 0o077 == 0
+        };
+        #[cfg(not(unix))]
+        let valid = info.is_dir();
+        if !valid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Invalid temporary workspace directory · {}", path.display()),
+            ));
+        }
+        return Ok(EphemeralDir {
+            path,
+            name: name.to_owned(),
+        });
+    }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir_in(root)?;
+    let path = dir.keep();
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("Invalid temporary workspace directory"))?
+        .to_owned();
+    Ok(EphemeralDir { path, name })
 }
 
 pub(crate) fn workspace_data_dir(source: &config::Source) -> io::Result<PathBuf> {
@@ -79,49 +147,92 @@ pub(crate) fn workspace_data_dir(source: &config::Source) -> io::Result<PathBuf>
     naive_store::data_dir()
 }
 
-pub(crate) fn prepare_workspace_data_dir(
-    source: &config::Source,
-    standalone: bool,
-) -> io::Result<(PathBuf, Option<tempfile::TempDir>)> {
+pub(crate) fn prepare_workspace_data_dir(source: &config::Source) -> io::Result<PathBuf> {
     if std::env::var_os("NAIVE_DATA_DIR").is_some_and(|p| !p.is_empty()) {
-        return Ok((naive_store::data_dir()?, None));
+        return naive_store::data_dir();
     }
     if matches!(source, config::Source::Bundled) {
         #[cfg(unix)]
         {
             let run = daemon::run_dir();
             daemon::private_run_dir(&run)?;
-            if standalone {
-                let dir = tempfile::Builder::new().prefix("clean-").tempdir_in(&run)?;
-                return Ok((dir.path().to_owned(), Some(dir)));
-            }
-            return Ok((run.join("clean"), None));
+            return Ok(run.join("clean"));
+        }
+        #[cfg(not(unix))]
+        return Ok(std::env::temp_dir().join("naive-clean"));
+    }
+    naive_store::data_dir()
+}
+
+enum StandaloneDir {
+    Persistent(PathBuf),
+    Ephemeral(EphemeralDir),
+}
+
+impl StandaloneDir {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Persistent(path) => path,
+            Self::Ephemeral(dir) => &dir.path,
+        }
+    }
+
+    fn restart_clean(&self) -> Option<&str> {
+        match self {
+            Self::Persistent(_) => None,
+            Self::Ephemeral(dir) => Some(dir.name()),
+        }
+    }
+}
+
+fn prepare_standalone_data_dir(
+    source: &config::Source,
+    restart_clean: Option<&str>,
+) -> io::Result<StandaloneDir> {
+    if std::env::var_os("NAIVE_DATA_DIR").is_some_and(|p| !p.is_empty()) {
+        return Ok(StandaloneDir::Persistent(naive_store::data_dir()?));
+    }
+    if matches!(source, config::Source::Bundled) {
+        #[cfg(unix)]
+        {
+            let run = daemon::run_dir();
+            daemon::private_run_dir(&run)?;
+            return Ok(StandaloneDir::Ephemeral(ephemeral_dir(
+                &run,
+                "clean-",
+                restart_clean,
+            )?));
         }
         #[cfg(not(unix))]
         {
-            if standalone {
-                let dir = tempfile::Builder::new().prefix("naive-clean-").tempdir()?;
-                return Ok((dir.path().to_owned(), Some(dir)));
-            }
-            return Ok((std::env::temp_dir().join("naive-clean"), None));
+            let root = std::env::temp_dir();
+            return Ok(StandaloneDir::Ephemeral(ephemeral_dir(
+                &root,
+                "naive-clean-",
+                restart_clean,
+            )?));
         }
     }
-    Ok((naive_store::data_dir()?, None))
+    Ok(StandaloneDir::Persistent(naive_store::data_dir()?))
 }
 
 /// Run a separate workspace that lasts as long as this terminal.
 #[tokio::main(flavor = "current_thread")]
-async fn standalone(source: config::Source, restart: Option<String>) -> io::Result<()> {
+async fn standalone(
+    source: config::Source,
+    restart: Option<String>,
+    restart_clean: Option<String>,
+) -> io::Result<()> {
     require_terminal()?;
     let executable = std::env::current_exe()?;
-    let (dir, temp_dir) = prepare_workspace_data_dir(&source, true)?;
+    let data = prepare_standalone_data_dir(&source, restart_clean.as_deref())?;
     let shutdown = signals()?;
     let (server, client) = tokio::io::duplex(1 << 16);
     let (processes, jobs) = process::Processes::interactive();
     let (ended, farewell) = tokio::join!(
         run(
             &source,
-            &dir,
+            data.path(),
             restart,
             shutdown,
             server::Listener::Once(Some(server)),
@@ -131,14 +242,13 @@ async fn standalone(source: config::Source, restart: Option<String>) -> io::Resu
     );
     ended?;
     let farewell = farewell?;
-    drop(temp_dir);
     match farewell {
-        Some(restart @ Farewell::Restart(..)) => finish(&executable, restart),
+        Some(restart @ Farewell::Restart(..)) => finish(&executable, restart, data.restart_clean()),
         _ => Ok(()),
     }
 }
 
-fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
+fn finish(executable: &Path, farewell: Farewell, restart_clean: Option<&str>) -> io::Result<()> {
     match farewell {
         Farewell::Bye(text) => {
             if !text.is_empty() {
@@ -156,18 +266,24 @@ fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
             {
                 use std::os::unix::process::CommandExt;
                 let mut command = std::process::Command::new(executable);
-                command.args(
-                    std::env::args_os()
-                        .skip(1)
-                        .filter(|arg| !arg.as_encoded_bytes().starts_with(b"--restart-data=")),
-                );
+                command.args(std::env::args_os().skip(1).filter(|arg| {
+                    let bytes = arg.as_encoded_bytes();
+                    !bytes.starts_with(b"--restart-data=")
+                        && !bytes.starts_with(b"--restart-clean=")
+                }));
                 if let Some(data) = data {
                     command.arg(format!("--restart-data={data}"));
+                }
+                if let Some(name) = restart_clean {
+                    command.arg(format!("--restart-clean={name}"));
                 }
                 Err(command.exec())
             }
             #[cfg(not(unix))]
-            Err(io::Error::other("Restart requires Unix"))
+            {
+                let _ = (data, restart_clean);
+                Err(io::Error::other("Restart requires Unix"))
+            }
         }
     }
 }
@@ -178,7 +294,7 @@ fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
 async fn serve(source: config::Source, restart: Option<String>) -> io::Result<()> {
     let _ = rustix::process::setsid();
     let shutdown = signals()?;
-    let (dir, _) = prepare_workspace_data_dir(&source, false)?;
+    let dir = prepare_workspace_data_dir(&source)?;
     let Some(lock) = daemon::lock(&dir, &source).await? else {
         return Ok(());
     };
@@ -878,5 +994,47 @@ mod tests {
             }
         }
         assert_eq!(paints, [7, 15, 21, 29, 37, 45, 53, 61, 69, 77, 85, 93]);
+    }
+
+    #[test]
+    fn ephemeral_dir_reuses_valid_clean_dir_and_rejects_unsafe_names() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let created = ephemeral_dir(root.path(), "clean-", None).unwrap();
+        let path = created.path.clone();
+        let name = created.name().to_owned();
+        std::fs::write(path.join("marker"), "kept").unwrap();
+        std::mem::forget(created);
+
+        let reused = ephemeral_dir(root.path(), "clean-", Some(&name)).unwrap();
+        assert_eq!(reused.path, path);
+        assert_eq!(
+            std::fs::read_to_string(path.join("marker")).unwrap(),
+            "kept"
+        );
+        drop(reused);
+        assert!(!path.exists());
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), root.path().join("clean-link")).unwrap();
+        for bad in [
+            "../escape",
+            "other-dir",
+            "clean-a/b",
+            "clean-missing",
+            "clean-link",
+        ] {
+            let err = ephemeral_dir(root.path(), "clean-", Some(bad))
+                .err()
+                .unwrap();
+            assert!(
+                matches!(
+                    err.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
+                ),
+                "{bad}: {err:?}"
+            );
+        }
+        assert!(outside.path().exists());
     }
 }

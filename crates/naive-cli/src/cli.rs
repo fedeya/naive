@@ -34,6 +34,9 @@ struct Cli {
     #[arg(long, hide = true, require_equals = true)]
     restart_data: Option<String>,
 
+    #[arg(long, hide = true, require_equals = true)]
+    restart_clean: Option<String>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -146,7 +149,7 @@ pub fn run() -> io::Result<()> {
         Some(Command::Stop { .. } | Command::Server) => Err(io::Error::other(
             "A background workspace requires Unix sockets",
         )),
-        _ if args.standalone => crate::standalone(source, args.restart_data),
+        _ if args.standalone => crate::standalone(source, args.restart_data, args.restart_clean),
         _ => crate::shared(source, args.restart_data),
     }
 }
