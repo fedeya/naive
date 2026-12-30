@@ -3193,6 +3193,50 @@ fn layout_focus_follows_the_requested_group_between_draft_and_terminal() {
 }
 
 #[test]
+fn responsive_layout_sees_the_focused_terminal_and_releases_it_on_error() {
+    use naive_client::{TerminalPlacement, TerminalSpec};
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          local shell = ctx.terminals[1].resource
+          local window = ui.windows { key = "shell", resource = shell }
+          if ctx.width == 80 then return window end
+          assert(naive.terminals.current().resource == shell)
+          return ui.responsive(function(width)
+            local live = naive.terminals.list()
+            assert(#live == 1 and live[1].resource == shell, "missing terminal list")
+            local current = naive.terminals.current()
+            assert(current and current.resource == shell and current.host == "remote")
+            if width == 82 then error("responsive failed") end
+            return window
+          end)
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.show_terminal(
+        TerminalSpec {
+            host: Some("remote".into()),
+            cwd: "/work".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Reuse,
+    )
+    .unwrap();
+    rt.compose(&mut app, 80, 24);
+    assert!(app.focused_terminal().is_some());
+    rt.compose(&mut app, 81, 24);
+    assert_eq!(app.notice(), None);
+    assert!(rt.lua.app_data_ref::<crate::runtime::Terminals>().is_none());
+    rt.compose(&mut app, 82, 24);
+    assert!(app.notice().unwrap().contains("responsive failed"));
+    assert!(rt.lua.app_data_ref::<crate::runtime::Terminals>().is_none());
+}
+
+#[test]
 fn responsive_scope_shares_only_mounted_windows_at_the_allocated_size() {
     let mut rt = parse(
         r#"
