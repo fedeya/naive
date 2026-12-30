@@ -11,7 +11,7 @@ function M.restore(arg)
   assert(naive.fs.write(epic.path(id), notes, { mode = "600" }))
   local win = naive.windows.current()
   naive.windows.open(naive.resources.get_or_create { uri = "epic://" .. id },
-    { split = "right", collapse_below = 100 })
+    { split = "right" })
   if win then naive.defer(0, function() naive.windows.focus(win.id) end) end
   return ""
 end

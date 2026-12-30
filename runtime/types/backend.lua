@@ -83,7 +83,6 @@
 ---@field final fun(self: Naive.Run, item: string, text: string)
 ---@field notice fun(self: Naive.Run, message: string)
 ---@field request fun(self: Naive.Run, spec: Naive.RequestSpec)
----@field requested fun(self: Naive.Run, id: string, description: string) Legacy decline-only adapter.
 ---@field resolved fun(self: Naive.Run, id: string)
 ---@field finish fun(self: Naive.Run, status: Naive.Outcome, reason?: string, duration_ms?: integer)
 ---@field directory fun(self: Naive.Run, path: string) Report the absolute directory where the agent works now, even after finish.
@@ -94,8 +93,7 @@
 ---@field native_turn_id? string Stable ID within the native conversation.
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field prompt string
----@field items? Naive.ItemSnapshot[]
----@field messages? {id: string, text: string}[] Legacy message-only history.
+---@field items Naive.ItemSnapshot[]
 ---@field status Naive.Outcome
 ---@field error? string
 
@@ -109,11 +107,10 @@
 ---@field retire? fun() Release idle resources while outstanding turns finish on a retiring host.
 ---@field submit fun(run: Naive.Run, text: string, cwd: string, native_id: string?, options: table<string, string>, integration?: Naive.AgentIntegration)
 ---@field options? fun(publish: fun(options: Naive.OptionSpec[])) Called once when the connection is ready.
----@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer, cwd: string?, follow: boolean)
+---@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer, cwd: string?, follow: boolean) Optional provider reads for import, recovery, live follow and sync. Local history works with submit alone.
 ---@field steer? fun(run: Naive.Run, text: string, done: fun(error?: string))
 ---@field interrupt? fun(run: Naive.Run)
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string, text?: string)
----@field decline? fun(run: Naive.Run, request_id: string)
 
 ---@class Naive.WorkerExit
 ---@field code? integer Absent when a signal ended the program or it never started.
@@ -136,5 +133,5 @@
 ---@class Naive.Backend
 ---@field program? string What `naive doctor` looks for. Defaults to the first word of `command`.
 ---@field command? string[]
----@field capabilities? {history?: boolean, interrupt?: boolean, steer?: boolean, respond?: boolean, decline?: boolean}
+---@field capabilities? {history?: boolean, interrupt?: boolean, steer?: boolean, respond?: boolean}
 ---@field connect fun(rpc: Naive.Rpc, flags: table<string, boolean>): Naive.Handlers

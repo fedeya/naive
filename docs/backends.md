@@ -8,18 +8,13 @@ Create `~/.config/naive/lua/backends/echo.lua`. If you set `XDG_CONFIG_HOME`, us
 
 ```lua
 return {
-  capabilities = { history = true },
+  capabilities = {},
   connect = function()
     return {
       submit = function(run, text, cwd, native_id)
         run:started(native_id or ("echo-" .. run.session))
         run:final("reply", "Echo from " .. cwd .. "\n" .. text)
         run:finish("completed")
-      end,
-
-      -- This example deliberately keeps no history across restarts.
-      history = function(native_id, done)
-        done({})
       end,
     }
   end,
@@ -33,7 +28,7 @@ naive.backends.register("echo", "backends.echo")
 naive.g.backend = "echo"
 ```
 
-Create a **new session** with `<leader>n` and send a prompt. Echo replies locally. Remove the second line to return to the bundled default, and use `gag` to choose Echo for a single session. Keep the registration while you still want to open Echo sessions.
+Create a **new session** with `<leader>n` and send a prompt. Echo replies locally. Remove the second line to return to the bundled default, and use `gag` to choose Echo for a single session. Restart the workspace and reopen the session. The reply comes from SQLite. Keep the registration to send more prompts to Echo.
 
 The first argument is a stable ID containing ASCII letters, digits, underscores or hyphens. The second is a Lua module name. Naive resolves it through `require` on the worker, so a configuration callback never crosses Lua states. Registrations run after the [defaults](../runtime/lua/naive/defaults/backends.lua). Reusing an ID replaces its implementation for **all** conversations under that ID. Use a distinct ID for incompatible services or accounts.
 
@@ -43,7 +38,7 @@ Naive uses the configured default until a turn is acknowledged. SQLite then reco
 
 Call `naive.sessions.set_backend(name)` between turns. The picker changes the selected provider and restores its options. The last agent to accept a prompt remains `session.conversation_provider` until the next acceptance. A returning provider gets its own most recent native ID. Always verify that ID before sending, and start a fresh thread when it is nil even if the adapter has a cached thread for this session.
 
-The [handoff plugin](../runtime/lua/naive/handoff.lua) listens for [ordered events](ui.md#ordered-events). Choosing an agent sets the option policy. Only `session.before_submit` selects a thread and requests earlier pages. A returning agent receives up to `session.unseen_turns` accepted turns. If the previous send failed before acknowledgement, `session.send_failed` lets the plugin start a fresh thread on the next explicit send.
+The [handoff plugin](../runtime/lua/naive/handoff.lua) listens for [ordered events](ui.md#ordered-events). Choosing an agent sets the option policy. Only `naive.sessions.before_submit` selects a thread and requests earlier pages. A returning agent receives up to `session.unseen_turns` accepted turns. If the previous send failed before acknowledgement, `session.send_failed` lets the plugin start a fresh thread on the next explicit send.
 
 Configure the defaults in `init.lua`. The byte budget applies to chat before quoting. Tool output and reasoning are excluded.
 
@@ -57,11 +52,11 @@ handoff.resume = true
 To replace the plugin, clear its group. This example keeps per-agent options and sends a fixed note to a fresh thread on every switch. The current agent continues its own thread when you send without switching.
 
 ```lua
-local group = naive.group("handoff", { clear = true })
-group:on("session.before_backend_change", function(event)
+local group = naive.scope("handoff", { clear = true })
+group:hook(naive.sessions.before_backend_change, function(event)
   event.remember = event.session.saved
 end)
-group:on("session.before_submit", function(event)
+group:hook(naive.sessions.before_submit, function(event)
   local session = event.session
   if session.saved and session.conversation_provider ~= session.provider then
     event.context = "Read the project notes in AGENTS.md before continuing."
@@ -69,7 +64,7 @@ group:on("session.before_submit", function(event)
 end)
 ```
 
-Set `event.resume = true` to reuse this session's most recent thread for the selected agent when `session.unseen_turns` is present. To quote chat, read `naive.sessions.turns(session.id)` and filter by `turn.accepted` to skip failed sends and the pending prompt. Naive frames `event.context` separately from `event.text` in the user message and removes that frame when reading history. Preserve the complete prompt in `history`. The receiving provider can store both fields.
+Set `event.resume = true` to reuse this session's most recent thread for the selected agent when `session.unseen_turns` is present. To quote chat, read `naive.sessions.turns(session.id)` and filter by `turn.accepted` to skip failed sends and the pending prompt. Naive frames `event.context` separately from `event.text` in the user message and removes that frame when reading history. If you implement `history`, preserve the complete prompt there. The receiving provider can store both fields.
 
 ## Module contract
 
@@ -79,7 +74,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 |---|---|
 | `command` | Optional array of program and arguments. Rust launches it directly, without a shell. |
 | `program` | Optional executable for `naive doctor` to look for when there is no `command`. |
-| `capabilities` | Set `history`, `steer`, `interrupt` or `respond` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
+| `capabilities` | Optional. Omit this table or use `{}` for a submit-only backend. Set `history`, `steer`, `interrupt` or `respond` to true exactly when you provide the matching handler. The host checks both directions. |
 | `connect(rpc, flags)` | Return a table of handlers. Register incoming notifications here. `flags` contains the boolean settings from [backend setup](#session-options). |
 
 | Handler | Responsibility |
@@ -88,14 +83,20 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `retire()` | Optional. Called once when a shared host retires after a crash or replacement. Release idle resources such as thread subscriptions or cached shell processes. Finish outstanding work, including queued actions and approvals. A reused host skips this callback. |
 | `submit(run, text, cwd, native_id, options, integration)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. `options` maps each [session option](#session-options) to its value. |
 | `options(publish)` | Optional. Call `publish(specs)` with the [session options](#session-options). Runs once when the connection is ready. |
-| `history(native_id, done, cursor, limit, cwd, follow)` | `cwd` is the session directory, or nil for a non-UTF-8 path. Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
+| `history(native_id, done, cursor, limit, cwd, follow)` | Optional. `cwd` is the session directory, or nil for a non-UTF-8 path. Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. |
 | `steer(run, text, done)` | Add input to this running turn. Call `done()` once on acceptance or `done(reason)` on rejection. Naive shows the pending message immediately and updates its status in place. |
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id, text)` | Deliver the selected action and optional text to the original request and call `run:resolved(request_id)` when settled. |
 
 On Unix the optional sixth argument to `submit` carries the [agent integration](agent-tools.md). When present, `integration.server` gives the MCP command, args and private environment for this session. `integration.instructions` holds additional prompt text, including the list of [shared skills](agent-tools.md#share-skills). Both fields are optional. Pass them only to the conversation they belong to. If `integration.refresh` is true, reapply these settings even if the backend has a cached connection for this conversation. After a workspace restart, Claude Code opens a new conversation process and Codex requests a thread resume on the first submission to a cached conversation. Never log or persist the server credential. Existing backends can ignore the extra argument.
 
-The first request has a nil cursor. Return the newest `limit` turns in chronological order, plus an opaque string cursor for the preceding page. Omit the cursor at the beginning of the conversation. A zero limit requests all turns to restore an absolute reading position. Backends that return their entire conversation can ignore the extra arguments and call `done(turns)`.
+### Optional provider history
+
+With just `submit`, Naive saves accepted turns and their finished items in the [local archive](persistence.md). Reopening, scrolling, FTS5 search and relations between saved turns work across restarts. The next submission receives the saved native ID. Your backend decides how to resume execution with that ID.
+
+Implement `history` and declare `history = true` to import earlier or external conversations, recover a reply after a crash, follow a subagent or append external turns with `:sync`. Without it, Naive closes orphaned turns as interrupted. Sync and live follow report that the backend does not support history. A failed follow keeps the local transcript available. A preview without storage cannot restore a linked conversation without this handler.
+
+The first history request has a nil cursor. Return the newest `limit` turns in chronological order, plus an opaque string cursor for the preceding page. Omit the cursor at the beginning of the conversation. A zero limit requests all turns to restore an absolute reading position. Backends that return their entire conversation can ignore the extra arguments and call `done(turns)`.
 
 A plugin can attach a provider thread to a new child or request a fresh snapshot with `naive.sessions.focus(id, { follow = true })`. For a single eligible thread, the host sets `follow` when it holds the write lock. A backend can subscribe and return `done(completed_turns, nil, nil, join, active_prompt)`. The host calls `join(run)` once for the current turn. Publish its snapshots and subsequent events through that run. Do not submit the prompt again. Ordinary history reads and picker prefetches never subscribe. This also lets a plugin reconnect to a task started by an external worker.
 
@@ -103,11 +104,11 @@ The bundled subagent picker reads `data.agent = { provider = "codex", id = threa
 
 To open a session that a [Naive tool](agent-tools.md#create-a-child-from-a-tool) returned, use `data.agent = { session = uuid, title = task, spawn = true }` instead. Pass the finished item and its arguments to [`naive.backends.session`](../runtime/lua/naive/backends/session.lua) to add it.
 
-History is an ordered list of `{ prompt, items, status, error, duration_ms, native_turn_id }` records. Supply the optional `duration_ms` as a nonnegative integer when the provider recorded the elapsed time of the whole turn. Each entry in `items` is a [snapshot](#transcript-items). Message-only backends can still supply `messages` with `{ id, text }` entries in place of `items`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
+History is an ordered list of `{ prompt, items, status, error, duration_ms, native_turn_id }` records. Supply the optional `duration_ms` as a nonnegative integer when the provider recorded the elapsed time of the whole turn. Each entry in `items` is a [snapshot](#transcript-items). The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
 
 ### Choosing a backend
 
-`naive.backends.list()` returns the registered IDs. `naive.sessions.create({ cwd = path, backend = "claude" })` starts a session with one of them, and `naive.sessions.set_backend("claude")` changes the active session. Both keep the choice in SQLite. It is final once a prompt is accepted, because the conversation lives in that agent. Changing it earlier clears the session's options.
+`naive.backends.list()` returns the registered IDs. `naive.sessions.create({ cwd = path, backend = "claude" })` starts a session with one of them, and `naive.sessions.set_backend("claude")` changes the active session. Both keep the choice in SQLite. Switching after a prompt was accepted keeps the earlier conversation available for [handoff](#switching-agents).
 
 ### Session options
 
@@ -166,7 +167,7 @@ Store the run handle with its corresponding remote turn. The host binds the hand
 run:signal { kind = "quota", label = "20 requests left" }
 
 -- In a UI plugin
-naive.on("session.signal", function(event)
+naive.sessions.events.signal:on(function(event)
   if event.data.kind == "quota" then naive.notify(event.data.label) end
 end)
 ```
@@ -186,7 +187,7 @@ The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "pro
 - End the turn once with `run:finish("completed")`, `run:finish("interrupted")` or `run:finish("failed", reason)`. Failures preserve the draft unless the user has edited it since submission.
 - Pass the provider's whole-turn elapsed milliseconds as the optional third argument, for example `run:finish("completed", nil, duration_ms)`. Zero is valid. Omit it for partial measurements such as tool or API time. Naive ignores invalid values and falls back to a monotonic clock if it observed `run:started`. After a restart it can use the wall clock from the saved acceptance time.
 - If the agent starts to work in another directory, call `run:directory(path)` with the absolute path, even after `run:finish`. Naive [follows it](projects.md#when-a-session-moves) from the next turn on. Reports from earlier runs are ignored. The `cwd` of a later prompt can also differ from the one where the conversation started, because Naive can move a session too.
-- If the agent can leave commands or subagents running, call `run:background(count)` whenever their number changes, even after `run:finish`. Report it before finishing so that `session.finish` carries the right count. Include the answer that follows a finished task, and return to zero when nothing is left. A later prompt starts from zero and ignores reports from earlier runs.
+- If the agent can leave commands or subagents running, call `run:background(count)` whenever their number changes, even after `run:finish`. Report it before finishing so that `naive.sessions.events.finished` carries the right count. Include the answer that follows a finished task, and return to zero when nothing is left. A later prompt starts from zero and ignores reports from earlier runs.
 - Call `run:context(used, limit)` when the agent reports how full the conversation is. Both are token counts and `limit` is the window of the model. The status line shows the percentage and plugins read `session.context`. Naive saves the last report with the session and clears it when the agent confirms a different conversation. Report again after the agent compacts its context.
 
 ### Transcript items
@@ -257,7 +258,7 @@ Codex and Claude Code accept one answer per question. Both map option numbers ba
 
 Naive enables `features.default_mode_request_user_input` when starting or resuming a Codex thread unless the Codex settings report it as disabled. This lets Codex ask questions outside plan mode. Secret questions are unsupported.
 
-The default `gay` and `gan` shortcuts select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
+The default `gay` and `gan` shortcuts select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined.
 
 ### Processes
 

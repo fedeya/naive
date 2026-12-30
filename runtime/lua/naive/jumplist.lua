@@ -246,14 +246,15 @@ if naive.role ~= "daemon" then
   if ok and current then
     active = { session = current.id, uuid = current.uuid }
   end
-  local group = naive.group("jumplist", { clear = true, role = "client" })
-  group:on("jump", function(event)
+  local group = naive.scope("jumplist", { clear = true, role = "client" })
+  group:hook(naive.locations.jump, function(event)
     if event.location then
       M.push(event.location)
     end
   end, { desc = "Record jump origins" })
-  group:on("session.enter", function(event)
-    local entered = event.session
+  group:watch(naive.workspace.active_session, function(id)
+    local entered = id and naive.sessions.list({ id = id })[1]
+    if not entered then return end
     if suppress == entered.id then
       suppress = nil
       active = { session = entered.id, uuid = entered.uuid }

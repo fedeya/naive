@@ -10,7 +10,7 @@ local M = {
   max_choices = 30,
 }
 
-local subagent, report, isolation = "naive:subagent", "naive:report", "naive:isolation"
+local subagent, report, report_turn, isolation = "naive:subagent", "naive:report", "naive:report_turn", "naive:isolation"
 
 ---Where an isolated session works, starting at the commit its creator has.
 ---@param base string
@@ -171,6 +171,7 @@ local function start(ctx, args, prompt, reports)
     links = lineage.links(session.id, reports and "delegated" or "spawned", {
       [isolation] = isolated and session.cwd or nil,
       [subagent] = reports and "spawn" or nil, [report] = reports and "pending" or nil,
+      [report_turn] = reports and latest(session.id) or nil,
     }),
   }, function(child, reason)
     assert(child, reason)
@@ -193,9 +194,9 @@ function M.delegate(ctx, args) return start(ctx, args, args.task, true) end
 function M.create(ctx, args) return start(ctx, args, args.prompt, false) end
 
 local failures = {}
-local group = naive.group("delegation", { clear = true, role = "daemon" })
+local group = naive.scope("delegation", { clear = true, role = "daemon" })
 
-group:on("session.before_prepare", function(event)
+group:hook(naive.sessions.before_prepare, function(event)
   local from, id = event.session.links[isolation], event.session.id
   if not from then return end
   event.source = function(path, done, step)
@@ -256,7 +257,8 @@ function M.send(ctx, args)
 
   local id = target.id
   local own = target.parent == session.id and target.links[report] ~= nil
-  local prompt = reports.message(session, args.message, own, latest(session.id))
+  local sender_turn = latest(session.id)
+  local prompt = reports.message(session, args.message, own, sender_turn)
   local reply = {
     session_id = target.uuid,
     next = own and "Naive will send you the result in a new message. Do not poll." or nil,
@@ -265,7 +267,10 @@ function M.send(ctx, args)
     local now = naive.sessions.list({ id = id, writable = true })[1]
     if not now then return end
     reaches(session, now)
-    if own then naive.sessions.set_link(id, report, "pending") end
+    if own then
+      naive.sessions.set_link(id, report, "pending")
+      naive.sessions.set_link(id, report_turn, sender_turn)
+    end
     if now.steerable then
       post(added, id, prompt)
       return naive.sessions.steer(id, prompt.text, { origin = prompt.origin })
@@ -355,6 +360,7 @@ function M.stop(ctx, args)
       end
       waiting[now.id], added[now.id] = nil, nil
       naive.sessions.set_link(now.id, report, "stopped")
+      naive.sessions.set_link(now.id, report_turn)
     end, true)
   end
   return { session_id = child.uuid, status = "stopping" }
@@ -441,6 +447,7 @@ function M.wait(ctx, args)
       naive.defer(0, function()
         for i, child in ipairs(done) do
           naive.sessions.set_link(child.id, report, "sent")
+          naive.sessions.set_link(child.id, report_turn)
           relate(ended[i], caller, "reported")
         end
       end, true)
@@ -479,6 +486,7 @@ function M.deliver(id)
     end
     tasks[#tasks + 1] = {
       title = child.title or "Task", agent = child.provider, session = child.uuid, turn = latest(child.id),
+      source_turn = child.links[report_turn],
       status = outcomes[child.status], cwd = child.cwd ~= parent.cwd and child.cwd or nil,
       background = (child.background or 0) > 0, text = answer(child, M.report_bytes // #children),
     }
@@ -489,7 +497,10 @@ function M.deliver(id)
   for _, child in ipairs(children) do
     if not by_id(fresh, child.id) then return naive.defer(0, function() M.deliver(id) end, true) end
   end
-  for _, child in ipairs(children) do naive.sessions.set_link(child.id, report, "sent") end
+  for _, child in ipairs(children) do
+    naive.sessions.set_link(child.id, report, "sent")
+    naive.sessions.set_link(child.id, report_turn)
+  end
   local prompt = reports.results(tasks)
   naive.sessions.follow_up(id, prompt.text, { origin = prompt.origin })
 end
@@ -513,12 +524,12 @@ local function relate_authors(turn, item)
   for _, agent in ipairs(kind and origin.data.agents or {}) do relate(agent.turn, turn.uuid, kind) end
 end
 
-group:on("session.start", function(event)
+group:on(naive.sessions.events.started, function(event)
   local turn = turns.find(event.session.id, event.turn_uuid, { items = 0 })
   if turn then relate_authors(turn, turn.prompt_item) end
 end, { desc = "Relate turns to the agents that prompted them" })
 
-group:on("session.finish", function(event)
+group:on(naive.sessions.events.finished, function(event)
   local id = event.session.id
   local turn = turns.find(id, event.turn_uuid)
   for _, item in ipairs(turn and turn.items or {}) do
@@ -527,7 +538,7 @@ group:on("session.finish", function(event)
   deliver_pending(id)
 end, { desc = "Deliver messages and task results" })
 
-group:on("session.synced", function(event)
+group:on(naive.sessions.events.synced, function(event)
   local id = event.session.id
   if waiting[id] and not naive.sessions.turns(id, { last = 0 }) then
     return naive.sessions.load(id, function() deliver_pending(id) end)

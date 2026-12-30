@@ -1,4 +1,4 @@
-local group = naive.group("backfill", { clear = true, role = "daemon" })
+local group = naive.scope("backfill", { clear = true, role = "daemon" })
 local failures, queue, next_page = {}, {}, 1
 
 local function priority(a, b)
@@ -14,6 +14,7 @@ end
 local function tick()
   if next_page > #queue then
     return naive.sessions.incomplete(function(rows)
+      if group.closed then return end
       queue, next_page = {}, 1
       for _, row in ipairs(rows or {}) do
         local failed = failures[row.id]
@@ -36,6 +37,7 @@ local function tick()
     return naive.defer(2000, tick)
   end
   naive.sessions.backfill(id, function(saved, reason)
+    if group.closed then return end
     if reason then
       local last = failures[id]
       local delay = math.min(3600, last and last.delay * 2 or 60)
@@ -47,8 +49,9 @@ local function tick()
   end)
 end
 
-group:on("storage.ready", function()
-  naive.defer(2000, tick)
-end, { desc = "Archive earlier conversation pages" })
+group:defer(function() naive.cancel_timer(tick) end)
+group:watch(naive.workspace.storage_ready, function(ready)
+  if ready then naive.defer(2000, tick) end
+end, { immediate = true, name = "workspace.storage_ready", desc = "Archive earlier conversation pages" })
 
 return group

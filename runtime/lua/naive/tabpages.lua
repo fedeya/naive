@@ -112,7 +112,7 @@ function M.key(id)
 end
 
 ---@param ctx Naive.Context
-function naive.ui.compose(ctx)
+local function compose(ctx)
   selected = selected or ctx.active or 0
   if entering then
     entering = nil
@@ -129,6 +129,10 @@ function naive.ui.compose(ctx)
   local resource = ctx.windows[key]
   local window = naive.ui.windows { key = key, resource = resource, title = resource and naive.resources.title(resource) }
   return naive.ui.window_tab(ctx, window)
+end
+
+function naive.ui.compose(ctx)
+  return naive.ui._track(true, compose, ctx)
 end
 
 local function current() return sessions[selected or naive.windows.session()] or initial() end

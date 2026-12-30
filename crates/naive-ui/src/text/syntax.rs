@@ -50,7 +50,7 @@ pub(super) fn highlight(glyphs: &mut [Glyph], language: &str) {
     highlight_with_grammar(glyphs, language, grammar, registry);
 }
 
-pub(super) fn highlight_with_grammar(
+fn highlight_with_grammar(
     glyphs: &mut [Glyph],
     language: &str,
     grammar: &limn::Grammar,

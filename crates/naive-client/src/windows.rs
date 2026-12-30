@@ -49,7 +49,6 @@ pub struct ViewState {
     pub zoomed: bool,
     pub floating: bool,
     pub(crate) child: Option<WindowId>,
-    pub(crate) collapse_below: u16,
     pub anchor: Option<Anchor>,
 }
 
@@ -60,7 +59,6 @@ impl ViewState {
             zoomed: false,
             floating: false,
             child: None,
-            collapse_below: 0,
             anchor,
         }
     }
@@ -168,13 +166,6 @@ impl Tabpage {
         }
     }
 
-    fn collapse_below(&self, panels: &Panels) -> u16 {
-        let mut min = 0;
-        self.tree
-            .visit(&mut |id| min = min.max(panels.window(id).unwrap().collapse_below));
-        min
-    }
-
     fn mount(&mut self, area: Bounds, panels: &mut Panels, title: &str) -> WindowLayout {
         self.sync_placement(panels);
         self.area = area;
@@ -204,11 +195,7 @@ impl Tabpage {
                     height: area.height - 2 * dy,
                 },
             ));
-        } else if self.zoom
-            || area.width < self.collapse_below(panels)
-            || area.width < width
-            || area.height < height
-        {
+        } else if self.zoom || area.width < width || area.height < height {
             out.windows.push((self.selected, area));
         } else {
             self.tree.layout(area, &mut out, &mut self.dividers);
@@ -240,6 +227,13 @@ impl Tabpage {
         next
     }
 
+    fn reveal_split(&mut self, id: WindowId) {
+        self.zoom = false;
+        if self.overlay == Some(id) {
+            self.overlay = None;
+        }
+    }
+
     fn split(
         &mut self,
         panels: &mut Panels,
@@ -253,10 +247,7 @@ impl Tabpage {
             panels.retire(next);
             return Err(reason);
         }
-        self.zoom = false;
-        if self.overlay == Some(id) {
-            self.overlay = None;
-        }
+        self.reveal_split(id);
         let mut layout = WindowLayout::default();
         self.tree.layout(self.area, &mut layout, &mut Vec::new());
         Ok(layout
@@ -860,10 +851,6 @@ impl App {
                         action == SplitRight,
                     )?
                     .0;
-                if matches!(resource, ResourceId::Plugin(..)) {
-                    let threshold = self.panels.window(id).unwrap().collapse_below;
-                    self.panels.window_mut(target).unwrap().collapse_below = threshold;
-                }
             }
             Close => return self.close_window(id.get()),
             Zoom => {

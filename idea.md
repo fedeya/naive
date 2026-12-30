@@ -37,7 +37,7 @@ The goal is to spend the day working without opening Herdr or tmux. That include
 2. **Compose locally. Send explicitly.** Agent calls can be slow, expensive, and nondeterministic. The grammar lets you choose the context, action, and destination session locally and undo those choices. Sending the request to the agent is a separate step.
 3. **Built-in features are plugins.** The sidebar, transcript, and backend adapters load the same way as third-party plugins. If a built-in feature needs privileged access, the API is incomplete.
 4. **Agents are interchangeable.** If Claude Code, Codex, or OpenCode disappears tomorrow, Naive keeps working with the others.
-5. **Each session has one owner.** Naive stores the work session's identity and its own metadata. Each backend keeps the conversations it ran. Naive references those conversations without maintaining a second editable transcript.
+5. **Naive owns the local history.** SQLite and compressed blobs are the authoritative archive for reading turns, searching with FTS5 and relating turns. Backends execute prompts and can optionally provide history for import, crash recovery and manual sync with `:sync`.
 6. **Backends declare their capabilities.** Each backend reports support for features such as forks, rollback, steering, subagents, and tags. Naive disables unsupported operations.
 7. **Naive runs on your machine.** Plugins can integrate existing services. Naive itself requires neither an account nor servers operated by the project.
 8. **Great out of the box, potentially unrecognizable after years of use.** Every default should be good and replaceable. It should be possible to build distributions like LazyVim and AstroNvim.
@@ -67,7 +67,7 @@ Keep the core small and stable. A primitive belongs here when several features n
 - The grammar of modes, operators, objects, motions, registers, macros, and repetition.
 - Views, panes, and layout. A pane can show a conversation, file, interactive artifact, command output, or terminal.
 - Commands, keymaps, and events.
-- Local storage for known projects, sessions, and Naive's own metadata.
+- Local storage for projects, sessions, conversation references, turns, items, blobs, the FTS5 index and relations between turns.
 - A local daemon that keeps backend connections, terminals, and commands alive independently of the TUI. It also keeps the agent process running when a backend needs it.
 
 ### Built-in plugins
@@ -209,7 +209,7 @@ We can test this separation before building a desktop app. Running `aih` on the 
 - The [plugin UI](./docs/ui.md) accepts plain text and views with stable identities. Each row can return a string while retaining a reference to the object that keyboard commands, mouse actions, and operators act on.
 - Start Naive once and switch projects from within it. The launch directory places no limits on which projects you can open.
 - Naive aims to replace Herdr and tmux for daily work. Switching projects keeps sessions active. Closing the TUI must allow you to reconnect to work in progress.
-- Naive [stores session metadata and conversation references in SQLite](./docs/persistence.md). Each provider owns its message history. The first adapter starts and resumes persistent Codex threads directly.
+- Naive [archives conversations locally](./docs/persistence.md). Turn sequence determines reading order across handoffs. Conversation segments identify the native threads to resume and let Naive import missing pages from older sessions.
 - [Backend adapters](docs/backends.md) are Lua modules. Each active backend runs in a separate Lua state on a worker thread. Rust owns subprocesses, transport and typed workspace events. Codex uses the same module contract as user adapters.
 - Mobile access comes later, beyond the current roadmap.
 - Users choose how to sort and group the session list.
@@ -223,7 +223,6 @@ We can test this separation before building a desktop app. Running `aih` on the 
 - Try Taffy for pane layout and Ratatui for drawing the TUI. The Rust client handles list virtualization and specialized rendering. Lua composes views from the [initial primitives](./docs/ui.md#initial-primitives).
 - Keep commands separate from views. The first spike loads keybindings from Lua at startup. Validate the plugin API by building the sidebar with those same primitives.
 - Prefer a plugin language with an edit-and-reload cycle. WASM requires compilation and may be useful later for untrusted third-party plugins.
-- A session's conversation consists of segments. Each segment references a conversation on one backend. A `/clear` or a handoff can then stay in the same work session without copying transcripts. A session with only terminals has zero segments.
 - Each session has two kinds of state. The backend provides a fixed set of execution states such as working, awaiting approval, idle, and error. Users define workflow states. The core gives no special meaning to `settled` or any other workflow value.
 - Plugins share a convention for the free-form `stage` field. Built-in plugins use `active` and `settled`. There is no enum, state machine, or list of permitted transitions.
 - Links are a core primitive. A session can link to a PR, issue, branch, or any external object a plugin defines. Each link has its own state. Users write functions over those links to decide when a session is settled.

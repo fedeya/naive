@@ -4,6 +4,8 @@ local picker_ui = require("naive.ui.picker")
 local M = {}
 
 M.max_lists = 10
+---@type Naive.Topic<{list?: Naive.QuickfixList, stack_index: integer, stack_count: integer}>
+M.changed = naive.stream.new { name = "quickfix.changed", deferred = true }
 
 ---@class Naive.QuickfixItem: Naive.Location
 ---@field text? string
@@ -25,11 +27,11 @@ end
 
 local function emit_changed()
   local list = current_list()
-  naive.emit("quickfix.changed", {
+  M.changed:emit {
     list = list,
     stack_index = stack_index,
     stack_count = #stack,
-  })
+  }
 end
 
 ---@param loc Naive.Location

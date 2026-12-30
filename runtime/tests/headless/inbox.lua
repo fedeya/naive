@@ -468,7 +468,7 @@ vim:feed('0^v3ly"ap')
 vim:lua([[
   expect_register("Keep", "character")
   assert(naive.sessions.draft(1) == "", naive.sessions.draft(1))
-  naive.group("put", { clear = true }):on("put", function(event)
+  naive.scope("put", { clear = true }):hook(naive.registers.put, function(event)
     naive.sessions.set_draft(event.session, event.value.text, { undo = true })
   end)
 ]])
@@ -634,7 +634,7 @@ vim:feed("iw")
 vim:lua([[expect_register("new", "character")]])
 
 local function draft_with(text)
-  local draft = naive.headless.new { width = 60, height = 20 }
+  local draft = naive.headless.new { width = 91, height = 20 }
   draft:open("/work/labels")
   draft:feed("<Esc>i")
   draft:input { Paste = text }

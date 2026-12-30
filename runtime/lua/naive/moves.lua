@@ -1,12 +1,13 @@
 local M = {}
 
-local group = naive.group("moves", { clear = true, role = "daemon" })
+local group = naive.scope("moves", { clear = true, role = "daemon" })
 
 ---@class Naive.WorktreeMove
 ---@field from string
 ---@field cwd? string Set once the worktree exists.
 ---@field left? integer Uncommitted files that stay behind.
 ---@field failed? string
+---@field source_turn? string
 ---@field ended? boolean The turn that asked for it is over.
 ---@field moved? boolean The session works there. Its agent has not heard yet.
 
@@ -73,7 +74,12 @@ local function continue(id, job)
   end
   jobs[id] = nil
   naive.sessions.follow_up(id, text, {
-    origin = { kind = "naive.move", data = { cwd = job.cwd, failed = job.failed } },
+    origin = {
+      kind = "naive.move",
+      continues = not job.failed or nil,
+      source_turn = job.source_turn,
+      data = { cwd = job.cwd, failed = job.failed },
+    },
   })
 end
 
@@ -131,7 +137,7 @@ function M.request(ctx, args)
   return check()
 end
 
-group:on("session.finish", function(event)
+group:on(naive.sessions.events.finished, function(event)
   local id = event.session.id
   local job = jobs[id]
   if not job then return end
@@ -140,11 +146,12 @@ group:on("session.finish", function(event)
     if job.cwd and not job.moved then naive.notify("Did not move · kept worktree " .. name(job.cwd)) end
     return
   end
+  job.source_turn = event.turn_uuid
   job.ended = true
   advance(id)
 end, { desc = "Move sessions to the worktree that their agent asked for" })
 
-group:on("session.directory", function(event)
+group:on(naive.sessions.events.directory_requested, function(event)
   naive.sessions.move(event.session.id, { cwd = event.cwd, followed = true })
 end, { desc = "Follow agents to other directories" })
 

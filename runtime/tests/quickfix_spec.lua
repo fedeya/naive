@@ -178,14 +178,14 @@ t.describe("Quickfix", function()
     t.eq("settled", stages[3])
   end)
 
-  t.it("supports replace, append and quickfix.changed events for plugins", function(app)
+  t.it("supports replace, append and quickfix.changed stream for plugins", function(app)
     app:open("/a")
     _G._qf_events = 0
     lua(
       app,
       [[
       local qf = require("naive.quickfix")
-      naive.on("quickfix.changed", function() _G._qf_events = _G._qf_events + 1 end)
+      qf.changed:on(function() _G._qf_events = _G._qf_events + 1 end)
       qf.set({ { label = "A", uri = "custom://a", focus = function() return true end } }, { title = "Custom" })
       qf.set({ { label = "B", uri = "custom://b", focus = function() return true end } }, { action = "append" })
       local list = qf.get()

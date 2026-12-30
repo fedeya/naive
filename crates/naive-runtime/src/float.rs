@@ -334,7 +334,7 @@ fn parse(
                 drag: handler("on_drag")?,
             };
             let source = node.get("thumbnail")?;
-            let mut thumbnail = crate::workspace::parse_thumbnail(&source, 128, 40)?;
+            let mut thumbnail = crate::workspace::parse_thumbnail(&source)?;
             if let Some(cell) = cell {
                 thumbnail.cell = cell;
             }

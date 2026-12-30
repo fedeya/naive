@@ -700,7 +700,8 @@ exec /bin/sh -c "$4"
               end,
               history = function(_, done)
                 done({ { prompt = "show images", status = "completed",
-                  messages = { { id = "reply", text = "![restored](history.png)" } } } })
+                  items = { { id = "reply", kind = "message", status = "completed",
+                    text = "![restored](history.png)" } } } })
               end,
             } end }
         "#
@@ -1116,8 +1117,8 @@ exec /bin/sh -c "$4"
               assert(#t==2 and t[1].id~=t[2].id and t[1].host=="studio" and not t[2].host)
               naive.notify("two-shells")
             end)
-            naive.on("hosts.changed",function(e)
-              if not e.connected then
+            naive.state.watch(naive.hosts.connections,function(current, previous)
+              if previous.studio and not current.studio then
                 assert(#naive.hosts.list()==1)
                 local t=naive.terminals.list()
                 assert(#t==1 and not t[1].host)
@@ -1740,8 +1741,8 @@ exec /bin/sh -c "$4"
                 br#"
         naive.on_client(function()
           alerts = {}
-          naive.on("terminal.bell", function() table.insert(alerts, "bell") end)
-          naive.on("terminal.notification", function(e)
+          naive.terminals.bell:on(function() table.insert(alerts, "bell") end)
+          naive.terminals.notification:on(function(e)
             table.insert(alerts, e.terminal.visible and "visible" or "hidden")
           end)
         end)
@@ -1866,7 +1867,7 @@ with sqlite3.connect("data/naive.db") as db:
         agent.configure(
             r#"
           naive.on_daemon(function()
-            naive.on("session.before_submit", function(event)
+            naive.sessions.before_submit:add(function(event)
               if event.text == "cancel" then event.cancelled = true end
               if event.text == "fail" then error("hook failed") end
             end)
@@ -1903,7 +1904,7 @@ with sqlite3.connect("data/naive.db") as db:
         agent.configure(r#"
           naive.g.default_tab = "shell"
           naive.on_client(function()
-            naive.on("window.open", function(event)
+            naive.windows.opened:on(function(event)
               naive.defer(0, function()
                 naive.notify(event.startup and naive.tabs.shell_only(event.session) and naive.tabs.count() == 1 and "shell-only" or "extra-tab")
               end)
@@ -2060,6 +2061,56 @@ sys.exit(str(row))
     }
 
     #[test]
+    fn submit_only_daemon_restores_the_archive_after_stop_and_force_stop() {
+        let agent = Agent::new();
+        fs::write(
+            agent.dir().join("lua/shell.lua"),
+            r#"
+          return { connect = function()
+            return { submit = function(run, text, _, native_id)
+              assert(native_id == "thread" or text == "first")
+              run:started("thread")
+              run:final("reply", "accepted-" .. text)
+              if text ~= "unfinished" then run:finish("completed") end
+            end }
+          end }
+        "#,
+        )
+        .unwrap();
+        let mut client = agent.open();
+        let mut grid = client.open_project();
+        client.paste("first");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "accepted-first");
+        assert_eq!(agent.stop(true).trim(), "Naive stopped");
+        client.child.wait().unwrap();
+
+        let mut client = agent.open();
+        let mut grid = screen();
+        wait_visible(&client, &mut grid, "accepted-first");
+        client.send(":lua naive.sessions.focus(1, { follow = true })\r");
+        wait_visible(&client, &mut grid, "shell does not support history");
+        wait_visible(&client, &mut grid, "accepted-first");
+        client.send("i");
+        wait_visible(&client, &mut grid, "INSERT");
+        client.paste("second");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "accepted-second");
+        client.paste("unfinished");
+        client.send("\r");
+        wait_visible(&client, &mut grid, "accepted-unfinished");
+        assert_eq!(agent.stop(true).trim(), "Naive stopped");
+        client.child.wait().unwrap();
+
+        let mut client = agent.open();
+        let mut grid = screen();
+        wait_visible(&client, &mut grid, "Interrupted");
+        wait_visible(&client, &mut grid, "accepted-second");
+        client.send(":sync\r");
+        wait_visible(&client, &mut grid, "shell does not support history");
+    }
+
+    #[test]
     fn sync_refreshes_attached_transcripts_once() {
         let agent = Agent::new();
         fs::write(agent.dir().join("lua/shell.lua"),r#"
@@ -2073,7 +2124,8 @@ sys.exit(str(row))
               history = function(_, done)
                 done({
                   { prompt = "local question", status = "completed", items = {} },
-                  { prompt = "outside", status = "completed", messages = {{ id = "two", text = "external reply" }} },
+                  { prompt = "outside", status = "completed",
+                    items = {{ id = "two", kind = "message", status = "completed", text = "external reply" }} },
                 })
               end,
             }

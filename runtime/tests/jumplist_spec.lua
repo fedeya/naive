@@ -197,12 +197,12 @@ t.describe("Jumplist", function()
         app,
         [[
       local seen = _G._jump_events
-      naive.on("jump", function(event)
+      naive.locations.jump:add(function(event)
         seen[#seen + 1] = event.location.label
       end)
       naive.locations.mark({ label = "First", uri = "custom://first", focus = function() return true end })
       seen.bundled_before = #require("naive.jumplist").list()
-      naive.group("jumplist"):clear()
+      naive.scope("jumplist", { clear = true }):close()
       naive.locations.mark({ label = "Second", uri = "custom://second", focus = function() return true end })
       seen.bundled_after = #require("naive.jumplist").list()
       ]]

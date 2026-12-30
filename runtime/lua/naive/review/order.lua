@@ -78,13 +78,8 @@ function M.find(pr, changed)
   local guide = { status = "loading", agent = naive.agent.default(), started = os.time() }
   local input, partial = M.input(pr)
   pr.guide = guide
-  local function tick()
-    if pr.guide ~= guide or guide.status ~= "loading" then return end
-    changed()
-    naive.defer(1000, tick)
-  end
-  tick()
-  guide.task = naive.task.spawn(function()
+  changed()
+  guide.task = pr.scope:spawn(function()
     local answer, err = naive.agent.ask {
       prompt = M.prompt, input = input, schema = M.schema, timeout = M.timeout,
     }

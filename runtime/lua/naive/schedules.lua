@@ -25,7 +25,7 @@
 ---@field event? table What happened, as `happened` reported it.
 ---@field session? Naive.Session Whose it is, in `waiting`.
 
-local M = {}
+local M = { _added = naive.stream.new() }
 local prefix = "naive:schedule:"
 ---@type table<string, Naive.ScheduleAction>
 local actions = {}
@@ -198,6 +198,7 @@ function M.add(id, spec)
   while session.links[prefix .. number] do number = number + 1 end
   entry.id = tostring(number)
   M.save(id, entry)
+  if entry.wait then M._added:emit(entry.wait.on) end
   arm(1)
   return entry
 end
@@ -321,8 +322,15 @@ function M.pick()
   end)
 end
 
-local group = naive.group("schedules", { clear = true, role = "daemon" })
-group:on("session.enter", function() M.check() end, { desc = "Resume schedules" })
-group:on("daemon.start", function() M.check() end, { desc = "Resume schedules" })
-naive.on_daemon(function() naive.bridge.on("naive.schedules.check", function() M.check() end) end)
+local group = naive.scope("schedules", { clear = true, role = "daemon" })
+group:watch(naive.workspace.active_session, function(value)
+  if value then M.check() end
+end, { name = "workspace.active_session", immediate = true, desc = "Resume schedules" })
+group:watch(naive.workspace.daemon_ready, function(value)
+  if value then M.check() end
+end, { name = "workspace.daemon_ready", immediate = true, desc = "Resume schedules" })
+naive.on_daemon(function()
+  group:defer(naive.bridge.on("naive.schedules.check", function() M.check() end))
+  group:defer(function() naive.cancel_timer(M.check) end)
+end)
 return M

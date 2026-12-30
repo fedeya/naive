@@ -339,19 +339,18 @@ fn conceal_remeasures_a_modal_input_when_the_cursor_enters_a_range() {
             text: text.clone(),
         },
     );
-    let mut height = |cursor| {
-        runtime
-            .compose_with_titles(&mut app, 40, 20, cursor, &mut |_| None)
-            .iter()
-            .find(|pane| pane.input.is_some())
-            .unwrap()
-            .bounds
-            .height
-    };
-    assert_eq!(height(DraftCursor::At(60)), 1);
-    assert_eq!(height(DraftCursor::At(20)), 2);
-    assert_eq!(height(DraftCursor::At(59)), 1);
-    assert_eq!(height(DraftCursor::Selecting(59)), 2);
+    for (width, input_width, expanded_rows) in [(40, 24, 3), (71, 40, 2)] {
+        let mut height = |cursor| {
+            let panes = runtime.compose_with_titles(&mut app, width, 20, cursor, &mut |_| None);
+            let pane = panes.iter().find(|pane| pane.input.is_some()).unwrap();
+            assert_eq!(pane.bounds.width, input_width);
+            pane.bounds.height
+        };
+        assert_eq!(height(DraftCursor::At(60)), 1);
+        assert_eq!(height(DraftCursor::At(20)), expanded_rows);
+        assert_eq!(height(DraftCursor::At(59)), 1);
+        assert_eq!(height(DraftCursor::Selecting(59)), expanded_rows);
+    }
     assert_eq!(app.current().unwrap().draft, text);
 }
 
@@ -2024,9 +2023,9 @@ fn workspace_focus_distinguishes_an_unfocused_client_from_detach() {
     let mut runtime = parse(
         r#"
         changes = ""
-        naive.on("workspace.focus", function(event)
-          changes = changes .. (not event.attached and "-" or event.focused and "F" or "U")
-        end)
+        naive.state.watch(function()
+          return not naive.workspace.attached:get() and "-" or naive.workspace.focused:get() and "F" or "U"
+        end, function(value) changes = changes .. value end)
         naive.defer = function(_, run) run() end
         "#,
     )
@@ -2614,8 +2613,9 @@ fn render_rejects_effects_even_through_saved_functions_and_recovers() {
     for effect in [
         "timer(0, print)",
         "redraw()",
-        "subscribe('session.enter', print)",
-        "naive.group('broken'):on('session.enter', print)",
+        "subscribe(naive.sessions.events.created, print)",
+        "naive.sessions.before_submit:add(print)",
+        "naive.scope('broken'):on(naive.sessions.events.created, print)",
         "stat('/tmp')",
         "io.open('/tmp')",
         "naive.sessions.on_enter(print)",
@@ -2630,7 +2630,7 @@ fn render_rejects_effects_even_through_saved_functions_and_recovers() {
         "naive.net.connect({host = 'localhost', port = 4}, {})",
     ] {
         let mut config = parse(&format!(r#"
-            local timer, redraw, subscribe, stat = naive.defer, naive.ui.redraw, naive.on, naive.fs.stat
+            local timer, redraw, subscribe, stat = naive.defer, naive.ui.redraw, naive.sessions.events.created.on, naive.fs.stat
             local function effect() {effect} end
             require("naive.defaults").setup {{ sidebar = function() effect() end }}
             naive.keymap.set("n", "<leader>b", function()

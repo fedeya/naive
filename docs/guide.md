@@ -94,7 +94,7 @@ Ask Codex to read a file in your project. The [transcript](transcript.md) shows 
 
 ### Sync a conversation
 
-After continuing a conversation in an external CLI, run `:sync` in its idle local session. Naive checks the active provider conversation and appends new turns without replacing saved replies. Only the window with write access can sync. If Naive cannot identify the saved tail within 64 pages, it reports the problem and leaves the saved turns intact. Providers without stable turn IDs may need to return the entire conversation.
+After continuing a conversation in an external CLI, run `:sync` in its idle local session. Naive checks the active provider conversation and appends new turns without replacing saved replies. Sync requires write access and a backend that supports [provider history](backends.md#optional-provider-history). If Naive cannot identify the saved tail within 64 pages, it reports the problem and leaves the saved turns intact. Providers without stable turn IDs may need to return the entire conversation.
 
 ## Agent sounds
 
@@ -131,7 +131,7 @@ sounds.tones.soft = {
 sounds.completed = "soft"
 ```
 
-Run `:events` to inspect [event listeners and groups](ui.md#event-listeners). The [sounds plugin](../runtime/lua/naive/sounds.lua) registers both alerts in the `sounds` group. Use `naive.group("sounds"):clear()` to remove them before registering your own.
+Run `:events` to inspect [event listeners and groups](ui.md#event-listeners). The [sounds plugin](../runtime/lua/naive/sounds.lua) registers both alerts in the `sounds` group. Use `naive.scope("sounds", { clear = true }):close()` to remove them before registering your own.
 
 ## Controls
 
@@ -457,7 +457,7 @@ The monorepo uses a [Cargo workspace](../Cargo.toml) with one executable, `naive
 | [naive-tui](../crates/naive-tui/src/lib.rs) | Renders with Ratatui, emulates [interactive terminals](../crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
 | [naive-cli](../crates/naive-cli/src/main.rs) | Runs the [shared workspace](server.md) and attaches terminals to it, starts Tokio and [plugin processes](../crates/naive-cli/src/process.rs), handles signals, schedules frames, and resolves [local projects](../crates/naive-cli/src/projects.rs). |
 | [naive-mcp](../crates/naive-mcp/src/lib.rs) | Connects agents to workspace tools over MCP. |
-| [naive-store](../crates/naive-store/src/lib.rs) | Stores session metadata, drafts, reading positions, and conversation references in SQLite. |
+| [naive-store](../crates/naive-store/src/lib.rs) | Stores session metadata, conversation history, FTS5 search and turn relations in SQLite and manages compressed blobs. |
 | [naive-backend](../crates/naive-backend/src/lib.rs) | Loads backend modules in separate Lua states and manages their processes, RPC and typed events. |
 
 When you edit a draft, the TUI tracks the cursor and sends the client a `SetDraft` command with the text and session ID. The core updates that session even if focus has moved. Another frontend can reuse the navigation and commands without loading Ratatui, Crossterm, or Tokio.

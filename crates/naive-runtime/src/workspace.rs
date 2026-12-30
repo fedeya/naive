@@ -813,7 +813,7 @@ impl Workspace for Runtime {
             let event = self.lua.create_table()?;
             event.set("attached", focus.is_some())?;
             event.set("focused", focus == Some(true))?;
-            api.get::<Function>("emit")?
+            api.get::<Function>("_route")?
                 .call(("workspace.focus", event))
         };
         if let Err(error) = emit() {
@@ -1261,6 +1261,8 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
 ) -> Result<Table> {
     let rows = rows.as_ref();
     let lines = lua.create_table_with_capacity(rows.len(), 0)?;
+    let mut last_block: Option<(*const naive_ui::CodeBlock, Table)> = None;
+    let mut block_id = 0usize;
     for row in rows {
         let row = row.borrow();
         let line = lua.create_table()?;
@@ -1351,6 +1353,22 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
         if let Some(background) = row.background {
             line.raw_set("background", background)?;
         }
+        if let Some(block) = &row.code_block {
+            let ptr = std::sync::Arc::as_ptr(block);
+            let entry = match &last_block {
+                Some((prev, table)) if *prev == ptr => table.clone(),
+                _ => {
+                    block_id += 1;
+                    let table = lua.create_table_with_capacity(0, 3)?;
+                    table.raw_set("id", block_id)?;
+                    table.raw_set("language", &*block.language)?;
+                    table.raw_set("text", &*block.text)?;
+                    last_block = Some((ptr, table.clone()));
+                    table
+                }
+            };
+            line.raw_set("code_block", entry)?;
+        }
         if let (Some(width), Some(_)) = (grid, row.background) {
             let space = width.saturating_sub(row.text.width());
             let span = lua.create_table_with_capacity(0, 1)?;
@@ -1362,18 +1380,12 @@ pub(super) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     Ok(lines)
 }
 
-pub(crate) fn parse_thumbnail(
-    source: &Table,
-    columns: u32,
-    rows: u32,
-) -> Result<naive_ui::Thumbnail> {
+pub(crate) fn parse_thumbnail(source: &Table) -> Result<naive_ui::Thumbnail> {
     let rgba: mlua::LuaString = source.get("rgba")?;
     let mut image = naive_ui::Thumbnail::new(
         &rgba.as_bytes(),
         source.get("columns")?,
         source.get("rows")?,
-        columns,
-        rows,
     )
     .ok_or_else(|| Error::runtime("Invalid image body"))?;
     if let (Ok(w @ 1..), Ok(h @ 1..)) = (source.get("width"), source.get("height")) {
@@ -2052,16 +2064,13 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     }
     ctx.set("selected", selected)?;
     let splits = lua.create_table()?;
-    let collapse = lua.create_table()?;
     let zoomed = lua.create_table()?;
     for (key, resource) in app.split_groups() {
         splits.set(key, true)?;
-        collapse.set(key, app.collapse_below(key))?;
         if let Some(resource) = resource {
             zoomed.set(key, Resource::get(lua, app, resource)?)?;
         }
     }
-    ctx.set("collapse_below", collapse)?;
     ctx.set("splits", splits)?;
     ctx.set("zoomed", zoomed)?;
     if let Some(id) = app.last_conversation_window()
@@ -2130,7 +2139,7 @@ enum Leaf {
         follow: Option<bool>,
         reveal: bool,
         render: Option<Function>,
-        projection: Option<Function>,
+        projection: Option<Value>,
     },
     Document(String, String, Table),
     Text {
@@ -2349,7 +2358,15 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                         follow: node.get("follow")?,
                         reveal: node.get("reveal")?,
                         render: node.get("render")?,
-                        projection: node.get("projection")?,
+                        projection: match node.get::<Value>("projection")? {
+                            Value::Nil => None,
+                            value @ (Value::Function(_) | Value::Table(_)) => Some(value),
+                            _ => {
+                                return Err(Error::runtime(
+                                    "Expected a transcript projection function or table",
+                                ));
+                            }
+                        },
                     }
                 }
                 "document" => Leaf::Document(key, title, node.clone()),

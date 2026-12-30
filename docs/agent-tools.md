@@ -324,7 +324,7 @@ naive.tools.register("second_opinion", {
 })
 ```
 
-Add `prepare = true` to let [`naive.checkouts`](projects.md#where-new-sessions-run) choose the child's directory. Listen to [`session.before_prepare`](ui.md#ordered-events) to choose it for one session. Add `detached = true` to inherit the directory and options without becoming a child.
+Add `prepare = true` to let [`naive.checkouts`](projects.md#where-new-sessions-run) choose the child's directory. Listen to [`naive.sessions.before_prepare`](ui.md#ordered-events) to choose it for one session. Add `detached = true` to inherit the directory and options without becoming a child.
 
 If a result has a `session_id`, its transcript row opens that session. The row is labeled **Agent** if the result also has an `agent`.
 

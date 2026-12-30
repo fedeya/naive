@@ -184,7 +184,13 @@ end
 stop:feed(":interrupt<CR>")
 assert(stop:screen():find("No interruptible turn in the current session", 1, true))
 
-local pending = naive.headless.new({ width = 60, height = 14 })
+local function full_width(opts)
+  local app = naive.headless.new(opts)
+  app:lua("naive.g.hide_sidebar = true")
+  return app
+end
+
+local pending = full_width({ width = 60, height = 14 })
 pending:lua([[
   require("naive.checkouts").create = function(_, done, report)
     finish_checkout = done
@@ -342,10 +348,12 @@ assert(chat:screen():find("Wait for the current turn"))
 chat:notify("reply", { session = 1, text = "Check unicode 🍊" })
 chat:lua([[
   calls, submissions, switches = 0, 0, {}
-  naive.on("session.backend_changed", function(event)
-    switches[#switches + 1] = event.from .. "/" .. event.session.provider
+  naive.state.watch(naive.sessions.state(naive.sessions.list({active=true})[1]), function(current, previous)
+    if current.provider ~= previous.provider then
+      switches[#switches + 1] = previous.provider .. "/" .. current.provider
+    end
   end)
-  naive.on("session.before_submit", function(event)
+  naive.sessions.before_submit:add(function(event)
     submissions = submissions + 1
     if event.context then
       calls = calls + 1
@@ -395,14 +403,14 @@ assert(chat:lua("=calls") == "2")
 
 chat:notify("reply", { session = 1, text = "Done" })
 chat:lua([[
-  naive.group("handoff"):clear()
-  naive.on("session.agent_label", function(event)
+  naive.scope("handoff", { clear = true }):close()
+  require("naive.conversation").agent_label:add(function(event)
     event.label = "Selected " .. event.label
   end)
-  naive.on("session.before_backend_change", function(event)
+  naive.sessions.before_backend_change:add(function(event)
     event.cancelled = true
   end, { once = true })
-  naive.on("session.before_submit", function(event)
+  naive.sessions.before_submit:add(function(event)
     assert(not event.context and not event.resume)
     replacement = event.session.provider
     event.context = "Custom project notes"
@@ -452,12 +460,12 @@ assert(sounds:lua("=#played") == "2")
 local lifecycle = naive.headless.new()
 lifecycle:lua([[
   seen = {}
-  local group = naive.group("navigation", { clear = true })
-  group:on("session.create", function(event)
+  local group = naive.scope("navigation", { clear = true })
+  group:on(naive.sessions.events.created, function(event)
     table.insert(seen, "new " .. event.session.project)
   end)
-  group:on("session.enter", function(event)
-    table.insert(seen, "enter " .. event.session.id)
+  group:watch(naive.workspace.active_session, function(id)
+    table.insert(seen, "enter " .. id)
   end)
 ]])
 lifecycle:open("/work/alpha")
@@ -502,7 +510,7 @@ assert(leave_new(project, 'naive.sessions.set_draft(2, "keep")') == "2")
 assert(leave_new(project, 'naive.sessions.create({ parent = 2 })') == "3")
 assert(leave_new(project, 'naive.tabs.rename("review")') == "2")
 assert(leave_new(project, 'naive.sessions.set_stage(2, "review")') == "2")
-assert(leave_new(project, 'naive.group("empty_sessions"):clear()') == "2")
+assert(leave_new(project, 'naive.scope("empty_sessions", { clear = true }):close()') == "2")
 
 for _, shortcut in ipairs({ "t", "%" }) do
   local nav = naive.headless.new({ width = 110, height = 26, projects = { "/work/never-opened" } })
@@ -628,6 +636,7 @@ local function questionnaire(id)
 end
 questionnaire("first")
 for _, size in ipairs({ { 96, 21 }, { 48, 15 } }) do
+  if size[1] == 48 then questions:feed("<prefix>b") end
   questions:resize(size[1], size[2])
   local text = questions:screen()
   assert(text:find("1/3") and text:find("report?", 1, true) and text:find("CSV +JSON +PDF +Markdown"), text)
@@ -660,6 +669,7 @@ questions:feed("<CR>")
 assert(questions:screen():find("Question 2 of 3"))
 questions:type("Equipo de diseño")
 questions:feed("<S-Tab>")
+questions:feed("<prefix>b")
 questions:resize(96, 24)
 local first = questions:screen()
 assert(first:find("› 4  Markdown") and first:find("Easy to edit"), first)
@@ -726,7 +736,7 @@ assert(questions:lua('=submitted == "default"') == "true")
 assert(questions:screen():find("Which theme"))
 questions:feed("<leader>r<CR>")
 
-local approvals = naive.headless.new({ width = 48, height = 15 })
+local approvals = full_width({ width = 48, height = 15 })
 approvals:open("/work/chat")
 approvals:submit("Check the build")
 approvals:lua([[
@@ -766,6 +776,7 @@ printf 'done']], {
   decline,
 })
 assert(approvals:screen():find("Review →") and not approvals:screen():find("Approve"), approvals:screen())
+approvals:lua("naive.g.hide_sidebar = false")
 approvals:resize(96, 24)
 approvals:feed("<leader>r")
 local command = approvals:screen()
@@ -815,7 +826,7 @@ split:feed("<prefix>wz")
 assert(split:screen():find("keep this draft") and split:screen():find("Run tests?"))
 
 do
-  local app = naive.headless.new({ width = 70, height = 30 })
+  local app = full_width({ width = 70, height = 30 })
   app:open("/work/chat")
   app:feed("<Esc>:resize<CR>")
   assert(app:screen():find("No visible split"), app:screen())
@@ -983,7 +994,7 @@ do
   assert(check(false) == id)
 end
 
-local views = naive.headless.new({ width = 60, height = 18 })
+local views = full_width({ width = 60, height = 18 })
 views:open("/work/chat")
 views:submit("Inspect")
 views:notify("reply", { session = 1, text = "Hello" })
@@ -1007,7 +1018,7 @@ local function dividers(app)
   return colors
 end
 do
-  local app = naive.headless.new({ width = 60, height = 18 })
+  local app = full_width({ width = 60, height = 18 })
   app:open("/work/chat")
   app:feed("<prefix>%")
   local shell = pane(app, "Terminal")
@@ -1029,7 +1040,7 @@ do
 end
 
 do
-  local app = naive.headless.new({ width = 60, height = 18 })
+  local app = full_width({ width = 60, height = 18 })
   app:open("/work/chat")
   app:feed('<prefix>"')
   local colors = dividers(app)
@@ -1055,7 +1066,7 @@ assert(not views:screen():find("│"), views:screen())
 views:resize(25, 18)
 assert(views:screen():find("─┼─"), views:screen())
 
-local custom = naive.headless.new({ width = 60, height = 20 })
+local custom = full_width({ width = 60, height = 20 })
 custom:open("/work/tool")
 custom:lua([[
   local ui = naive.ui
@@ -1665,9 +1676,9 @@ do
   app:feed("zzz<C-v>")
   assert(app:inspect().dialog == "zzz" and app:inspect().sessions == 1)
 end
-local review = naive.headless.new({ width = 116, height = 24 })
+local review = full_width({ width = 116, height = 24 })
 review:lua([[
-  naive.group("notifications"):clear()
+  naive.scope("notifications", { clear = true }):close()
   naive.keymap.after_setup(function(buffer)
     naive.keymap.set("n", "X", function(ctx)
       at, byte = ctx.cursor.item, ctx.cursor.byte
@@ -2336,8 +2347,8 @@ browser:lua([[
   w, r = naive.windows, naive.resources
   transitions, registrations = {}, 0
   local function count() registrations = registrations + 1 end
-  naive.on("window.open", count)
-  naive.on("window.open", count)
+  naive.windows.opened:on(count)
+  naive.windows.opened:on(count)
   function report()
     return r.get_or_create {
       uri = "tests://package",

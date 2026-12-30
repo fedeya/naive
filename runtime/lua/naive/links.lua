@@ -188,8 +188,10 @@ end
 ---@param ctx? table
 function M.open_at(ctx)
   local opts
-  if ctx and ctx.window and ctx.window.session then
-    local session = naive.sessions.list({ id = ctx.window.session })[1]
+  local resource = ctx and (ctx.window and ctx.window.resource or ctx.buffer and ctx.buffer.resource)
+  local session_id = resource and resource.session
+  if session_id then
+    local session = naive.sessions.list({ id = session_id })[1]
     if session then opts = { host = session.host or false } end
   end
   if ctx and ctx.mode == "x" then

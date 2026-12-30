@@ -10,7 +10,7 @@ function M.copy(text, message)
   end
 end
 
-naive.group("clipboard.yank", { clear = true, role = "client" }):on("yank", function(event)
+naive.scope("clipboard.yank", { clear = true, role = "client" }):on(naive.registers.yank, function(event)
   if event.register then
     local suffix = event.partial and " (visible preview only)" or ""
     return naive.notify(("Yanked %d bytes into %s%s"):format(#event.text, event.register, suffix))
@@ -18,7 +18,7 @@ naive.group("clipboard.yank", { clear = true, role = "client" }):on("yank", func
   M.copy(event.text, event.partial and "Copied visible preview only" or nil)
 end, { desc = "Copy unnamed yanks to the clipboard" })
 
-naive.group("clipboard", { clear = true, role = "client" }):on("selection.finish", function(event)
+naive.scope("clipboard", { clear = true, role = "client" }):on(naive.ui.selection, function(event)
   M.copy(event.text)
 end, { desc = "Copy text selected with the mouse" })
 

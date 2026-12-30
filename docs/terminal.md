@@ -194,12 +194,12 @@ end, { desc = "files" })
 - **Colors.** A pane uses the text and background of Naive's theme, and queries for them (OSC 10, OSC 11 and the light or dark color scheme) get the same answer. Without a theme background, programs get no answer. Colors that a program redefines apply to its own pane.
 - **Focus.** Programs that request focus events learn when they gain or lose the keyboard, including when you switch to another window of your desktop. That needs an outer terminal with focus reporting.
 - **Synchronized output.** While a program draws a frame between the marks of mode 2026, the pane keeps showing the previous one, for up to a second.
-- **Alerts.** Bells and notifications (OSC 9 and OSC 777) become the [Lua events](ui.md#event-listeners) `terminal.bell` and `terminal.notification`. The bundled listeners play a sound or show a message unless you are typing in that program.
+- **Alerts.** Bells and notifications (OSC 9 and OSC 777) become the [Lua events](ui.md#event-listeners) `naive.terminals.bell` and `naive.terminals.notification`. The bundled listeners play a sound or show a message unless you are typing in that program.
 - **Decorations.** Curly, double, dotted and dashed underlines, underline colors and hyperlinks (OSC 8) reach the outer terminal. How to open a link while Naive captures the mouse depends on that terminal.
 - **Images.** With an outer terminal that draws them, the PTY and the emulator learn the size of a cell in pixels, and Ghostty stores the images a program sends. Each frame, the [image reader](../crates/naive-tui/src/terminal/images.rs) copies the placements in view and the [painter](../crates/naive-tui/src/graphics.rs) of each attached terminal draws them as its own images. See [how the pixels travel](#images-and-the-kitty-graphics-protocol).
 - **Capabilities.** The child sees `xterm-256color` and true color. Naive disables host clipboard writes and image transfers from files outside the temporary directory. It reports pixel sizes only with an outer terminal that draws images. It does not advertise the clipboard to programs that ask. Only the attached client writes to stdout.
 
-The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. The [engine evaluation](../spikes/terminal-engine/README.md) includes the macOS override for 1.1.0. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
+The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
 
 ## Lua shortcuts available today
 

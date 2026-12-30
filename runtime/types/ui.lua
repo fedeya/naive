@@ -205,7 +205,6 @@
 ---@field windows table<string, Naive.WindowResource> Tab resources by group key.
 ---@field selected table<string, Naive.WindowResource> Selected resource in each tree.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
----@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
 ---@field surfaces {header: integer, mode: integer, statusline: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
@@ -489,6 +488,9 @@
 ---@field title? string
 
 ---@class Naive.UI
+---@field selection Naive.Topic<Naive.SelectionEvent>
+---@field _track fun(root: boolean, fn: function, ...): any
+---@field demand fun(opts?: {equals?: function}): Naive.Observable<any>, fun(value: any)
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
@@ -600,13 +602,12 @@ function ui.select(items, opts, choose) end
 ---@field frames Naive.Line[] A single frame stays still.
 
 ---@class Naive.Fold
----@field key string Unique within a turn.
----@field series_end? boolean Keep this turn’s trailing blocks visible and end the series.
----@field series? fun(turns: Naive.TranscriptTurn[], view: {window: integer, width: integer}): Naive.Line Summary for consecutive turns starting with this fold.
+---@field key string Unique within a turn or group.
 ---@field summary Naive.Line
 ---@field children Naive.Node[]
 
 ---@class Naive.TranscriptTurn
+---@field uuid? string Stable UUID for a saved turn.
 ---@field notice? string
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field session Naive.SessionId
@@ -619,7 +620,11 @@ function ui.select(items, opts, choose) end
 ---@field activity? string Temporary activity key during a running turn.
 ---@field error? string
 
----@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
+---@class Naive.TranscriptGroupProjection
+---@field join fun(prev: Naive.TranscriptTurn, next: Naive.TranscriptTurn): boolean
+---@field render fun(turns: Naive.TranscriptTurn[], view: {window: integer, width: integer}): Naive.Node[]
+
+---@alias Naive.TranscriptProjection (fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[])|Naive.TranscriptGroupProjection
 
 ---@class Naive.TranscriptFooterContext
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.

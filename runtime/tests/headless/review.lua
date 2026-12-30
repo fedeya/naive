@@ -1,4 +1,4 @@
-local app = naive.headless.new { width = 120, height = 36 }
+local app = naive.headless.new { width = 151, height = 36 }
 app:open("/work/review")
 app:lua('naive.sessions.set_draft(1, "keep this draft")')
 app:lua([[
@@ -233,7 +233,7 @@ app:lua([[
   assert(not doc.current(fresh, shared, row))
   naive.windows.split("right")
 ]])
-app:resize(180, 40)
+app:resize(211, 40)
 app:feed("X")
 app:lua([[
   assert(naive.windows.current().state.document == shared and at == "Overview")
@@ -242,12 +242,13 @@ app:lua([[
 ]])
 app:feed("X")
 app:lua("assert(at == original and shared.buffer.revision == version)")
-app:resize(120, 36)
+app:resize(151, 36)
 app:feed("<CR>X")
 app:lua("assert(at == original and opened == 3 and shared.buffer.revision == version)")
 
 do
   local activity = naive.headless.new { width = 120, height = 32 }
+  activity:lua("naive.g.hide_sidebar = true")
   activity:open("/work/activity")
   activity:lua([[
     local api = require("naive.review.api")
@@ -272,8 +273,11 @@ do
   ]])
   activity:feed("R")
   activity:resize(30, 32)
+  assert(activity:screen():find("│ Activity", 1, true), activity:screen())
+  activity:feed("<C-w>z")
   assert(activity:screen():gsub("%s+", " "):find("@maya opened 2d ago Updated 8m ago"), activity:screen())
   activity:resize(120, 32)
+  activity:feed("<C-w>z")
   activity:feed("gcgg")
   assert(activity:screen():find("Newest first.*Latest.*Question.*Answer.*Approved.*Earlier"), activity:screen())
   activity:feed("jj<Tab>jza")
@@ -345,7 +349,7 @@ require("naive.review").open("https://github.com/example/demo/pull/37")
   snapshot = first.state.document
   first.state.model.refresh()
 ]])
-  bot:resize(120, 44)
+  bot:resize(151, 44)
   bot:lua("naive.windows.split('right')")
   bot:feed("gcG<CR>")
   bot:lua("assert(naive.windows.current().state.document == snapshot)")
@@ -666,4 +670,67 @@ do
   preview:wait(50)
   preview:feed("G<CR>")
   preview:lua("assert(gets == 1 and opened == 1, gets)")
+end
+
+do
+  local preview = naive.headless.new { width = 120, height = 24, cell = { 9, 18 } }
+  preview:open("/work/hidden")
+  preview:lua([[
+    local api = require("naive.review.api")
+    local url = "https://user-images.githubusercontent.com/1/hidden.png"
+    api.read = function(_, done)
+      done({ title = "Visible title", state = "OPEN", headRefName = "topic", baseRefName = "main",
+        headRefOid = "a", baseRefOid = "b", additions = 0, deletions = 0, changedFiles = 0,
+        bodyHTML = ("<p>Details</p>"):rep(60) .. '<p><img src="' .. url .. '" alt="Hidden"></p>' })
+    end
+    api.stack = function(_, done) done({}) end
+    api.threads = function(_, done) done({}) end
+    gets = 0
+    naive.net.request = function(target, _, done)
+      assert(target == url)
+      gets = gets + 1
+      done({ status = 404 })
+    end
+    require("naive.review").open("https://github.com/demo/demo/pull/5")
+  ]])
+  preview:wait(50)
+  assert(preview:screen():find("Visible title", 1, true), preview:screen())
+  preview:lua("assert(gets == 0, gets)")
+  preview:feed("G")
+  preview:wait(50)
+  preview:lua("assert(gets == 1, gets)")
+end
+
+do
+  local fences = naive.headless.new { width = 151, height = 36 }
+  fences:open("/work/fences")
+  fences:lua([[
+    local api = require("naive.review.api")
+    api.read = function(pr, done)
+      model = pr
+      done({ title = "Fences", state = "OPEN", headRefName = "topic", baseRefName = "main",
+        headRefOid = "a", baseRefOid = "b", additions = 0, deletions = 0, changedFiles = 0,
+        bodyHTML = '<pre lang="latecard">alpha</pre>' })
+    end
+    api.stack = function(_, done) done({}) end
+    api.threads = function(_, done) done({}) end
+    require("naive.review").open("https://github.com/demo/demo/pull/5")
+  ]])
+  fences:wait(50)
+  assert(fences:screen():find("alpha", 1, true), fences:screen())
+  fences:lua([[
+    local initial = model.documents.Overview
+    naive.markdown.register("latecard", function(text) return { lines = { "Rendered " .. text } } end)
+    assert(model.documents.Overview ~= initial)
+  ]])
+  fences:wait(50)
+  assert(fences:screen():find("Rendered alpha", 1, true), fences:screen())
+  fences:feed("q")
+  fences:wait(50)
+  fences:lua([[
+    assert(model.scope.closed)
+    local last = assert(model.documents.Overview)
+    naive.markdown.register("latecard")
+    assert(model.documents.Overview == last)
+  ]])
 end

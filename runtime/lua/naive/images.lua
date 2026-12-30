@@ -1,4 +1,6 @@
 local ui = require("naive.ui")
+local link_target = require("naive.link_target")
+local video = require("naive.video")
 local M = {}
 
 local previews, recent, running = {}, {}, 0
@@ -28,19 +30,89 @@ local function cached(thumbnail)
 end
 
 local sources = setmetatable({}, { __mode = "v" })
+local persisted, persisted_order = {}, {}
 local visible, attempted, loading = {}, {}, {}
+
+local function remember_source(key, source)
+  if not key or not source then return end
+  if persisted[key] == nil then
+    if #persisted_order >= 256 then
+      persisted[table.remove(persisted_order, 1)] = nil
+    end
+    persisted_order[#persisted_order + 1] = key
+  end
+  persisted[key] = source
+end
+
+local function source_for(key)
+  return key and (sources[key] or persisted[key]) or nil
+end
+
+local function decode_source(source)
+  if source.video then
+    local bytes = video.frame(source.path, source.key)
+    return bytes and naive.image.decode(bytes) or nil
+  end
+  return naive.image.decode(source)
+end
+
+function M.media_source(path, cwd)
+  if type(path) ~= "string" or path == "" then return nil end
+  if path:sub(1, 2) == "./" then
+    path = cwd and (cwd .. "/" .. path:sub(3)) or nil
+  elseif path:sub(1, 1) ~= "/" then
+    path = cwd and (cwd .. "/" .. path) or nil
+  end
+  if not path or path:lower():match("^https?://") then return nil end
+  local ext = path:lower():match("%.([a-z0-9]+)$")
+  return video.supports(ext) and { path = path, video = true } or { path = path }
+end
+
+function M.markdown_links(text)
+  local map = {}
+  if type(text) ~= "string" or text == "" or not (naive.markdown and naive.markdown.links) then return map end
+  for _, link in ipairs(naive.markdown.links(text)) do
+    map[link.offset] = link.url
+  end
+  return map
+end
+
+function M.entry_source(entry, cwd, links_fn)
+  if type(entry) ~= "table" then return nil end
+  if type(entry.video) == "string" then return { path = entry.video, video = true } end
+  if type(entry.path) == "string" then return M.media_source(entry.path, cwd) end
+  local url = type(entry.url) == "string" and entry.url or nil
+  if not url and math.type(entry.offset) == "integer" and entry.offset > 0 and links_fn then
+    url = links_fn()[entry.offset]
+  end
+  local path = url and link_target(url, true)
+  if path and not path:lower():match("^https?://") then return M.media_source(path, cwd) end
+end
+
+function M.tool_source(item, cwd)
+  local data = type(item) == "table" and type(item.data) == "table" and item.data or nil
+  if not data then return nil end
+  local path = type(data.path) == "string" and data.path
+    or type(data.input) == "table" and type(data.input.file_path) == "string" and data.input.file_path
+  return path and M.media_source(path, cwd) or nil
+end
 
 local repair = ui.loader(function(key)
   if not visible[key] or attempted[key] or loading[key] or running >= 2 then return end
   local present, retained = naive.image.cached(key)
-  local source = sources[key]
+  local source = source_for(key)
   if present or not (retained or source) then return end
   running = running + 1
   attempted[key], loading[key] = true, true
-  local image = retained and naive.image.decode({ graphic = key })
-  if not image and source then naive.image.decode(source) end
-  loading[key] = nil
-  running = running - 1
+  local _guard <close> = setmetatable({}, {
+    __close = function()
+      loading[key] = nil
+      running = running - 1
+    end,
+  })
+  local ok, image
+  if retained then ok, image = pcall(naive.image.decode, { graphic = key }) end
+  if not (ok and image) and source then pcall(decode_source, source) end
   ui.redraw()
 end, 2)
 
@@ -52,7 +124,7 @@ function naive.image.on_missing(rows)
   for key, missing in pairs(rows) do
     if missing and not attempted[key] and not loading[key] and running < 2 then
       local present, retained = naive.image.cached(key)
-      if not present and (retained or sources[key]) then repair(key) end
+      if not present and (retained or source_for(key)) then repair(key) end
     end
   end
 end
@@ -63,12 +135,28 @@ local request = ui.loader(function(key, thumbnail)
   running = running + 1
   local entry = { used = generation }
   previews[key] = entry
+  local _guard <close> = setmetatable({}, {
+    __close = function()
+      entry.done = true
+      remember(key)
+      running = running - 1
+    end,
+  })
   if source.video then
-    local bytes = require("naive.video").frame(source.path, key)
-    if bytes then entry.image = naive.image.decode(bytes) end
+    local ok, bytes = pcall(video.frame, source.path, key)
+    if ok and bytes then
+      local dec_ok, image = pcall(naive.image.decode, bytes)
+      if dec_ok and image then
+        entry.image = image
+        if image.graphic then
+          entry.source = source
+          sources[image.graphic] = source
+        end
+      end
+    end
   else
-    local image = naive.image.decode(source)
-    if image and image.width == thumbnail.width and image.height == thumbnail.height then
+    local ok, image = pcall(naive.image.decode, source)
+    if ok and image and image.width == thumbnail.width and image.height == thumbnail.height then
       entry.image = image
       if image.graphic then
         entry.source = source
@@ -76,15 +164,17 @@ local request = ui.loader(function(key, thumbnail)
       end
     end
   end
-  entry.done = true
-  remember(key)
-  running = running - 1
   naive.transcript.invalidate()
   ui.redraw()
 end, 2)
 
-function M.resolve(thumbnail)
-  if not thumbnail.source then return thumbnail end
+function M.resolve(thumbnail, fallback)
+  if not thumbnail.source then
+    if thumbnail.graphic and fallback and not sources[thumbnail.graphic] then
+      remember_source(thumbnail.graphic, fallback)
+    end
+    return thumbnail
+  end
   local key = thumbnail.source.key
   if previews[key] then
     previews[key].used = generation
@@ -98,15 +188,18 @@ function M.action(thumbnail)
   return thumbnail.graphic and ("image:" .. thumbnail.graphic) or nil
 end
 
-local function collect(turns)
+local function collect(turns, cwd)
   local images, positions = {}, {}
   local last
-  local function add(thumbnail)
+  local function add(thumbnail, fallback)
     if type(thumbnail) ~= "table" then return end
     thumbnail = cached(thumbnail)
     if not thumbnail then return end
     local key = thumbnail.graphic or (thumbnail.source and thumbnail.source.key)
     if not key then return end
+    if thumbnail.graphic and fallback and not sources[thumbnail.graphic] then
+      remember_source(thumbnail.graphic, fallback)
+    end
     if not positions[key] then
       images[#images + 1] = thumbnail
       positions[key] = #images
@@ -116,10 +209,21 @@ local function collect(turns)
   for _, turn in ipairs(turns) do
     for _, item in ipairs(turn.items) do
       local data = type(item.data) == "table" and item.data or {}
-      add(data.thumbnail)
+      add(data.thumbnail, M.tool_source(item, cwd))
       if (item.kind == "message" or data.thumbnail) and type(data.images) == "table" then
+        local links
+        local function get_links()
+          if links == nil then
+            local text = type(item.text) == "string" and item.text
+              or type(item.chunks) == "table" and table.concat(item.chunks)
+            links = M.markdown_links(text)
+          end
+          return links
+        end
         for _, image in ipairs(data.images) do
-          if type(image) == "table" and not image.video then add(image.thumbnail) end
+          if type(image) == "table" and not image.video then
+            add(image.thumbnail, M.entry_source(image, cwd, get_links))
+          end
         end
       end
     end
@@ -132,7 +236,18 @@ function M.open(key)
   if session == 0 then return naive.notify("Open a session first") end
   local turns = naive.sessions.turns(session)
   if not turns then return naive.notify("History unavailable") end
-  local images, positions, last = collect(turns)
+  local ok, list = pcall(function()
+    return naive.sessions.list and naive.sessions.list({ id = session })
+  end)
+  local info = ok and type(list) == "table" and list[1] or nil
+  local images, positions, last = collect(turns, info and info.cwd or nil)
+  if key and not positions[key] then
+    local rendered = require("naive.markdown").find_image(key)
+    if rendered then
+      images[#images + 1] = rendered
+      positions[key] = #images
+    end
+  end
   if #images == 0 then return naive.notify("No images in this session") end
   if key and not positions[key] then return naive.notify("Image unavailable") end
   return M.show(images, key and positions[key] or last)
@@ -222,6 +337,9 @@ function M.show(images, index)
   end
 
   local function load()
+    local _guard <close> = setmetatable({}, {
+      __close = function() loading = nil end,
+    })
     naive.sleep(10)
     while ui.is_open(spec) and original_index ~= index do
       release()
@@ -236,10 +354,10 @@ function M.show(images, index)
         images[wanted] = preview
         if not cell then break end
         local image = naive.image.original(preview)
-        local source = sources[preview.graphic]
+        local source = source_for(preview.graphic)
         if not image and source and index == wanted and not naive.image.cached(preview.graphic) then
-          local restored = naive.image.decode(source)
-          if restored and restored.graphic == preview.graphic and index == wanted then
+          local ok, restored = pcall(decode_source, source)
+          if ok and restored and restored.graphic == preview.graphic and index == wanted then
             image = naive.image.original(restored)
           end
         end
@@ -251,7 +369,6 @@ function M.show(images, index)
         end
       end
     end
-    loading = nil
   end
 
   local function start()

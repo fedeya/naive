@@ -31,8 +31,6 @@ pub enum Binding {
     FirstBlock,
     Follow,
     ToggleFold,
-    PreviousTool,
-    NextTool,
     Panel(Direction),
     Callback(usize),
     /// Chooses another binding when its key is pressed.
@@ -67,8 +65,6 @@ const COMMANDS: &[(&str, Binding)] = &[
     ("sessions.next", Binding::Next),
     ("sessions.alternate", Binding::Alternate),
     ("transcript.toggle_fold", Binding::ToggleFold),
-    ("transcript.previous_tool", Binding::PreviousTool),
-    ("transcript.next_tool", Binding::NextTool),
 ];
 
 const DEFAULTS: &[(&str, Binding)] = &[
@@ -88,8 +84,6 @@ const DEFAULTS: &[(&str, Binding)] = &[
     ("[s", Binding::Previous),
     ("]s", Binding::Next),
     ("za", Binding::ToggleFold),
-    ("[i", Binding::PreviousTool),
-    ("]i", Binding::NextTool),
 ];
 
 impl Binding {

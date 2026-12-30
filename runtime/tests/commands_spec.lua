@@ -124,3 +124,27 @@ t.describe("Command arguments", function()
     t.eq("projects my", app:dialog().text)
   end)
 end)
+
+t.it("refreshes the open model picker on every catalog publication", function(app)
+  local model = "initial"
+  local catalog <close> = t.stub(naive.sessions, {
+    options = function()
+      local choices = { { id = model, label = model } }
+      return { { id = "model", name = "Model", value = model, choices = choices } }
+    end,
+  })
+  app:feed(":")
+  app:filter("new agent=codex model=")
+  local function check_model()
+    local rows = table.concat(assert(app:dialog()).rows, " ")
+    assert(rows:find(model, 1, true), rows)
+  end
+  check_model()
+  for _, next_model in ipairs({ "first", "second" }) do
+    model = next_model
+    naive._route("backend.options", { backend = "codex" })
+    app:timers()
+    t.eq(true, naive.backends.options_ready:get().codex)
+    check_model()
+  end
+end)
