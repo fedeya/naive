@@ -312,6 +312,14 @@ mod unix {
     }
 
     #[test]
+    fn writer_teardown_cannot_echo_into_a_still_open_slave() {
+        let (_permit, host, rx) = shell("trap '' HUP; sleep 0.3 & printf ready; exit 0");
+        read_until(&rx, b"ready");
+        drop(host);
+        assert_eq!(read_until(&rx, b""), b"");
+    }
+
+    #[test]
     fn drop_finishes_escalation_before_returning() {
         let (_permit, host, rx) = shell("trap '' HUP; printf ready; exec sleep 30");
         read_until(&rx, b"ready");

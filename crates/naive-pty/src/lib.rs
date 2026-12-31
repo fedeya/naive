@@ -74,7 +74,6 @@ struct Process {
     child: Box<dyn Child + Send + Sync>,
     status: sync::Sender<portable_pty::ExitStatus>,
     deadline: Option<Instant>,
-    _writer: sync::SyncSender<Vec<u8>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -159,7 +158,6 @@ impl PtyHost {
                 child,
                 status,
                 deadline: None,
-                _writer: tx.clone(),
             }))),
             foreground: Mutex::new(Foreground::new(pair.master, launched)),
             writer: tx,
@@ -209,6 +207,7 @@ impl PtyHost {
                     }
                 }
             })?;
+        let keep_input_open = host.writer.clone();
         thread::Builder::new()
             .name("naive-pty-output".into())
             .spawn(move || {
@@ -247,6 +246,7 @@ impl PtyHost {
                     }
                     offset += len as u64;
                 }
+                drop(keep_input_open);
             })?;
         Ok(host)
     }
