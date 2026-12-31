@@ -423,7 +423,8 @@
 ---@field deferred? integer Number of consecutive unloaded pages represented by this item.
 ---@field gap? integer Empty display rows above the item.
 ---@field padding_top? integer Decorated rows before the first line.
----@field below? Naive.Span|Naive.Span[] Decorative row below the final display row, before padding.
+---@field virt_lines? Naive.Span[][] Decorative rows inside the padding, below the item by default.
+---@field virt_lines_above? boolean Place virtual lines before the first display row.
 ---@field padding_bottom? integer Decorated rows after the last line.
 ---@field line_count? integer Number of logical lines in a prepared item.
 ---@field expanded? Naive.Span[] Open header replacing the closed header and its preview lines.

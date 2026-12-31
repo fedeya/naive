@@ -1862,7 +1862,22 @@ return ui.document { key = "body", buffer = inbox, navigate = win.state.jump }
 
 **Lists that point at something current.** A list of sessions or running jobs usually has one row that matters while you work elsewhere. Pass its item ID as `home`. The cursor starts there, follows it when it changes and returns to it when the reader loses the focus. Until then you can browse freely. An ID that the reader does not show leaves the cursor alone until the item appears.
 
-**Decorative rows.** Give a document item `below = { ui.span("src/main.rs", "muted") }` to add one decorative row after its last display row and before any bottom padding. It shares the last row’s cursor highlight and item click action. Moving to that row reveals both when they fit. The decoration has no cursor stop and stays out of search, selections and copies. A suffix can add details after the decoration on items without bottom padding.
+**Virtual lines.** Add `virt_lines` to a document item to show details without adding source text. Each entry is an array of spans drawn on one display row, in order. They appear after the last display row by default. Set `virt_lines_above = true` to put them before the first display row instead. Gaps and padding stay outside the virtual lines.
+
+```lua
+buffer:replace {
+  {
+    id = "result",
+    lines = { { id = "title", text = "Parse the manifest" } },
+    virt_lines = {
+      { ui.span("src/parser.lua", "muted") },
+      { ui.span("Line 12", "muted"), ui.span("  modified", "warning") },
+    },
+  },
+}
+```
+
+The virtual lines share the adjacent display row’s cursor highlight and item click action. Moving there reveals the group when it fits and keeps the source row visible in a smaller window. Virtual lines have no cursor stops and stay out of searches, selections and copies. With the default placement and no bottom padding, a suffix can add details after the final virtual line.
 
 **Following the cursor.** `on_move = function(item) end` on a mount runs as an action after the cursor of the focused reader reaches another item. It gets nil when that reader loses the focus, runs out of items or leaves the layout. Moving within an item or redrawing does not repeat it, and quick moves only report the latest item. Use it to preload what the row opens or to show its details in another split. The sidebar preloads conversations this way.
 
@@ -1875,7 +1890,7 @@ ui.document {
 
 [`naive.ui.rows`](../runtime/lua/naive/ui/rows.lua) handles the mapping, truncation, right-aligned details and clean copies that a list needs. The sidebar and the pending requests use it. Create the view in an action and describe the rows while rendering. The view copies them on each render, so what a key does or copies always matches the row on screen. `view:document(rows, opts)` accepts the options of `ui.document` and supplies `buffer`, `prepare`, `decorate` and `export_lines` itself. A click runs the row without taking the focus unless you set `focus_on_click = true`. A mapping can also be a string such as `"<Cmd>prompt.insert<CR>"`.
 
-Add `subtitle` spans to place a second line under the text. The row moves `trail` and `right` to that line and applies `min_text` to the subtitle. The view uses `below` so both lines share the highlight and click action. Only the title is searchable and the row contributes its `copy` value once to linewise yanks.
+Add `subtitle` spans to place a second line under the text. The row moves `trail` and `right` to that line and applies `min_text` to the subtitle. The view uses `virt_lines` so both lines share the highlight and click action. Only the title is searchable and the row contributes its `copy` value once to linewise yanks.
 
 ```lua
 local lists = require("naive.ui.rows")

@@ -179,7 +179,8 @@ pub(super) struct Item {
     pub gap: u8,
     pub padding_top: u8,
     pub padding_bottom: u8,
-    pub below: Box<[Span]>,
+    pub virt_lines: Box<[Vec<Span>]>,
+    pub virt_lines_above: bool,
     pub code: bool,
     pub code_block: Option<Arc<naive_ui::CodeBlock>>,
     pub group: Option<Arc<str>>,
@@ -196,8 +197,23 @@ pub(super) struct Item {
 }
 
 impl Item {
+    pub fn leading_rows(&self) -> usize {
+        usize::from(self.gap)
+            + usize::from(self.padding_top)
+            + if self.virt_lines_above {
+                self.virt_lines.len()
+            } else {
+                0
+            }
+    }
+
     pub fn trailing_rows(&self) -> usize {
-        usize::from(self.padding_bottom) + usize::from(!self.below.is_empty())
+        usize::from(self.padding_bottom)
+            + if self.virt_lines_above {
+                0
+            } else {
+                self.virt_lines.len()
+            }
     }
 
     /// Compare content settings independently of decorative spacing.
@@ -218,7 +234,8 @@ impl Item {
             gap: _,
             padding_top: _,
             padding_bottom: _,
-            below: _,
+            virt_lines: _,
+            virt_lines_above: _,
             code,
             code_block,
             group: _,
@@ -391,7 +408,19 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
     let gap = t.get::<Option<u8>>("gap")?.unwrap_or_default();
     let padding_top = t.get::<Option<u8>>("padding_top")?.unwrap_or_default();
     let padding_bottom = t.get::<Option<u8>>("padding_bottom")?.unwrap_or_default();
-    let below = decoration(t.get("below")?)?.into_boxed_slice();
+    let virt_lines = match t.get::<Option<Table>>("virt_lines")? {
+        Some(lines) => lines
+            .sequence_values::<Table>()
+            .map(|line| {
+                line?
+                    .sequence_values::<Table>()
+                    .map(|s| span(s?))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .collect::<Result<Box<[_]>>>()?,
+        None => Box::default(),
+    };
+    let virt_lines_above = t.get::<bool>("virt_lines_above")?;
     if let Some(markdown) = t.get::<Option<mlua::LuaString>>("markdown_table")? {
         if t.contains_key("lines")?
             || t.contains_key("gutter")?
@@ -409,7 +438,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         {
             let old = &store.items[i];
             if old.parent == parent
-                && old.below == below
+                && old.virt_lines == virt_lines
+                && old.virt_lines_above == virt_lines_above
                 && (old.gap, old.padding_top, old.padding_bottom)
                     == (gap, padding_top, padding_bottom)
                 && old.table.as_ref().is_some_and(|b| {
@@ -428,7 +458,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             gap,
             padding_top,
             padding_bottom,
-            below,
+            virt_lines,
+            virt_lines_above,
             code: false,
             code_block: None,
             group: None,
@@ -579,7 +610,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         gap,
         padding_top,
         padding_bottom,
-        below,
+        virt_lines,
+        virt_lines_above,
         id: id(&t)?.into(),
         table: None,
         lines,

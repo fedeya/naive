@@ -167,13 +167,13 @@ local function fit(row, columns)
   end
   local text = clip(content, math.max(1, room))
   local used = width(prefix) + width(text) + width(trail) + edge
-  local below
+  local subtitle
   if row.subtitle then
-    below = { ui.span((" "):rep(width(prefix))) }
-    table.move(text, 1, #text, 2, below)
+    subtitle = { ui.span((" "):rep(width(prefix))) }
+    table.move(text, 1, #text, 2, subtitle)
     text = clip(title, math.max(1, columns - width(prefix) - 1))
   end
-  return prefix, text, { below = below, trail = trail, right = right, used = used, background = row.background }
+  return prefix, text, { subtitle = subtitle, trail = trail, right = right, used = used, background = row.background }
 end
 
 ---@param out string[]
@@ -205,14 +205,14 @@ function View:publish(widths)
   for i, row in ipairs(rows) do
     local prefix, text, look = fit(row, columns)
     items[i] = {
-      id = row.id, below = look.below,
+      id = row.id, virt_lines = look.subtitle and { look.subtitle },
       lines = { { id = "row", spans = text, prefix = #prefix > 0 and prefix or nil, version = row.copy } },
     }
     by_id[row.id], looks[row.id] = row, look
     seen[#seen + 1] = (row.subtitle and "2" or "1") .. row.id .. "\1" .. (row.copy or "\2")
     describe(seen, prefix)
     describe(seen, text)
-    if look.below then describe(seen, look.below) end
+    if look.subtitle then describe(seen, look.subtitle) end
   end
   local content = table.concat(seen, "\3")
   if content ~= self.content then
