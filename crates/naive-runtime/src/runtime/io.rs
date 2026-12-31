@@ -2,8 +2,8 @@ use super::{Runtime, Timer, submission};
 use mlua::IntoLua;
 use mlua::{Function, Table, Value};
 use naive_client::{
-    App, Effect, HttpHead, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec, ProcessEvent,
-    ProcessInput, ProcessRequest, ProcessSpec, Stream, UdpSpec,
+    App, HttpHead, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec, ProcessEvent, ProcessInput,
+    ProcessRequest, ProcessSpec, Stream, UdpSpec,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,7 +17,86 @@ pub(super) struct ProcessCallbacks {
     exit: Option<Function>,
 }
 
+struct WorkerWake {
+    id: u64,
+    send: tokio::sync::mpsc::UnboundedSender<u64>,
+}
+
+impl std::task::Wake for WorkerWake {
+    fn wake(self: std::sync::Arc<Self>) {
+        let _ = self.send.send(self.id);
+    }
+}
+
+#[derive(Default)]
+struct Workers {
+    next: u64,
+    callbacks: BTreeMap<u64, Function>,
+}
+
+pub(super) fn workers(
+    lua: &mlua::Lua,
+    lent: &Table,
+) -> mlua::Result<tokio::sync::mpsc::UnboundedReceiver<u64>> {
+    let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+    lua.set_app_data(Workers::default());
+    lent.set(
+        "worker",
+        lua.create_function(move |lua, done: Function| {
+            let mut workers = lua.app_data_mut::<Workers>().unwrap();
+            workers.next += 1;
+            let id = workers.next;
+            workers.callbacks.insert(id, done);
+            drop(workers);
+            let wake = std::task::Waker::from(std::sync::Arc::new(WorkerWake {
+                id,
+                send: send.clone(),
+            }));
+            Ok((
+                lua.create_any_userdata(wake)?,
+                lua.create_function(move |lua, ()| {
+                    lua.app_data_mut::<Workers>().unwrap().callbacks.remove(&id);
+                    Ok(())
+                })?,
+            ))
+        })?,
+    )?;
+    Ok(receive)
+}
+
 impl Runtime {
+    #[cfg(test)]
+    pub(crate) fn wait_worker(&mut self) -> naive_client::Msg {
+        naive_client::Msg::Worker(self.workers.blocking_recv().unwrap())
+    }
+
+    pub async fn worker_ready(&mut self) -> naive_client::Msg {
+        loop {
+            let id = self
+                .workers
+                .recv()
+                .await
+                .expect("Lua owns the worker sender");
+            if self
+                .lua
+                .app_data_ref::<Workers>()
+                .unwrap()
+                .callbacks
+                .contains_key(&id)
+            {
+                return naive_client::Msg::Worker(id);
+            }
+        }
+    }
+
+    pub(super) fn take_worker(&self, id: u64) -> Option<Function> {
+        self.lua
+            .app_data_mut::<Workers>()
+            .unwrap()
+            .callbacks
+            .remove(&id)
+    }
+
     #[cfg(test)]
     pub(crate) fn expire_next_timer(&self) {
         if let Some(timer) = self.lua.app_data_mut::<Vec<Timer>>().unwrap().last_mut() {
@@ -26,7 +105,7 @@ impl Runtime {
     }
 
     pub fn next_timer(&self) -> Option<Instant> {
-        if !self.deferred.is_empty() || self.submissions.iter().any(submission::Pending::ready) {
+        if !self.effects.is_empty() || self.submissions.iter().any(submission::Pending::ready) {
             return Some(Instant::now());
         }
         let timers = self.lua.app_data_ref::<Vec<Timer>>().unwrap();
@@ -34,7 +113,19 @@ impl Runtime {
         timers.last().map(|t| t.due).into_iter().chain(waits).min()
     }
 
+    pub(crate) fn workers_pending(&self) -> bool {
+        !self
+            .lua
+            .app_data_ref::<Workers>()
+            .unwrap()
+            .callbacks
+            .is_empty()
+    }
+
     pub fn keep_alive(&self) -> bool {
+        if self.workers_pending() {
+            return true;
+        }
         self.lua
             .app_data_ref::<Vec<Timer>>()
             .unwrap()
@@ -57,7 +148,7 @@ impl Runtime {
         self.clipboard.take()
     }
     /// Lua keeps the handlers of each socket and decides which one runs.
-    pub(super) fn net(&mut self, app: &mut App, id: u64, event: NetEvent) -> mlua::Result<Effect> {
+    pub(super) fn net(&mut self, app: &mut App, id: u64, event: NetEvent) -> mlua::Result<()> {
         let mut peer = None;
         let (kind, value) = match event {
             NetEvent::Opened(address) => {
@@ -114,7 +205,7 @@ impl Runtime {
         app: &mut App,
         id: u64,
         event: ProcessEvent,
-    ) -> mlua::Result<Effect> {
+    ) -> mlua::Result<()> {
         match event {
             ProcessEvent::Output(stream, lines) => {
                 let callback = self.processes.get(&id).and_then(|c| match stream {
@@ -123,7 +214,7 @@ impl Runtime {
                 });
                 match callback {
                     Some(callback) => self.call(app, callback, lines),
-                    None => Ok(Effect::None),
+                    None => Ok(()),
                 }
             }
             ProcessEvent::Data(data) => {
@@ -132,7 +223,7 @@ impl Runtime {
                         let data = self.lua.create_string(data)?;
                         self.call(app, callback, data)
                     }
-                    None => Ok(Effect::None),
+                    None => Ok(()),
                 }
             }
             ProcessEvent::Exited(result) => {
@@ -142,7 +233,7 @@ impl Runtime {
                     ..
                 }) = self.processes.remove(&id)
                 else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 let exit = self.lua.create_table()?;
                 exit.set("code", result.code)?;

@@ -38,7 +38,7 @@ fn start(dir: &Path) -> (Host, mpsc::Receiver<Event>) {
     lua.load("naive.backends.register('claude', 'local')")
         .exec()
         .unwrap();
-    Host::new(Registry::finish(&lua).unwrap())
+    Host::new(Registry::finish(&lua, true).unwrap())
 }
 
 async fn next(events: &mut mpsc::Receiver<Event>) -> Event {

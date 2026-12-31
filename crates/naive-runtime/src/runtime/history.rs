@@ -45,7 +45,7 @@ impl Runtime {
         } else {
             let token = naive_client::Uuid::now_v7();
             self.lookups.insert(token, (done, tool));
-            self.enqueue(Effect::Search(token, query));
+            self.emit(Effect::Search(token, query));
         }
     }
 
@@ -70,7 +70,7 @@ impl Runtime {
         } else {
             let token = naive_client::Uuid::now_v7();
             self.lookups.insert(token, (done, tool));
-            self.enqueue(Effect::Relations(token, request));
+            self.emit(Effect::Relations(token, request));
         }
     }
 
@@ -170,9 +170,8 @@ impl Runtime {
             Ok(value) => (Some(value), None),
             Err(e) => (None, Some(e)),
         };
-        match self.call(app, done, args) {
-            Ok(effect) => self.enqueue(effect),
-            Err(e) => app.notify(format!("Lua · {e}")),
+        if let Err(e) = self.call(app, done, args) {
+            app.notify(format!("Lua · {e}"));
         }
     }
 }

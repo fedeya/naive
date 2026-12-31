@@ -152,7 +152,7 @@ fn start() -> (Host, mpsc::Receiver<Event>) {
     let lua = mlua::Lua::new();
     lua.load("naive = { g = {} }").exec().unwrap();
     Registry::install(&lua).unwrap();
-    Host::new(Registry::finish(&lua).unwrap())
+    Host::new(Registry::finish(&lua, true).unwrap())
 }
 
 async fn agent(stream: &mut mpsc::Receiver<Event>) -> AgentEvent {

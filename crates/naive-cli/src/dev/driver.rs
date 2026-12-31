@@ -165,7 +165,7 @@ impl Preview {
                 "restore",
                 &paths.to_string(),
             )?;
-            p.drive(update.effect)?;
+            p.drive(update.effects)?;
             p.draw()?;
             p.drain_ready().await?;
         }
@@ -179,11 +179,11 @@ impl Preview {
     }
 
     fn update(&mut self, msg: Msg) -> Result<()> {
-        let effect = self.runtime.update(&mut self.app, msg).effect;
-        self.drive(effect)
+        let effects = self.runtime.update(&mut self.app, msg).effects;
+        self.drive(effects)
     }
 
-    fn drive(&mut self, mut effect: Effect) -> Result<()> {
+    fn drive(&mut self, mut effects: Vec<Effect>) -> Result<()> {
         let mut queue = VecDeque::new();
         for _ in 0..256 {
             if let Some(text) = self.runtime.take_clipboard() {
@@ -219,72 +219,78 @@ impl Preview {
                     _ => {}
                 }
             }
-            match effect {
-                Effect::Search(token, _) => {
-                    queue.push_back(Msg::Searched(token, Err("No local storage".into())))
+            for effect in effects {
+                match effect {
+                    Effect::Search(token, _) => {
+                        queue.push_back(Msg::Searched(token, Err("No local storage".into())))
+                    }
+                    Effect::Relations(token, _) => {
+                        queue.push_back(Msg::Related(token, Err("No local storage".into())))
+                    }
+                    Effect::Backfill(_) => {
+                        queue.push_back(Msg::Backfilled(Err("No local storage".into())))
+                    }
+                    Effect::Sync(id) => queue.push_back(Msg::HistorySynced(
+                        id,
+                        Err("History storage is unavailable in previews".into()),
+                    )),
+                    Effect::Discover(id) => {
+                        queue.push_back(Msg::Discovered(id, self.projects.clone()))
+                    }
+                    Effect::Open(id, path) => queue.push_back(Msg::Resolved(
+                        id,
+                        Ok(self.tui.directory().unwrap().join(path)),
+                    )),
+                    Effect::CloseTerminal(id) => {
+                        self.tui.feed_terminal(&mut self.app, id, Vec::new());
+                        queue.push_back(Msg::Wake);
+                    }
+                    Effect::Terminal(spec, placement) => {
+                        let program = spec.argv.first().map_or("sh", String::as_str);
+                        let name = Path::new(program).file_name().unwrap_or_default();
+                        let name = name.to_string_lossy().into_owned();
+                        self.app
+                            .show_terminal(spec, placement)
+                            .map_err(Error::runtime)?;
+                        let resource = self.app.terminals()[0].resource;
+                        let foreground = Foreground::new(move || Some(name.clone()));
+                        self.app.set_foreground(resource, foreground);
+                    }
+                    Effect::Agent(ref action)
+                        if self.scratch.is_some()
+                            && !matches!(
+                                action,
+                                naive_client::Action::LoadHistory { follow: false, .. }
+                            ) =>
+                    {
+                        return Err(Error::runtime(
+                            "Local session previews cannot contact agents",
+                        ));
+                    }
+                    Effect::Agent(action) => {
+                        let start = std::time::Instant::now();
+                        let events = self
+                            .backend
+                            .command(self.app.backend(action.session()), action)?;
+                        self.backend_time += start.elapsed();
+                        queue.extend(events.into_iter().map(Msg::Agent));
+                    }
+                    Effect::Restart { .. } => {
+                        return Err(Error::runtime("Cannot restart a preview"));
+                    }
+                    Effect::Quit => {
+                        return Err(Error::runtime(
+                            "Preview requested quit. Use dev start to reset",
+                        ));
+                    }
+                    Effect::None | Effect::Connect(..) => (),
+                    Effect::Ui(_) => unreachable!("handled by runtime"),
                 }
-                Effect::Relations(token, _) => {
-                    queue.push_back(Msg::Related(token, Err("No local storage".into())))
-                }
-                Effect::Backfill(_) => {
-                    queue.push_back(Msg::Backfilled(Err("No local storage".into())))
-                }
-                Effect::Sync(id) => queue.push_back(Msg::HistorySynced(
-                    id,
-                    Err("History storage is unavailable in previews".into()),
-                )),
-                Effect::Discover(id) => queue.push_back(Msg::Discovered(id, self.projects.clone())),
-                Effect::Open(id, path) => queue.push_back(Msg::Resolved(
-                    id,
-                    Ok(self.tui.directory().unwrap().join(path)),
-                )),
-                Effect::CloseTerminal(id) => {
-                    self.tui.feed_terminal(&mut self.app, id, Vec::new());
-                    queue.push_back(Msg::Wake);
-                }
-                Effect::Terminal(spec, placement) => {
-                    let program = spec.argv.first().map_or("sh", String::as_str);
-                    let name = Path::new(program).file_name().unwrap_or_default();
-                    let name = name.to_string_lossy().into_owned();
-                    self.app
-                        .show_terminal(spec, placement)
-                        .map_err(Error::runtime)?;
-                    let resource = self.app.terminals()[0].resource;
-                    let foreground = Foreground::new(move || Some(name.clone()));
-                    self.app.set_foreground(resource, foreground);
-                }
-                Effect::Agent(ref action)
-                    if self.scratch.is_some()
-                        && !matches!(
-                            action,
-                            naive_client::Action::LoadHistory { follow: false, .. }
-                        ) =>
-                {
-                    return Err(Error::runtime(
-                        "Local session previews cannot contact agents",
-                    ));
-                }
-                Effect::Agent(action) => {
-                    let start = std::time::Instant::now();
-                    let events = self
-                        .backend
-                        .command(self.app.backend(action.session()), action)?;
-                    self.backend_time += start.elapsed();
-                    queue.extend(events.into_iter().map(Msg::Agent));
-                }
-                Effect::Restart { .. } => return Err(Error::runtime("Cannot restart a preview")),
-                Effect::Quit => {
-                    return Err(Error::runtime(
-                        "Preview requested quit. Use dev start to reset",
-                    ));
-                }
-                Effect::None | Effect::Connect(..) => (),
-                Effect::Ui(_) => unreachable!("handled by runtime"),
             }
             let Some(msg) = queue.pop_front() else {
                 return Ok(());
             };
-            effect = self.runtime.update(&mut self.app, msg).effect;
+            effects = self.runtime.update(&mut self.app, msg).effects;
         }
         Err(Error::runtime("Preview effect loop"))
     }
@@ -321,6 +327,7 @@ impl Preview {
                 .map(tokio::time::Instant::from_std);
             tokio::select! {
                 biased;
+                message = self.runtime.worker_ready() => self.update(message)?,
                 _ = tokio::time::sleep_until(timer.unwrap_or(end)), if timer.is_some_and(|t| t <= end) => self.update(Msg::Timer)?,
                 _ = tokio::time::sleep_until(end) => break,
                 cmd = self.tui.next_command(&mut self.app) => if let Some(cmd) = cmd {self.update(Msg::Command(cmd))?},
@@ -418,7 +425,7 @@ impl UserData for Preview {
             let (update, output) = p
                 .runtime
                 .run_action(&mut p.app, "naive.eval", "run", &code)?;
-            p.drive(update.effect)?;
+            p.drive(update.effects)?;
             p.draw()?;
             Ok(output)
         });
@@ -456,7 +463,7 @@ impl UserData for Preview {
         });
         m.add_method_mut("open", |_, p, path: PathBuf| {
             let effect = p.app.resolve(path, naive_client::OpenIntent::Resume);
-            p.drive(effect)?;
+            p.drive(vec![effect])?;
             p.draw()
         });
         m.add_method_mut("picker", |_, p, ()| p.command(Command::NewSession));

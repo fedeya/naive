@@ -1371,14 +1371,17 @@ pub(super) mod tests {
         let prefix = input::command(&app, &hits, &mut Default::default(), &ctrl_r).unwrap();
         let update = runtime.update(&mut app, Msg::Command(prefix));
         assert!(update.persist);
-        assert_eq!(update.effect, Effect::None);
+        assert!(update.effects.is_empty());
         assert_eq!(app.current().unwrap().draft, "Review: café");
         assert!(app.current().unwrap().turns.is_empty());
         let hits = frame_hits(&mut app, 100, &mut runtime);
         let enter = Event::Key(KeyEvent::from(Enter));
         let send = input::command(&app, &hits, &mut Default::default(), &enter).unwrap();
-        let Effect::Agent(Action::Submit(submission)) =
-            runtime.update(&mut app, Msg::Command(send)).effect
+        let [Effect::Agent(Action::Submit(submission))]: [Effect; 1] = runtime
+            .update(&mut app, Msg::Command(send))
+            .effects
+            .try_into()
+            .unwrap()
         else {
             panic!("expected the Lua callback to submit the revised text")
         };
@@ -1433,7 +1436,10 @@ pub(super) mod tests {
                 });
             if let Some(command) = command {
                 let update = config.runtime.update(app, Msg::Command(command));
-                assert!(matches!(update.effect, Effect::None | Effect::Connect(..)));
+                assert!(matches!(
+                    update.effects.as_slice(),
+                    [] | [Effect::Connect(..)]
+                ));
             }
             hits.panels.clone()
         };

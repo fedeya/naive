@@ -39,6 +39,12 @@ struct Timer {
     keep_alive: bool,
 }
 
+pub struct Update {
+    pub effects: Vec<Effect>,
+    pub redraw: bool,
+    pub persist: bool,
+}
+
 pub struct Runtime {
     role: Role,
     bridge: Option<bridge::Bridge>,
@@ -53,9 +59,6 @@ pub struct Runtime {
     run: Function,
     session_event: Function,
     hooks: Table,
-    /// Only a client chooses projects and agents.
-    pickers: Option<Table>,
-    checkouts: Table,
     callbacks: HashMap<usize, Function>,
     next_callback: usize,
     pub(crate) float: Option<FloatSpec>,
@@ -75,8 +78,8 @@ pub struct Runtime {
     requested: Vec<ProcessRequest>,
     sockets: Vec<NetRequest>,
     clipboard: Option<String>,
-    /// Requests from callbacks that ran after an update with its own effect.
-    deferred: VecDeque<Effect>,
+    workers: tokio::sync::mpsc::UnboundedReceiver<u64>,
+    effects: Vec<Effect>,
     /// Callbacks waiting for a conversation to load.
     loads: Vec<HistoryLoad>,
     /// Children requested by tools, created during the next update.

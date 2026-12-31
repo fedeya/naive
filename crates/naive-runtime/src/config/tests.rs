@@ -441,8 +441,15 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
     }
 }
 
+impl crate::Update {
+    fn single(mut self) -> Effect {
+        assert!(self.effects.len() <= 1, "{:?}", self.effects);
+        self.effects.pop().unwrap_or(Effect::None)
+    }
+}
+
 fn run(runtime: &mut Runtime, app: &mut App, cmd: Command) -> Effect {
-    runtime.update(app, Msg::Command(cmd)).effect
+    runtime.update(app, Msg::Command(cmd)).single()
 }
 
 /// Press a key that the dialog maps, such as `<CR>`.
@@ -495,7 +502,7 @@ fn discovered(
     id: u64,
     zoxide: &str,
     roots: &[&str],
-) -> naive_client::Update {
+) -> crate::Update {
     for request in runtime.process_requests() {
         let ProcessRequest::Start(process, spec) = request else {
             panic!()
@@ -506,7 +513,7 @@ fn discovered(
             ..Default::default()
         };
         let exit = Msg::Process(process, ProcessEvent::Exited(result));
-        assert_eq!(runtime.update(app, exit).effect, Effect::None);
+        assert_eq!(runtime.update(app, exit).single(), Effect::None);
     }
     let roots = roots.iter().map(Into::into).collect();
     runtime.update(app, Msg::Discovered(id, roots))
@@ -676,7 +683,7 @@ fn enter_before_discovery_uses_only_the_matching_live_picker() {
             .redraw
     );
     let update = discovered(&mut runtime, &mut app, 2, "", &["/a", "/Ñ"]);
-    assert_eq!(update.effect, Effect::Open(3, "/Ñ".into()));
+    assert_eq!(update.single(), Effect::Open(3, "/Ñ".into()));
     runtime.update(&mut app, Msg::Resolved(3, Ok("/Ñ".into())));
     assert_eq!(app.mode(), Mode::Insert);
 }
@@ -780,7 +787,7 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
             .runtime
             .update(&mut app, Msg::Resolved(id, Ok("/project".into())));
         assert!(!result.persist);
-        let Effect::Terminal(spec, naive_client::TerminalPlacement::Reuse) = result.effect else {
+        let Effect::Terminal(spec, naive_client::TerminalPlacement::Reuse) = result.single() else {
             panic!()
         };
         if key == 't' {
@@ -1062,7 +1069,7 @@ fn terminal_snapshots_and_close_requests_follow_the_live_resource() {
         rt.run_action(app, "naive.eval", "run", code)
             .unwrap()
             .0
-            .effect
+            .single()
     };
     eval(
         &mut rt,

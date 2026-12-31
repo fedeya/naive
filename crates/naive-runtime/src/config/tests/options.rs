@@ -347,7 +347,7 @@ fn agent_selection_is_locked_during_a_turn() {
     let enter = FloatAction::Key("<CR>".into());
     let command = Command::Float(app.float().unwrap().id(), enter);
     let update = rt.update(&mut app, Msg::Command(command));
-    assert!(update.persist && update.effect == Effect::Connect("claude".into(), None));
+    assert!(update.persist && update.single() == Effect::Connect("claude".into(), None));
     assert_eq!(app.backend(session), "claude");
     assert!(submit(&mut rt, &mut app).is_empty());
     assert_eq!(

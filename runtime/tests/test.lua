@@ -31,6 +31,7 @@ local prefix = ""
 ---@field completions? string[] Full draft replacements in menu order.
 
 ---@class TestApp
+---@field workers fun(self: TestApp) Run worker completions until no tasks are waiting on workers.
 ---@field timers fun(self: TestApp) Run one due timer.
 ---@field click_span fun(self: TestApp, key: string, index: integer)
 ---@field exit_terminal fun(self: TestApp, id: integer)

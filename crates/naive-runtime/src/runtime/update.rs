@@ -1,9 +1,7 @@
 use super::events::turn_event;
-use super::{Runtime, SessionEvent, Timer, submission};
+use super::{Runtime, SessionEvent, Timer, Update, submission};
 use mlua::{Function, Table, Value};
-use naive_client::{
-    App, Command, Effect, InputBuffer, Msg, SetupEvent, UiEvent, Update, project_name,
-};
+use naive_client::{App, Command, Effect, InputBuffer, Msg, SetupEvent, UiEvent, project_name};
 use std::time::Instant;
 
 impl Runtime {
@@ -54,16 +52,21 @@ impl Runtime {
     pub fn projection_changed(&mut self) {
         self.scene.refresh();
     }
-    pub fn enqueue(&mut self, effect: Effect) {
+    pub fn emit(&mut self, effect: Effect) {
         if effect != Effect::None {
-            self.deferred.push_back(effect);
+            self.effects.push(effect);
         }
     }
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
         let background_callback = matches!(
             msg,
-            Msg::Timer | Msg::Process(..) | Msg::Net(..) | Msg::Incomplete(_) | Msg::Backfilled(_)
+            Msg::Worker(_)
+                | Msg::Timer
+                | Msg::Process(..)
+                | Msg::Net(..)
+                | Msg::Incomplete(_)
+                | Msg::Backfilled(_)
         );
         let revision = self.scene.revision;
         if !background_callback {
@@ -148,7 +151,7 @@ impl Runtime {
         match &msg {
             Msg::HistorySynced(id, result) => syncs.push((*id, result.clone())),
             Msg::StorageFailed => {
-                self.deferred.retain(|e| {
+                self.effects.retain(|e| {
                     !matches!(
                         e,
                         Effect::Search(..)
@@ -186,7 +189,20 @@ impl Runtime {
             Msg::StorageFailed => Some(Err("Local history storage is unavailable".into())),
             _ => None,
         };
-        let mut update = app.update(msg);
+        if let Msg::Worker(id) = &msg
+            && let Some(done) = self.take_worker(*id)
+            && let Err(error) = self.call(app, done, ())
+        {
+            app.notify(format!("Lua · {error}"));
+            self.scene.refresh();
+        }
+        let client = app.update(msg);
+        self.emit(client.effect);
+        let mut update = Update {
+            effects: Vec::new(),
+            redraw: client.redraw,
+            persist: client.persist,
+        };
         if let Some(reply) = reply
             && let Some(done) = self.backfill.take()
         {
@@ -221,17 +237,21 @@ impl Runtime {
                     },
                 );
             }
-            match self.finish_move(app, token, result.err()) {
-                Ok(Effect::None) => {}
-                Ok(effect) => self.deferred.push_back(effect),
-                Err(error) => app.notify(format!("Lua · {error}")),
+            if let Err(error) = self.finish_move(app, token, result.err()) {
+                app.notify(format!("Lua · {error}"));
             }
         }
         if let Some((id, event)) = event {
             self.emit_session(app, id, event);
         }
         loop {
-            for event in app.take_setup_events() {
+            self.drain_tools(app);
+            let setup = app.take_setup_events();
+            let launched = app.take_launched();
+            if setup.is_empty() && launched.is_empty() && self.effects.is_empty() {
+                break;
+            }
+            for event in setup {
                 if !self.role.has_daemon() {
                     continue;
                 }
@@ -244,59 +264,46 @@ impl Runtime {
                         (id, self.checkout_hook(app, "on_submit", id.index() + 1))
                     }
                 };
-                match result {
-                    Ok(Effect::None) => {}
-                    Ok(effect) if update.effect == Effect::None => update.effect = effect,
-                    Ok(effect) => self.deferred.push_back(effect),
-                    Err(error) => app.fail_setup(id, error.to_string()),
+                if let Err(error) = result {
+                    app.fail_setup(id, error.to_string());
                 }
             }
-            for (token, result) in app.take_launched() {
-                match self.finish_launch(app, token, result) {
-                    Ok(Effect::None) => {}
-                    Ok(effect) => self.deferred.push_back(effect),
-                    Err(error) => app.notify(format!("Lua · {error}")),
+            for (token, result) in launched {
+                if let Err(error) = self.finish_launch(app, token, result) {
+                    app.notify(format!("Lua · {error}"));
                 }
             }
-            let (result, background) = match update.effect {
-                Effect::Ui(event) => {
-                    let background = matches!(
-                        event,
-                        UiEvent::Process(..) | UiEvent::Net(..) | UiEvent::Timer
-                    );
-                    (self.handle(app, event), background)
-                }
-                Effect::Agent(naive_client::Action::Submit(submit)) if self.role.has_daemon() => {
-                    let run = submit.run;
-                    update.effect = Effect::None;
-                    match self.begin_submit(app, submit) {
-                        Ok(effect) => {
-                            update.effect = effect;
-                            continue;
+            for effect in std::mem::take(&mut self.effects) {
+                match effect {
+                    Effect::Ui(event) => {
+                        let background = matches!(
+                            event,
+                            UiEvent::Process(..) | UiEvent::Net(..) | UiEvent::Timer
+                        );
+                        if let Err(err) = self.handle(app, event) {
+                            update.redraw = true;
+                            if !background {
+                                app.close_float();
+                            }
+                            app.notify(format!("Lua · {err}"));
                         }
-                        Err(error) => return self.finish_locally(app, update, run, Some(error)),
                     }
-                }
-                Effect::None => match self.tool_ready(app) {
-                    Some(result) => (result, true),
-                    None => match self.deferred.pop_front() {
-                        Some(effect) => {
-                            update.effect = effect;
-                            continue;
+                    Effect::Agent(naive_client::Action::Submit(submit))
+                        if self.role.has_daemon() =>
+                    {
+                        let run = submit.run;
+                        if let Err(error) = self.begin_submit(app, submit) {
+                            self.finish_locally(app, &mut update, run, Some(error));
                         }
-                        None => break,
-                    },
-                },
-                _ => break,
-            };
-            update.effect = result.unwrap_or_else(|err| {
-                update.redraw = true;
-                if !background {
-                    app.close_float();
+                    }
+                    Effect::Agent(naive_client::Action::Interrupt(run))
+                        if self.interrupt_submit(app, run) =>
+                    {
+                        self.finish_locally(app, &mut update, run, None);
+                    }
+                    other => update.effects.push(other),
                 }
-                app.notify(format!("Lua · {err}"));
-                Effect::None
-            });
+            }
         }
         if app.float().is_none() {
             self.float = None;
@@ -311,10 +318,10 @@ impl Runtime {
         {
             self.emit_session(app, id, SessionEvent::Enter);
         }
-        update = self.process_submissions(app, update);
+        self.process_submissions(app, &mut update);
         update.persist |= previous != version(app);
         if background_callback {
-            update.redraw |= update.persist || update.effect != Effect::None;
+            update.redraw |= update.persist || !update.effects.is_empty();
             if self.scene.revision != revision {
                 update.redraw = true;
             } else if update.redraw {
@@ -323,21 +330,21 @@ impl Runtime {
         }
         update
     }
-    fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
+    fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<()> {
         match event {
             UiEvent::Input(panel, action) => {
                 let Some(handler) = self.scene.input_handler(panel, action) else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 let Some(buffer) = app.panels.get(panel).and_then(|p| p.input()) else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 let id = match buffer {
                     InputBuffer::Local(text) => return self.call(app, handler, text.clone()),
                     InputBuffer::Draft(id) => *id,
                 };
                 let Some(session) = app.current().filter(|s| s.id == id) else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 let pending = self.invoke(app, handler, false, session.draft.clone())?;
                 if action == naive_client::InputAction::Submit
@@ -349,7 +356,7 @@ impl Runtime {
                         text: String::new(),
                     });
                     if app.current().is_none_or(|s| !s.draft.is_empty()) {
-                        return Ok(Effect::None);
+                        return Ok(());
                     }
                 }
                 self.apply(app, pending)
@@ -360,14 +367,14 @@ impl Runtime {
                 self.hooks
                     .get::<Function>("route")?
                     .call::<()>(("selection.finish", event))?;
-                Ok(Effect::None)
+                Ok(())
             }
             UiEvent::SelectDocument(panel, range) => {
                 let Some(doc) = self.scene.document(panel) else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 let Some((callback, motion)) = doc.drag(&self.lua, &range)? else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 app.dispatch(Command::FocusPanel(panel));
                 self.call(app, callback, motion)
@@ -378,7 +385,7 @@ impl Runtime {
             }
             UiEvent::ListKey(panel, keys) => {
                 let Some((callback, item)) = self.scene.document_key(app, panel, &keys) else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 self.list_action(app, panel, callback, item)
             }
@@ -395,7 +402,7 @@ impl Runtime {
                     app.dispatch(Command::FocusPanel(panel));
                 }
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 if item.is_some() {
                     self.list_action(app, panel, callback, (item, column))
@@ -403,8 +410,16 @@ impl Runtime {
                     self.call(app, callback, item)
                 }
             }
-            UiEvent::Projects => self.call(app, self.picker("projects")?, ()),
-            UiEvent::NewSession => self.call(app, self.picker("new_session")?, ()),
+            UiEvent::Projects => self.call(
+                app,
+                self.hooks.get::<Table>("pickers")?.get("projects")?,
+                (),
+            ),
+            UiEvent::NewSession => self.call(
+                app,
+                self.hooks.get::<Table>("pickers")?.get("new_session")?,
+                (),
+            ),
             UiEvent::Modal(cmd, selection) => {
                 if let Some(ticket) = cmd.callback {
                     let run = self.modal.take_action(ticket)?;
@@ -437,23 +452,21 @@ impl Runtime {
                 let float = self.float.as_ref();
                 let handler = float.map(|f| f.handler(&self.lua, &action, mode));
                 match handler.transpose()?.flatten() {
-                    None => Ok(Effect::None),
+                    None => Ok(()),
                     Some((callback, arguments)) => self.call(app, callback, arguments),
                 }
             }
             UiEvent::PassiveFloat(index, action) => {
                 let Some(targets) = self.passive_targets.get(index) else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 match crate::float::pointer_handler(&self.lua, targets, &action)? {
-                    None => Ok(Effect::None),
+                    None => Ok(()),
                     Some((callback, arguments)) => self.call(app, callback, arguments),
                 }
             }
-            UiEvent::Timer if self.submissions.iter().any(submission::Pending::ready) => {
-                Ok(Effect::None)
-            }
-            UiEvent::Timer if self.wait_due() => Ok(Effect::None),
+            UiEvent::Timer if self.submissions.iter().any(submission::Pending::ready) => Ok(()),
+            UiEvent::Timer if self.wait_due() => Ok(()),
             UiEvent::Timer => {
                 let timer = self
                     .lua
@@ -462,7 +475,7 @@ impl Runtime {
                     .pop_if(|timer| timer.due <= Instant::now());
                 match timer {
                     Some(timer) => self.call(app, timer.callback, ()),
-                    None => Ok(Effect::None),
+                    None => Ok(()),
                 }
             }
             UiEvent::Process(id, event) => self.process(app, id, event),
@@ -478,14 +491,14 @@ impl Runtime {
             }
             UiEvent::HostDiscovered(id, mut paths) => {
                 let Some(done) = self.discoveries.remove(&id) else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 paths.sort_by_cached_key(|p| project_name(p).to_lowercase());
                 self.call(app, done, paths)
             }
             UiEvent::Discovered(mut paths) => {
                 let Some(done) = self.discovery.take() else {
-                    return Ok(Effect::None);
+                    return Ok(());
                 };
                 paths.sort_by_cached_key(|p| project_name(p).to_lowercase());
                 self.call(app, done, paths)

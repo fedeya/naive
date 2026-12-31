@@ -140,7 +140,7 @@ impl PendingHistory {
         if !app.sessions()[id.index()].syncing
             && let Some(load) = self.load.take()
         {
-            runtime.enqueue(match load {
+            runtime.emit(match load {
                 HistoryLoad::Recent => app.load_history(id),
                 HistoryLoad::Follow if app.history_unsupported(app.backend(id)) => {
                     app.load_history(id)
@@ -838,12 +838,12 @@ impl Hub {
                     C::SearchTurns(query) => {
                         let token = Uuid::now_v7();
                         self.history.lookups.insert(token, (peer, id));
-                        runtime.enqueue(Effect::Search(token, query));
+                        runtime.emit(Effect::Search(token, query));
                     }
                     C::TurnRelations(request) => {
                         let token = Uuid::now_v7();
                         self.history.lookups.insert(token, (peer, id));
-                        runtime.enqueue(Effect::Relations(token, request));
+                        runtime.emit(Effect::Relations(token, request));
                     }
                     C::SyncHistory(uuid) => {
                         let result =
@@ -856,7 +856,7 @@ impl Hub {
                                         return Err("Session is busy");
                                     }
                                     self.history.syncing.insert(sid, (peer, id));
-                                    runtime.enqueue(Effect::Sync(sid));
+                                    runtime.emit(Effect::Sync(sid));
                                     Ok(())
                                 });
                         if let Err(reason) = result
@@ -1020,7 +1020,7 @@ impl Hub {
                     prompt: None,
                 };
                 let (id, effect) = app.create_shared(cwd, new, Some(uuid))?;
-                runtime.enqueue(effect);
+                runtime.emit(effect);
                 runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);
                 return Ok((
                     R::SessionCreated(app.sessions()[id.index()].uuid),
@@ -1086,7 +1086,7 @@ impl Hub {
                 e
             }
             C::Interrupt { session: uuid, run } => {
-                runtime.enqueue(Effect::Agent(Action::Interrupt(active(uuid, run)?)));
+                runtime.emit(Effect::Agent(Action::Interrupt(active(uuid, run)?)));
                 return Ok((R::Ok, InputOutcome::Unchanged));
             }
             C::RespondRequest {
@@ -1178,11 +1178,12 @@ impl Hub {
                 if !app.begin_setup(id) {
                     return Err("Checkout is not pending".into());
                 }
-                runtime.prepare(app, id).map_err(err)?
+                runtime.prepare(app, id).map_err(err)?;
+                Effect::None
             }
             _ => return Err("Invalid workspace request".into()),
         };
-        runtime.enqueue(effect);
+        runtime.emit(effect);
         Ok((R::Ok, InputOutcome::Dirty))
     }
 }
@@ -1385,9 +1386,15 @@ mod tests {
         }
         assert!(matches!(reply(&hub, 2, 7), Some(Err(_))));
         assert!(reply(&hub, 1, 7).is_none());
-        let Effect::Relations(token, _) = runtime.update(&mut app, Msg::Wake).effect else {
-            panic!("expected a query")
+        let [Effect::Relations(token, _), Effect::Relations(second, _)]: [Effect; 2] = runtime
+            .update(&mut app, Msg::Wake)
+            .effects
+            .try_into()
+            .unwrap()
+        else {
+            panic!("expected both local queries")
         };
+        assert_ne!(token, second);
         hub.before(&app, &mut Msg::Related(token, Ok(vec![])));
         assert!(matches!(
             reply(&hub, 1, 7),
@@ -1398,6 +1405,13 @@ mod tests {
         hub.before(&app, &mut failed);
         runtime.update(&mut app, failed);
         assert!(hub.history.lookups.is_empty());
+        assert!(
+            hub.peers[&1]
+                .out
+                .events()
+                .iter()
+                .any(|event| matches!(event, E::StorageFailed))
+        );
         let input = Input::Frame(1, ask(9), vec![]);
         hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
             .await;
@@ -1505,14 +1519,14 @@ mod tests {
                 let update = runtime.update(&mut app, msg);
                 hub.publish(&mut app, &mut runtime);
                 waiting(&hub);
-                let effect = if update.effect == Effect::None {
-                    runtime.update(&mut app, Msg::Wake).effect
+                let effects = if update.effects.is_empty() {
+                    runtime.update(&mut app, Msg::Wake).effects
                 } else {
-                    update.effect
+                    update.effects
                 };
                 assert!(
-                    matches!(effect, Effect::Agent(Action::LoadHistory { session: target, cursor, .. })
-                        if target == id && cursor.is_some() == older)
+                    matches!(effects.as_slice(), [Effect::Agent(Action::LoadHistory { session: target, cursor, .. })]
+                        if *target == id && cursor.is_some() == older)
                 );
                 let turns = if older {
                     vec![turn("earlier")]
@@ -1624,8 +1638,8 @@ mod tests {
             History::Loading
         );
         assert!(matches!(
-            runtime.update(&mut app, Msg::Wake).effect,
-            Effect::Agent(Action::LoadHistory { session: target, follow: false, .. }) if target == id
+            runtime.update(&mut app, Msg::Wake).effects.as_slice(),
+            [Effect::Agent(Action::LoadHistory { session: target, follow: false, .. })] if *target == id
         ));
         let turn = naive_client::HistoricalTurn {
             prompt: "saved".into(),

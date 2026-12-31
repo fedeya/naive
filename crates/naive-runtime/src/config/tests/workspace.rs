@@ -767,7 +767,7 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
         panic!()
     };
     let result = rt.update(&mut app, Msg::Resolved(request, Ok(path)));
-    let Effect::Terminal(editor, naive_client::TerminalPlacement::Split(split)) = result.effect
+    let Effect::Terminal(editor, naive_client::TerminalPlacement::Split(split)) = result.single()
     else {
         panic!()
     };
@@ -851,8 +851,9 @@ fn terminal_split_rejects_stale_placement_and_retires_hidden_windows_on_exit() {
     else {
         panic!()
     };
-    let Effect::Terminal(shell, naive_client::TerminalPlacement::Split(split)) =
-        rt.update(&mut app, Msg::Resolved(request, Ok(path))).effect
+    let Effect::Terminal(shell, naive_client::TerminalPlacement::Split(split)) = rt
+        .update(&mut app, Msg::Resolved(request, Ok(path)))
+        .single()
     else {
         panic!()
     };
@@ -1408,7 +1409,7 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     let open = |rt: &mut Runtime, app: &mut App, keys| {
         let effect = run(rt, app, key(keys));
         let effect = match effect {
-            Effect::Open(serial, path) => rt.update(app, Msg::Resolved(serial, Ok(path))).effect,
+            Effect::Open(serial, path) => rt.update(app, Msg::Resolved(serial, Ok(path))).single(),
             other => other,
         };
         let Effect::Terminal(spec, placement) = effect else {
@@ -4270,4 +4271,55 @@ fn mode_and_notice_follow_the_frame_without_rebuilding_the_root() {
     run(rt, &mut app, leader_callback(&config.keymap, 'b'));
     assert_eq!(app.notice(), None);
     assert_eq!(rt.lua.globals().get::<String>("action").unwrap(), "normal/");
+}
+
+#[test]
+fn list_motion_reuses_the_root_and_a_mapping_can_redraw_it() {
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create{render=function() end},"words")
+        b:replace{{id="a",lines={{id="r",text="one two"}}}}
+        builds = 0
+        local status = "before"
+        naive.keymap.set("n","j",function() status = "after" end,{buffer=b})
+        ui.root(function()
+          builds = builds + 1
+          return ui.column{ui.document{key="words",buffer=b},ui.text({status},{height=1})}
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let panel = rt.compose(&mut app, 80, 20)[0].id;
+    run(&mut rt, &mut app, Command::FocusPanel(panel));
+    let generation = rt.compose(&mut app, 80, 20)[0]
+        .document()
+        .unwrap()
+        .generation;
+    let builds = rt.lua.globals().get::<usize>("builds").unwrap();
+    run(
+        &mut rt,
+        &mut app,
+        Command::ListKey(panel, "w".into(), Some(generation)),
+    );
+    let generation = rt.compose(&mut app, 80, 20)[0]
+        .document()
+        .unwrap()
+        .generation;
+    rt.lua
+        .load("assert(naive.ui.document_state('words').cursor.byte == 4)")
+        .exec()
+        .unwrap();
+    assert_eq!(rt.lua.globals().get::<usize>("builds").unwrap(), builds);
+    run(
+        &mut rt,
+        &mut app,
+        Command::ListKey(panel, "j".into(), Some(generation)),
+    );
+    assert_eq!(
+        rt.compose(&mut app, 80, 20)[1].text().unwrap().lines[0].spans[0].text,
+        "after"
+    );
 }

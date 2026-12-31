@@ -26,8 +26,10 @@ local function run_async(app, fn)
   action = fn
   app:feed("P")
   local deadline = os.clock() + 5
+  app:workers()
   while #timers > 0 and os.clock() < deadline do
     app:feed("T")
+    app:workers()
   end
   naive.defer = prev
 end

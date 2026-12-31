@@ -123,25 +123,7 @@ impl Scene {
             | Msg::Terminal(_)
             | Msg::Wake
             | Msg::StorageFailed => {}
-            Msg::Command(Command::ReaderAction(panel, ..)) => {
-                self.reader_dirty =
-                    (!self.rows_dirty || self.reader_dirty == Some(*panel)).then_some(*panel);
-                self.rows_dirty = true;
-            }
-            Msg::Command(Command::ListKey(panel, keys, ..))
-                if matches!(
-                    keys.as_str(),
-                    "j" | "k"
-                        | "<Up>"
-                        | "<Down>"
-                        | "<C-u>"
-                        | "<C-d>"
-                        | "<C-b>"
-                        | "<C-f>"
-                        | "gg"
-                        | "G"
-                ) =>
-            {
+            Msg::Command(Command::ReaderAction(panel, ..) | Command::ListKey(panel, ..)) => {
                 self.reader_dirty =
                     (!self.rows_dirty || self.reader_dirty == Some(*panel)).then_some(*panel);
                 self.rows_dirty = true;

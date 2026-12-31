@@ -156,34 +156,36 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 &mut sockets,
                 &mut terminal,
             );
-            pool.sync(&mut app, &update.effect, Tui::terminal_colors(&runtime))?;
-            match update.effect {
-                Effect::Search(token, _) if !capabilities.search_turns => {
-                    queued.push_back(Msg::Searched(
-                        token,
-                        Err("This workspace does not support local history search".into()),
-                    ));
+            pool.sync(&mut app, &update.effects, Tui::terminal_colors(&runtime))?;
+            for effect in update.effects {
+                match effect {
+                    Effect::Search(token, _) if !capabilities.search_turns => {
+                        queued.push_back(Msg::Searched(
+                            token,
+                            Err("This workspace does not support local history search".into()),
+                        ));
+                    }
+                    Effect::Relations(token, _) if !capabilities.turn_relations => {
+                        queued.push_back(Msg::Related(
+                            token,
+                            Err("This workspace does not support turn relations".into()),
+                        ));
+                    }
+                    Effect::Sync(id) if !capabilities.sync_history => {
+                        queued.push_back(Msg::HistorySynced(
+                            id,
+                            Err("This workspace does not support local history sync".into()),
+                        ));
+                    }
+                    Effect::Restart { .. } if remote => {
+                        app.notify("Restart is only available on the local computer".into());
+                        frames.request(Instant::now(), true);
+                    }
+                    Effect::Restart { force: false, data } if processes.len() > 0 => {
+                        restart = Some((Instant::now() + crate::PATIENCE, data))
+                    }
+                    effect => pool.effect(&mut app, terminal.tui_mut(), effect, &mut queued)?,
                 }
-                Effect::Relations(token, _) if !capabilities.turn_relations => {
-                    queued.push_back(Msg::Related(
-                        token,
-                        Err("This workspace does not support turn relations".into()),
-                    ));
-                }
-                Effect::Sync(id) if !capabilities.sync_history => {
-                    queued.push_back(Msg::HistorySynced(
-                        id,
-                        Err("This workspace does not support local history sync".into()),
-                    ));
-                }
-                Effect::Restart { .. } if remote => {
-                    app.notify("Restart is only available on the local computer".into());
-                    frames.request(Instant::now(), true);
-                }
-                Effect::Restart { force: false, data } if processes.len() > 0 => {
-                    restart = Some((Instant::now() + crate::PATIENCE, data))
-                }
-                effect => pool.effect(&mut app, terminal.tui_mut(), effect, &mut queued)?,
             }
             for message in runtime.drain_plugins() {
                 if let Some(client) = pool.get(message.host.as_deref()) {
@@ -229,6 +231,7 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let pause_input = terminal.tui().awaiting_terminal(&app);
                 tokio::select! {
                     _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |p| p.0)), if restart.is_some() => {}
+                    message = runtime.worker_ready() => break message,
                     _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
                     _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                     (id, event) = processes.next() => break Msg::Process(id, event),
@@ -473,9 +476,9 @@ impl Client {
         for command in app.take_workspace_commands() {
             self.command(command)?;
         }
-        self.sync_view(app, effect)
+        self.sync_view(app, std::slice::from_ref(effect))
     }
-    fn sync_view(&mut self, app: &mut App, effect: &Effect) -> io::Result<()> {
+    fn sync_view(&mut self, app: &mut App, effects: &[Effect]) -> io::Result<()> {
         let focus = app
             .current()
             .filter(|s| s.host == self.host)
@@ -484,10 +487,10 @@ impl Client {
             self.focus = focus;
             self.request(C::SetFocus { session: focus }, None)?;
         }
-        self.sync_subscriptions(app, effect)
+        self.sync_subscriptions(app, effects)
     }
 
-    fn sync_subscriptions(&mut self, app: &mut App, effect: &Effect) -> io::Result<()> {
+    fn sync_subscriptions(&mut self, app: &mut App, effects: &[Effect]) -> io::Result<()> {
         let visible: HashSet<_> = app
             .visible_sessions()
             .filter(|id| app.sessions()[id.index()].host == self.host)
@@ -528,7 +531,7 @@ impl Client {
             self.request(C::UnsubscribeSession(uuid), None)?;
         }
         for &uuid in visible.difference(&old) {
-            if matches!(effect, Effect::Agent(Action::LoadHistory { session, cursor: None, .. }) if app.sessions()[session.index()].uuid == uuid)
+            if effects.iter().any(|effect| matches!(effect, Effect::Agent(Action::LoadHistory { session, cursor: None, .. }) if app.sessions()[session.index()].uuid == uuid))
                 || self.loading(uuid)
             {
                 continue;
@@ -884,7 +887,7 @@ impl Client {
                 let new = app.session_by_uuid(summary.uuid).is_none();
                 let id = self.summary(app, *summary);
                 if app.awaiting_terminal(id) {
-                    runtime.enqueue(app.start_terminal(id));
+                    runtime.emit(app.start_terminal(id));
                 }
                 if new {
                     runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);

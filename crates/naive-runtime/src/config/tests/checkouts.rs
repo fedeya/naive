@@ -29,7 +29,7 @@ fn resolve(runtime: &mut Runtime, app: &mut App, effect: Effect) -> Effect {
     let Effect::Open(id, path) = effect else {
         panic!("{effect:?}")
     };
-    runtime.update(app, Msg::Resolved(id, Ok(path))).effect
+    runtime.update(app, Msg::Resolved(id, Ok(path))).single()
 }
 
 fn step(app: &App) -> &str {
@@ -80,7 +80,7 @@ fn finish(
     };
     runtime
         .update(app, Msg::Process(id, ProcessEvent::Exited(result)))
-        .effect
+        .single()
 }
 
 fn listed(path: &str) -> String {
