@@ -69,12 +69,15 @@ do
   expect(app, "2")
   local _, active = row(app, "Run the tests")
   assert(background(app, active) == color(app, "sidebar.current"))
+  assert(background(app, active + 1) == color(app, "sidebar.current"))
 
   app:feed("<C-h>")
   assert(background(app, active) == color(app, "sidebar.selected"))
+  assert(background(app, active + 1) == color(app, "sidebar.selected"))
   app:feed("gg")
   expect(app, "4")
   assert(background(app, active) == color(app, "sidebar.current"))
+  assert(background(app, active + 1) == color(app, "sidebar.current"))
   app:feed("j")
   expect(app, "3")
   app:feed("k")
@@ -116,6 +119,11 @@ end
 
 do
   local app = client()
+  local x, y = row(app, "Write the docs")
+  app:click(x, y + 1)
+  assert(app:inspect().session == 4, app:screen())
+  expect(app, "4")
+  app:lua("assert(not naive.ui.document_state('sessions').focused)")
   app:feed("<C-h>G<CR>")
   assert(app:inspect().session == 1, app:screen())
   expect(app, "1")
@@ -181,15 +189,12 @@ do
     naive.sessions.set_link(2, "https://github.com/acme/app/pull/42", "open")
     naive.sessions.set_title(2, "Run every test in the workspace twice")
   ]])
-  local function title()
-    return app:screen():match("› [^\n]-alpha │")
-  end
-  assert(title() and title():find("Run every tes", 1, true), app:screen())
+  assert(app:screen():find("› · Run every test in the wo… │[^\n]*\n    alpha +#42 │"), app:screen())
   app:feed("<Esc><C-h>yy")
   register(app, "Run every test in the workspace twice", "line")
   app:drag(30, 5, 14, 5)
   assert(
-    app:screen():find("› · Run ever… │", 1, true) and not app:screen():find("alpha │", 1, true),
+    app:screen():find("› · Run ever… │", 1, true) and app:screen():find("\n    alpha     │", 1, true),
     app:screen()
   )
 end
@@ -208,7 +213,7 @@ do
   assert(app:screen():find("Nothing to copy", 1, true), app:screen())
   app:feed("<CR>")
   expect(app, "section", "settled")
-  assert(app:screen():find("Write the docs +beta") and app:screen():find("Fix the parser +alpha"), app:screen())
+  assert(app:screen():find("Write the docs[^\n]*\n    beta") and app:screen():find("Fix the parser[^\n]*\n    alpha"), app:screen())
   app:feed("ggVGy")
   register(app, "Write the docs\nFix the parser", "line")
   app:feed("/pars<CR>")

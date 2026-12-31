@@ -30,19 +30,22 @@ return function(ctx)
   local section = organize.settled
   local folded = organize.folded(section)
   local list = { filter = plan.filter, rows.heading("section", section, ui.span(section.name, "muted"), #settled) }
+  local labels = several and not plan.filter and dupes or nil
+  local height = 1
   for _, session in ipairs(settled) do
     if session.active or not folded then
-      local _, label = organize.group(session)
-      local row = rows.session(session, {
-        right = several and { rows.project_tag(session, dupes[label]) } or nil,
-        sessions = ctx.sessions,
-      })
-      row.min_text = 14
-      row.project = organize.located(session)
+      local right
+      if several and plan.filter then
+        local _, label = organize.group(session)
+        right = { rows.project_tag(session, dupes[label]) }
+      end
+      local row = rows.session(session, { sessions = ctx.sessions, project_labels = labels, right = right })
+      if not row.subtitle then row.min_text = 14 end
+      height = height + (row.subtitle and 2 or 1)
       list[#list + 1] = row
     end
   end
   return (rows.mount(ctx, "settled", list, {
-    title = "Settled", height = math.min(#list, math.max(1, ctx.height // 3)),
+    title = "Settled", height = math.min(height, math.max(1, ctx.height // 3)),
   }))
 end

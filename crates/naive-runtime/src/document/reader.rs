@@ -241,6 +241,11 @@ impl Layout {
         let below = usize::from(part.item.padding_bottom);
         !(part.source.first_row(0)..part.rows.len() - below).contains(&(row - start))
     }
+    pub(super) fn item_rows(&self, row: usize) -> std::ops::Range<usize> {
+        let (i, start, _) = self.source.segment(row);
+        let part = &self.parts[i];
+        start + usize::from(part.item.gap)..start + part.rows.len()
+    }
     fn first(&self, id: &str) -> Option<Point> {
         let i = *self.ids.get(id)?;
         Some(self.start(self.source.segment_start(i).0 + self.parts[i].source.first_row(0)))
@@ -464,6 +469,7 @@ pub(super) struct Reader {
     pub(super) state: Motion,
     pub(super) top: Option<Point>,
     pub(super) height: usize,
+    pub(super) focus_item: bool,
     scrolled: bool,
     follow: bool,
     /// Scrolling or an opened fold paused follow, and the cursor has not moved
@@ -622,6 +628,7 @@ impl Reader {
         let anchor = opts.get::<Option<i64>>("anchor")?;
         let wheel = opts.get::<Option<isize>>("wheel")?.unwrap_or_default();
         let height = opts.get::<usize>("height")?;
+        let focus_item = opts.get::<bool>("focus_item")?;
         let motion = pending.and_then(|p| p.motion.as_ref());
         let mut state = motion
             .or_else(|| saved.map(|s| &s.state))
@@ -881,6 +888,17 @@ impl Reader {
                 {
                     start = 0;
                 }
+                if focus_item
+                    && (moved
+                        || targeted
+                        || old
+                            .is_none_or(|r| r.height != height || !Rc::ptr_eq(&r.layout, &layout)))
+                {
+                    let rows = layout.item_rows(pos.row);
+                    if rows.len() <= height {
+                        start = show(show(start, rows.start), rows.end - 1);
+                    }
+                }
                 if pending.is_some_and(|p| p.reveal_line)
                     && layout.row(pos.row).1.row_index.is_some()
                 {
@@ -927,6 +945,7 @@ impl Reader {
             state,
             top,
             height,
+            focus_item,
             follow,
             loose: loose && !follow,
             rest: rest && follow,
@@ -1355,7 +1374,9 @@ impl Reader {
         t.set("text", r.text.as_str())?;
         t.set("indent", r.indent)?;
         t.set("preview", r.preview)?;
-        t.set("filler", self.layout.filler(row))?;
+        let filler = self.layout.filler(row)
+            && !(self.focus_item && self.layout.item_rows(row).contains(&row));
+        t.set("filler", filler)?;
         if part.item.table.is_some() {
             t.set("mapped", true)?;
         }
@@ -1661,6 +1682,34 @@ mod tests {
 
     fn cursor(r: &Reader) -> usize {
         r.state.cursor.as_ref().unwrap().row
+    }
+
+    #[test]
+    fn item_focus_reveals_padding_but_excludes_the_gap() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store = ...
+            store:replace {
+                {id="a", lines={{id="1", text="First"}}},
+                {id="b", gap=1, padding_bottom=1, lines={{id="1", text="Second"}}},
+            }
+            "#,
+        )
+        .call::<()>(data.clone())?;
+        for (focus, height, expected) in [(false, 2, 1), (true, 2, 2), (true, 1, 2)] {
+            let r = remount(&lua, &data, None, false, |opts| {
+                opts.set("focus_item", focus)?;
+                opts.set("height", height)?;
+                opts.set("home", "b")
+            })?;
+            assert_eq!((top(&r), cursor(&r)), (expected, 2));
+            let filler = |i| r.row_table(&lua, i)?.unwrap().get::<bool>("filler");
+            assert!(filler(2)?);
+            assert_eq!(filler(4)?, !focus);
+        }
+        Ok(())
     }
 
     #[test]

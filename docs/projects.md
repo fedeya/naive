@@ -189,7 +189,9 @@ The sidebar shows your open sessions in a single flat list ordered by what needs
 3. **Working** (`▾ Working  N`) sits below the main list whenever sessions are running (`●`) or waiting automatically (`◷`) on a background task, subagent, PR or scheduled prompt, so in-flight work stays visible without crowding sessions waiting for you.
 4. **Settled** (`▸ Settled  N`) stays folded at the bottom of the sidebar.
 
-When open sessions span more than one project, each row shows a compact project tag (up to eight cells) on the right edge, colored distinctly for [mounted computers](remote.md#work-with-several-computers) (using `@host` when two computers share a project name). The project tag and conflicting PR badges (`#42!`) take priority over routine badges when space is tight.
+When you have several projects open, each session shows its title on the first line and its project on the second, with PRs and other details on the right. [Mounted computers](remote.md#work-with-several-computers) use a distinct color and show `@host` when project names match. Conflicting PRs (`#42!`) take priority over routine details. Click either line to open the session. The cursor moves one session at a time and copying a session takes its title.
+
+With one project open or a project filter active, sessions use one line. **Settled** includes sessions from every project even while filtering, so it keeps compact project tags in the filtered view.
 
 When a turn ends with work pending, look above the prompt for what the agent is waiting for. Click a task or session to open its conversation, or click a PR to open its review. The footer updates as results arrive and clears when work resumes. A [PR watch](agent-tools.md#watch-a-pull-request) can continue after the agent delivers its result, so it appears in the footer without keeping the session under **Working**.
 

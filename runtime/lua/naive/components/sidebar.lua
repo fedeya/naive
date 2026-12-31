@@ -24,10 +24,8 @@ end
 
 ---@param session Naive.Session
 ---@param count? integer
----@param show_project boolean
----@param dupes table<string, boolean>
 ---@return Naive.Span[]
-local function details(session, count, show_project, dupes)
+local function details(session, count)
   local spans = {}
   local function push(text, style, priority)
     local span = ui.span((#spans > 0 and " " or "") .. text, style)
@@ -47,12 +45,6 @@ local function details(session, count, show_project, dupes)
   local waits = schedules.label(session)
   if waits ~= "" then push(waits, "sidebar.detail") end
   if count and count > 0 then push(">_ " .. count, "sidebar.detail") end
-  if show_project then
-    local _, label = organize.group(session)
-    local tag = rows.project_tag(session, dupes[label])
-    if #spans > 0 then tag.text = " " .. tag.text end
-    spans[#spans + 1] = tag
-  end
   return spans
 end
 
@@ -87,7 +79,7 @@ return function(ctx)
   local counts = terminals.counts(ctx)
   local filter = plan.filter
   local show_project = not filter and #plan.projects > 1
-  local dupes = show_project and duplicate_labels(plan.projects) or {}
+  local dupes = show_project and duplicate_labels(plan.projects) or nil
 
   local list = { filter = filter, projects = plan.projects }
   for _, section in ipairs(plan.sections) do
@@ -100,11 +92,13 @@ return function(ctx)
       if session.active or not folded then
         local count = counts[session.id]
         local row = rows.session(session, {
-          right = details(session, count, show_project, dupes),
+          right = details(session, count),
+          project_labels = dupes,
           sessions = ctx.sessions,
         })
-        row.min_text = count and count > 0 and #row.right == 1 and 4 or 12
-        row.project = organize.located(session)
+        if not show_project then
+          row.min_text = count and count > 0 and #row.right == 1 and 4 or 12
+        end
         list[#list + 1] = row
       end
     end

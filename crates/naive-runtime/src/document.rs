@@ -495,6 +495,11 @@ impl Mount {
             }
         }
         let current = reader.state.cursor.as_ref().map_or(0, |p| p.row);
+        let band = if reader.focus_item && cursorline.is_some() {
+            layout.item_rows(current)
+        } else {
+            current..current + 1
+        };
         let height = bounds.height as usize;
         let key = |i: usize| ItemId::Integer(layout.key(i.min(doc.rows() - 1)));
         app.panels
@@ -538,7 +543,7 @@ impl Mount {
                 line.background.clone_from(&source_line.background);
                 background_start = r.background_start.min(bounds.width.into()) as u16;
             }
-            if i == current && cursorline.is_some() {
+            if cursorline.is_some() && band.contains(&i) {
                 background_start = 0;
                 line.background.clone_from(&cursorline)
             }

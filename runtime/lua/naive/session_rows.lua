@@ -28,14 +28,19 @@ function M.heading(id, target, label, count, opts)
   }
 end
 
+local function project_label(session, label, duplicate)
+  local text = session.host and duplicate and ("@" .. session.host) or label
+  return ui.span(text, session.host and "special" or "muted")
+end
+
 ---Compact project label for a session row, capped to eight cells.
 ---@param session Naive.Session
 ---@param duplicate_label? boolean True when another computer has a project with the same name.
 ---@return Naive.Span
 function M.project_tag(session, duplicate_label)
   local _, label = organize.group(session)
-  local text = session.host and duplicate_label and ("@" .. session.host) or label
-  local span = ui.span(naive.str.truncate(text, 8), session.host and "special" or "muted")
+  local span = project_label(session, label, duplicate_label)
+  span.text = naive.str.truncate(span.text, 8)
   span.priority = 2
   return span
 end
@@ -68,7 +73,7 @@ end
 
 ---The row of a session. Its ID is the session's as a string.
 ---@param session Naive.Session
----@param opts? {indent?: string, right?: Naive.Span[], sessions?: Naive.Session[]} Pass every session to add what plugins show.
+---@param opts? {indent?: string, right?: Naive.Span[], project_labels?: table<string, boolean>, sessions?: Naive.Session[]} Pass every session to add what plugins show.
 ---@return Naive.SessionRow
 function M.session(session, opts)
   opts = opts or {}
@@ -82,10 +87,15 @@ function M.session(session, opts)
   }
   local right = opts.right or {}
   if opts.sessions then right = decorate(session, opts.sessions, prefix, right) end
+  local key, label = organize.located(session)
+  local subtitle
+  if opts.project_labels then
+    subtitle = { project_label(session, label, opts.project_labels[label]) }
+  end
   local title = conversation.title(session)
   return {
     id = tostring(session.id), copy = title,
-    prefix = prefix, right = right,
+    prefix = prefix, right = right, project = key, subtitle = subtitle,
     text = { ui.span(title, session.active and "sidebar.active" or settled and "muted" or "text") },
     background = session.active and "sidebar.current" or nil,
     on_activate = function() naive.sessions.focus(session.id) end,

@@ -258,7 +258,7 @@ t.describe("Projects and sections in the sidebar", function()
 
   t.it("filters another project without leaving the session", function(app)
     app:restore { {}, {}, {} }
-    t.eq({ 3, 2, 1 }, app:list_ids("sessions"))
+    t.eq({ 3, 3, 2, 2, 1, 1 }, app:list_ids("sessions"))
     app:feed("[p")
     t.eq({ 1 }, app:list_ids("sessions"))
     t.eq(3, app:current().id)

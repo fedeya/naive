@@ -142,6 +142,22 @@ case("a list can take the focus or ignore clicks", function(app)
   assert(at(app) == "a")
 end)
 
+case("subtitles share the item, stay out of copies and follow the cursor", function(app)
+  app:lua([[
+    for i = 1, 4 do table.insert(jobs, 2, job("extra" .. i, "More")) end
+    for _, job in ipairs(jobs) do job.subtitle = { ui.span("Build", "muted") } end
+    ui.redraw()
+  ]])
+  app:feed("Gyy")
+  assert(at(app) == "c" and app:screen():find("Last[^\n]*\nBuild +Last"), app:screen())
+  app:lua("assert(naive.registers.get().text == 'Last')")
+  app:feed("k")
+  assert(at(app) == "b")
+  app:lua("jobs[6].subtitle = nil; ui.redraw()")
+  assert(app:screen():find("Other +Other"), app:screen())
+  assert(at(app) == "b")
+end)
+
 case("a narrow list keeps one line and the marks of every row", function(app)
   app:lua([[
     local function row(id, depth, text, trail)

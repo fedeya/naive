@@ -528,6 +528,7 @@
 ---@field load? fun(item: string, backward: boolean, count: integer, offset?: integer) Replace requested pages in a deferred range.
 ---@field search_pages? fun(from: Naive.DocumentPosition, backward?: boolean, selection?: boolean): (fun(): Naive.DocumentItem[]?, boolean, function)? Pages in search order, wrap flag and callback to include a matching page.
 ---@field search_folds? fun(): table<string,boolean>, table<string,string> Fold states to search and parent by item ID.
+---@field focus_item? boolean Reveal and highlight the whole item and include padding in click targets.
 ---@field cursorline? boolean|string Highlight the current display row while this reader has the focus. True uses the `cursorline` group and a string names another. Defaults to false.
 ---@field home? string Item that the cursor goes to on the first frame, when it changes and when the reader loses the focus. While the item is hidden the cursor stays, and moves once it appears in an unfocused reader.
 ---@field on_move? fun(item?: string) Action after the cursor of the focused reader reaches another item. Gets nil when the reader loses the focus or leaves the layout.

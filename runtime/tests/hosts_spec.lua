@@ -97,10 +97,10 @@ t.describe("Sidebar", function()
       session(3, "studio", { unread = true }),
     }
     local lines, heading = sidebar(app, sessions, 1)
-    t.eq({ 2, 3, 1 }, ids(lines))
-    assert(lines[1][2]:find("@studio", 1, true), lines[1][2])
+    t.eq({ 2, 2, 3, 3, 1, 1 }, ids(lines))
+    assert(lines[4][2]:find("@studio", 1, true), lines[4][2])
     assert(lines[2][2]:find("@studio", 1, true), lines[2][2])
-    assert(lines[3][2]:find("work", 1, true) and not lines[3][2]:find("@studio", 1, true), lines[3][2])
+    assert(lines[6][2]:find("work", 1, true) and not lines[6][2]:find("@studio", 1, true), lines[6][2])
     t.eq("  Sessions  3", heading)
   end)
 

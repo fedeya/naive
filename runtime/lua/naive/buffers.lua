@@ -416,6 +416,7 @@ return function(lent, entry_for)
       prior, opts.transfer = slot.readers[jump.from], true
     end
     opts.follow, opts.navigate, opts.filter = node.follow, jump, node.filter
+    opts.focus_item = node.focus_item
     local home = prior and slot.homes[buffer]
     if not home or home.item ~= node.home or not opts.focused and (slot.focused or not home.found) then
       opts.home = node.home
