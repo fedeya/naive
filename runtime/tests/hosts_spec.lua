@@ -37,9 +37,9 @@ end
 ---@param sessions table[]
 ---@param active integer
 local function sidebar(app, sessions, active)
-  local ctx = { sessions = sessions, active = active, width = 40 }
+  local ctx = { sessions = sessions, active = active, width = 40, height = 24 }
   naive.ui.root(function() return require("naive.components.sidebar")(ctx) end)
-  local heading, _, list = table.unpack(app:panes(40, 24))
+  local heading, _, _, list = table.unpack(app:panes(40, 24))
   assert(list.key == "sessions" and list.bounds.width == 40)
   local lines = {}
   for i, row in ipairs(list.rows) do
