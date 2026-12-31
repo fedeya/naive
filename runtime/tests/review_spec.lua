@@ -78,6 +78,35 @@ t.it("places each discussion after its whole source line on the correct side of 
   t.eq(new, items[right - 1].discussions[1])
 end)
 
+t.it("shows code from the selected side and never borrows the current patch for stale threads", function()
+  local path = "src/state.lua"
+  local function thread(id, side, line)
+    return { id = id, path = path, diffSide = side, line = line, comments = { nodes = {
+      { id = "first", body = "Question" },
+    } } }
+  end
+  local stale = thread("stale", "RIGHT", 42)
+  stale.isOutdated = true
+  local pr = {
+    tab = "Comments", data = {},
+    files = { { filename = path, patch = "@@ -12,2 +42,2 @@\n-before\n+after\n shared" } },
+    threads = { thread("left", "LEFT", 12), thread("right", "RIGHT", 42), thread("context", "LEFT", 13), stale },
+  }
+  diff.index(pr.files)
+  local targets = {}
+  for _, row in ipairs(rows(pr)) do
+    if row.jump then
+      assert(row.parent == "thread:" .. row.thread.id)
+      local number = row.line.prefix_spans[1]
+      if number.bold then
+        targets[row.thread.id] = { tonumber(number.text), row.line.background }
+      end
+    end
+    assert(row.thread ~= stale or not row.line.prefix_spans)
+  end
+  t.eq({ left = { 12, "diff.removed" }, right = { 42, "diff.added" }, context = { 13, "code" } }, targets)
+end)
+
 t.it("opens only the matching hunk and keeps stale discussions off the current patch", function()
   local file = {
     filename = "src/main.lua",

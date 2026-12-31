@@ -128,11 +128,12 @@ impl Press<Drag> {
         }
         let result = self.track(event, |p, at| p.finish(hits, at));
         if let Follow::Run(Command::ClickItem(panel, _, column)) = result {
-            let Some((rect, Command::Activate(current, Some(key)))) = hits.target_at(self.origin)
-            else {
-                return Follow::Dismiss;
+            let (current, key, at) = match hits.target_at(self.origin) {
+                Some((rect, Command::Activate(id, Some(key)))) => (id, key, self.origin.x - rect.x),
+                Some((_, Command::ClickItem(id, key, at))) => (id, key, *at),
+                _ => return Follow::Dismiss,
             };
-            if panel != self.source.panel || *current != panel || self.origin.x - rect.x != column {
+            if panel != self.source.panel || *current != panel || at != column {
                 return Follow::Dismiss;
             }
             return Follow::Run(Command::ClickItem(panel, key.clone(), column));

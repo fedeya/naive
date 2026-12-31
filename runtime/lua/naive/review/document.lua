@@ -4,6 +4,7 @@ local images = require("naive.review.images")
 local viewer = require("naive.images")
 local markdown = require("naive.markdown")
 local checks = require("naive.review.checks")
+local frames = require("naive.review.frames")
 local rows = require("naive.review.rows")
 local order = require("naive.review.order")
 local render = require("naive.diff.render")
@@ -16,7 +17,7 @@ function M.key(pr)
 end
 
 local function gutter(row, parts)
-  local prefix = " "
+  local prefix = row.edge == "top" and "" or " "
   if row.fold then
     if row.line.indent then
       prefix = prefix .. row.line.indent
@@ -41,6 +42,9 @@ local function gutter(row, parts)
   elseif row.line.indent then
     prefix = prefix .. row.line.indent
     table.remove(parts, 1)
+  end
+  if row.edge == "reply" then
+    return { open = ui.span("── ", "border") }
   end
   return { open = ui.span(prefix, row.line.background or "muted") }
 end
@@ -67,6 +71,9 @@ function M.get(pr)
     width = width,
     needs_decorate = false,
   }
+  if key == "Comments" then
+    frames.group(doc.rows)
+  end
   render.pack(doc, function(row)
     local block = row.code_block or (row.line and row.line.code_block)
     if block then
@@ -87,6 +94,9 @@ function M.get(pr)
       table.remove(parts, 1)
     end
     local marker = gutter(row, parts)
+    if row.line.activity or row.edge then
+      row.used = naive.str.width(marker.open.text) + render.spans_width(parts)
+    end
     if row.line.rule then
       parts = {}
     end
@@ -110,6 +120,7 @@ function M.get(pr)
       return {
         id = row.id,
         parent = row.parent,
+        padding_bottom = row.padding_bottom,
         lines = { { id = "image", media = row.media } },
       }
     end
@@ -120,8 +131,10 @@ function M.get(pr)
       id = row.id,
       parent = row.parent,
       folded = closed,
+      gap = row.gap,
+      padding_bottom = row.padding_bottom,
       gutter = marker,
-      wrap_words = not row.source and not row.split_row and not row.line.background,
+      wrap_words = row.line.wrap_words or (not row.source and not row.split_row and not row.line.background),
       lines = { line },
     }
   end, "\u{fffd}")
@@ -165,6 +178,7 @@ function M.current(pr, doc, item)
     or current.report ~= item.report
     or current.full ~= item.full
     or current.commit ~= item.commit
+    or current.jump ~= item.jump
     or current.reply ~= item.reply
     or current.image ~= item.image
   then
@@ -190,7 +204,7 @@ local function report_filter(targets, reports)
   end
 end
 
-function M.mount(pr)
+function M.mount(pr, width)
   local doc = pr.documents[M.key(pr)]
   if doc and pr.tab == "Comments" then
     if pr.document ~= doc or not pr.report_filter then
@@ -204,11 +218,16 @@ function M.mount(pr)
     pr.prepare(pr.id, pr)
     return ui.text({ { ui.span("Loading pull request…", "muted") } }, { dim_with = pr.reader })
   end
+  local size = pr.tab == "Comments" and ((width or 0) >= 64 and 3 or 2)
   local decorate = (doc.needs_decorate or (pr.tab ~= "Diff" and pr.tab ~= "Reading"))
       and function(pos, width, cell)
         local row = render.lookup_row(doc, pos)
         if row.code_block then
           markdown.resolve(row.code_block.language, row.code_block.text)
+        end
+        local style = size and frames.decorate(row, pos, width, size) or nil
+        if pos.padding then
+          return style
         end
         if row.fit then
           local frame, delay
@@ -216,10 +235,10 @@ function M.mount(pr)
             frame, delay = viewer.animate(row.image, naive.now_ms())
           end
           local strips, column = row.fit(width, cell, frame)
-          return {
-            graphics = { { column = column, pixels = strips[pos.row_index].pixels } },
-            redraw_after = delay,
-          }
+          style = style or {}
+          style.graphics = { { column = column, pixels = strips[pos.row_index].pixels } }
+          style.redraw_after = delay
+          return style
         end
         if row.line and row.line.clock then
           return { suffix = ui.span("  " .. checks.elapsed(row.line.clock, os.time()), "muted") }
@@ -227,10 +246,13 @@ function M.mount(pr)
         if row.line and row.line.images then
           pr.gallery.load(row)
         end
+        return style
       end
     or nil
   return ui.document {
     key = "review",
+    gutters = size and frames.gutters(doc.targets, size) or nil,
+    background = pr.tab == "Comments" and "base" or nil,
     title = "Pull request",
     buffer = doc.buffer,
     cursorline = true,

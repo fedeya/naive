@@ -23,7 +23,7 @@
 ---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
 
 ---@class Naive.StyledLine
----@field extend? integer Extend the document row background into each side margin.
+---@field extend? integer Extend the document background into the gutters and margins on both sides.
 ---@field suffix? Naive.Span|Naive.Span[] Visible after the final wrap when returned by document decoration.
 ---@field prefix? string Structural prefix on a logical Markdown line.
 ---@field prefix_spans? Naive.Span[] Styled parts of the structural prefix.
@@ -513,6 +513,18 @@
 ---@field media? Naive.MediaSlot[] Fitted strips for media lines and Markdown, including adjacent table cells.
 ---@field row_index? integer One-based visual row within a media line.
 
+---@class Naive.DocumentDisplayRow: Naive.DocumentRowPosition
+---@field first boolean First row of the item, including padding and virtual lines but excluding the gap.
+---@field last boolean Last row of the item, including padding and virtual lines.
+---@field wrapped boolean Continuation of a wrapped source line.
+---@field folded boolean Current fold state of the item in this reader.
+---@field padding? "top"|"bottom" Present on padding rows only.
+
+---@class Naive.DocumentGutter
+---@field side "left"|"right"
+---@field width integer Requested columns.
+---@field render fun(row: Naive.DocumentDisplayRow, width: integer, text_width: integer): Naive.Span|Naive.Span[]|nil Called for each visible row of a nonempty column.
+
 ---@class Naive.ReadingPosition
 ---@field turn integer One-based turn number.
 ---@field item integer One-based source item or zero for the prompt.
@@ -523,7 +535,8 @@
 ---@field on_hidden? fun() Called when the last visible mount of this buffer leaves the layout.
 ---@field position? fun(item: string, byte: integer): Naive.ReadingPosition? Translate the top of a conversation document to storage.
 ---@field restore? fun(saved: Naive.ReadingPosition): table?, boolean? Navigate on initial mount or defer with nil, true.
----@field margin? integer Symmetric horizontal inset in columns.
+---@field margin? integer Symmetric horizontal inset outside the gutters.
+---@field gutters? Naive.DocumentGutter[] Fixed columns on either side, allocated from the outer edges inward.
 ---@field prepare? fun(widths: integer[], draw: function, views: {key: string, height: integer}[]) Called once per shared callback before mounting readers.
 ---@field background? string Highlight for the document and its margins. Defaults to panel.
 ---@field layout_key? fun(cursor: Naive.DocumentPosition?, anchor: Naive.DocumentPosition?, following: boolean, explicit: boolean): string? Recompose surrounding widgets when this key changes.
@@ -537,7 +550,7 @@
 ---@field follow? boolean
 ---@field filter? fun(item: string): boolean Include this item and consider its children. Replace the function when visibility changes.
 ---@field navigate? {from?: Naive.Document, follow?: boolean, item?: string, top_offset?: integer, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
----@field decorate? fun(pos: Naive.DocumentRowPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
+---@field decorate? fun(pos: Naive.DocumentDisplayRow, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
 ---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
 ---@field focus_on_click? boolean Set to false so that a click never moves the focus or the cursor, with or without that callback. Defaults to true.

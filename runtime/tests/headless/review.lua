@@ -99,6 +99,14 @@ poll()
 app:feed("cX")
 app:lua('assert(at == "thread:thread", at)')
 contains("A question")
+contains("− old")
+contains("+ new")
+app:feed("jj<CR>X")
+app:lua('assert(at == "patch:R1:hunk:1,1:a\\nb.lua", at)')
+app:feed("gc<Tab>")
+assert(not app:screen():find("A question") and not app:screen():find("+ new", 1, true), app:screen())
+app:feed("za")
+contains("+ new")
 
 app:feed("rrecover me")
 app:lua("view.model.refresh(); threads(2)")
@@ -268,7 +276,7 @@ do
     api.threads = function(_, done)
       done({ { id = "t", path = "src/main.lua", comments = { nodes = {
         { id = "root", body = "Question", createdAt = date(80) },
-        { id = "reply", body = "Answer", createdAt = date(5) },
+        { id = "reply", author = { login = "maya" }, body = "Answer", createdAt = date(5) },
       } } } })
     end
     require("naive.review").open("https://github.com/example/demo/pull/38")
@@ -282,10 +290,23 @@ do
   activity:feed("<C-w>z")
   activity:feed("gcgg")
   assert(activity:screen():find("Newest first.*Latest.*Question.*Answer.*Approved.*Earlier"), activity:screen())
-  activity:feed("jj<Tab>jza")
+  assert(activity:screen():find("╭─▾ @ghost  1m ago", 1, true), activity:screen())
+  assert(activity:screen():find("├─ @ghost  1h ago.*Question.*╰──.*↳╭── @maya  5m ago.*Answer.*╰──"), activity:screen())
+  assert(not activity:screen():find("@ghost  Comment", 1, true), activity:screen())
+  activity:feed("jjyy")
+  activity:wait(20)
+  assert(activity:inspect().clipboard == "Latest", activity:screen())
+  activity:feed("<Tab>jza")
   local folded = activity:screen()
   assert(not folded:find("Latest") and not folded:find("Question") and not folded:find("Answer"), folded)
+  assert(not folded:find("├") and not folded:find("↳"), folded)
   assert(folded:find("Last reply 5m ago") and folded:find("Earlier"), folded)
+  activity:feed("<C-w>z")
+  activity:resize(40, 14)
+  local narrow = activity:screen()
+  assert(narrow:find("src/main.lua  Open", 1, true) and not narrow:find("Last reply"), narrow)
+  activity:feed("za")
+  assert(activity:screen():find("Question.*╰──.*↳╭── @maya.*Answer"), activity:screen())
 end
 
 do

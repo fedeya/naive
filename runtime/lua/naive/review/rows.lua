@@ -170,22 +170,21 @@ end
 local function comment(item, key, at, add, gallery)
   local preview, links = compact(list(item.author).login or "", text(item.body))
   local lines = body_rows(item)
-  local label = span("Comment", "muted")
-  if item.state == "APPROVED" then
-    label = span("✓ Approved", "accent")
-  elseif item.state == "CHANGES_REQUESTED" then
-    label = span("Changes requested", "removed")
-  elseif item.state then
-    label = span(item.state:lower():gsub("_", " "), "info")
-  end
   local empty = #lines == 0 and not preview
-  local header = join(
-    { span(empty and " • " or " ▾ ", "muted"), span(author(item.author), "special", true) },
-    { label, span(at and "  " .. ago(at) or "", "muted") }
-  )
-  header.background = "surface"
-  add(header, nil, not empty and key or nil, key)
-  local prefix = " │  "
+  local header = { span(empty and "  " or "▾ ", "muted"), span(author(item.author), "special", true) }
+  if item.state == "APPROVED" then
+    header[#header + 1] = span("  ✓ Approved", "success")
+  elseif item.state == "CHANGES_REQUESTED" then
+    header[#header + 1] = span("  Changes requested", "removed")
+  elseif item.state and item.state ~= "COMMENTED" then
+    header[#header + 1] = span("  " .. item.state:lower():gsub("_", " "), "muted")
+  end
+  if at then
+    header[#header + 1] = span("  " .. ago(at), "muted")
+  end
+  local title = add(header, nil, not empty and key or nil, key)
+  title.gap, title.edge = 1, not empty and "top" or nil
+  local prefix = ""
   local function child(line, suffix, full, fold)
     local id = fold and ("fence:" .. key .. ":" .. suffix) or (key .. ":" .. suffix)
     local row = add(line, nil, fold and id or nil, id)
@@ -199,7 +198,7 @@ local function comment(item, key, at, add, gallery)
     body(ui.markdown(preview, nil, { logical = true }), prefix, function(line, i, fold)
       return child(line, "summary:" .. i, false, fold)
     end, gallery)
-    child({ span(" ╰─ ", "muted"), span("Show full comment", "info", true) }, "expand", false).report = true
+    child({ span(prefix, "muted"), span("Show full comment", "info", true) }, "expand", false).report = true
     child({ span(prefix, "muted"), span("Show summary", "info", true) }, "collapse", true).report = true
     if links and text(item.bodyHTML):find("%S") then
       for _, link in ipairs(links) do
@@ -223,11 +222,26 @@ local function location(thread)
   return path .. ":" .. range .. last
 end
 
-local function discussion(thread, add, hunk, gallery)
-  local comments = thread.comments.nodes
+local function thread_header(thread, count, at)
+  local path = location(thread)
+  local file = path:match("[^/]+$") or path
+  local directory = path:sub(1, #path - #file)
+  local inactive = thread.isOutdated or thread.isResolved
+  local header = { span("▾ ", "muted"), span(directory, "muted"), span(file, inactive and "muted" or "text", true) }
+  header.wrap_words = true
+  local state = thread.isOutdated and "Outdated" or thread.isResolved and "✓ Resolved" or "Open"
+  header[#header + 1] = span("  " .. state, inactive and "muted" or "accent")
+  if count > 1 or (count == 1 and not at) then
+    header[#header + 1] = span("  " .. count .. (count == 1 and " reply" or " replies"), "muted")
+  end
+  if at and (count > 0 or inactive) then
+    header.activity = (count > 0 and "Last reply " or "") .. ago(at)
+  end
+  return header
+end
+
+local function inline_header(thread, comments, count, at)
   local inactive = thread.isResolved or thread.isOutdated
-  local key = diff.thread_key(thread, hunk)
-  local count = #comments - 1
   local right = {}
   if count > 0 then
     right[1] = span(count .. (count == 1 and " reply  " or " replies  "), "muted")
@@ -239,7 +253,79 @@ local function discussion(thread, add, hunk, gallery)
   else
     right[#right + 1] = span("● Open", "warning")
   end
-  local title = hunk and author(list(comments[1]).author) or location(thread)
+  local title = author(list(comments[1]).author)
+  if at then
+    right[#right + 1] = span("  " .. (count > 0 and "Last reply " or "") .. ago(at), "muted")
+  end
+  return join({ span("   ▾ ", "muted"), span(title, inactive and "muted" or "info", true) }, right)
+end
+
+local function thread_context(thread, hunks)
+  local side = thread.diffSide == "LEFT" and "old_line" or "new_line"
+  local function find(hunk, target)
+    for i, line in ipairs(hunk.lines) do
+      if line[side] == target then
+        return i
+      end
+    end
+  end
+  if not thread.isOutdated and type(thread.line) == "number" then
+    for _, hunk in ipairs(hunks or {}) do
+      local index = find(hunk, thread.line)
+      if index then
+        return hunk, index, true
+      end
+    end
+  end
+  local original = list(list(thread.context).nodes)[1]
+  local patch = text(list(original).diffHunk)
+  if patch ~= "" and type(thread.originalLine) == "number" then
+    local hunk = { lines = diff.parse(patch) }
+    return hunk, find(hunk, thread.originalLine), false
+  end
+end
+
+local function excerpt(thread, hunks, emit)
+  local hunk, index, current = thread_context(thread, hunks)
+  if not index then
+    return
+  end
+  local lines, ranges = render.highlight(thread.path, hunk)
+  local first = current and tonumber(thread.startLine)
+  local before = first and math.min(5, math.max(2, thread.line - first)) or 2
+  local start, last = math.max(1, index - before), math.min(#lines, index + 1)
+  local function number(line)
+    return (thread.diffSide == "LEFT" and line.old_line) or line.new_line or line.old_line
+  end
+  local digits = 2
+  for i = start, last do
+    digits = math.max(digits, #tostring(number(lines[i]) or 0))
+  end
+  for i = start, last do
+    local line = lines[i]
+    local n = number(line)
+    if n then
+      local code = render.styled_code_spans(line, ranges[line.source], line.kind)
+      code.background = line.background or "code"
+      local sign, color = " ", "border"
+      if line.kind == "added" then
+        sign, color = "+", "success"
+      elseif line.kind == "removed" then
+        sign, color = "−", "removed"
+      end
+      local label = string.format("%" .. digits .. "d ", n)
+      code.prefix_spans =
+        { span(label, i == index and "accent" or "muted", i == index), span("│ " .. sign .. " ", color) }
+      code.continuation_span = { span(string.rep(" ", #label)), span("│   ", color) }
+      emit(code, "code:" .. i).jump = current
+    end
+  end
+end
+
+local function discussion(thread, add, hunk, gallery, hunks)
+  local comments = thread.comments.nodes
+  local key = diff.thread_key(thread, hunk)
+  local count = #comments - 1
   local function emit(line, suffix, fold)
     local id = fold and ("fence:" .. key .. ":" .. suffix) or (suffix and key .. ":" .. suffix or key)
     local item = add(line, nil, (id == key or fold) and id or nil, id)
@@ -255,24 +341,34 @@ local function discussion(thread, add, hunk, gallery)
     return item
   end
   local at = posted(comments[#comments] or {})
-  if at then
-    right[#right + 1] = span("  " .. (count > 0 and "Last reply " or "") .. ago(at), "muted")
+  local header = hunk and inline_header(thread, comments, count, at) or thread_header(thread, count, at)
+  local title = emit(header)
+  if hunk then
+    header.background = "surface"
+  else
+    title.gap, title.edge = 1, "top"
+    excerpt(thread, hunks, emit)
   end
-  local header = join({ span("   ▾ ", "muted"), span(title, inactive and "muted" or "info", true) }, right)
-  header.background = "surface"
-  emit(header)
   for i, item in ipairs(comments) do
-    local by = { span(i == 1 and " ╭─ " or " ├─ ", "muted"), span(author(item.author), "special", true) }
-    emit(join(by, { span(ago(posted(item)), "muted") }), item.id .. ":author")
-    body(body_rows(item), " │  ", function(line, part, fold)
+    local prefix = hunk and " │  " or i > 1 and "  " or ""
+    local marker = hunk and (i == 1 and " ╭─ " or " ├─ ") or prefix
+    local by = { span(marker, "muted"), span(author(item.author), "special", true) }
+    by.indent = not hunk and prefix or nil
+    local row = emit(join(by, { span(ago(posted(item)), "muted") }), item.id .. ":author")
+    if not hunk then
+      row.edge = i == 1 and "join" or "reply"
+    end
+    body(body_rows(item), prefix, function(line, part, fold)
       return emit(line, item.id .. ":" .. part, fold)
     end, gallery)
   end
-  local last = { span(" ╰─", "muted") }
-  if thread.viewerCanReply then
-    last[2], last[3] = span(" r ", "accent", true), span("reply", "muted")
+  if hunk or thread.viewerCanReply then
+    local last = { span(hunk and " ╰─" or " ", "muted") }
+    if thread.viewerCanReply then
+      last[2], last[3] = span(" r ", "accent", true), span(hunk and "reply" or "Reply", "muted")
+    end
+    emit(last, "end").reply = thread.viewerCanReply
   end
-  emit(last, "end").reply = thread.viewerCanReply
 end
 
 local function review_status(pr)
@@ -380,19 +476,31 @@ local function comments(pr, add)
     return (a.at or -math.huge) > (b.at or -math.huge)
   end)
   local label = pending .. (pending == 1 and " open thread" or " open threads")
-  local left = { span(" Newest first", "info", true) }
+  local summary = { span(" ", "muted"), indent = " " }
+  local decision = review_status(pr)
   if pr.threads then
-    left[#left + 1] = span("  ·  " .. label, "muted")
+    summary[#summary + 1] = span(label, "text", true)
+    summary.activity = "Newest first"
+  else
+    summary[#summary + 1] = span("Newest first", "muted")
   end
-  add(join(left, { review_status(pr) }), nil, nil, "Comments")
+  if decision.text ~= "" then
+    summary[#summary + 1] = span("  ·  ", "muted")
+    summary[#summary + 1] = decision
+  end
+  add(summary, nil, nil, "Comments")
   if not pr.threads then
     add("    " .. (pr.errors.threads or "Loading threads…"), "muted")
   elseif #entries == 0 then
     add("    No comments", "muted")
   end
+  local by_path = {}
+  for _, file in ipairs(pr.files or {}) do
+    by_path[file.filename] = file.hunks
+  end
   for _, entry in ipairs(entries) do
     if entry.thread then
-      discussion(entry.item, add, nil, pr.gallery)
+      discussion(entry.item, add, nil, pr.gallery, by_path[entry.item.path])
     else
       comment(entry.item, "comment:" .. (entry.item.id or entry.index), entry.at, add, pr.gallery)
     end

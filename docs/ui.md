@@ -1735,7 +1735,7 @@ To read only appended output from `naive.sessions.turns(id, { output = true, off
 
 For a complete history cache, also set `offsets[turn.run][2]` to `{prompt = turn.prompt, active = turn.active, count = #turn.items, revision = turn.revision}`. Add `item.revision` and `item.id` for each item in order as alternating array entries. Unchanged turns return their numeric run ID in the list. Callers using this optimization should request all turns with `output = true`.
 
-**Item backgrounds.** The mount option `background` paints the entire document, including the margins and unused rows. It defaults to `"panel"`. Conversation uses `"base"`. A prompt or a report card can use `{ id = "example", gap = 1, padding_top = 1, padding_bottom = 1, lines = ... }`. The gap stays transparent. Both padding rows receive the same `decorate` callback as the adjacent content. Return `{ background = "prompt", extend = 1 }` to paint one column into each side margin. The extension is bounded by the mount margin and leaves text and mouse coordinates unchanged. Padding and gaps have no logical text or vertical motion stops.
+**Item backgrounds.** The mount option `background` paints the entire document, including the margins and unused rows. It defaults to `"panel"`. Conversation uses `"base"`. A prompt or a report card can use `{ id = "example", gap = 1, padding_top = 1, padding_bottom = 1, lines = ... }`. The gap stays transparent. Both padding rows receive the same `decorate` callback as the adjacent content. Return `{ background = "prompt", extend = 1 }` to paint one column into each side margin. The extension is bounded by the gutters and margin on each side and leaves text and mouse coordinates unchanged. Padding and gaps have no logical text or vertical motion stops.
 
 **Reader labels.** If the reader determines the size or visibility of a sibling widget, return its label from `layout_key(cursor, anchor, following, explicit)`. The workspace recomposes when the key changes, so a log header or a conversation statusline can update on a section change without rebuilding for every keystroke.
 
@@ -1864,6 +1864,26 @@ return ui.document { key = "body", buffer = inbox, navigate = win.state.jump }
 - Use `filter(item_id)` on a document mount to include different parts of the same snapshot in each reader. Returning false hides the item and its descendants. Keep the predicate pure and replace the function when the choice changes. The reader checks selection endpoints and covered lines again when the filter changes.
 - Use `decorate(position, width, cell)` on the document for visible-row decoration. It can return a table with `background`, `pixels`, `graphics`, `redraw_after` (milliseconds until the next decoration pass, without rebuilding layout) or a `suffix`, which is a span or an array of them. The suffix appears after the last wrap if space permits and stays outside the source. Use it for animated media, a running clock or live job status.
 - Use `export_lines(lines)` on the document to format a linewise yank, for example a patch or tab-separated table. Each entry gives the logical `item`, `line` and `text`. Return a string or nil to cancel. Character and block copies use source bytes. Set a buffer line's `version` when export metadata can change independently of those bytes. A changed version within a selection invalidates it on refresh. An object can supply [its own export](#structured-exports), which takes priority.
+
+**Document gutters.** Use `gutters` on the reader for fixed columns alongside all rows, such as request shortcuts or the two edges of a comment. Use an individual item's `gutter` for fold markers that only take space on that item. Both stay outside search, selection and copied text.
+
+```lua
+return ui.document {
+  key = "checks", buffer = checks,
+  gutters = {
+    { side = "left", width = 2, render = function(row)
+      if row.first and failures[row.item] then return ui.span("! ", "warning") end
+    end },
+    { side = "right", width = 1, render = function(row)
+      if row.wrapped then return ui.span("│", "border") end
+    end },
+  },
+}
+```
+
+The reader reserves `margin` first, then allocates each column in declaration order from its outer edge inward. It keeps at least one cell for text when space permits. The widths passed to `prepare` and `decorate` exclude these columns. Each visible column calls `render(row, width, text_width)` with its actual width and the remaining text width. Return a span or array of spans clipped to the column, or nil to leave the slot blank. A click on a rendered slot targets the corresponding row at the nearest text column.
+
+Both `render` and `decorate` receive the item's `first` and `last` display row flags, including padding and virtual lines. These flags refer to the whole item even when the viewport cuts it off. Neither callback runs for gaps. `row.wrapped` marks a continuation of a source line, `row.padding` is `"top"` or `"bottom"` on padding rows, and `row.folded` reflects the reader's current fold state.
 
 **Lists that point at something current.** A list of sessions or running jobs usually has one row that matters while you work elsewhere. Pass its item ID as `home`. The cursor starts there, follows it when it changes and returns to it when the reader loses the focus. Until then you can browse freely. An ID that the reader does not show leaves the cursor alone until the item appears.
 
