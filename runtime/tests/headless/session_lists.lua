@@ -67,7 +67,8 @@ do
   local app = client()
   assert(app:inspect().focused ~= nil)
   expect(app, "2")
-  local _, active = row(app, "Run the tests")
+  local x, active = row(app, "Run the tests")
+  assert(x == 2 and row(app, "Write the docs") == 2, app:screen())
   assert(background(app, active) == color(app, "sidebar.current"))
   assert(background(app, active + 1) == color(app, "sidebar.current"))
 
@@ -115,6 +116,27 @@ do
   app:drag(0, y, x + 4, y)
   register(app, "Parse", "character")
   assert(app:inspect().session == 2)
+end
+
+do
+  local app = client()
+  app:lua([[
+    local mark = naive.ui.span("◆", "info")
+    require("naive.sessions").decorators.progress = function(session)
+      if session.id == 4 then return { mark = mark, detail = "1/2" } end
+    end
+    naive.sessions.set_link(4, "https://github.com/acme/app/pull/42", "open")
+  ]])
+  assert(app:screen():find("· Write the docs[^\n]*\n  beta +◆ 1/2  #42 │"), app:screen())
+  app:click(row(app, "◆"))
+  assert(app:inspect().session == 4, app:screen())
+  app:feed("<C-h>yy")
+  register(app, "Write the docs", "line")
+  app:feed(".")
+  assert(app:screen():find("\n  Project root +◆ 1/2  #42 │"), app:screen())
+  app:feed("-")
+  app:drag(30, 5, 16, 5)
+  assert(app:screen():find("\n  beta +◆ │"), app:screen())
 end
 
 do
@@ -189,12 +211,12 @@ do
     naive.sessions.set_link(2, "https://github.com/acme/app/pull/42", "open")
     naive.sessions.set_title(2, "Run every test in the workspace twice")
   ]])
-  assert(app:screen():find("› · Run every test in the wo… │[^\n]*\n    alpha +#42 │"), app:screen())
+  assert(app:screen():find("\n· Run every test in the work… │[^\n]*\n  alpha +#42 │"), app:screen())
   app:feed("<Esc><C-h>yy")
   register(app, "Run every test in the workspace twice", "line")
   app:drag(30, 5, 14, 5)
   assert(
-    app:screen():find("› · Run ever… │", 1, true) and app:screen():find("\n    alpha     │", 1, true),
+    app:screen():find("\n· Run every … │", 1, true) and app:screen():find("\n  alpha       │", 1, true),
     app:screen()
   )
 end
@@ -213,7 +235,7 @@ do
   assert(app:screen():find("Nothing to copy", 1, true), app:screen())
   app:feed("<CR>")
   expect(app, "section", "settled")
-  assert(app:screen():find("Write the docs[^\n]*\n    beta") and app:screen():find("Fix the parser[^\n]*\n    alpha"), app:screen())
+  assert(app:screen():find("Write the docs[^\n]*\n  beta") and app:screen():find("Fix the parser[^\n]*\n  alpha"), app:screen())
   app:feed("ggVGy")
   register(app, "Write the docs\nFix the parser", "line")
   app:feed("/pars<CR>")
@@ -360,14 +382,14 @@ do
   app:feed(".")
   app:wait(50)
   local screen = app:screen()
-  assert(screen:find("Review changes[^\n]*\n    feature/parser"), screen)
-  assert(screen:find("Run the tests[^\n]*\n    main"), screen)
+  assert(screen:find("Review changes[^\n]*\n  feature/parser"), screen)
+  assert(screen:find("Run the tests[^\n]*\n  main"), screen)
   app:lua("assert(queries == 1)")
   app:feed("-")
-  assert(app:screen():find("Review changes[^\n]*\n    alpha"), app:screen())
+  assert(app:screen():find("Review changes[^\n]*\n  alpha"), app:screen())
   app:lua("naive.g.statusline_git = false")
   app:feed(".")
-  assert(app:screen():find("Review changes[^\n]*\n    feature one"), app:screen())
+  assert(app:screen():find("Review changes[^\n]*\n  feature one"), app:screen())
 end
 
 do
@@ -395,8 +417,8 @@ do
   app:feed("<Esc><C-h>")
   app:wait(50)
   local screen = app:screen()
-  assert(screen:find("Check feature [^\n]*\n    feature/parser"), screen)
-  assert(screen:find("Check main[^\n]*\n    main"), screen)
-  assert(screen:find("Check feature%-extra[^\n]*\n    main"), screen)
-  assert(screen:find("Check pinned[^\n]*\n    app"), screen)
+  assert(screen:find("Check feature [^\n]*\n  feature/parser"), screen)
+  assert(screen:find("Check main[^\n]*\n  main"), screen)
+  assert(screen:find("Check feature%-extra[^\n]*\n  main"), screen)
+  assert(screen:find("Check pinned[^\n]*\n  app"), screen)
 end
