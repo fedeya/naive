@@ -111,9 +111,10 @@ scope:hook(naive.sessions.before_delete, function(event)
   end)
 end)
 
-hook(naive.sessions.before_enter, function(event)
+scope:hook(naive.sessions.before_enter, function(event)
   local id = event.id
   selected, entering = id, true
+  if ui.layout_owner and ui.layout_owner ~= provider then return end
   if not sessions[id] and naive.g.default_tab == "shell"
     and not event.parent and not event.saved and event.turns == 0
     and not event.has_draft and not event.backend then

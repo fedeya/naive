@@ -77,6 +77,29 @@ do
   assert(app:screen():find("Report restored", 1, true), app:screen())
 end
 
+do
+  local app = naive.headless.new()
+  app:open("/work/first")
+  app:lua([[
+    ui = naive.ui
+    original = ui.root()
+    ui.root(function(ctx)
+      return ui.windows {key="custom:" .. ctx.active, resource=ctx.session.conversation}
+    end, {})
+  ]])
+  app:open("/work/second")
+  app:lua([[
+    second = naive.sessions.list({active=true})[1]
+    assert(second.id == 2 and naive.windows.current().resource == second.conversation)
+    assert(not naive.tabs.tree(second.id))
+    ui.root(original, naive.tabs.layout)
+  ]])
+  app:lua([[
+    local win = naive.windows.current()
+    assert(win.resource == second.conversation, "restored " .. win.group .. " instead of session 2")
+  ]])
+end
+
 local function eventually(app, ready)
   for _ = 1, 20 do
     app:wait(10)
