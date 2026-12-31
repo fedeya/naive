@@ -1,6 +1,6 @@
 local ui = require("naive.ui")
 
-naive.scope("moves", { role = "client" }):on(naive.sessions.events.moved, function(event)
+naive.scope("moves", { clear = true, role = "client" }):on(naive.sessions.events.moved, function(event)
   if event.followed then
     local cwd = event.session.cwd
     local title = not event.session.active and event.session.title

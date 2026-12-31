@@ -199,11 +199,12 @@ function M.pick()
   if parent == 0 then return naive.notify("Open a session first") end
   local items = M.list(parent)
   if #items == 0 then return naive.notify("No subagents in this conversation") end
+  local scope = naive.scope()
   local actions = {}
   local function split(key, desc, direction)
     if key then
       actions[#actions + 1] = {
-        key = key, desc = desc, run = function(entry) open(parent, entry, direction) end,
+        key = key, desc = desc, run = function(entry) scope:close() open(parent, entry, direction) end,
       }
     end
   end
@@ -221,21 +222,23 @@ function M.pick()
       if not entry.id and not entry.session then detail = detail .. " · summary only" end
       return entry.title or entry.id, detail, conversation.icons[icon]
     end,
-  }, function(entry) if entry then open(parent, entry) end end)
-  local function revision()
-    local parts = { tostring(naive.sessions.revision(parent)) }
-    for _, s in ipairs(naive.sessions.list()) do
-      if s.parent == parent then parts[#parts + 1] = s.id .. ":" .. s.status end
+  }, function(entry)
+    scope:close()
+    if entry then open(parent, entry) end
+  end)
+  local revision = naive.sessions.revision(parent)
+  local function refresh(event)
+    if scope.closed then return end
+    if not ui.is_open(picker.float) then return scope:close() end
+    if naive.windows.session() ~= parent then
+      scope:close()
+      return ui.close()
     end
-    return table.concat(parts, "/")
-  end
-  local last = revision()
-  local function refresh()
-    if not naive.ui.is_open(picker.float) then return end
-    if naive.windows.session() ~= parent then return naive.ui.close() end
-    local next_revision = revision()
-    if next_revision == last then return naive.defer(500, refresh) end
-    last = next_revision
+    local session = event and event.session
+    if session and session.id ~= parent and session.parent ~= parent then return end
+    local current = naive.sessions.revision(parent)
+    if not event and current == revision then return end
+    revision = current
     local selected = picker:current()
     picker:load(M.list(parent))
     if selected then
@@ -243,9 +246,17 @@ function M.pick()
         if match.item.key == selected.key then picker:select(i) break end
       end
     end
-    naive.defer(500, refresh)
   end
-  naive.defer(500, refresh)
+  local request = ui.loader(function() refresh() end)
+  picker.float.render = function(ctx)
+    if naive.sessions.revision(parent) ~= revision then request(parent) end
+    return picker:render(ctx)
+  end
+  local events = naive.sessions.events
+  for _, stream in ipairs { events.created, events.started, events.finished, events.synced, events.request, events.deleted } do
+    scope:on(stream, refresh)
+  end
+  scope:watch(naive.workspace.active_session, function() refresh() end)
 end
 
 function M.header(ctx, win, child)

@@ -272,7 +272,8 @@ local views = require("naive.defaults.verbosity")
 views.full = render
 
 return {
-  _invalidators = invalidators, _tool = tool, views = views, actions = links.actions, on_click = on_click,
+  on_invalidate = function(owner, cancel) invalidators[owner] = cancel end,
+  default_tool = tool, views = views, actions = links.actions, on_click = on_click,
   render = render, invalidate = invalidate, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
   items = items, origins = origins, blocks = blocks, markdown = {}, gutter = 2,

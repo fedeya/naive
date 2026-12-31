@@ -908,7 +908,7 @@ local function cycle_requests(step)
   if #waiting == 0 then return naive.notify("No pending requests") end
   for i, session in ipairs(waiting) do
     if session.active then
-      if #waiting == 1 then return require("naive.pickers").requests() end
+      if #waiting == 1 then return require("naive.pickers.requests")() end
       return naive.sessions.focus(waiting[(i - 1 + step) % #waiting + 1].id)
     end
   end

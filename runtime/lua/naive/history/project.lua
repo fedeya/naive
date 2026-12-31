@@ -211,9 +211,9 @@ local function project(state, members, original, prefix)
     end
     local body
     if kind ~= "message" then
-      local renderer = original and api._tool or api.renderers[kind] or api.renderers.tool
+      local renderer = original and api.default_tool or api.renderers[kind] or api.renderers.tool
       if
-        renderer ~= api._tool
+        renderer ~= api.default_tool
         or item.status ~= "completed"
         or type(item.data) == "table"
           and (item.data.duration_ms or item.data.command or item.data.thumbnail or item.data.exit_code)

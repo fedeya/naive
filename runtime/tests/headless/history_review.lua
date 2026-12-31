@@ -31,6 +31,32 @@ local function start(setup)
   app:submit("Review")
   return app
 end
+
+check("native subagents refresh while the parent is running", function()
+  local app = start()
+  local function agent(id, status)
+    app:notify("tool", {
+      id = id, kind = "agent", title = "Delegate", status = status,
+      data = { agent = { id = id, provider = "codex", title = id, spawn = true } },
+    })
+  end
+  local function expect_row(title, status)
+    for _ = 1, 20 do
+      if app:screen():match(title .. "%s+" .. status) then return end
+      app:wait(10)
+    end
+    error("Missing picker row " .. title .. " " .. status .. "\n" .. app:screen())
+  end
+  agent("Read", "running")
+  app:feed("<Esc>gas")
+  expect_row("Read", "Running")
+  agent("Audit", "running")
+  expect_row("Audit", "Running")
+  agent("Read", "completed")
+  expect_row("Read", "Completed")
+  assert(app:inspect().sessions == 1 and app:lua("=naive.sessions.list({ id = 1 })[1].busy") == "true")
+end)
+
 check("duplicate", function()
   local app = start([[
  T.render=function(turn)

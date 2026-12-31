@@ -1,16 +1,7 @@
 local worker = naive --[[@as Naive.Worker]]
 local json = worker.json
 
-local function locate(dir, depth, suffix)
-  for _, entry in ipairs(worker.fs.list(dir) or {}) do
-    if depth == 0 and entry.type == "file" and (entry.name == suffix or entry.name:sub(-#suffix - 1) == "-" .. suffix) then
-      return dir .. "/" .. entry.name
-    elseif depth > 0 and entry.type == "directory" then
-      local path = locate(dir .. "/" .. entry.name, depth - 1, suffix)
-      if path then return path end
-    end
-  end
-end
+local locate = require("naive.backends.locate")
 
 local function normalize(item)
   local kind = item.type
@@ -82,15 +73,15 @@ return {
         assert(id:match("^[%w-]+$"), "Invalid thread ID")
         if provider == "claude" then
           local root = home("CLAUDE_CONFIG_DIR", "/.claude")
-          files[id] = files[id] or locate(root .. "/projects", 1, id .. ".jsonl")
+          files[id] = files[id] or locate(root .. "/projects", 1, id .. ".jsonl", true)
           assert(files[id], "Local Claude Code transcript not found")
           return done(require("naive.backends.claude.history").read(files[id], cursor, limit))
         end
         assert(provider == "codex", "No offline reader for " .. provider)
         if not logs[id] then
           local root = home("CODEX_HOME", "/.codex")
-          local path = locate(root .. "/sessions", 3, id .. ".jsonl")
-            or locate(root .. "/archived_sessions", 0, id .. ".jsonl")
+          local path = locate(root .. "/sessions", 3, id .. ".jsonl", true)
+            or locate(root .. "/archived_sessions", 0, id .. ".jsonl", true)
           logs[id] = codex(assert(path, "Local Codex rollout not found"))
         end
         local log, page = logs[id], {}

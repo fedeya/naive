@@ -35,6 +35,8 @@ function M.find(id, uuid, opts)
   return naive.sessions.turns(id, query)[1]
 end
 
+local pending
+
 ---Move the transcript of the active session to a saved turn, loading older
 ---pages until it appears. Does nothing after the user leaves the session.
 ---@param id Naive.SessionId
@@ -42,14 +44,22 @@ end
 ---@param turn string Turn UUID.
 function M.reveal(id, session, turn)
   local seen, revealed = 0, false
-  local function locate()
+  if pending then naive.cancel_timer(pending) end
+  local locate
+  local function schedule()
+    if pending == locate then naive.defer(16, locate) end
+  end
+  function locate()
+    if pending ~= locate then return end
     local active = naive.sessions.list({ active = true })[1]
     if not active or active.uuid ~= session then
+      pending = nil
       return
     end
     local current = naive.windows.current()
     if not current or current.resource ~= active.conversation then
       if revealed then
+        pending = nil
         return
       end
       revealed = true
@@ -59,27 +69,26 @@ function M.reveal(id, session, turn)
       else
         naive.tabs.agent()
       end
-      return naive.defer(16, locate)
+      return schedule()
     end
     local count = active.loaded_turns - seen
     if count > 0 then
       for _, loaded in ipairs(naive.sessions.turns(id, { through = count, items = 0 }) or {}) do
         if loaded.uuid == turn then
+          pending = nil
           return naive.windows.set_turn(loaded.index)
         end
       end
     end
     if not active.has_older or count <= 0 then
+      pending = nil
       return naive.notify("Could not find the selected turn")
     end
     seen = active.loaded_turns
-    naive.sessions.load_older(id, 10, function()
-      naive.defer(16, locate)
-    end)
+    naive.sessions.load_older(id, 10, schedule)
   end
-  naive.sessions.load(id, function()
-    naive.defer(16, locate)
-  end)
+  pending = locate
+  naive.sessions.load(id, schedule)
 end
 
 return M

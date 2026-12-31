@@ -1,7 +1,7 @@
 local M = {}
 local objects = {}
 local readers = setmetatable({}, { __mode = "k" })
-function M._attach(buffer, bind)
+function M.attach(buffer, bind)
   readers[buffer] = bind
   if not bind then return end
   for key, entry in pairs(objects) do bind(key, entry) end

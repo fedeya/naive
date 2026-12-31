@@ -51,23 +51,27 @@ if naive.role ~= "client" then
 end
 
 if naive.role == "daemon" then
-  bridge.handle("naive.host.system", function(args)
+  local scope = naive.scope("host.bridge", { clear = true, role = "daemon" })
+  scope:defer(bridge.handle("naive.host.system", function(args)
     local opts = args.opts or {}
     local result = naive.system(args.command, opts)
     if opts.binary then
       result.stdout, result.stderr = pack(result.stdout or ""), pack(result.stderr or "")
     end
     return result
-  end)
-  bridge.handle("naive.host.read", function(path)
+  end))
+  scope:defer(bridge.handle("naive.host.read", function(path)
     local data, reason = naive.fs.read(path)
     if not data then
       return nil, reason
     end
     return pack(data)
-  end)
+  end))
   local indexes = {}
-  bridge.handle("naive.host.index", function(args)
+  scope:defer(function()
+    for _, entry in pairs(indexes) do naive.cancel_timer(entry.expire) end
+  end)
+  scope:defer(bridge.handle("naive.host.index", function(args)
     local entry = indexes[args.path]
     if not entry then
       entry = { search = naive.fs.index(args.path) }
@@ -78,7 +82,7 @@ if naive.role == "daemon" then
     end
     naive.defer(60000, entry.expire)
     return entry.search(args.query, args.limit)
-  end)
+  end))
 elseif naive.role == "client" then
   function M.system(command, opts, done)
     opts = opts or {}

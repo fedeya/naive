@@ -62,7 +62,7 @@ local function update(name, event)
   item:set(value)
 end
 
-local scope = naive.scope("session_state")
+local scope = naive.scope("session_state", { clear = true })
 local events = naive.sessions.events
 local function track(stream, name)
   scope:on(stream, function(event)
@@ -80,6 +80,7 @@ scope:hook(naive.sessions.before_submit, function(event)
 end)
 
 local pending
+scope:defer(function() if pending then naive.cancel_timer(pending.publish) end end)
 local function present(id)
   if pending and pending.id == id then
     return

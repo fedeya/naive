@@ -25,10 +25,12 @@
 ---@field event? table What happened, as `happened` reported it.
 ---@field session? Naive.Session Whose it is, in `waiting`.
 
-local M = { _added = naive.stream.new() }
+local group = naive.scope("schedules", { clear = true, role = "daemon" })
+local registry = require("naive.schedules.registry")
+local M = registry.api
 local prefix = "naive:schedule:"
 ---@type table<string, Naive.ScheduleAction>
-local actions = {}
+local actions = registry.actions
 
 ---Whether the schedules of a session rest. Settled work is over, and reopening
 ---the session resumes them.
@@ -198,7 +200,7 @@ function M.add(id, spec)
   while session.links[prefix .. number] do number = number + 1 end
   entry.id = tostring(number)
   M.save(id, entry)
-  if entry.wait then M._added:emit(entry.wait.on) end
+  if entry.wait then M.added:emit(entry.wait.on) end
   arm(1)
   return entry
 end
@@ -249,7 +251,7 @@ local function find(id, schedule)
   if session then return session, session.links[prefix .. schedule] and decode(session, prefix .. schedule) end
 end
 
-local running = {}
+local running = registry.running
 local function run(id, schedule)
   if running[id] then return end
   running[id] = true
@@ -287,7 +289,7 @@ function M.check()
       elseif action then
         nearest = math.min(nearest or 5, 5)
         if not action.ready or action.ready(entry, session) then
-          naive.defer(0, function() run(session.id, entry.id) end, true)
+          naive.defer(0, function() if not group.closed then run(session.id, entry.id) end end, true)
           break
         end
       end
@@ -322,7 +324,6 @@ function M.pick()
   end)
 end
 
-local group = naive.scope("schedules", { clear = true, role = "daemon" })
 group:watch(naive.workspace.active_session, function(value)
   if value then M.check() end
 end, { name = "workspace.active_session", immediate = true, desc = "Resume schedules" })

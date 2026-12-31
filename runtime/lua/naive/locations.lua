@@ -295,7 +295,7 @@ function M.valid(loc)
   return resolve_window(loc) ~= nil
 end
 
-local jump_token = 0
+local pending_jump
 
 ---@param loc Naive.Location
 ---@param target_session? Naive.Session
@@ -422,8 +422,8 @@ local function restore(loc)
   if not M.valid(loc) then
     return false
   end
-  jump_token = jump_token + 1
-  local token = jump_token
+  if pending_jump then naive.cancel_timer(pending_jump) end
+  pending_jump = nil
 
   if loc.focus then
     return while_navigating(function()
@@ -438,16 +438,19 @@ local function restore(loc)
     naive.sessions.focus(target_session.id)
   end
 
-  local function finish(tries)
-    if token ~= jump_token then
-      return
+  local tries = 0
+  local function finish()
+    if pending_jump ~= finish then return end
+    pending_jump = nil
+    local function retry()
+      tries = tries + 1
+      pending_jump = finish
+      naive.defer(16, finish)
     end
     while_navigating(function()
       if target_session and loc.tab ~= nil then
         if select_tab(target_session.id, loc.tab) and tries < 20 then
-          return naive.defer(16, function()
-            finish(tries + 1)
-          end)
+          return retry()
         end
       end
       local win = resolve_window(loc)
@@ -467,29 +470,24 @@ local function restore(loc)
         end
       end
       if rebind and tries < 20 then
-        return naive.defer(16, function()
-          finish(tries + 1)
-        end)
+        return retry()
       end
-      local _, retry = restore_document(loc, target_session)
-      if retry and tries < 20 then
-        naive.defer(16, function()
-          finish(tries + 1)
-        end)
+      local _, again = restore_document(loc, target_session)
+      if again and tries < 20 then
+        retry()
       end
     end)
   end
 
+  pending_jump = finish
   if switch_session then
-    naive.defer(0, function()
-      finish(0)
-    end)
+    naive.defer(0, finish)
   else
-    finish(0)
+    finish()
   end
   return true
 end
 
-M.jump = naive.hook._callable("locations.jump", restore)
+M.jump = naive.hook.callable("locations.jump", restore)
 
 return M

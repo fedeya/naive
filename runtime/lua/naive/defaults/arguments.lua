@@ -251,7 +251,7 @@ local function complete(name, tail, ctx)
 end
 
 function M.command(name, run, desc)
-  naive.commands.add(name, run, {
+  return naive.commands.add(name, run, {
     desc = desc, complete = function(tail, ctx) return complete(name, tail, ctx) end,
   })
 end

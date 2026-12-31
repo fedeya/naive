@@ -29,12 +29,12 @@ local function sync(state, widths, views, sizes, version)
     state.close = function()
       suspend(state)
     end
-    naive.transcript._invalidators[state.buffer] = state.close
+    naive.transcript.on_invalidate(state.buffer, state.close)
     naive.resources.on(state.buffer.resource, "dispose", function()
       suspend(state)
       state.image_cache, state.image_order = {}, {}
-      naive.transcript._invalidators[state.buffer] = nil
-      require("naive.objects")._attach(state.buffer, nil)
+      naive.transcript.on_invalidate(state.buffer, nil)
+      require("naive.objects").attach(state.buffer, nil)
       models[state.buffer] = nil
     end)
     state.initialized = true

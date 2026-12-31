@@ -82,9 +82,10 @@ function M.key(session)
 end
 
 if naive.role ~= "client" then
-  naive.bridge.handle("naive.projects.scratch", function()
+  local scope = naive.scope("projects.bridge", { clear = true, role = "daemon" })
+  scope:defer(naive.bridge.handle("naive.projects.scratch", function()
     return naive.fs.tempdir(naive.paths.data(), prefix)
-  end)
+  end))
 end
 
 ---Give a standalone conversation a persistent directory of its own.

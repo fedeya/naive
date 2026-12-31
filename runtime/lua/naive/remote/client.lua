@@ -60,12 +60,7 @@ return function(M, shared)
 
   ---@param name string
   local function is_mounted(name)
-    for _, other in ipairs(mounted()) do
-      if other == name then
-        return true
-      end
-    end
-    return false
+    return naive.hosts.connected(name)
   end
 
   ---@param name string
@@ -682,70 +677,52 @@ return function(M, shared)
     local function scroll(step)
       offset = math.max(0, math.min(last, offset + step))
     end
-    local function down()
-      scroll(1)
-    end
-    local function up()
-      scroll(-1)
-    end
-    dialog = {
-      mode = "normal",
-      keys = {
-        n = {
-          ["<Esc>"] = ui.close,
-          q = ui.close,
-          y = copy(code),
-          c = copy(":connect " .. address),
-          j = down,
-          k = up,
-          ["<Down>"] = down,
-          ["<Up>"] = up,
-        },
-      },
-      render = function(ctx)
-        local command = "  :connect " .. address
-        local width = math.min(ctx.width, math.max(64, naive.str.width(command) + 4))
-        local columns = math.max(1, width - 4)
-        local function contents(spaced)
-          local lines, rows = {}, 0
-          for _, line in ipairs {
-            { "On the other computer, run" },
-            { command, "accent" },
-            {
-              invitation.auto and "Your transport can approve pairing. Otherwise use this code."
-                or "Enter this code on the other computer.",
-            },
-            { "  " .. code .. "  ·  single use, 10 minutes", "accent", true },
-            { "That computer will be able to do everything you can do here.", "muted" },
-          } do
-            if spaced and rows > 0 then
-              lines[#lines + 1], rows = "", rows + 1
-            end
-            lines[#lines + 1] = { ui.span(table.unpack(line)) }
-            rows = rows + math.max(1, #ui.markdown(line[1], columns), math.ceil(naive.str.width(line[1]) / columns))
+    dialog = ui.card.scrollable(scroll, {
+      y = copy(code),
+      c = copy(":connect " .. address),
+    }, function(ctx)
+      local command = "  :connect " .. address
+      local width = math.min(ctx.width, math.max(64, naive.str.width(command) + 4))
+      local columns = math.max(1, width - 4)
+      local function contents(spaced)
+        local lines, rows = {}, 0
+        for _, line in ipairs {
+          { "On the other computer, run" },
+          { command, "accent" },
+          {
+            invitation.auto and "Your transport can approve pairing. Otherwise use this code."
+              or "Enter this code on the other computer.",
+          },
+          { "  " .. code .. "  ·  single use, 10 minutes", "accent", true },
+          { "That computer will be able to do everything you can do here.", "muted" },
+        } do
+          if spaced and rows > 0 then
+            lines[#lines + 1], rows = "", rows + 1
           end
-          return lines, rows
+          lines[#lines + 1] = { ui.span(table.unpack(line)) }
+          rows = rows + math.max(1, #ui.markdown(line[1], columns), math.ceil(naive.str.width(line[1]) / columns))
         end
-        local lines, rows = contents(true)
-        if rows + 2 > ctx.height then
-          lines, rows = contents(false)
-        end
-        local hints = { { "y", "copy code" }, { "c", "copy command" }, { "Esc", "close" } }
-        if rows + 2 > ctx.height then
-          table.insert(hints, 1, { "j/k", "scroll" })
-        end
-        local view = ui.card.float(ctx, {
-          ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = scroll }),
-          width = width,
-          rows = rows,
-          inset = true,
-          title = "Connect a computer",
-          hints = hints,
-        })
-        last = math.max(0, rows - view.rows)
-        return view
-      end,
-    }
+        return lines, rows
+      end
+      local lines, rows = contents(true)
+      if rows + 2 > ctx.height then
+        lines, rows = contents(false)
+      end
+      local hints = { { "y", "copy code" }, { "c", "copy command" }, { "Esc", "close" } }
+      if rows + 2 > ctx.height then
+        table.insert(hints, 1, { "j/k", "scroll" })
+      end
+      local view = ui.card.float(ctx, {
+        ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = scroll }),
+        width = width,
+        rows = rows,
+        inset = true,
+        title = "Connect a computer",
+        hints = hints,
+      })
+      last = math.max(0, rows - view.rows)
+      return view
+    end)
     ui.float(dialog)
   end
 

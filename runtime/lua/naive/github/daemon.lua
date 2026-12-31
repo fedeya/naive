@@ -4,6 +4,7 @@ local pr = api.pull_url
 local bridge = naive.bridge
 
 return function(M)
+  local requests = naive.scope("github.refresh", { clear = true, role = "daemon" })
   local scans = naive.stream.new({ deferred = true })
   local group = naive.scope("github", { clear = true, role = "daemon" })
 
@@ -116,12 +117,13 @@ return function(M)
     end
   end, { desc = "Settle after the last open PR merges" })
 
-  local function check(session, manual, done)
+  local function check(owner, session, manual, done)
     local function run(argv, next)
       naive.system(argv, {
         cwd = session.cwd,
         timeout = 15000,
       }, function(result)
+        if owner.closed then return end
         if result.error or result.code ~= 0 then
           done(result.error or result.stderr:match("[^\r\n]+") or "PR lookup failed")
         else
@@ -140,6 +142,7 @@ return function(M)
           return done("No current branch")
         end
         api.branch(repo, branch, function(pulls, err)
+          if owner.closed then return end
           if err then
             return done(err)
           end
@@ -171,6 +174,7 @@ return function(M)
               return finish()
             end
             api.pull(url, function(pull, reason)
+              if owner.closed then return end
               if pull then
                 states[url], merges[url] = pull.state, pull.mergeable
               else
@@ -199,13 +203,15 @@ return function(M)
   end
 
   local function advance()
+    if group.closed then return end
     local job = table.remove(queue, 1)
     if job then
       running = true
       if job.scan and not current(job.session) then
         return naive.defer(0, advance, true)
       end
-      return check(job.session, job.manual, function(err, live)
+      return check(group, job.session, job.manual, function(err, live)
+        if group.closed then return end
         local id = job.session.id
         failures[id] = err and (failures[id] or 0) + 1 or nil
         naive.defer(0, advance, true)
@@ -216,7 +222,7 @@ return function(M)
       end)
     end
     running = false
-    if group.closed or naive.g.github == false then
+    if naive.g.github == false then
       return
     end
     local now = os.time()
@@ -269,6 +275,11 @@ return function(M)
   local function refresh(id, manual)
     local s = naive.sessions.list({ id = id, writable = true })[1]
     if s and eligible(s, manual) and (not s.busy or not manual and M.tracking(s)) then
+      if manual and group.closed then
+        return check(requests, s, manual, function(err, live)
+          manual(not err and M.label(live) or nil, err)
+        end)
+      end
       table.insert(queue, 1, { session = s, manual = manual })
       if not running then
         advance()
@@ -313,14 +324,20 @@ return function(M)
     return { url = url, unlinked = true }
   end
 
-  bridge.handle("github.refresh", function(uuid)
+  requests:defer(bridge.handle("github.refresh", function(uuid)
     local session = naive.sessions.list({ uuid = uuid })[1]
     return naive.task.wait(function(done)
-      refresh(session and session.id or 0, done)
+      local owner = group.closed and requests or group
+      local release = owner:defer(function() done(nil, "GitHub refresh stopped") end)
+      refresh(session and session.id or 0, function(...)
+        done(...)
+        release()
+      end)
+      return release
     end)
-  end)
+  end))
 
-  bridge.on("github.refresh_link", function(event)
+  group:defer(bridge.on("github.refresh_link", function(event)
     if naive.g.github == false then
       return
     end
@@ -328,7 +345,7 @@ return function(M)
     if session and (session.links[event.url] == "open" or session.links[event.url] == "linked") then
       refresh(session.id)
     end
-  end)
+  end))
 
   group:on(M.linked, function(event)
     if naive.g.github ~= false then
@@ -341,6 +358,9 @@ return function(M)
       refresh(event.session.id)
     end
   end, { desc = "Refresh pull requests" })
-  group:defer(function() naive.cancel_timer(scan) end)
+  group:defer(function()
+    naive.cancel_timer(advance)
+    naive.cancel_timer(scan)
+  end)
   naive.defer(1000, scan)
 end

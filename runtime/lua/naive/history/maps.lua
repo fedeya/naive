@@ -275,7 +275,7 @@ local function maps(state)
       end,
     })
   end
-  require("naive.objects")._attach(state.buffer, function(key, spec)
+  require("naive.objects").attach(state.buffer, function(key, spec)
     local function select(ctx)
       return object(ctx, spec)
     end

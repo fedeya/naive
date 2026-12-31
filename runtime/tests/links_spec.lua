@@ -282,3 +282,23 @@ t.it("uses the window resource session host when opening a link with gx", functi
     { link = "/work/local/main.rs", host = false },
   }, seen)
 end)
+
+t.it("replaces the default commands and link handlers on reload", function()
+  local links = require("naive.links")
+  local opened = {}
+  local editor <close> = t.stub(require("naive.editor"), {
+    open_link = function() opened[#opened + 1] = "editor" end,
+  })
+  local review <close> = t.stub(require("naive.review"), {
+    open = function() opened[#opened + 1] = "review" end,
+  })
+  local fallback <close> = t.stub(links, {
+    external = function() opened[#opened + 1] = "external" end,
+  })
+  for _ = 1, 2 do
+    package.loaded["naive.defaults.commands"] = nil
+    require("naive.defaults.commands")
+  end
+  links.open("https://example.org")
+  t.eq({ "review", "editor", "external" }, opened)
+end)

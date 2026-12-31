@@ -47,6 +47,8 @@ local function connected(name)
   return mounted[name] ~= nil
 end
 
+M.connected = connected
+
 local changed
 
 function M.connect(opts, done)
