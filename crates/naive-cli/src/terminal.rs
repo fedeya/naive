@@ -200,7 +200,7 @@ impl LocalTerminal {
                     if self.console.is_some()
                         && !self.eof
                         && !pause_input
-                        && self.inputs.capacity() >= 2 =>
+                        && self.inputs.capacity() >= 4 =>
                 {
                     let Some(event) = result? else {
                         self.eof = true;

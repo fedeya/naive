@@ -132,12 +132,12 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let connection = stream::drive(stream, 0, &incoming, rx);
     let mut queued = VecDeque::new();
     let (mut processes, jobs) = crate::process::Processes::interactive();
+    let shutdown = crate::signals()?;
     let mut terminal = LocalTerminal::open(config.appearance, jobs)?;
     let mut pool = Pool::new(client, &app);
     for t in terminals {
         pool.register(0, &mut app, terminal.tui_mut(), t);
     }
-    let shutdown = crate::signals()?;
     let ui = async {
         let mut frames = Frames::default();
         let mut batch = Vec::new();
@@ -287,8 +287,8 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let result = tokio::select! {
         biased;
         result = ui => result,
-        result = shutdown => { result?; Ok(Some(Farewell::Bye(String::new()))) }
-        result = connection => { result?; Err(other("Naive stopped unexpectedly")) }
+        result = shutdown => result.map(|()| Some(Farewell::Bye(String::new()))),
+        result = connection => result.and_then(|()| Err(other("Naive stopped unexpectedly"))),
     };
     terminal.close().await;
     result

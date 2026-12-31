@@ -110,11 +110,21 @@ impl Outbox {
     /// Image warm-up transfers use their own byte budget so large bursts never
     /// starve control frames or disconnect a peer.
     pub fn image(&self, event: &E, data: &[u8]) -> io::Result<()> {
+        {
+            let queue = self.queue.lock().unwrap();
+            if queue.image_bytes > 0
+                && queue.image_bytes.saturating_add(data.len()) > IMAGE_QUEUE_BYTES
+            {
+                drop(queue);
+                return self.notify();
+            }
+        }
         let bytes = encode(event, data)?;
         let mut queue = self.queue.lock().unwrap();
         if queue.image_bytes > 0
             && queue.image_bytes.saturating_add(bytes.len()) > IMAGE_QUEUE_BYTES
         {
+            drop(queue);
             return self.notify();
         }
         queue.image_bytes += bytes.len();
