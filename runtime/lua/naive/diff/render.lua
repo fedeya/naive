@@ -428,7 +428,60 @@ function M.emit_hunk(file_path, hunk, add, opts)
   end
 end
 
-local function lookup_row(doc, pos)
+function M.source_line(row, id, sub, parts)
+  local line = row.line
+  return {
+    id = id,
+    spans = M.sanitize_spans(parts or line, sub),
+    version = row.source and (row.source.raw or row.source.text),
+    background = line.background,
+    padding = line.padding == true,
+    prefix = line.prefix_spans or (line.prefix and span(M.display(line.prefix, sub), "muted")),
+    continuation = line.continuation_span or (line.continuation and span(M.display(line.continuation, sub), "muted")),
+  }
+end
+
+function M.pack(doc, standalone, sub)
+  local items, chunks = {}, {}
+  doc.line_targets = chunks
+  local chunk, last_hunk, sequence
+  for index, row in ipairs(doc.rows) do
+    local source = row.source or row.split_row
+    if source and row.hunk and row.id ~= row.hunk and not row.fold and not row.discussions and not row.comment then
+      if not chunk or row.hunk ~= last_hunk then
+        sequence = row.hunk == last_hunk and sequence + 1 or 1
+        last_hunk = row.hunk
+        chunk = {
+          id = row.hunk .. ":body:" .. sequence,
+          parent = row.parent,
+          foldable = false,
+          folded = false,
+          wrap_words = false,
+          lines = {},
+        }
+        items[#items + 1] = chunk
+        chunks[chunk.id] = { first = index }
+        doc.targets[chunk.id] = row
+      end
+      local n = #chunk.lines + 1
+      chunks[chunk.id].count = n
+      chunk.lines[n] = M.source_line(row, tostring(n), sub)
+    else
+      chunk = nil
+      items[#items + 1] = standalone(row)
+      doc.targets[row.id] = row
+    end
+    if source and row.hunk then
+      doc.ends[row.hunk] = items[#items].id
+    end
+    if source and not row.line.clock and not row.line.images then
+      row.line = nil
+    end
+  end
+  doc.buffer:replace(items)
+end
+
+function M.lookup_row(doc, pos)
   if not doc or not pos then
     return nil
   end
@@ -436,9 +489,9 @@ local function lookup_row(doc, pos)
     return doc.targets and doc.targets[pos] or nil
   end
   if pos.item and pos.line and doc.line_targets then
-    local by_line = doc.line_targets[pos.item]
-    if by_line and by_line[pos.line] then
-      return by_line[pos.line]
+    local chunk, offset = doc.line_targets[pos.item], tonumber(pos.line)
+    if chunk and offset and offset >= 1 and offset <= chunk.count then
+      return doc.rows[chunk.first + offset - 1]
     end
   end
   return pos.item and doc.targets and doc.targets[pos.item] or nil
@@ -446,7 +499,7 @@ end
 
 ---Resolve the current hunk as a line range for the `ih` text object.
 function M.hunk_range(ctx, doc)
-  local row = lookup_row(doc, ctx.cursor)
+  local row = M.lookup_row(doc, ctx.cursor)
   local key = row and row.hunk
   if not key then
     return ctx:no_target()
@@ -463,7 +516,7 @@ end
 function M.export_lines(doc, lines)
   local patch, prose = {}, {}
   for _, line in ipairs(lines) do
-    local row = lookup_row(doc, line)
+    local row = M.lookup_row(doc, line)
     if row and row.split_row then
       if row.left_source and row.left_source ~= row.right_source then
         patch[#patch + 1] = row.left_source.raw or row.left_source.text

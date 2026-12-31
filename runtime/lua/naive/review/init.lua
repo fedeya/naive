@@ -1,3 +1,4 @@
+local bars = require("naive.diff.bars")
 local ui = require("naive.ui")
 local api = require("naive.review.api")
 local checks = require("naive.review.checks")
@@ -33,9 +34,7 @@ local function current()
   return first
 end
 
-local function active(view)
-  return windows.visible(view.id) and resources.states(view.resource)[view.id] == view
-end
+local active = bars.active
 
 local function conflicting(pr)
   return pr.data and pr.data.state == "OPEN" and pr.data.mergeable == "CONFLICTING"
@@ -456,7 +455,7 @@ local function review(uri)
   }
 end
 
-resources.register("github", {
+naive.scope("review.provider", { clear = true }):defer(resources.register("github", {
   open = review,
   save = function(view) return view.tab end,
   restore = function(uri, name)
@@ -467,7 +466,7 @@ resources.register("github", {
       end
     end
   end,
-})
+}))
 
 function M.open(url)
   if not enabled() then return false end
@@ -679,7 +678,7 @@ bind = function(model, buffer, key)
       local pr = ctx.window.state
       local doc = pr.document
       if not doc or doc.buffer ~= buffer or document.key(pr) ~= key or not active(pr) then return ctx:no_target() end
-      local item = doc.targets[ctx.target.item]
+      local item = render.lookup_row(doc, ctx.target)
       if not document.current(pr, doc, item) then return ctx:no_target() end
       pr.expanded = {}
       local id = action(pr, item, ctx)
@@ -740,14 +739,9 @@ bind = function(model, buffer, key)
   end
 end
 
-local function link(label, style, action)
-  local part = ui.span(label, style, true)
-  part.on_click = action
-  return part
-end
-
+local link = bars.link
 local function bar(pr, line, key)
-  return ui.text({ line }, { key = "review-" .. key, height = 1, dim_with = pr.reader })
+  return bars.bar(pr, line, "review-" .. key)
 end
 
 local function header(pr, width)
@@ -867,7 +861,7 @@ function M.view(pr, width, height)
   local body = document.mount(pr)
   if layout.show_rail then
     local state = naive.ui.document_state(pr.id)
-    local row = state and state.cursor and pr.document and pr.document.targets[state.cursor.item]
+    local row = state and render.lookup_row(pr.document, state.cursor)
     local entries, tree = rail_data(pr)
     body = render.wrap_rail(layout, entries, body, {
       key = "review-rail",

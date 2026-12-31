@@ -1,3 +1,4 @@
+local hunks = require("naive.diff.hunks")
 local render = require("naive.diff.render")
 
 local M = {}
@@ -65,6 +66,10 @@ local function run_git(cwd, host, argv, stdin)
   return true
 end
 
+local function key_suffix(path, index)
+  return index .. ":" .. path
+end
+
 ---Parse unified `git diff` output into files and hunks, reusing highlight caches when possible.
 ---@param patch string
 ---@param previous_files? Naive.DiffFile[]
@@ -72,12 +77,7 @@ end
 ---@return Naive.ParsedDiff
 function M.parse(patch, previous_files, opts)
   local untracked = opts and opts.untracked or nil
-  local prior = {}
-  for _, file in ipairs(previous_files or {}) do
-    for _, hunk in ipairs(file.hunks or {}) do
-      prior[hunk.key] = hunk
-    end
-  end
+  local prior = hunks.previous(previous_files)
 
   local files, total_additions, total_deletions = {}, 0, 0
   if type(patch) ~= "string" or patch == "" then
@@ -149,20 +149,11 @@ function M.parse(patch, previous_files, opts)
       if not current_file then
         start_file(line.path or "patch")
       end
-      local old_start, new_start = text:match("^@@ %-(%d+)[^ ]* %+(%d+)")
-      local index = #current_file.hunks + 1
       current_hunk = {
-        key = "",
-        file = "",
-        file_index = #files,
-        hunk_index = index,
-        header = text,
         scope = text:match("^@@ [^@]+ @@%s*(.*)$") or "",
         lines = { line },
-        old_start = tonumber(old_start),
-        new_start = tonumber(new_start),
       }
-      current_file.hunks[index] = current_hunk
+      table.insert(current_file.hunks, current_hunk)
     elseif current_hunk then
       current_hunk.lines[#current_hunk.lines + 1] = line
       if line.kind == "added" then
@@ -185,24 +176,17 @@ function M.parse(patch, previous_files, opts)
     if file.path == "" then
       file.path = file.old_path or ("file-" .. i)
     end
-    file.key, file.generated = "file:" .. file.path, M.is_generated(file.path)
+    hunks.index(file, file.path, i, prior, key_suffix)
+    file.generated = M.is_generated(file.path)
     if untracked and untracked[file.path] then
       file.untracked, file.status = true, "added"
     end
     local prev_end
-    for j, hunk in ipairs(file.hunks) do
-      local old_start, new_start = hunk.header:match("^@@ %-(%d+)[^ ]* %+(%d+)")
-      local location = old_start and (old_start .. "," .. new_start) or ("part" .. j)
-      hunk.file, hunk.file_index, hunk.hunk_index = file.key, i, j
-      hunk.key = "hunk:" .. location .. ":" .. j .. ":" .. file.path
+    for _, hunk in ipairs(file.hunks) do
       if prev_end and hunk.first_new and hunk.first_new > prev_end + 1 then
         hunk.hidden_before = hunk.first_new - prev_end - 1
       end
       prev_end = hunk.last_new or prev_end
-      local old = prior[hunk.key]
-      if render.reusable(hunk, old) then
-        hunk.highlighted, hunk.word_ranges, hunk.renderer = old.highlighted, old.word_ranges, old.renderer
-      end
     end
   end
 

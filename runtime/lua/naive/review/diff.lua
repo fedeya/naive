@@ -1,36 +1,29 @@
+local hunks = require("naive.diff.hunks")
 local order = require("naive.review.order")
 local render = require("naive.diff.render")
 local M = {}
 
 M.parse = render.parse_lines
 
+local function key_suffix(path)
+  return path
+end
+
 function M.index(files, previous)
-  local prior = {}
-  for _, file in ipairs(previous or {}) do
-    for _, hunk in ipairs(file.hunks) do prior[hunk.key] = hunk end
-  end
+  local prior = hunks.previous(previous)
   for i, file in ipairs(files) do
-    file.key = "file:" .. file.filename
     file.hunks = {}
     if type(file.patch) == "string" then
       local hunk
       for _, line in ipairs(M.parse(file.patch)) do
         if not hunk or line.kind == "hunk" then
-          local old, new = line.text:match("^@@ %-(%d+)[^ ]* %+(%d+)")
-          local location = old and old .. "," .. new or "part" .. (#file.hunks + 1)
-          local key = "hunk:" .. location .. ":" .. file.filename
-          hunk = { key = key, file = file.key, lines = {}, position = i }
+          hunk = { lines = {}, position = i }
           file.hunks[#file.hunks + 1] = hunk
         end
         hunk.lines[#hunk.lines + 1] = line
       end
-      for _, part in ipairs(file.hunks) do
-        local old = prior[part.key]
-        if render.reusable(part, old) then
-          part.highlighted, part.word_ranges, part.renderer = old.highlighted, old.word_ranges, old.renderer
-        end
-      end
     end
+    hunks.index(file, file.filename, i, prior, key_suffix)
   end
 end
 

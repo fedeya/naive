@@ -746,8 +746,8 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
     app:panes(120, 40)
     local lines = {}
     for i, row in ipairs(view.document.rows) do
-      lines[i] = ""
-      for _, part in ipairs(row.line) do lines[i] = lines[i] .. part.text end
+      lines[i] = row.source and row.source.text or ""
+      for _, part in ipairs(row.line or {}) do lines[i] = lines[i] .. part.text end
     end
     return table.concat(lines, "\n")
   end
@@ -1208,4 +1208,40 @@ t.it("unfolds PR diff files by default while keeping generated lockfiles collaps
     { filename = "Cargo.lock", additions = 1, deletions = 0, patch = "@@ -1,1 +1,1 @@\n+ver" },
   }
   t.eq(false, single_lock["file:Cargo.lock"])
+end)
+
+t.it("packs PR source lines around thread targets and exports the exact selected lines", function()
+  local render = require("naive.diff.render")
+  local buffer = { replace = function(self, items) self.items = items end }
+  local patch = "@@ -1,5 +1,5 @@\n one\n two\n three\n four\n five"
+  local pr = {
+    data = { changedFiles = 1, additions = 0, deletions = 0 },
+    tab = "Diff", inputs = { Diff = naive.state.atom(1) }, buffers = { Diff = buffer }, documents = {},
+    files = { { filename = "a.lua", additions = 0, deletions = 0, patch = patch } },
+    threads = { { id = "note", path = "a.lua", diffSide = "RIGHT", line = 3,
+      comments = { nodes = { { id = "first", body = "Question" } } } } },
+  }
+  diff.index(pr.files)
+  local doc = require("naive.review.document").get(pr)
+  local bodies, target = {}, doc.rows:resolve("note")
+  for _, item in ipairs(buffer.items) do
+    if item.id == target then assert(doc.targets[target].discussions[1] == pr.threads[1]) end
+    if #item.lines > 1 then
+      assert(not item.foldable and #item.lines == 2)
+      bodies[#bodies + 1] = item.id
+    end
+  end
+  t.eq(2, #bodies)
+  t.eq(3, render.lookup_row(doc, target).new_line)
+  local hunk = pr.files[1].hunks[1]
+  t.eq(bodies[2], doc.ends[hunk.key])
+  t.eq(" two\n three\n four", render.export_lines(doc, {
+    { item = bodies[1], line = "2" }, { item = target, line = "text" }, { item = bodies[2], line = "1" },
+  }))
+  local files = { { filename = "a.lua", patch = patch } }
+  diff.index(files, pr.files)
+  assert(hunk.highlighted and files[1].hunks[1].highlighted == hunk.highlighted)
+  files[1].patch = patch:gsub("five", "changed")
+  diff.index(files, files)
+  assert(not files[1].hunks[1].highlighted)
 end)

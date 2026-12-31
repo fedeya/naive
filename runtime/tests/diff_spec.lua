@@ -701,3 +701,46 @@ t.describe("Local diff", function()
     t.eq(true, flag[2].last)
   end)
 end)
+
+t.it("releases diff and review resource registrations on reload", function()
+  for _, name in ipairs { "naive.diff", "naive.review" } do
+    require(name)
+    package.loaded[name] = nil
+    assert(require(name).open)
+  end
+end)
+
+t.it("wraps a long Unicode comment without dropping bytes", function()
+  local word = string.rep("界x", 45)
+  local buffer = { replace = function(self, items) self.items = items end }
+  require("naive.diff.document").build({
+    buffer = buffer, files = diff.parse(sample_patch).files, loaded = true, revision = 1,
+    comments = { { id = 1, path = "src/auth.lua", side = "new", start_line = 11, body = word } },
+  }, { width = 48 })
+  local text = {}
+  for _, item in ipairs(buffer.items) do
+    if item.id:match("^comment:1:body:") then
+      for _, part in ipairs(item.lines[1].spans) do
+        text[#text + 1] = part.text:gsub("│", ""):gsub(" ", "")
+      end
+    end
+  end
+  t.eq(word, table.concat(text))
+end)
+
+t.it("bounds LRU entries across image sizes and promotes reads and updates", function()
+  local cache = require("naive.lru")(2)
+  local image = {}
+  cache:set(image, "small", "40x20")
+  cache:set(image, "large", "80x40")
+  t.eq("small", cache:get(image, "40x20"))
+  cache:set("other", "third")
+  t.eq(nil, cache:get(image, "80x40"))
+  cache:set(image, "updated", "40x20")
+  cache:set("last", "fourth")
+  t.eq(nil, cache:get("other"))
+  t.eq("updated", cache:get(image, "40x20"))
+  cache:set(image, nil, "40x20")
+  t.eq(nil, cache:get(image, "40x20"))
+  t.eq("fourth", cache:get("last"))
+end)
