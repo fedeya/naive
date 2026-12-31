@@ -5,8 +5,9 @@ local M = {}
 
 local previews, recent, running = {}, {}, 0
 local generation = 0
-local animations, anim_order, anim_running = {}, {}, 0
-local current_pass, previous_pass, last_probe_ms
+local animations, anim_order, anim_attempted, anim_loading = {}, {}, {}, {}
+local anim_running = 0
+local viewing_key
 local MAX_ANIMATIONS = 8
 
 M.animate_inline = true
@@ -15,18 +16,15 @@ local function now_ms()
   return naive.now_ms and naive.now_ms() or 0
 end
 
-local function animation_active(entry)
-  return not entry.done
-    or (current_pass ~= nil and entry.seen_pass == current_pass)
-    or (previous_pass ~= nil and entry.seen_pass == previous_pass)
-end
+local sources = setmetatable({}, { __mode = "v" })
+local persisted, persisted_order = {}, {}
+local visible, attempted, loading = {}, {}, {}
 
 local function find_evictable_animation()
   for i = 1, #anim_order do
     local key = anim_order[i]
-    local entry = animations[key]
-    if not entry or not animation_active(entry) then
-      return i, key, entry
+    if not visible[key] then
+      return i, key, animations[key]
     end
   end
 end
@@ -77,10 +75,6 @@ local function cached(thumbnail)
   if entry and entry.done then return entry.image end
   return thumbnail
 end
-
-local sources = setmetatable({}, { __mode = "v" })
-local persisted, persisted_order = {}, {}
-local visible, attempted, loading = {}, {}, {}
 
 local function remember_source(key, source)
   if not key or not source then return end
@@ -146,8 +140,17 @@ function M.tool_source(item, cwd)
   return path and M.media_source(path, cwd) or nil
 end
 
+local function animation_source(key)
+  local source = source_for(key)
+  if source and not source.video then
+    return { graphic = key, path = source.path, key = source.key }
+  end
+  return { graphic = key }
+end
+
 local repair = ui.loader(function(key)
-  if not visible[key] or attempted[key] or loading[key] or running >= 2 then return end
+  local info = visible[key]
+  if not (info and info.missing) or attempted[key] or loading[key] or running >= 2 then return end
   local present, retained = naive.image.cached(key)
   local source = source_for(key)
   if present or not (retained or source) then return end
@@ -165,15 +168,65 @@ local repair = ui.loader(function(key)
   ui.redraw()
 end, 2)
 
-function naive.image.on_missing(rows)
+local load_animation = ui.loader(function(key)
+  local info = visible[key]
+  if
+    not M.animate_inline
+    or not (info and info.animated)
+    or key == viewing_key
+    or animations[key]
+    or anim_attempted[key]
+    or anim_loading[key]
+    or anim_running >= 2
+    or not (naive.image and naive.image.frames)
+  then
+    return
+  end
+  if #anim_order + anim_running >= MAX_ANIMATIONS and not evict_animation() then return end
+  anim_running = anim_running + 1
+  anim_attempted[key], anim_loading[key] = true, true
+  local _guard <close> = setmetatable({}, {
+    __close = function()
+      anim_loading[key] = nil
+      anim_running = anim_running - 1
+      ui.redraw()
+    end,
+  })
+  local ok, anim = pcall(naive.image.frames, animation_source(key))
+  if ok and type(anim) == "table" and type(anim.frames) == "table" and #anim.frames > 1 then
+    if visible[key] and (#anim_order < MAX_ANIMATIONS or evict_animation()) then
+      animations[key] = { anim = anim }
+      touch_animation(key)
+    elseif anim.release then
+      anim:release()
+    end
+  end
+end, 2)
+
+function naive.image.on_visible(rows)
   visible = rows
   for key in pairs(attempted) do
     if rows[key] == nil then attempted[key] = nil end
   end
-  for key, missing in pairs(rows) do
-    if missing and not attempted[key] and not loading[key] and running < 2 then
+  for key in pairs(anim_attempted) do
+    if rows[key] == nil then anim_attempted[key] = nil end
+  end
+  for key, info in pairs(rows) do
+    if info.missing and not attempted[key] and not loading[key] and running < 2 then
       local present, retained = naive.image.cached(key)
       if not present and (retained or source_for(key)) then repair(key) end
+    end
+    if
+      M.animate_inline
+      and info.animated
+      and key ~= viewing_key
+      and not animations[key]
+      and not anim_attempted[key]
+      and not anim_loading[key]
+      and anim_running < 2
+      and (#anim_order + anim_running < MAX_ANIMATIONS or find_evictable_animation())
+    then
+      load_animation(key)
     end
   end
 end
@@ -233,40 +286,6 @@ function M.resolve(thumbnail, fallback)
   return cached(thumbnail)
 end
 
-local load_animation = ui.loader(function(key, thumbnail)
-  if animations[key] or anim_running >= 2 or not (naive.image and naive.image.frames) then return end
-  if #anim_order >= MAX_ANIMATIONS and not evict_animation() then return end
-  anim_running = anim_running + 1
-  local entry = { seen_pass = current_pass }
-  animations[key] = entry
-  touch_animation(key)
-  local _guard <close> = setmetatable({}, {
-    __close = function()
-      entry.done = true
-      anim_running = anim_running - 1
-      ui.redraw()
-    end,
-  })
-  local ok, anim = pcall(naive.image.frames, thumbnail)
-  if not (ok and anim) then
-    local source = source_for(key)
-    if source and not source.video then
-      ok, anim = pcall(naive.image.frames, source)
-    end
-  end
-  if ok and type(anim) == "table" and type(anim.frames) == "table" and #anim.frames > 1 then
-    if animations[key] == entry then
-      entry.anim = anim
-    elseif anim.release then
-      anim:release()
-    end
-  end
-end, 2)
-
-function M.is_animated(thumbnail)
-  return type(thumbnail) == "table" and thumbnail.animated == true and type(thumbnail.graphic) == "string"
-end
-
 function M.frame_at(anim, elapsed_ms)
   local frames = type(anim) == "table" and anim.frames
   if type(frames) ~= "table" or #frames == 0 then return nil, nil end
@@ -297,53 +316,19 @@ function M.frame_at(anim, elapsed_ms)
 end
 
 function M.animate(thumbnail, now)
-  if not M.animate_inline or not M.is_animated(thumbnail) then return thumbnail, nil end
-  now = now or now_ms()
-  if now ~= current_pass then
-    previous_pass = current_pass
-    current_pass = now
+  if not M.animate_inline or type(thumbnail) ~= "table" or type(thumbnail.graphic) ~= "string" then
+    return thumbnail, nil
   end
   local key = thumbnail.graphic
   local entry = animations[key]
-  if entry then
-    entry.seen_pass = current_pass
-    touch_animation(key)
-    if entry.anim then
-      entry.started_ms = entry.started_ms or now
-      local idx, delay = M.frame_at(entry.anim, now - entry.started_ms)
-      return entry.anim.frames[idx] or thumbnail, delay
-    end
+  if not entry or not entry.anim then
     return thumbnail, nil
   end
-  if #anim_order >= MAX_ANIMATIONS and not find_evictable_animation() then
-    local maybe_offscreen = false
-    for i = 1, #anim_order do
-      local cached_entry = animations[anim_order[i]]
-      if
-        cached_entry
-        and cached_entry.done
-        and previous_pass ~= nil
-        and cached_entry.seen_pass == previous_pass
-        and cached_entry.seen_pass ~= current_pass
-      then
-        maybe_offscreen = true
-        break
-      end
-    end
-    if maybe_offscreen then
-      local elapsed = last_probe_ms and (now - last_probe_ms) or nil
-      if elapsed and elapsed > 0 and elapsed < 250 then
-        return thumbnail, 250 - elapsed
-      end
-      last_probe_ms = now
-      return thumbnail, 16
-    end
-    return thumbnail, nil
-  end
-  if anim_running < 2 then
-    load_animation(key, thumbnail)
-  end
-  return thumbnail, nil
+  touch_animation(key)
+  now = now or now_ms()
+  entry.started_ms = entry.started_ms or now
+  local idx, delay = M.frame_at(entry.anim, now - entry.started_ms)
+  return entry.anim.frames[idx] or thumbnail, delay
 end
 
 function M.action(thumbnail)
@@ -495,6 +480,7 @@ function M.show(images, index)
   end
 
   local function release()
+    viewing_key = nil
     if original then original.graphic:release() end
     if animation and animation.release then animation:release() end
     original, animation, loaded_index = nil, nil, nil
@@ -552,13 +538,19 @@ function M.show(images, index)
         naive.sleep(10)
       else
         images[wanted] = preview
+        viewing_key = preview.graphic
         local source = source_for(preview.graphic)
-        local anim
-        if M.is_animated(preview) and naive.image.frames then
-          local ok, decoded = pcall(naive.image.frames, preview)
-          if not (ok and decoded) and source and not source.video and index == wanted then
-            ok, decoded = pcall(naive.image.frames, source)
+        local restored
+        if preview.graphic and source and not naive.image.cached(preview.graphic) then
+          local ok, decoded = pcall(decode_source, source)
+          if ok and decoded and decoded.graphic == preview.graphic then
+            restored = decoded
           end
+        end
+        if not (ui.is_open(spec) and index == wanted) then break end
+        local anim
+        if preview.graphic and naive.image.frames then
+          local ok, decoded = pcall(naive.image.frames, animation_source(preview.graphic))
           if ok and type(decoded) == "table" and type(decoded.frames) == "table" and #decoded.frames > 1 then
             anim = decoded
           end
@@ -573,13 +565,7 @@ function M.show(images, index)
           end
         else
           if not cell then break end
-          local image = naive.image.original(preview)
-          if not image and source and index == wanted and not naive.image.cached(preview.graphic) then
-            local ok, restored = pcall(decode_source, source)
-            if ok and restored and restored.graphic == preview.graphic and index == wanted then
-              image = naive.image.original(restored)
-            end
-          end
+          local image = naive.image.original(restored or preview)
           if ui.is_open(spec) then
             original, loaded_index = image, wanted
             ui.redraw()
@@ -603,6 +589,7 @@ function M.show(images, index)
   end
 
   local function stop()
+    viewing_key = nil
     if loading then
       loading:cancel()
       loading = nil

@@ -117,9 +117,7 @@ pub(crate) fn draw_line_with_overlays(
         let width = (area.width - column).min(pixels.cells.len() as u16);
         let rect = Rect::new(area.x + column, area.y, width, 1);
         if covered(*column..*column + width) {
-            if let Some(image) = &pixels.graphic
-                && image.pixels == Pixels::Pending
-            {
+            if let Some(image) = &pixels.graphic {
                 strips.push(Strip {
                     image: Arc::clone(image),
                     area: rect,
@@ -577,14 +575,28 @@ fn decoded_bytes(image: &Graphic, fit: Fit) -> u64 {
 pub(crate) fn resolve(
     strips: &mut Vec<Strip>,
     enabled: bool,
-    resolve: impl FnOnce(&mut BTreeMap<String, Option<Arc<Graphic>>>),
+    resolve: impl FnOnce(&mut BTreeMap<String, naive_ui::VisibleGraphic>),
 ) {
-    let mut visible = BTreeMap::new();
-    if enabled {
-        for strip in strips.iter() {
-            if strip.image.pixels == Pixels::Pending && !strip.area.is_empty() {
-                visible.entry(strip.image.key.clone()).or_default();
+    let mut visible: BTreeMap<String, naive_ui::VisibleGraphic> = BTreeMap::new();
+    for strip in strips.iter() {
+        if strip.area.is_empty() || matches!(strip.layout, Layout::Embedded { .. }) {
+            continue;
+        }
+        if strip.image.pixels == Pixels::Pending {
+            if enabled {
+                visible.entry(strip.image.key.clone()).or_default().pending = true;
             }
+            continue;
+        }
+        if let Some(base) = strip
+            .image
+            .group
+            .as_deref()
+            .and_then(|group| group.strip_prefix("anim:"))
+        {
+            visible.entry(base.to_owned()).or_default().animated = true;
+        } else if !strip.image.key.is_empty() {
+            visible.entry(strip.image.key.clone()).or_default();
         }
     }
     resolve(&mut visible);
@@ -592,7 +604,10 @@ pub(crate) fn resolve(
         if strip.image.pixels != Pixels::Pending {
             return true;
         }
-        let Some(Some(image)) = visible.get(&strip.image.key) else {
+        let Some(image) = visible
+            .get(&strip.image.key)
+            .and_then(|entry| entry.resolved.as_ref())
+        else {
             return false;
         };
         strip.image = Arc::clone(image);
@@ -977,15 +992,16 @@ mod tests {
         assert!(hidden.is_empty());
 
         let mut first = draw();
-        resolve(&mut first, true, |pending| {
-            assert_eq!(pending.len(), 1);
-            assert!(pending["missing"].is_none());
+        resolve(&mut first, true, |visible| {
+            assert_eq!(visible.len(), 1);
+            assert!(visible["missing"].pending);
+            assert!(visible["missing"].resolved.is_none());
         });
         assert!(first.is_empty());
 
         let mut next = draw();
-        resolve(&mut next, true, |pending| {
-            *pending.get_mut("missing").unwrap() = Some(Arc::new(Graphic {
+        resolve(&mut next, true, |visible| {
+            visible.get_mut("missing").unwrap().resolved = Some(Arc::new(Graphic {
                 key: "missing".into(),
                 width: 32,
                 height: 16,
@@ -996,6 +1012,42 @@ mod tests {
         assert!(Arc::ptr_eq(&next[0].image, &next[1].image));
         assert_eq!((next[0].area.y, next[1].area.y), (0, 2));
         assert_eq!(row.graphic.unwrap().pixels, Pixels::Pending);
+
+        let mut cached = vec![
+            Strip {
+                image: Arc::new(Graphic {
+                    key: "still".into(),
+                    pixels: Pixels::Png,
+                    ..Default::default()
+                }),
+                area: Rect::new(0, 0, 4, 1),
+                layout: Layout::Inline {
+                    first: 0,
+                    total: 1,
+                    cell: (8, 16),
+                },
+            },
+            Strip {
+                image: Arc::new(Graphic {
+                    key: "gif:frame:2".into(),
+                    group: Some("anim:gif".into()),
+                    pixels: Pixels::Png,
+                    ..Default::default()
+                }),
+                area: Rect::new(0, 1, 4, 1),
+                layout: Layout::Inline {
+                    first: 0,
+                    total: 1,
+                    cell: (8, 16),
+                },
+            },
+        ];
+        resolve(&mut cached, false, |visible| {
+            assert_eq!(visible.len(), 2);
+            assert!(!visible["still"].pending && !visible["still"].animated);
+            assert!(!visible["gif"].pending && visible["gif"].animated);
+        });
+        assert_eq!(cached.len(), 2);
     }
 
     #[test]

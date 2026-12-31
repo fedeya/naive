@@ -184,40 +184,66 @@ fn animation_table(lua: &Lua, anim: DecodedAnimation) -> Result<Table> {
     Ok(result)
 }
 
+fn decode_file_animation(
+    path: &std::path::Path,
+    key: Option<&str>,
+    expected_graphic: Option<&str>,
+) -> Option<DecodedAnimation> {
+    let file = open(path)?;
+    if let Some(key) = key
+        && file_key(&file)? != key
+    {
+        return None;
+    }
+    let bytes = read(&file)?;
+    if let Some(key) = key
+        && file_key(&file)? != key
+    {
+        return None;
+    }
+    if let Some(expected) = expected_graphic
+        && blake3::hash(&bytes).to_hex().as_str() != expected
+    {
+        return None;
+    }
+    decode_animation(&bytes)
+}
+
 /// Decode all frames of an animated image on the background decoder thread.
-/// Accepts a thumbnail table, a measured file source, or raw image bytes.
+/// Accepts a thumbnail table (with optional `path`/`key` fallback), a measured file source, or raw image bytes.
 pub fn frames_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
     if let Value::Table(source) = source {
+        let path = source.get::<Option<std::path::PathBuf>>("path")?;
+        let file_key = source.get::<Option<String>>("key")?;
         if let Value::String(graphic) = source.get("graphic")? {
             let key = graphic.to_string_lossy();
+            match super::cache_animated(&key) {
+                Some(false) => return lua.create_function(|_, ()| Ok(true)),
+                None if path.is_none() && !super::has_source(&key) => {
+                    return lua.create_function(|_, ()| Ok(true));
+                }
+                _ => {}
+            }
             return enqueue(
                 lua,
-                move || key,
-                |key| decode_animation(&super::source(&key)?),
+                move || (key, path, file_key),
+                |(key, path, file_key)| {
+                    super::source(&key)
+                        .and_then(|bytes| decode_animation(&bytes))
+                        .or_else(|| {
+                            path.as_deref().and_then(|path| {
+                                decode_file_animation(path, file_key.as_deref(), Some(&key))
+                            })
+                        })
+                },
                 animation_table,
             );
         }
-        if let Value::String(_) = source.get("path")? {
-            let path = source.get::<std::path::PathBuf>("path")?;
-            let key = source.get::<Option<String>>("key")?;
+        if let Some(path) = path {
             return enqueue(
                 lua,
-                move || (path, key),
-                |(path, key)| {
-                    let file = open(&path)?;
-                    if let Some(key) = key.as_deref()
-                        && file_key(&file)? != key
-                    {
-                        return None;
-                    }
-                    let bytes = read(&file)?;
-                    if let Some(key) = key.as_deref()
-                        && file_key(&file)? != key
-                    {
-                        return None;
-                    }
-                    decode_animation(&bytes)
-                },
+                move || (path, file_key),
+                |(path, file_key)| decode_file_animation(&path, file_key.as_deref(), None),
                 animation_table,
             );
         }

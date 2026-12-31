@@ -13,7 +13,11 @@ end
 
 local function reset()
   pending = {}
-  naive.image.on_missing {}
+  naive.image.on_visible {}
+end
+
+local function missing_row(missing)
+  return { missing = missing, animated = false }
 end
 
 t.it("repairs a visible measured file without relayout and stops on replacement", function()
@@ -47,7 +51,7 @@ t.it("repairs a visible measured file without relayout and stops on replacement"
   t.eq("image:pixels", images.action(images.resolve(placeholder)))
   t.eq(image, images.resolve(image))
   t.eq(0, #pending)
-  naive.image.on_missing { pixels = true }
+  naive.image.on_visible { pixels = missing_row(true) }
   t.eq(1, calls)
   t.eq(1, #pending)
   finish()
@@ -56,11 +60,11 @@ t.it("repairs a visible measured file without relayout and stops on replacement"
   t.eq(1, invalidations)
 
   present, replaced = false, true
-  naive.image.on_missing {}
-  naive.image.on_missing { pixels = true }
+  naive.image.on_visible {}
+  naive.image.on_visible { pixels = missing_row(true) }
   finish()
   for _ = 1, 5 do
-    naive.image.on_missing { pixels = true }
+    naive.image.on_visible { pixels = missing_row(true) }
     t.eq(image, images.resolve(placeholder))
   end
   t.eq(3, calls)
@@ -86,11 +90,11 @@ t.it("does not decode offscreen rows or invalidate the transcript under pressure
     assert(rawequal(item, images.resolve(item)))
   end
   t.eq(0, #pending)
-  naive.image.on_missing { ["1"] = true }
-  naive.image.on_missing {}
+  naive.image.on_visible { ["1"] = missing_row(true) }
+  naive.image.on_visible {}
   finish()
   t.eq(0, calls)
-  naive.image.on_missing { ["129"] = true }
+  naive.image.on_visible { ["129"] = missing_row(true) }
   finish()
   t.eq(1, calls)
 end)
@@ -109,9 +113,9 @@ t.it("retries only after leaving the viewport when visible pixels exceed cache c
   local function layout()
     local rows = {}
     for _, key in ipairs { "same", "same", "second", "third", "gone" } do
-      rows[key] = resident ~= key
+      rows[key] = missing_row(resident ~= key)
     end
-    naive.image.on_missing(rows)
+    naive.image.on_visible(rows)
     assert(#pending <= 2)
   end
   layout()
@@ -126,7 +130,7 @@ t.it("retries only after leaving the viewport when visible pixels exceed cache c
   end
   t.eq(0, #pending)
   t.eq(3, calls)
-  naive.image.on_missing {}
+  naive.image.on_visible {}
   layout()
   t.eq(2, #pending)
   finish()
@@ -176,15 +180,23 @@ t.it("repairs persisted image and video graphics from fallback sources without r
   assert(rawequal(img, images.resolve(img, { path = "/work/shot.png" })))
   assert(rawequal(vid, images.resolve(vid, { path = "/work/clip.mp4", video = true })))
 
-  naive.image.on_missing { ["err-1"] = true, ["err-2"] = true, ["persisted-img"] = true }
+  naive.image.on_visible {
+    ["err-1"] = missing_row(true),
+    ["err-2"] = missing_row(true),
+    ["persisted-img"] = missing_row(true),
+  }
   while #pending > 0 do
     finish()
-    naive.image.on_missing { ["err-1"] = true, ["err-2"] = true, ["persisted-img"] = true }
+    naive.image.on_visible {
+      ["err-1"] = missing_row(true),
+      ["err-2"] = missing_row(true),
+      ["persisted-img"] = missing_row(true),
+    }
   end
   t.eq(true, cached_keys["persisted-img"])
   t.eq(0, invalidations)
 
-  naive.image.on_missing { ["persisted-vid"] = true }
+  naive.image.on_visible { ["persisted-vid"] = missing_row(true) }
   t.eq(1, #pending)
   finish()
   t.eq({ { path = "/work/clip.mp4", key = nil } }, frame_calls)
@@ -197,8 +209,8 @@ t.it("repairs persisted image and video graphics from fallback sources without r
   finish()
   t.eq("restored-vid", images.resolve(placeholder).graphic)
   cached_keys["restored-vid"] = false
-  naive.image.on_missing {}
-  naive.image.on_missing { ["restored-vid"] = true }
+  naive.image.on_visible {}
+  naive.image.on_visible { ["restored-vid"] = missing_row(true) }
   t.eq(1, #pending)
   finish()
   t.eq(true, cached_keys["restored-vid"])

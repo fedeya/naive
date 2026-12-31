@@ -56,19 +56,16 @@ return function(area, opts)
     end
     if pos.media and row.thumbnails then
       local graphics = {}
-      local now, redraw_after
+      local redraw_after
       for _, slot in ipairs(pos.media) do
         local image = row.thumbnails[slot.id]
         if image then
-          if images.is_animated(image) then
-            now = now or naive.now_ms()
-            local frame, delay = images.animate(image, now)
-            if frame then
-              image = frame
-            end
-            if delay then
-              redraw_after = redraw_after and math.min(redraw_after, delay) or delay
-            end
+          local frame, delay = images.animate(image)
+          if frame then
+            image = frame
+          end
+          if delay then
+            redraw_after = redraw_after and math.min(redraw_after, delay) or delay
           end
           local lines = cached_image_rows(state, image, slot, cell)
           local strip = lines[slot.row]

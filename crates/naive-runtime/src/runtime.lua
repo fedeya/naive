@@ -251,8 +251,8 @@ function naive.clipboard.write(text)
 end
 
 naive.image = { cached = lent.image_cached }
-function lent.image_visibility(pending)
-  if naive.image.on_missing then naive.image.on_missing(pending) end
+function lent.image_visibility(rows)
+  if naive.image.on_visible then naive.image.on_visible(rows) end
 end
 local function await_worker(poll)
   local guard <close> = setmetatable({}, { __close = function() poll(true) end })

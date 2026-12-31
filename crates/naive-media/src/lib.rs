@@ -570,9 +570,6 @@ fn preview_table(lua: &Lua, entry: &Entry) -> Result<Table> {
     if entry.graphic.is_some() {
         result.set("graphic", entry.key.as_str())?;
     }
-    if entry.animated {
-        result.set("animated", true)?;
-    }
     result.set("width", entry.original.0)?;
     result.set("height", entry.original.1)?;
     result.set("columns", entry.size.0)?;
@@ -609,6 +606,19 @@ static SOURCES: LazyLock<Mutex<ByteLru<Arc<[u8]>>>> = LazyLock::new(|| Mutex::ne
 pub fn graphic(key: &str) -> Option<Graphic> {
     let cache = CACHE.lock().ok()?;
     cache.get(key)?.graphic.clone()
+}
+
+pub fn graphic_animated(key: &str) -> bool {
+    cache_animated(key).unwrap_or(false)
+}
+
+pub(crate) fn cache_animated(key: &str) -> Option<bool> {
+    let cache = CACHE.lock().ok()?;
+    cache.get(key).map(|entry| entry.animated)
+}
+
+pub(crate) fn has_source(key: &str) -> bool {
+    SOURCES.lock().is_ok_and(|sources| sources.contains(key))
 }
 
 /// A layout probe must neither read a file nor promote the entire transcript
@@ -1305,8 +1315,9 @@ mod tests {
         );
         let entry = preview(&gif).unwrap();
         assert!(entry.animated);
+        assert!(graphic_animated(&entry.key));
         let table = preview_table(&lua, &entry)?;
-        assert!(table.get::<bool>("animated")?);
+        assert_eq!(table.get::<Option<bool>>("animated")?, None);
         assert!(source(&entry.key).is_some());
         assert!(reuse_image(&entry.key));
 
@@ -1362,7 +1373,13 @@ mod tests {
         );
         let still_entry = preview(&still).unwrap();
         assert!(!still_entry.animated);
+        assert!(!graphic_animated(&still_entry.key));
         assert!(decode_animation(&still).is_none());
+        let still_table = preview_table(&lua, &still_entry)?;
+        let still_poll = frames_image(&lua, Value::Table(still_table))?;
+        let (done, anim) = still_poll.call::<(bool, Option<Table>)>(())?;
+        assert!(done && anim.is_none());
+        assert!(jobs.try_recv().is_err());
 
         SOURCES.lock().unwrap().remove(&entry.key);
         assert!(!reuse_image(&entry.key));

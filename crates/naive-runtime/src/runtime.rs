@@ -65,7 +65,7 @@ pub struct Runtime {
     pub(crate) passive_targets: Vec<Vec<crate::float::Target>>,
     /// Pixels per cell of the terminal in use.
     pub(crate) cell: Option<(u16, u16)>,
-    pub(crate) had_pending_graphics: bool,
+    pub(crate) had_visible_graphics: bool,
     discovery: Option<Function>,
     discoveries: HashMap<u64, Function>,
     lookups: HashMap<naive_client::Uuid, (Function, Option<ToolReader>)>,

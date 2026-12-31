@@ -9,8 +9,8 @@ end
 local reader = naive.headless.new({ width = 100, height = 24, cwd = ".", cell = { 9, 18 } })
 reader:open("screens")
 reader:lua([[
-  missing = {}
-  naive.image.on_missing = function(rows) missing = rows end
+  visible = {}
+  naive.image.on_visible = function(rows) visible = rows end
   naive.transcript.bodies.message = function()
     local entries = {}
     for index = 1, 129 do
@@ -25,22 +25,22 @@ reader:lua([[
 ]])
 reader:submit("Inspect")
 reader:notify("reply", { session = 1, text = ("a"):rep(129) .. " ![Before](one%20shot.png)" })
-reader:lua('assert(missing["129"] and missing["1"] == nil)')
+reader:lua('assert(visible["129"] and visible["129"].missing and visible["1"] == nil)')
 reader:feed("<Esc>gg")
-reader:lua('assert(missing["1"] and missing["129"] == nil)')
+reader:lua('assert(visible["1"] and visible["1"].missing and visible["129"] == nil)')
 reader:feed("G")
-reader:lua('assert(missing["129"] and missing["1"] == nil)')
+reader:lua('assert(visible["129"] and visible["129"].missing and visible["1"] == nil)')
 reader:lua([[
-  assert(missing["116"])
+  assert(visible["116"] and visible["116"].missing)
   uncover = naive.ui.float { focusable = false, width = 100, height = 10, y = 0, view = naive.ui.text("Panel") }
 ]])
-reader:lua('assert(missing["129"] and missing["116"] == nil)')
+reader:lua('assert(visible["129"] and visible["129"].missing and visible["116"] == nil)')
 reader:lua("uncover()")
-reader:lua('assert(missing["116"])')
+reader:lua('assert(visible["116"] and visible["116"].missing)')
 reader:feed("i/")
-reader:lua('assert(missing["116"] and missing["129"] == nil)')
+reader:lua('assert(visible["116"] and visible["116"].missing and visible["129"] == nil)')
 reader:feed("<BS>")
-reader:lua('assert(missing["116"] and missing["129"])')
+reader:lua('assert(visible["116"] and visible["116"].missing and visible["129"] and visible["129"].missing)')
 
 local app = reply("![Before](one%20shot.png) v1\n\n[After](two.PNG)\n\nDone")
 local screen = app:screen()
@@ -624,5 +624,91 @@ do
 
   anim:feed("<Esc>")
   assert(not anim:screen():find("Esc close", 1, true), anim:screen())
+
+  local cold_gif1 = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\255\0"
+    .. "\33\255\11NETSCAPE2.0\3\1\0\0\0"
+    .. "\33\249\4\0\5\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0"
+    .. "\33\249\4\0\5\0\0\0,\0\0\0\0\1\0\1\0\0\2\2L\1\0;"
+  local cold_gif2 = "GIF89a\1\0\1\0\128\0\0\0\255\0\0\0\255"
+    .. "\33\255\11NETSCAPE2.0\3\1\0\0\0"
+    .. "\33\249\4\0\5\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0"
+    .. "\33\249\4\0\5\0\0\0,\0\0\0\0\1\0\1\0\0\2\2L\1\0;"
+  local f1 = assert(io.open("screens/cold_spin1.gif", "wb"))
+  f1:write(cold_gif1)
+  f1:close()
+  local f2 = assert(io.open("screens/cold_spin2.gif", "wb"))
+  f2:write(cold_gif2)
+  f2:close()
+
+  local cold_inline = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
+  cold_inline:open("screens")
+  cold_inline:lua([[
+    local images = require("naive.images")
+    local h = "3adfcd4bf77726bd7958b0026232323d25c4e9c3cbd9a085b9ad7e3217683c4f"
+    assert(not naive.image.cached(h))
+    local saved = { graphic = h, width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" }
+    naive.transcript.bodies.message = function(item, view)
+      local text = view.text()
+      local offset = assert(text:find(")", 1, true))
+      local entry = { offset = offset, path = "screens/cold_spin1.gif", thumbnail = saved }
+      return {
+        format = "markdown",
+        images = { {
+          offset = offset,
+          thumbnail = images.resolve(saved, images.entry_source(entry, ".", function()
+            return images.markdown_links(text)
+          end)),
+        } },
+        columns = 88, rows = 22,
+      }
+    end
+  ]])
+  cold_inline:submit("Reopen persisted gif")
+  cold_inline:notify("reply", { session = 1, text = "![Spin](cold_spin1.gif)" })
+  local cold_seen, cold_distinct = {}, 0
+  for _ = 1, 80 do
+    local _, layers = cold_inline:native()
+    if #layers == 1 and not cold_seen[layers[1].png] then
+      cold_seen[layers[1].png] = true
+      cold_distinct = cold_distinct + 1
+      if cold_distinct >= 2 then
+        break
+      end
+    end
+    cold_inline:wait(25)
+  end
+  assert(cold_distinct >= 2, "Persisted cold GIF without animated flag did not recover and animate inline")
+
+  local cold_viewer = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
+  cold_viewer:open("screens")
+  cold_viewer:lua([[
+    local h = "7aa5a23c8b98d6535f3f714a13f97f256c4f8627d7bcf04268d816e835efa621"
+    assert(not naive.image.cached(h))
+    naive.windows.session = function() return 1 end
+    naive.sessions.turns = function()
+      return { { items = { {
+        kind = "message",
+        text = "![Spin](cold_spin2.gif)",
+        data = { images = { {
+          offset = 24, path = "cold_spin2.gif",
+          thumbnail = { graphic = h, width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==" },
+        } } },
+      } } } }
+    end
+  ]])
+  cold_viewer:feed(":images<CR>")
+  local cold_loaded = false
+  for _ = 1, 80 do
+    local screen = cold_viewer:screen()
+    if screen:find("Space pause", 1, true) and (screen:find("1/2", 1, true) or screen:find("2/2", 1, true)) then
+      cold_loaded = true
+      break
+    end
+    cold_viewer:wait(25)
+  end
+  assert(cold_loaded, "Fullscreen viewer did not animate unrendered persisted GIF\n" .. cold_viewer:screen())
+
   os.remove("screens/spin.gif")
+  os.remove("screens/cold_spin1.gif")
+  os.remove("screens/cold_spin2.gif")
 end

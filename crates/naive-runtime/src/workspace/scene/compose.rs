@@ -87,23 +87,35 @@ impl Workspace for Runtime {
     fn resolve_graphics(
         &mut self,
         app: &mut App,
-        visible: &mut std::collections::BTreeMap<String, Option<std::sync::Arc<naive_ui::Graphic>>>,
+        visible: &mut std::collections::BTreeMap<String, naive_ui::VisibleGraphic>,
     ) {
-        if visible.is_empty() && !self.had_pending_graphics {
+        if visible.is_empty() && !self.had_visible_graphics {
             return;
         }
-        self.had_pending_graphics = !visible.is_empty();
+        self.had_visible_graphics = !visible.is_empty();
         let result = rendering(&self.lua, || {
-            let pending = self.lua.create_table_with_capacity(0, visible.len())?;
-            for (key, slot) in visible {
-                if let Some(data) = naive_media::graphic(key) {
-                    *slot = Some(std::sync::Arc::new(png(key.clone(), data)));
+            let rows = self.lua.create_table_with_capacity(0, visible.len())?;
+            for (key, entry) in visible {
+                let mut missing = false;
+                let mut animated = entry.animated;
+                if entry.pending {
+                    if let Some(data) = naive_media::graphic(key) {
+                        entry.resolved = Some(std::sync::Arc::new(png(key.clone(), data)));
+                    } else {
+                        missing = true;
+                    }
                 }
-                pending.raw_set(key.as_str(), slot.is_none())?;
+                if !missing && !animated {
+                    animated = naive_media::graphic_animated(key);
+                }
+                let info = self.lua.create_table_with_capacity(0, 2)?;
+                info.raw_set("missing", missing)?;
+                info.raw_set("animated", animated)?;
+                rows.raw_set(key.as_str(), info)?;
             }
             self.lent
                 .get::<Function>("image_visibility")?
-                .call::<()>(pending)
+                .call::<()>(rows)
         });
         if let Err(error) = result {
             app.notify(format!("Lua · {error}"));

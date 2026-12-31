@@ -1192,7 +1192,7 @@
 ---@field syntax {search: fun(text: string): Naive.StyledLine[], shell: fun(text: string, width?: integer): Naive.StyledLine[], highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[], language: fun(path?: string): string}
 ---@field fuzzy Naive.Fuzzy
 ---@field markdown Naive.Markdown
----@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{path: string, key?: string}|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), frames: (fun(source: string|Naive.Thumbnail|Naive.ImageSource|{path: string, key?: string}|{graphic: string}): Naive.ImageAnimation?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Decode, original and frames suspend the calling action.
+---@field image {on_visible?: (fun(rows: table<string, Naive.VisibleImage>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{path: string, key?: string}|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), frames: (fun(source: string|Naive.Thumbnail|Naive.ImageSource|{path: string, key?: string}|{graphic: string, path?: string, key?: string}): Naive.ImageAnimation?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Decode, original and frames suspend the calling action.
 ---@field now_ms fun(): integer Monotonic milliseconds since startup, frozen within a single render pass.
 ---@field transcript Naive.Transcript
 ---@field remote Naive.Remote
@@ -1265,10 +1265,13 @@
 ---@field path string
 ---@field key string Identifies the file version measured by the worker.
 
+---@class Naive.VisibleImage
+---@field missing boolean True when the preview PNG is not yet in memory for a terminal that draws graphics.
+---@field animated boolean True when the cached graphic contains multiple animation frames or is currently displaying one.
+
 ---@class Naive.Thumbnail
 ---@field source? Naive.ImageSource Decode this source to replace a placeholder.
 ---@field graphic? string|Naive.OriginalImage Opaque handle to the preview in the workspace cache, or to pixels from `naive.image.original` / `naive.image.frames`.
----@field animated? boolean True when the decoded source contains multiple animation frames.
 ---@field width integer Original width.
 ---@field height integer Original height.
 ---@field columns integer Sample width.
