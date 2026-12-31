@@ -87,6 +87,15 @@ t.it("uses Neovim syntax and visual colors and resolves the short names", functi
   end
 end)
 
+t.it("uses the native surface for sidebar sections only in Rosé Pine Main", function()
+  naive.colorscheme("rose-pine")
+  t.eq(hl.get("surface").bg, hl.get("sidebar.section").bg)
+  for _, name in ipairs({ "rose-pine-moon", "rose-pine-dawn" }) do
+    naive.colorscheme(name)
+    assert(hl.get("sidebar.section").bg ~= hl.get("surface").bg)
+  end
+end)
+
 t.it("shows selected text on every background it can have", function()
   local rgb = require("naive.ui.color").rgb
   for name in pairs(require("naive.ui.schemes")) do
