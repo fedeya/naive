@@ -87,8 +87,10 @@ return function(ctx)
   for _, section in ipairs(plan.sections) do
     local folded = section.target and organize.folded(section.target)
     if section.label then
-      list[#list + 1] = rows.heading("section:" .. section.id, section.target,
-        ui.span(section.label, section.style or "muted"), #section.sessions, { right = section_marks(section) })
+      local row = rows.heading("section:" .. section.id, section.target,
+        ui.span(section.label, section.style or "text", true), #section.sessions, { right = section_marks(section) })
+      row.background = "surface"
+      list[#list + 1] = row
     end
     for _, session in ipairs(section.sessions) do
       if session.active or not folded then
@@ -117,6 +119,12 @@ return function(ctx)
       pickers.new_session()
     end
   end
+  local padded = ctx.height >= 10
+  local function header(span)
+    local line = { span, background = "panel" }
+    if padded then return { { background = "panel" }, line } end
+    return { line }
+  end
   local divider
   if ctx.height >= 8 then
     divider = ui.text(function(width)
@@ -134,10 +142,10 @@ return function(ctx)
         elseif #plan.projects > 1 then
           title.on_click = rows.pick_project
         end
-        return { { title, background = "panel" } }
+        return header(title)
       end, { dim_with = reader }),
-      ui.text({ { button, background = "panel" } }, { width = 3, dim_with = reader }),
-      height = 1,
+      ui.text(header(button), { width = 3, dim_with = reader }),
+      height = padded and 2 or 1,
     },
     divider,
     document,

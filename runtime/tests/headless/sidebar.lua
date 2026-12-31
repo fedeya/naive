@@ -7,6 +7,10 @@ local function session(path, prompt, result)
   if result then app:notify(result, { session = count, text = "Run cargo test?" }) end
 end
 local function shows(text) return app:screen():find(text, 1, true) ~= nil end
+local function heading(text)
+  return app:screen():match("^ +│[^\n]*\n  " .. text)
+end
+
 local function cursor()
   return (app:lua([[
     local list = naive.ui.cursor().list
@@ -23,22 +27,22 @@ app:feed("<Esc>")
 assert(shows("Write the docs") and shows("Fix the parser") and shows("▾ Working  1") and shows("Run the tests"), app:screen())
 
 app:feed("]p")
-assert(app:screen():match("^  ‹ beta  1") and shows("Write the docs") and not shows("Fix the parser"), app:screen())
+assert(heading("‹ beta  1") and shows("Write the docs") and not shows("Fix the parser"), app:screen())
 assert(app:inspect().session == 2)
 app:feed("[p")
-assert(app:screen():match("^  ‹ alpha  2") and shows("Fix the parser") and shows("Run the tests") and not shows("Write the docs"), app:screen())
+assert(heading("‹ alpha  2") and shows("Fix the parser") and shows("Run the tests") and not shows("Write the docs"), app:screen())
 
 app:feed("<C-h>-")
-assert(app:screen():match("^  Sessions  3") and shows("Write the docs") and shows("Fix the parser"), app:screen())
+assert(heading("Sessions  3") and shows("Write the docs") and shows("Fix the parser"), app:screen())
 app:feed("gg.")
-assert(app:screen():match("^  ‹ beta  1") and shows("Write the docs") and not shows("Fix the parser"), app:screen())
+assert(heading("‹ beta  1") and shows("Write the docs") and not shows("Fix the parser"), app:screen())
 assert(app:inspect().session == 2)
 
 app:feed("]s")
-assert(app:inspect().session == 3 and app:screen():match("^  ‹ beta  1"), app:screen())
+assert(app:inspect().session == 3 and heading("‹ beta  1"), app:screen())
 
 app:feed("<C-h>-")
-assert(app:screen():match("^  Sessions  3"), app:screen())
+assert(heading("Sessions  3"), app:screen())
 app:feed("Gk<CR>")
 assert(shows("▸ Working  1") and not shows("Run the tests"), app:screen())
 app:feed("<CR>")
@@ -59,12 +63,12 @@ assert(shows("▸ Settled  1") and not shows("Fix the parser"), app:screen())
 app:feed("p")
 assert(app:screen():find("Filter sidebar", 1, true) and app:screen():find("beta", 1, true), app:screen())
 app:feed("<CR>")
-assert(app:screen():match("^  ‹ "), app:screen())
+assert(heading("‹ "), app:screen())
 app:feed("s")
 assert(cursor() == "settled 1", cursor())
 assert(app:screen():find("Fix the parser[^\n]*\n  alpha"), app:screen())
 app:feed("-")
-assert(app:screen():match("^  Sessions  2"), app:screen())
+assert(heading("Sessions  2"), app:screen())
 app:feed("s")
 assert(cursor():match("^sessions "), cursor())
 
@@ -90,7 +94,7 @@ for _, split in ipairs({ false, true }) do
   local screen = reader:screen()
   assert(screen:find("Update billing[^\n]*\n  Project root[^\n]*\n[^\n]*Working  2[^\n]*\n[^\n]*! Run tests"), screen)
   if split then
-    assert(screen:match("^[^\n]*\n " .. string.rep("─", 28) .. " │[^\n]*\n! Run tests"), screen)
+    assert(screen:match("^[^\n]*\n[^\n]*\n " .. string.rep("─", 28) .. " │[^\n]*\n! Run tests"), screen)
   end
   reader:feed(split and "[s" or "]s")
   assert(reader:inspect().session == (split and 1 or 2), reader:screen())
@@ -117,11 +121,11 @@ local tabs = naive.headless.new({ width = 100, height = 24 })
 tabs:open("/work/alpha")
 tabs:feed("<Esc><prefix>c<prefix>[")
 tabs:drag(30, 0, 40, 0)
-assert(tabs:screen():match("^  Sessions [^\n]*│  1: Agent    2: shell"), tabs:screen())
+assert(tabs:screen():match("^ +│  1: Agent    2: shell[^\n]*\n  Sessions "), tabs:screen())
 tabs:click(56, 0)
 assert(tabs:inspect().mode == "Terminal", tabs:screen())
 tabs:resize(65, 24)
-assert(tabs:screen():match("^  Sessions [^\n]*│  1: Agent    2: shell"), tabs:screen())
+assert(tabs:screen():match("^ +│  1: Agent    2: shell[^\n]*\n  Sessions "), tabs:screen())
 
 local layout = naive.headless.new({ width = 114, height = 24 })
 layout:open("/work/alpha")

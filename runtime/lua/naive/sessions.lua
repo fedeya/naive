@@ -572,12 +572,12 @@ function M.arrange(sessions)
   end
   if #older > 0 then
     sections[#sections + 1] = {
-      id = "older", label = M.older.name, style = "muted", target = M.older, sessions = flatten_families(older),
+      id = "older", label = M.older.name, style = "text", target = M.older, sessions = flatten_families(older),
     }
   end
   if #working > 0 then
     sections[#sections + 1] = {
-      id = "working", label = M.working.name, style = "muted", target = M.working, sessions = flatten_families(working),
+      id = "working", label = M.working.name, style = "text", target = M.working, sessions = flatten_families(working),
     }
   end
 
