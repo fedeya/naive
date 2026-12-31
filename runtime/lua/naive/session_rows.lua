@@ -44,7 +44,14 @@ local function checkout(session, branches)
   if projects.key(session) == "" then return "No project" end
   if session.ready == false then return session.setup_step or "Pending setup" end
   local path = session.cwd
-  if branches and branches[path] then return branches[path] end
+  local dir = path
+  while branches and dir do
+    local branch = branches[dir]
+    if branch then return branch end
+    if branch == false or dir == "/" then break end
+    dir = dir:match("^(.*)/[^/]*$")
+    if dir == "" then dir = "/" end
+  end
   if path and path ~= session.root then return path:match("([^/]+)/?$") or path end
   return "Project root"
 end
@@ -77,7 +84,7 @@ end
 
 ---The row of a session. Its ID is the session's as a string.
 ---@param session Naive.Session
----@param opts? {indent?: string, right?: Naive.Span[], project_labels?: table<string, boolean>, branches?: table<string, string>, sessions?: Naive.Session[]} Pass every session to add what plugins show.
+---@param opts? {indent?: string, right?: Naive.Span[], project_labels?: table<string, boolean>, branches?: table<string, string|false>, sessions?: Naive.Session[]} Pass every session to add what plugins show. Map worktree roots to branch names or false for detached worktrees.
 ---@return Naive.SessionRow
 function M.session(session, opts)
   opts = opts or {}

@@ -369,3 +369,34 @@ do
   app:feed(".")
   assert(app:screen():find("Review changes[^\n]*\n    feature one"), app:screen())
 end
+
+do
+  local app = naive.headless.new { width = 100, height = 24 }
+  app:open("/repo/packages/app")
+  app:lua([[
+    local system = naive.host.system
+    naive.host.system = function(cmd, opts, ...)
+      if cmd[2] ~= "worktree" then return system(cmd, opts, ...) end
+      assert(opts.cwd == "/repo/packages/app")
+      return { code = 0, stdout = "worktree /repo\0branch refs/heads/main\0\0"
+        .. "worktree /repo/trees/feature\0branch refs/heads/feature/parser\0\0"
+        .. "worktree /repo/trees/pinned\0detached\0\0" }
+    end
+  ]])
+  app:submit("Check main")
+  app:notify("reply", { session = 1, text = "Done" })
+  for i, dir in ipairs { "feature", "feature-extra", "pinned" } do
+    app:lua(([[
+      naive.sessions.create({ project = "/repo/packages/app", cwd = "/repo/trees/%s/packages/app" })
+    ]]):format(dir))
+    app:submit("Check " .. dir)
+    app:notify("reply", { session = i + 1, text = "Done" })
+  end
+  app:feed("<Esc><C-h>")
+  app:wait(50)
+  local screen = app:screen()
+  assert(screen:find("Check feature [^\n]*\n    feature/parser"), screen)
+  assert(screen:find("Check main[^\n]*\n    main"), screen)
+  assert(screen:find("Check feature%-extra[^\n]*\n    main"), screen)
+  assert(screen:find("Check pinned[^\n]*\n    app"), screen)
+end

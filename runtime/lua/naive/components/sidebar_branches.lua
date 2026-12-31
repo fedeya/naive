@@ -20,6 +20,7 @@ local function refresh(repo)
     local tree = field:match("^worktree (.+)$")
     if tree then
       path = tree
+      branches[path] = false
     elseif path then
       local name = field:match("^branch refs/heads/(.+)$")
       if name then
