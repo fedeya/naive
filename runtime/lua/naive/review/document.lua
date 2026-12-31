@@ -217,14 +217,14 @@ function M.mount(pr, width)
     pr.prepare(pr.id, pr)
     return ui.text({ { ui.span("Loading pull request…", "muted") } }, { dim_with = pr.reader })
   end
-  local margin = pr.tab == "Comments" and ((width or 0) >= 64 and 3 or 2) or 0
+  local size = pr.tab == "Comments" and ((width or 0) >= 64 and 3 or 2)
   local decorate = (doc.needs_decorate or (pr.tab ~= "Diff" and pr.tab ~= "Reading"))
       and function(pos, width, cell)
         local row = render.lookup_row(doc, pos)
         if row.code_block then
           markdown.resolve(row.code_block.language, row.code_block.text)
         end
-        local style = frames.decorate(row, pos, width, margin)
+        local style = size and frames.decorate(row, pos, width, size) or nil
         if pos.padding then
           return style
         end
@@ -245,7 +245,7 @@ function M.mount(pr, width)
     or nil
   return ui.document {
     key = "review",
-    margin = margin,
+    gutters = size and frames.gutters(doc.targets, size) or nil,
     background = pr.tab == "Comments" and "base" or nil,
     title = "Pull request",
     buffer = doc.buffer,

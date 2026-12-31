@@ -3473,7 +3473,7 @@ fn document_row_tracks_wrapping_and_viewport_bounds() {
 }
 
 #[test]
-fn document_margin_decorations_follow_wraps_and_padding_without_moving_source() {
+fn document_gutters_follow_wraps_and_padding_without_moving_source() {
     let config = parse(r#"
         local ui = naive.ui
         local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "edges")
@@ -3482,27 +3482,74 @@ fn document_margin_decorations_follow_wraps_and_padding_without_moving_source() 
           {id="b", parent="a", lines={{id="line",text="hidden"}}}
         })
         ui.root(function()
-          return ui.document{key="edges",buffer=b,margin=2,decorate=function(pos)
-            assert(pos.folded)
-            return {left_margin=ui.span(pos.padding or "|"),right_margin={ui.span("!"),ui.span("|")}}
-          end}
+          return ui.document{
+            key="edges", buffer=b,
+            prepare=function(widths) assert(widths[1]==36) end,
+            gutters={
+              {side="left", width=1, render=function(pos, size, width)
+                assert(pos.folded and size==1 and width==36)
+                assert(pos.first==(pos.padding=="top") and pos.last==(pos.padding=="bottom"))
+                return ui.span(pos.padding or (pos.wrapped and "+" or "|"))
+              end},
+              {side="right", width=1, render=function() return ui.span("!") end},
+              {side="left", width=2, render=function() return {ui.span("1"),ui.span(" ")} end},
+            },
+          }
         end)
     "#).unwrap();
     let mut runtime = config.runtime;
     let mut app = App::default();
     let view = runtime.compose(&mut app, 40, 8)[0].document().unwrap();
+    assert_eq!((view.left_inset, view.right_inset), (3, 1));
     let rows = &view.rows;
     assert_eq!(rows.len(), 4);
     assert_eq!(
         rows.iter()
-            .map(|r| r.left_margin[0].text.as_str())
+            .map(|r| r.gutters[0].spans[0].text.as_str())
             .collect::<Vec<_>>(),
-        ["top", "|", "|", "bottom"]
+        ["top", "|", "+", "bottom"]
     );
-    assert_eq!(rows[2].right_margin[1].text, "|");
+    assert_eq!(rows[2].gutters[1].column, 39);
+    assert_eq!(rows[2].gutters[2].column, 1);
+    assert_eq!(rows[2].gutters[2].spans[1].text, " ");
     assert_eq!(rows[1].geometry.cells[0], (0..1, 0..1));
     assert_eq!(rows[2].geometry.cells[0].0, 0..1);
     assert_eq!(rows[2].geometry.byte, 36);
+}
+
+#[test]
+fn narrow_gutters_keep_a_source_cell_and_skip_columns_that_do_not_fit() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "columns")
+        b:replace({{id="a",gap=1,lines={{id="line",text="xy"}}}})
+        ui.root(function()
+          return ui.document{
+            key="columns",buffer=b,margin=1,
+            gutters={
+              {side="right",width=8,render=function(pos,size,width)
+                assert(size==2 and width==1)
+                if pos.first then return ui.span("!") end
+              end},
+              {side="left", width=2, render=function() error("invisible column") end},
+            },
+            decorate=function(pos,width)
+              assert(width==1 and pos.last==pos.wrapped and not pos.folded)
+              return {extend=10}
+            end,
+          }
+        end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    let view = runtime.compose(&mut app, 5, 6)[0].document().unwrap();
+    assert_eq!((view.left_inset, view.right_inset), (1, 3));
+    assert_eq!(view.rows.len(), 3);
+    assert!(view.rows[0].gutters.is_empty());
+    assert_eq!(view.rows[1].gutters[0].column, 2);
+    assert_eq!(view.rows[1].gutters[0].width, 2);
+    assert!(view.rows[2].gutters.is_empty());
+    assert_eq!(view.rows[2].geometry.byte, 1);
 }
 
 #[test]

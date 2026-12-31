@@ -21,15 +21,19 @@ pub fn draw(
         return;
     }
     navigation(hits, panel, area, view.generation, view.searching);
-    let area = area.inner(ratatui::layout::Margin::new(view.margin, 0));
+    let outer = area;
+    let left = view.left_inset.min(area.width);
+    let area = Rect::new(
+        area.x + left,
+        area.y,
+        (area.width - left).saturating_sub(view.right_inset),
+        area.height,
+    );
     let dragging = hits.document_drag == Some((panel, view.drag_id));
     for (row, rect) in view.rows.iter().zip(area.rows()) {
         let bg = palette.bg(row.line.background.as_deref().unwrap_or(background));
-        let left = rect.x.saturating_sub(row.extend);
-        let right = rect
-            .right()
-            .saturating_add(row.extend)
-            .min(frame.area().right());
+        let left = rect.x.saturating_sub(row.extend).max(outer.x);
+        let right = rect.right().saturating_add(row.extend).min(outer.right());
         let mut band = Rect::new(left, rect.y, right.saturating_sub(left), 1);
         if row.background_start > 0 {
             let start = rect.x.saturating_add(row.background_start).min(right);
@@ -37,16 +41,25 @@ pub fn draw(
             band.width = right.saturating_sub(start);
         }
         frame.render_widget(Block::new().bg(bg), band);
-        for (x, spans) in [
-            (rect.x.saturating_sub(view.margin), &row.left_margin),
-            (rect.right(), &row.right_margin),
-        ] {
-            if !spans.is_empty() {
-                frame.render_widget(palette.line(spans), Rect::new(x, rect.y, view.margin, 1));
-            }
+        for gutter in &row.gutters {
+            let slot = Rect::new(
+                outer.x.saturating_add(gutter.column),
+                rect.y,
+                gutter.width,
+                1,
+            )
+            .intersection(outer);
+            frame.render_widget(palette.line(&gutter.spans), slot);
+            let column = if slot.x < rect.x {
+                0
+            } else {
+                rect.width.saturating_sub(1)
+            };
+            hits.targets
+                .push((slot, Command::ClickItem(panel, row.key.clone(), column)));
         }
         frame.render_widget(palette.line(&row.line.spans), rect);
-        let indicator = if view.margin > 0
+        let indicator = if view.left_inset > 0
             && row.geometry.row_index.is_some()
             && row
                 .line
@@ -199,7 +212,8 @@ mod tests {
         let panel = naive_client::App::default().panels.prompt();
         let key = naive_client::ItemId::Integer(1);
         let mut view = DocumentView {
-            margin: 0,
+            left_inset: 0,
+            right_inset: 0,
             top: 0,
             following: false,
             drag_id: 1,
@@ -212,8 +226,7 @@ mod tests {
                 background_start: 0,
                 underlines: vec![],
                 extend: 0,
-                left_margin: Box::default(),
-                right_margin: Box::default(),
+                gutters: vec![],
                 selection: None,
                 cursor: None,
                 matches: vec![],
@@ -308,7 +321,8 @@ mod tests {
         let panel = naive_client::App::default().panels.prompt();
         let key = naive_client::ItemId::Integer(1);
         let view = DocumentView {
-            margin: 1,
+            left_inset: 1,
+            right_inset: 1,
             top: 0,
             following: false,
             drag_id: 1,
@@ -321,14 +335,17 @@ mod tests {
                 background_start: 20,
                 underlines: vec![0..20, 21..30],
                 extend: 5,
-                left_margin: Box::new([naive_ui::Span {
-                    text: "L!".into(),
-                    ..Default::default()
-                }]),
-                right_margin: Box::new([naive_ui::Span {
-                    text: "R!".into(),
-                    ..Default::default()
-                }]),
+                gutters: [(0, "L!"), (4, "R!")]
+                    .into_iter()
+                    .map(|(column, text)| naive_ui::DocumentGutter {
+                        column,
+                        width: 1,
+                        spans: Box::new([naive_ui::Span {
+                            text: text.into(),
+                            ..Default::default()
+                        }]),
+                    })
+                    .collect(),
                 selection: Some(0..20),
                 cursor: Some(0..20),
                 matches: vec![],

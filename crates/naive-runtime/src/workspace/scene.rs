@@ -742,7 +742,7 @@ impl Scene {
                 && let Some(f) = doc.node.get::<Option<Function>>("prepare")?
                 && requested.as_ref().is_none_or(|job| job == &f)
             {
-                let width = doc.inner(source.bounds)?.0.width;
+                let width = doc.inner_width(source.bounds)?;
                 let view = lua.create_table()?;
                 view.set("key", doc.key.as_str())?;
                 view.set("height", source.bounds.height)?;

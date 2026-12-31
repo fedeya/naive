@@ -143,14 +143,18 @@ return function(ctx)
   end
 
   local height = math.min(1 + #item.actions, 4, math.max(1, ctx.height - 7))
-  local rows = {}
+  local rows, hints, columns = {}, {}, 2
   for i, action in ipairs(item.actions) do
     local key = shortcut(action.id)
+    local size = key and width(key) + 3
+    if size and size <= ctx.width - 8 then
+      columns = math.max(columns, size)
+      hints[action.id] = ui.span("  " .. key, "warning")
+    end
     local label = action.label .. (height == 1 and " · " .. title or "")
     local detail = action.detail and "  " .. action.detail:gsub("%s+", " ") or ""
     rows[i] = {
       id = action.id, copy = action.label .. detail,
-      prefix = { ui.span("  " .. (key and key .. " " or ""), "warning") },
       text = { ui.span(label, "warning"), ui.span(detail, "muted") },
       on_activate = function() naive.requests.respond(item, action.id) end,
     }
@@ -158,8 +162,10 @@ return function(ctx)
   local key = ("requests/%d/%d/%s"):format(ctx.session.id, item.turn, item.id)
   local view = lists.view(ctx.session.conversation, "requests", keys)
   local reader = ctx.window and ctx.window:key(key) or key
+  local blank = ui.span("  ")
   local document = view:document(rows, {
     key = key, reader = reader, title = "Requests", cursorline = "picker.selected",
+    gutters = { { side = "left", width = columns, render = function(pos) return hints[pos.item] or blank end } },
     on_hidden = function() view:clear() end,
   })
   if height == 1 then

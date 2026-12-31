@@ -35,45 +35,81 @@ local function rule(n)
   return ("─"):rep(math.max(0, n))
 end
 
-function M.decorate(row, pos, width, margin)
-  if margin == 0 then
+local edges = {
+  top = { "╭", "╮" },
+  reply = { "╭", "╮" },
+  join = { "├", "┤" },
+  body = { "│", "│" },
+  bottom = { "╰", "╯" },
+}
+
+local function edge(row, pos)
+  if not row.frame or pos.folded and row.edge == "top" then
     return
   end
+  if pos.padding == "bottom" and pos.last and (not row.close_when_folded or pos.folded) then
+    return "bottom"
+  end
+  return pos.first and row.edge or "body"
+end
+
+function M.gutters(rows, size)
+  local function left(pos, width)
+    local row = rows[pos.item]
+    local kind = edge(row, pos)
+    if not kind then
+      return
+    end
+    local corner = edges[kind][1]
+    if row.frame == "reply" and width > 1 then
+      local marker = kind == "reply" and "↳" or " "
+      return { span(marker .. (" "):rep(width - 2), "muted"), span(corner, "border") }
+    end
+    local fill = kind == "body" and (" "):rep(width - 1) or rule(width - 1)
+    if kind == "top" and width > 2 then
+      fill = rule(width - 2) .. " "
+    end
+    return span(corner .. fill, "border")
+  end
+
+  local function right(pos, width, columns)
+    local row = rows[pos.item]
+    local kind = edge(row, pos)
+    if not kind then
+      return
+    end
+    local solid = kind == "bottom" or (kind ~= "body" and columns > (row.used or 0))
+    local fill = solid and rule(width - 1) or (" "):rep(width - 1)
+    return span(fill .. edges[kind][2], "border")
+  end
+
+  return {
+    { side = "left", width = size, render = left },
+    { side = "right", width = size, render = right },
+  }
+end
+
+function M.decorate(row, pos, width, size)
   local activity = row.line.activity
   local room = width - (row.used or 0)
   if activity and naive.str.width(activity) + 3 > room then
     activity = nil
   end
-  if not row.frame or pos.folded and row.edge == "top" then
+  local kind = edge(row, pos)
+  if not kind then
     if activity then
       return { suffix = span((" "):rep(room - naive.str.width(activity) - 1) .. activity, "muted") }
     end
     return
   end
-  local inset = row.frame == "reply" and margin > 1
-  local bottom = pos.padding == "bottom" and (not row.close_when_folded or pos.folded)
-  local edge = not bottom and pos.byte == 0 and row.edge
-  local left, right = "│", "│"
-  local style = { extend = row.line.background and (margin - 1) or nil }
-  if bottom then
-    left, right = "╰", "╯"
-    style.suffix = span(rule(width), "border")
-  elseif edge then
-    left, right = edge == "join" and "├" or "╭", edge == "join" and "┤" or "╮"
+  if kind == "bottom" then
+    return { suffix = span(rule(width), "border") }
+  elseif kind ~= "body" then
     local tail = activity and (" " .. activity .. " ") or ""
-    style.suffix = { span(" " .. rule(room - naive.str.width(tail) - 1), "border"), span(tail, "muted") }
+    return { suffix = { span(" " .. rule(room - naive.str.width(tail) - 1), "border"), span(tail, "muted") } }
+  elseif row.line.background then
+    return { extend = size - 1 }
   end
-  local fill = (edge or bottom) and rule(margin - 1) or (" "):rep(margin - 1)
-  if inset then
-    local marker = edge and ("↳" .. (" "):rep(margin - 2)) or (" "):rep(margin - 1)
-    style.left_margin = { span(marker, "muted"), span(left, "border") }
-  else
-    local lead = edge == "top" and margin > 2 and (rule(margin - 2) .. " ") or fill
-    style.left_margin = span(left .. lead, "border")
-  end
-  local trail = edge and room <= 0 and (" "):rep(margin - 1) or fill
-  style.right_margin = span(trail .. right, "border")
-  return style
 end
 
 return M
