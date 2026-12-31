@@ -23,12 +23,13 @@ end
 ---@param ctx Naive.Context
 ---@return Naive.Node?
 return function(ctx)
-  local settled = organize.arranged(ctx).settled
+  local plan = organize.arranged(ctx)
+  local settled = plan.settled
   if #settled == 0 then return end
   local several, dupes = project_context(ctx.sessions)
   local section = organize.settled
   local folded = organize.folded(section)
-  local list = { rows.heading("section", section, ui.span(section.name, "muted"), #settled) }
+  local list = { filter = plan.filter, rows.heading("section", section, ui.span(section.name, "muted"), #settled) }
   for _, session in ipairs(settled) do
     if session.active or not folded then
       local _, label = organize.group(session)

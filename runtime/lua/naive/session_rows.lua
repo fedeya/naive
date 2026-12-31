@@ -103,8 +103,11 @@ end)
 ---@param ctx? table
 ---@param view? Naive.RowsView
 function M.leave_root(ctx, view)
-  local filter = view and view.rows.filter
-  if not filter and not (view and view.rows.rooted) then return end
+  local filter = (view and view.rows.filter) or (view and view.rows.rooted)
+  if not filter then
+    filter = organize.arrange(naive.sessions.list()).filter
+  end
+  if not filter then return end
   organize.root()
   if ctx and view and view.rows.root then view:jump(ctx, "project:" .. view.rows.root) end
 end

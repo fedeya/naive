@@ -516,6 +516,19 @@ end)
     cursor_state = nil
     local unfrozen = organize.arranged({ sessions = { s1_new, s2_new } })
     t.eq({ 1, 2 }, { unfrozen.sections[1].sessions[1].id, unfrozen.sections[1].sessions[2].id })
+
+    local win = { key = function(_, name) return "@window:9:" .. name end }
+    cursor_state = { list = "@window:9:sessions" }
+    local snap1 = { s1, s2 }
+    local side1 = organize.arranged({ sessions = snap1 })
+    local win1 = organize.arranged({ sessions = snap1, window = win })
+    t.eq({ 2, 1 }, { side1.sections[1].sessions[1].id, side1.sections[1].sessions[2].id })
+    t.eq({ 2, 1 }, { win1.sections[1].sessions[1].id, win1.sections[1].sessions[2].id })
+    local snap2 = { s1_new, s2_new }
+    local side2 = organize.arranged({ sessions = snap2 })
+    local win2 = organize.arranged({ sessions = snap2, window = win })
+    t.eq({ 1, 2 }, { side2.sections[1].sessions[1].id, side2.sections[1].sessions[2].id })
+    t.eq({ 2, 1 }, { win2.sections[1].sessions[1].id, win2.sections[1].sessions[2].id })
     naive.ui.cursor = orig_cursor
   end)
 

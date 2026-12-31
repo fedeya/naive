@@ -248,11 +248,11 @@ end
 ---@field sessions Naive.Session[] In the order of its sections.
 
 local folds = {}
-local frozen
+local frozen = {}
 
 ---Drop the focused sidebar's frozen order so the next frame re-sorts immediately.
 function M.unfreeze()
-  frozen = nil
+  frozen = {}
 end
 
 ---A computer in the sidebar.
@@ -588,18 +588,22 @@ function M.arrange(sessions)
   }
 end
 
-local function is_sidebar_focused(ctx)
-  local cursor = naive.ui and naive.ui.cursor and naive.ui.cursor()
-  if not cursor or not cursor.list then return false end
-  if ctx and ctx.window then return cursor.list == ctx.window:key("sessions") end
-  return cursor.list == "sessions"
+local function reader_key(ctx)
+  return ctx and ctx.window and ctx.window:key("sessions") or "sessions"
 end
 
+local function is_sidebar_focused(reader)
+  local cursor = naive.ui and naive.ui.cursor and naive.ui.cursor()
+  return cursor ~= nil and cursor.list == reader
+end
+
+---@param reader string
 ---@param plan Naive.SidebarPlan
 ---@return Naive.SidebarPlan
-local function apply_freeze(plan)
+local function apply_freeze(reader, plan)
   local filter_key = plan.filter and plan.filter.key or ""
-  if not frozen or frozen.filter ~= filter_key then
+  local state = frozen[reader]
+  if not state or state.filter ~= filter_key then
     local order = {}
     for _, section in ipairs(plan.sections) do
       local ids = {}
@@ -608,7 +612,7 @@ local function apply_freeze(plan)
         id = section.id, label = section.label, style = section.style, target = section.target, ids = ids,
       }
     end
-    frozen = { filter = filter_key, sections = order }
+    frozen[reader] = { filter = filter_key, sections = order }
     return plan
   end
 
@@ -618,7 +622,7 @@ local function apply_freeze(plan)
   end
 
   local placed, sections, by_id = {}, {}, {}
-  for _, saved in ipairs(frozen.sections) do
+  for _, saved in ipairs(state.sections) do
     local list = {}
     for _, id in ipairs(saved.ids) do
       if live[id] then
@@ -669,16 +673,17 @@ local plans = setmetatable({}, { __mode = "k" })
 ---@return Naive.SidebarPlan
 function M.arranged(ctx)
   local sessions = ctx.sessions
-  if not plans[sessions] then
-    local plan = M.arrange(sessions)
-    if is_sidebar_focused(ctx) then
-      plan = apply_freeze(plan)
-    else
-      frozen = nil
-    end
+  local plan = plans[sessions]
+  if not plan then
+    plan = M.arrange(sessions)
     plans[sessions] = plan
   end
-  return plans[sessions]
+  local reader = reader_key(ctx)
+  if is_sidebar_focused(reader) then
+    return apply_freeze(reader, plan)
+  end
+  frozen[reader] = nil
+  return plan
 end
 
 local outlines = setmetatable({}, { __mode = "k" })
