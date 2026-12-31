@@ -143,6 +143,23 @@ t.describe("Projects and sections in the sidebar", function()
     t.eq({ { "a", true, { "Needs you", { 1, 2, 3 } }, { "Idle", { 4 } } } }, (shape(sessions)))
   end)
 
+  t.it("inserts new descendants after their frozen siblings and before unrelated rows", function()
+    local original = naive.ui.document_state
+    naive.ui.document_state = function() return { focused = true } end
+    local function order(rows)
+      local plan = organize.arranged({ sessions = prepare(rows) })
+      return ids(plan.sections[1].sessions)
+    end
+    local spawn = { ["naive:subagent"] = "spawn" }
+    local function child(parent, status) return { parent = parent, links = spawn, status = status } end
+    t.eq({ 1, 3, 4, 5 }, order({ {}, child(1), { parent = 1 }, { parent = 1 }, {} }))
+    t.eq({ 1, 3, 4, 2, 6, 5 }, order({ {}, child(1), { parent = 1 }, { parent = 1 }, {}, child(2, "needs_input") }))
+    t.eq({ 1, 3, 7, 4, 2, 6, 5 }, order({
+      {}, child(1), { parent = 1 }, { parent = 1 }, {}, child(2, "needs_input"), child(3, "needs_input"),
+    }))
+    naive.ui.document_state = original
+  end)
+
   t.it("open the project of the current session and list the others by name", function()
     local projects, settled = shape {
       { root = "/z" }, { root = "/b", active = true }, { root = "/a", stage = "settled" }, { root = "/b" },

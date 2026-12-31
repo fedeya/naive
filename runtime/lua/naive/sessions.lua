@@ -67,6 +67,19 @@ function M.by_activity(a, b)
   return a.id > b.id
 end
 
+local function flatten_tree(roots, children)
+  local rows = {}
+  local function append(list, depth)
+    for _, session in ipairs(list) do
+      session.depth = depth
+      rows[#rows + 1] = session
+      if children[session.id] then append(children[session.id], depth + 1) end
+    end
+  end
+  append(roots, 0)
+  return rows
+end
+
 ---@param sessions Naive.Session[]
 local function nested(sessions)
   table.sort(sessions, M.by_activity)
@@ -82,16 +95,7 @@ local function nested(sessions)
     local list = session.parent and present[session.parent] and children[session.parent] or roots
     list[#list + 1] = session
   end
-  local rows = {}
-  local function append(list, depth)
-    for _, session in ipairs(list) do
-      session.depth = depth
-      rows[#rows + 1] = session
-      if children[session.id] then append(children[session.id], depth + 1) end
-    end
-  end
-  append(roots, 0)
-  return rows
+  return flatten_tree(roots, children)
 end
 
 ---@type table<Naive.Status, true>
@@ -595,44 +599,46 @@ local function apply_freeze(previous, plan)
   if not previous or previous == plan then return plan end
   if (previous.filter and previous.filter.key) ~= (plan.filter and plan.filter.key) then return plan end
 
-  local live = {}
-  for _, section in ipairs(plan.sections) do
-    for _, session in ipairs(section.sessions) do live[session.id] = session end
-  end
-
-  local sections, by_id = {}, {}
-  for _, saved in ipairs(previous.sections) do
-    local list = {}
-    for _, old in ipairs(saved.sessions) do
-      local id = old.id
-      if live[id] then
-        list[#list + 1] = live[id]
-        live[id] = nil
-      end
-    end
-    if #list > 0 then
-      local section = {
-        id = saved.id, label = saved.label, style = saved.style, target = saved.target, sessions = list,
-      }
-      sections[#sections + 1] = section
-      by_id[section.id] = section
-    end
-  end
-
+  local live, membership = {}, {}
   for _, section in ipairs(plan.sections) do
     for _, session in ipairs(section.sessions) do
-      if live[session.id] then
-        local target = by_id[section.id]
-        if not target then
-          target = {
-            id = section.id, label = section.label, style = section.style, target = section.target, sessions = {},
-          }
-          sections[#sections + 1] = target
-          by_id[section.id] = target
-        end
-        target.sessions[#target.sessions + 1] = session
-        live[session.id] = nil
-      end
+      live[session.id], membership[session.id] = session, section
+    end
+  end
+
+  local sections, by_id, children = {}, {}, {}
+  local function place(section, id)
+    local session = live[id]
+    if not session then return end
+    live[id] = nil
+    local parent = session.parent
+    if parent and membership[parent] == membership[id] then
+      local siblings = children[parent] or {}
+      siblings[#siblings + 1] = session
+      children[parent] = siblings
+      return
+    end
+    local target = by_id[section.id]
+    if not target then
+      target = {
+        id = section.id, label = section.label, style = section.style, target = section.target, sessions = {},
+      }
+      sections[#sections + 1] = target
+      by_id[section.id] = target
+    end
+    target.sessions[#target.sessions + 1] = session
+  end
+
+  for _, section in ipairs(previous.sections) do
+    for _, old in ipairs(section.sessions) do place(section, old.id) end
+  end
+  for _, section in ipairs(plan.sections) do
+    for _, session in ipairs(section.sessions) do place(section, session.id) end
+  end
+
+  if next(children) then
+    for _, section in ipairs(sections) do
+      section.sessions = flatten_tree(section.sessions, children)
     end
   end
 

@@ -94,6 +94,22 @@ for _, split in ipairs({ false, true }) do
   assert(reader:screen():find("Working  1", 1, true), reader:screen())
 end
 
+local family = naive.headless.new({ width = 100, height = 18 })
+family:open("/work/alpha")
+family:submit("Review docs")
+family:lua("naive.sessions.create({ cwd = '/work/alpha' })")
+family:submit("Fix parser")
+family:lua([[
+  naive.sessions.create({ parent = 2, background = true, prompt = "Test parser", title = "Test parser",
+    links = { ["naive:subagent"] = "spawn" } })
+]])
+family:feed("<Esc><C-h>")
+assert(not family:screen():find("Test parser", 1, true), family:screen())
+family:notify("approval", { session = 3, text = "Run tests?" })
+assert(family:screen():find("● Fix parser[^\n]*\n    ↳ ! Test parser[^\n]*\n  ● Review docs"), family:screen())
+family:feed("]s")
+assert(family:inspect().session == 3, family:screen())
+
 local tabs = naive.headless.new({ width = 100, height = 24 })
 tabs:open("/work/alpha")
 tabs:feed("<Esc><prefix>c<prefix>[")
