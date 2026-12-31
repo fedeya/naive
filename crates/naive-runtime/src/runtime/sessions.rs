@@ -93,7 +93,7 @@ impl Runtime {
                     crate::workspace::session_item(&self.lua, app, session, &app.label(session))?;
                 ((Some(item), None), effect)
             }
-            Err(reason) => ((None, Some(reason)), Effect::None),
+            Err(reason) => ((None, Some(session_error(reason))), Effect::None),
         })
     }
 
@@ -181,4 +181,13 @@ pub(crate) fn session_id(app: &App, id: usize) -> mlua::Result<SessionId> {
         .filter(|session| !session.deleted)
         .map(|session| session.id)
         .ok_or_else(|| mlua::Error::runtime("Unknown session"))
+}
+
+pub(super) fn session_error(error: naive_client::SessionError) -> String {
+    use naive_client::SessionError::*;
+    match error{
+ PendingCheckout=>"Prepare the working directory first or use :here".into(),
+ DaemonRequired=>"naive.sessions.place is only available in the daemon (current role: client); wrap in naive.on_daemon(...)".into(),
+ Other(reason)=>reason,
+ }
 }

@@ -136,7 +136,7 @@ impl<'a> OptionSnapshots<'a> {
         let item = session_fields(lua, app, s, project)?;
         let meta = match self
             .0
-            .entry((s.host.as_deref(), app.backend(s.id), &s.options))
+            .entry((s.host.as_deref(), app.backend(s.id), &s.meta.options))
         {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -170,7 +170,7 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     if let Some(parent) = s.parent {
         item.raw_set("parent", parent.index() + 1)?;
     }
-    if let Some(conv) = &s.conversation {
+    if let Some(conv) = &s.meta.conversation {
         item.raw_set("native_id", conv.native_id.as_str())?;
         item.raw_set("conversation_provider", conv.provider.as_str())?;
     }
@@ -200,7 +200,7 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
         None => lua.create_table()?,
     };
     item.raw_set("requests", requests)?;
-    if let Some(title) = s.title.as_deref() {
+    if let Some(title) = s.meta.title.as_deref() {
         item.raw_set("title", title)?;
     }
     item.raw_set("project", project)?;
@@ -211,7 +211,7 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     item.raw_set("send_failed", s.send_failed)?;
     item.raw_set("loaded_turns", s.turns.len())?;
     item.raw_set("has_older", s.has_older())?;
-    item.raw_set("older_failed", s.older_failed)?;
+    item.raw_set("older_failed", s.pagination.older_failed)?;
     item.raw_set("unseen_turns", s.unseen_turns())?;
     item.raw_set("ready", s.setup.is_none())?;
     item.raw_set("queued", s.queued())?;
@@ -220,7 +220,7 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
         match setup {
             Setup::Deferred => info.raw_set("state", "deferred")?,
             Setup::Running { since, step } => {
-                let seconds = since.elapsed().as_secs();
+                let seconds = since.elapsed().unwrap_or_default().as_secs();
                 info.raw_set("state", "running")?;
                 info.raw_set("seconds", seconds)?;
                 item.raw_set("setup_seconds", seconds)?;
@@ -238,7 +238,7 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     }
     item.raw_set(
         "history",
-        match &s.history {
+        match &s.pagination.history {
             History::Unloaded => "unloaded",
             History::Loading => "loading",
             History::Ready => "ready",
@@ -293,14 +293,14 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
         s.summary.result.is_some()
             && s.setup.is_none()
             && s.active_turn().is_none()
-            && !matches!(s.history, History::Failed(_)),
+            && !matches!(s.pagination.history, History::Failed(_)),
     )?;
-    item.raw_set("saved", s.conversation.is_some())?;
-    if let Some(stage) = s.stage.as_deref() {
+    item.raw_set("saved", s.meta.conversation.is_some())?;
+    if let Some(stage) = s.meta.stage.as_deref() {
         item.raw_set("stage", stage)?;
     }
-    let links = lua.create_table_with_capacity(0, s.links.len())?;
-    for (k, v) in &s.links {
+    let links = lua.create_table_with_capacity(0, s.meta.links.len())?;
+    for (k, v) in &s.meta.links {
         links.raw_set(k.as_str(), v.as_str())?;
     }
     item.raw_set("links", links)?;
@@ -308,7 +308,8 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     item.raw_set("steerable", app.steerable(s.id))?;
     item.raw_set("background", s.background())?;
     if let Some(context) = s.context
-        && s.conversation
+        && s.meta
+            .conversation
             .as_ref()
             .is_some_and(|r| r.provider == backend)
     {
@@ -392,7 +393,7 @@ pub(super) fn context(
     for (id, p) in app
         .panels
         .iter()
-        .filter(|(_, p)| p.key.is_none() && p.lines.is_some())
+        .filter(|(_, p)| p.key.is_none() && p.lines().is_some())
     {
         let node = lua.create_table()?;
         node.set("kind", "surface")?;

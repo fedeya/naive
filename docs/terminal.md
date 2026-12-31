@@ -61,7 +61,7 @@ An interactive program can have one visible size at a time. Repeating the shortc
 
 ## Terminal keybindings
 
-Use mode `"t"` for single Ctrl chords while a program has the keyboard in a pane. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) bind the four navigation keys. Normal and insert mappings stay independent. For example, to give `Ctrl-h` back to the program, move left with `Ctrl-b` and open the session picker with `Ctrl-s`, add these lines to Naive's `init.lua`.
+Use mode `"t"` for sequences that start with a named or modified key while a program has the keyboard in a pane. For example, `naive.keymap.set("t", "<C-g><C-n>", "normal")` leaves terminal input mode. An incomplete sequence waits for the next key. On a mismatch the program receives the original keys in order. Function keys like `<F12>` also work in normal and insert mode with `"<Cmd>terminal.toggle<CR>"` or a callback. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) bind the four navigation keys. Normal and insert mappings stay independent. For example, to give `Ctrl-h` back to the program, move left with `Ctrl-b` and open the session picker with `Ctrl-s`, add these lines to Naive's `init.lua`.
 
 ```lua
 naive.keymap.del("t", "<C-h>")
@@ -182,7 +182,7 @@ Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_T
 
 Use `<prefix>` in a terminal tab or split to run a [global shortcut](guide.md#controls). For example, `Ctrl-a s` opens the session picker over the program. Dismiss the picker to keep typing there. In a split, `Ctrl-a w z` toggles zoom and keeps keyboard focus. Press `Ctrl-a Ctrl-a` to send a single `Ctrl-a` to the program, for example to move to the beginning of a shell command.
 
-The program receives `Esc`, `Ctrl-c`, the printable leader and any panel keys that do not move focus. Naive reserves the global prefix, `F12` and the two-key return sequence. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history and dragging [copies text](ui.md#copy-text). The PTY advertises `xterm-256color`. Programs can [show images](#show-images-in-a-terminal). Clipboard forwarding is outside this implementation.
+The program receives `Esc`, `Ctrl-c`, the printable leader and any panel keys that do not move focus. Naive reserves the global prefix. The bundled keymap binds `F12` and the two-key return sequence. Remove either binding with `naive.keymap.del("t", "<F12>")` or `naive.keymap.del("t", [[<C-\><C-n>]])`. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history and dragging [copies text](ui.md#copy-text). The PTY advertises `xterm-256color`. Programs can [show images](#show-images-in-a-terminal). Clipboard forwarding is outside this implementation.
 
 Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [detaches this window](server.md) and leaves every process running. Run `naive` again to return to it. `naive stop` refuses to end live terminals unless you add `--force`. **Save files first.** With `naive --standalone`, there is no server to detach from. With live terminals, repeat `:quit`, `:qa` or `<prefix>d` within three seconds to confirm exit and stop them. SQLite holds agent workspace data only.
 

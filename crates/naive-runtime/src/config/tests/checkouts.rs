@@ -289,7 +289,7 @@ fn a_directory_without_a_commit_is_used_as_it_is() {
     assert_eq!(submission.text, "fix");
     let session = app.current().unwrap();
     assert_eq!(session.directory, Path::new("/work/app"));
-    assert_eq!((&session.project, &session.setup), (&None, &None));
+    assert_eq!((&session.meta.project, &session.setup), (&None, &None));
     assert_eq!(session.draft, "fix more");
 }
 

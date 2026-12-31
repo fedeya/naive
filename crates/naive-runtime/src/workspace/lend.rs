@@ -78,7 +78,7 @@ pub(crate) fn lend<R>(
                     .filter(|s| {
                         prefix
                             .as_ref()
-                            .is_none_or(|p| s.links.keys().any(|k| k.starts_with(p)))
+                            .is_none_or(|p| s.meta.links.keys().any(|k| k.starts_with(p)))
                     })
                     .filter(|s| !writable || !app.read_only(s.id))
                     .map(|s| {
@@ -189,10 +189,7 @@ pub(crate) fn lend<R>(
                     };
                     let snapshot = window_snapshot(lua, app, id, view)?;
                     snapshot.set("anchor_turn", view.anchor.map(|a| a.turn + 1))?;
-                    snapshot.set(
-                        "anchor_item",
-                        view.anchor.filter(|a| !a.is_display()).map(|a| a.item),
-                    )?;
+                    snapshot.set("anchor_item", view.anchor.map(|a| a.item))?;
                     snapshot.set("group", leaf.group)?;
                     snapshot.set("independent", leaf.independent)?;
                     snapshot.set("visible", leaf.visible)?;
@@ -298,7 +295,7 @@ fn turns(
     offsets: Option<&Table>,
 ) -> Result<(Option<Table>, Option<String>)> {
     if session.turns.is_empty() {
-        match &session.history {
+        match &session.pagination.history {
             History::Ready => {}
             History::Unloaded => return Ok((None, None)),
             History::Loading => return Ok((None, Some("loading".into()))),

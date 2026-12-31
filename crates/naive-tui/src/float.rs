@@ -348,8 +348,9 @@ pub enum Reply {
     Ignored,
 }
 
-fn canonical(key: &KeyEvent) -> Option<String> {
+pub(crate) fn canonical(key: &KeyEvent) -> Option<String> {
     let name = match key.code {
+        KeyCode::F(n) => format!("F{n}"),
         KeyCode::Char(ch) => ch.to_string(),
         KeyCode::Enter => "CR".into(),
         KeyCode::BackTab => "Tab".into(),

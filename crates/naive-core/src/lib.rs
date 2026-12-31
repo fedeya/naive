@@ -11,7 +11,7 @@ pub use options::*;
 pub use state::*;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 pub use turn::*;
 pub use uuid::Uuid;
 
@@ -69,12 +69,12 @@ impl SessionId {
 }
 
 /// A session can open before the directory for its work exists.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Setup {
     /// No setup is running, including after a restart.
     Deferred,
     Running {
-        since: Instant,
+        since: SystemTime,
         step: Option<String>,
     },
     Failed(String),
@@ -290,6 +290,16 @@ enum Pagination {
 }
 
 #[derive(Debug)]
+pub struct HistoryPagination {
+    pub history: History,
+    pages: Pagination,
+    newer: Vec<Turn>,
+    pub loading_older: bool,
+    /// Wait for manual scrolling before retrying an unavailable page.
+    pub older_failed: bool,
+}
+
+#[derive(Debug)]
 pub struct Session {
     pub local: SessionLocal,
     pub advertised: Option<AdvertisedTurn>,
@@ -300,21 +310,13 @@ pub struct Session {
     pub uuid: Uuid,
     /// Where the agent and new shells run.
     pub directory: PathBuf,
-    /// What the session belongs to, when it runs somewhere else.
-    pub project: Option<PathBuf>,
+    pub meta: SessionMeta,
     /// Until this is over, `directory` is the project and nothing runs there.
     pub setup: Option<Setup>,
-    pub title: Option<String>,
     pub turns: Vec<Turn>,
-    pub conversation: Option<ConversationRef>,
     pub previous_conversations: Vec<Segment>,
     pub provider_options: std::collections::BTreeMap<String, Settings>,
-    pub history: History,
-    pages: Pagination,
-    newer: Vec<Turn>,
-    pub loading_older: bool,
-    /// Wait for manual scrolling before retrying an unavailable page.
-    pub older_failed: bool,
+    pub pagination: HistoryPagination,
     /// Finished turns across every client. It tells a client that only displays
     /// this session when the provider has more to read.
     pub activity: usize,
@@ -333,23 +335,15 @@ pub struct Session {
     /// Advances when fields projected into `SessionSummary` or active turn
     /// lifecycle change.
     pub summary_revision: u64,
-    /// Choices made for this session. The rest follow the defaults.
-    pub options: Settings,
     pub options_revision: u64,
     options_run: Option<RunId>,
     dirty_options: std::collections::BTreeSet<String>,
-    /// Selected provider for the next submission, including a pending switch.
-    pub backend: Option<String>,
-    /// Where the session is in the user's workflow. Lua chooses the names and
-    /// what they mean.
-    pub stage: Option<String>,
     pub parent: Option<SessionId>,
-    pub links: std::collections::BTreeMap<String, String>,
     /// Only the empty slot is left.
     pub deleted: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AdvertisedTurn {
     Queued,
     Sending,
@@ -372,40 +366,34 @@ impl Session {
             context,
             deleted,
         } = record;
-        let SessionMeta {
-            project,
-            title,
-            stage,
-            links,
-            backend,
-            options,
-            conversation,
-        } = meta;
+        let mut meta = meta;
+        meta.project = meta.project.filter(|project| *project != directory);
         Self {
             id,
             uuid: uuid.unwrap_or_else(Uuid::now_v7),
-            project: project.filter(|project| *project != directory),
+
             setup: pending.then_some(Setup::Deferred),
             directory,
-            title,
             host,
             advertised: None,
             local: SessionLocal {
                 draft,
                 ..Default::default()
             },
-            loading_older: false,
-            older_failed: false,
-            history: if conversation.is_some() {
-                History::Unloaded
-            } else {
-                History::Ready
+            pagination: HistoryPagination {
+                loading_older: false,
+                older_failed: false,
+                history: if meta.conversation.is_some() {
+                    History::Unloaded
+                } else {
+                    History::Ready
+                },
+                pages: Pagination::Provider(None),
+                newer: Vec::new(),
             },
-            pages: Pagination::Provider(None),
-            newer: Vec::new(),
+            meta,
             previous_conversations,
             provider_options,
-            conversation,
             turns: Vec::new(),
             activity,
             summary,
@@ -416,41 +404,12 @@ impl Session {
             history_revision: 0,
             revision: 0,
             summary_revision: 1,
-            options,
             options_revision: 0,
             options_run: None,
             dirty_options: std::collections::BTreeSet::new(),
-            backend,
-            stage,
             parent,
-            links,
             deleted,
         }
-    }
-
-    pub fn meta(&self) -> SessionMeta {
-        SessionMeta {
-            project: self.project.clone(),
-            title: self.title.clone(),
-            stage: self.stage.clone(),
-            links: self.links.clone(),
-            backend: self.backend.clone(),
-            options: self.options.clone(),
-            conversation: self.conversation.clone(),
-        }
-    }
-
-    pub(crate) fn apply_meta(&mut self, meta: SessionMeta) {
-        self.title = meta.title;
-        self.links = meta.links;
-        self.project = meta.project;
-        self.stage = meta.stage;
-        self.backend = meta.backend;
-        if self.options != meta.options {
-            self.options = meta.options;
-            self.options_revision += 1;
-        }
-        self.conversation = meta.conversation;
     }
 
     /// Whether work is in progress that a deletion would leave behind.
@@ -462,7 +421,7 @@ impl Session {
 
     /// Sessions that run in different directories can share a project.
     pub fn project(&self) -> &Path {
-        self.project.as_deref().unwrap_or(&self.directory)
+        self.meta.project.as_deref().unwrap_or(&self.directory)
     }
 
     /// Whether the first prompt is waiting for its directory.
@@ -496,7 +455,7 @@ impl Session {
     }
 
     pub fn stored_before(&self) -> Option<i64> {
-        match self.pages {
+        match self.pagination.pages {
             Pagination::Stored(before) => before,
             Pagination::Provider(_) | Pagination::Remote { .. } => None,
         }
@@ -504,7 +463,7 @@ impl Session {
 
     pub fn has_older(&self) -> bool {
         matches!(
-            self.pages,
+            self.pagination.pages,
             Pagination::Stored(Some(_))
                 | Pagination::Provider(Some(_))
                 | Pagination::Remote { has_older: true }
@@ -518,7 +477,7 @@ impl Session {
         self.previous_conversations
             .get(index)
             .map(|segment| &segment.conversation)
-            .or(self.conversation.as_ref())
+            .or(self.meta.conversation.as_ref())
     }
 
     fn boundary(&self, index: usize, end: Option<usize>) -> Option<(usize, usize)> {
@@ -542,7 +501,7 @@ impl Session {
             follow: false,
             session: self.id,
             directory: self.directory.clone(),
-            conversation: self.conversation.clone()?,
+            conversation: self.meta.conversation.clone()?,
             cursor: None,
             limit,
         })
@@ -621,7 +580,7 @@ impl Session {
     }
 
     fn request_page(&self, limit: usize) -> Option<Action> {
-        match &self.pages {
+        match &self.pagination.pages {
             Pagination::Stored(_) => self.stored_request(limit),
             Pagination::Provider(cursor) => self.backfill_request(cursor.as_ref()?, limit),
             Pagination::Remote { has_older: true } => self.stored_request(limit),
@@ -631,21 +590,24 @@ impl Session {
 
     /// Finish restoring a reading window that spans several native threads.
     pub fn remaining_history(&self) -> Option<Action> {
-        if self.history != History::Loading {
+        if self.pagination.history != History::Loading {
             return None;
         }
-        self.request_page(self.restore_limit?.saturating_sub(self.newer.len()))
+        self.request_page(
+            self.restore_limit?
+                .saturating_sub(self.pagination.newer.len()),
+        )
     }
 
     fn fail_window(&mut self, reason: String) {
-        if self.newer.is_empty() && self.active_turn().is_some() {
-            self.older_failed = true;
+        if self.pagination.newer.is_empty() && self.active_turn().is_some() {
+            self.pagination.older_failed = true;
             self.finish_window(Vec::new());
-        } else if self.newer.is_empty() {
-            self.history = History::Failed(reason);
+        } else if self.pagination.newer.is_empty() {
+            self.pagination.history = History::Failed(reason);
         } else {
-            self.older_failed = true;
-            let newer = std::mem::take(&mut self.newer);
+            self.pagination.older_failed = true;
+            let newer = std::mem::take(&mut self.pagination.newer);
             self.finish_window(newer);
         }
     }
@@ -657,7 +619,7 @@ impl Session {
 
     fn finish_window(&mut self, mut history: Vec<Turn>) {
         self.local.restore_limit = None;
-        self.history = History::Ready;
+        self.pagination.history = History::Ready;
         if self.summary.result.is_none()
             && self.seen_activity == self.activity
             && let Some(Status::Finished(outcome)) = history.last().map(|turn| &turn.status)
@@ -673,9 +635,9 @@ impl Session {
         }
         self.turns = history;
         self.turns.extend(live);
-        if self.title.is_none() && !self.has_older() {
-            self.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
-            if self.title.is_some() {
+        if self.meta.title.is_none() && !self.has_older() {
+            self.meta.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
+            if self.meta.title.is_some() {
                 self.summary_revision += 1;
             }
         }
@@ -692,9 +654,9 @@ impl Session {
             self.stamp_turn(turn);
         }
         self.turns.splice(..0, turns);
-        if !self.has_older() && self.title.is_none() {
-            self.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
-            if self.title.is_some() {
+        if !self.has_older() && self.meta.title.is_none() {
+            self.meta.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
+            if self.meta.title.is_some() {
                 self.summary_revision += 1;
             }
         }
@@ -703,10 +665,10 @@ impl Session {
 
     /// Whether the provider has turns that this client has not requested.
     pub fn outdated(&self) -> bool {
-        self.conversation.is_some()
-            && !self.loading_older
-            && self.history != History::Loading
-            && (self.history == History::Unloaded || self.seen_activity != self.activity)
+        self.meta.conversation.is_some()
+            && !self.pagination.loading_older
+            && self.pagination.history != History::Loading
+            && (self.pagination.history == History::Unloaded || self.seen_activity != self.activity)
     }
 }
 
@@ -822,12 +784,7 @@ impl Workspace {
         };
         s.advertised = status;
         s.background.1 = background;
-        if !matches!(
-            (&s.setup, &setup),
-            (Some(Setup::Running { .. }), Some(Setup::Running { .. }))
-        ) {
-            s.setup = setup;
-        }
+        s.setup = setup;
         self.touch_summary(id);
     }
     pub fn project(&mut self, id: SessionId, directory: PathBuf, record: Record) {
@@ -836,7 +793,10 @@ impl Workspace {
         };
         let old_project = s.project().to_owned();
         s.directory = directory;
-        s.apply_meta(record.meta);
+        if s.meta.options != record.meta.options {
+            s.options_revision += 1;
+        }
+        s.meta = record.meta;
         let project_changed = s.project() != old_project;
         s.summary = record.summary;
         s.activity = record.activity;
@@ -885,9 +845,9 @@ impl Workspace {
                 turn
             })
             .collect();
-        s.pages = Pagination::Remote { has_older: older };
-        s.history = History::Ready;
-        s.loading_older = false;
+        s.pagination.pages = Pagination::Remote { has_older: older };
+        s.pagination.history = History::Ready;
+        s.pagination.loading_older = false;
         s.seen_activity = s.activity;
         s.history_revision += 1;
         s.revision += 1;
@@ -973,25 +933,25 @@ impl Workspace {
     /// Record where a session is in the user's workflow. This is not activity.
     pub fn set_stage(&mut self, id: SessionId, stage: Option<String>) {
         if let Some(session) = self.sessions.get_mut(id.0)
-            && session.stage != stage
+            && session.meta.stage != stage
         {
-            session.stage = stage;
+            session.meta.stage = stage;
             self.touch_summary(id);
         }
     }
 
     pub fn clear_title(&mut self, id: SessionId) {
         if let Some(s) = self.sessions.get_mut(id.0)
-            && s.title.take().is_some()
+            && s.meta.title.take().is_some()
         {
             self.touch_summary(id);
         }
     }
     pub fn set_title(&mut self, id: SessionId, title: String) {
         if let Some(session) = self.sessions.get_mut(id.0)
-            && session.title.as_deref() != Some(title.as_str())
+            && session.meta.title.as_deref() != Some(title.as_str())
         {
-            session.title = Some(title);
+            session.meta.title = Some(title);
             self.touch_summary(id);
         }
     }
@@ -999,14 +959,14 @@ impl Workspace {
     pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) {
         if let Some(session) = self.sessions.get_mut(id.0) {
             let changed = if let Some(state) = state {
-                if session.links.get(&key) == Some(&state) {
+                if session.meta.links.get(&key) == Some(&state) {
                     false
                 } else {
-                    session.links.insert(key, state);
+                    session.meta.links.insert(key, state);
                     true
                 }
             } else {
-                session.links.remove(&key).is_some()
+                session.meta.links.remove(&key).is_some()
             };
             if changed {
                 self.touch_summary(id);
@@ -1034,7 +994,7 @@ impl Workspace {
             return false;
         };
         *setup = Setup::Running {
-            since: Instant::now(),
+            since: SystemTime::now(),
             step: None,
         };
         self.touch_summary(id);
@@ -1044,6 +1004,7 @@ impl Workspace {
     pub fn report_setup(&mut self, id: SessionId, text: String) {
         if let Some(Setup::Running { step, .. }) = self.setup_mut(id) {
             *step = Some(text);
+            self.touch_summary(id);
         }
     }
 
@@ -1067,7 +1028,7 @@ impl Workspace {
         };
         let old_project = session.project().to_owned();
         let project = project.unwrap_or_else(|| old_project.clone());
-        session.project = Some(project).filter(|project| *project != directory);
+        session.meta.project = Some(project).filter(|project| *project != directory);
         session.directory = directory;
         session.setup = None;
         if session.project() != old_project {
@@ -1105,7 +1066,7 @@ impl Workspace {
             return None;
         }
         let old_project = session.project().to_owned();
-        session.project = Some(project).filter(|project| *project != directory);
+        session.meta.project = Some(project).filter(|project| *project != directory);
         let old = std::mem::replace(&mut session.directory, directory);
         if session.project() != old_project {
             self.project_revision += 1;
@@ -1129,18 +1090,15 @@ impl Workspace {
     pub fn set_draft(&mut self, id: SessionId, text: String) -> Option<()> {
         let session = self.sessions.get_mut(id.0)?;
         session.local.draft_revision += 1;
-        if session.draft != text {
-            session.local.draft = text;
-            self.touch_summary(id);
-        }
+        session.local.draft = text;
         Some(())
     }
 
     pub fn set_option(&mut self, id: SessionId, option: String, value: String) {
         if let Some(session) = self.sessions.get_mut(id.0) {
-            let changed = session.options.get(&option) != Some(&value);
+            let changed = session.meta.options.get(&option) != Some(&value);
             session.dirty_options.insert(option.clone());
-            session.options.insert(option, value);
+            session.meta.options.insert(option, value);
             session.options_revision += 1;
             if changed {
                 self.touch_summary(id);
@@ -1157,22 +1115,22 @@ impl Workspace {
         else {
             return false;
         };
-        if session.backend.as_ref() != Some(&backend) {
+        if session.meta.backend.as_ref() != Some(&backend) {
             if remember {
                 let old = session.provider_or("").to_owned();
                 session
                     .provider_options
-                    .insert(old, std::mem::take(&mut session.options));
-                session.options = session
+                    .insert(old, std::mem::take(&mut session.meta.options));
+                session.meta.options = session
                     .provider_options
                     .remove(&backend)
                     .unwrap_or_default();
             } else {
-                session.options.clear();
+                session.meta.options.clear();
                 session.provider_options.clear();
             }
             session.local.send_failed = false;
-            session.backend = Some(backend);
+            session.meta.backend = Some(backend);
             session.options_run = None;
             session.dirty_options.clear();
             session.options_revision += 1;
@@ -1192,14 +1150,14 @@ impl Workspace {
         let Some(session) = self.sessions.get_mut(id.0) else {
             return false;
         };
-        if session.conversation.as_ref() != Some(conversation)
-            || session.title.as_deref() != Some(expected)
+        if session.meta.conversation.as_ref() != Some(conversation)
+            || session.meta.title.as_deref() != Some(expected)
             || title == expected
             || title.trim().is_empty()
         {
             return false;
         }
-        session.title = Some(title);
+        session.meta.title = Some(title);
         self.touch_summary(id);
         true
     }
@@ -1257,11 +1215,8 @@ impl Workspace {
         if let Some(s) = self.sessions.get_mut(id.0)
             && through > s.summary.read_at
         {
-            let before = s.summary.unread();
             s.summary.read_at = through;
-            if s.summary.unread() != before {
-                self.touch_summary(id);
-            }
+            self.touch_summary(id);
         }
     }
 
@@ -1275,13 +1230,17 @@ impl Workspace {
         let Some(s) = self.sessions.get_mut(id.0) else {
             return false;
         };
-        if s.busy() || s.loading_older || s.history != History::Ready || s.conversation.is_none() {
+        if s.busy()
+            || s.pagination.loading_older
+            || s.pagination.history != History::Ready
+            || s.meta.conversation.is_none()
+        {
             return false;
         }
         s.local.restore_limit = anchored.then_some(if s.has_older() { s.turns.len() } else { 0 });
         s.turns = Vec::new();
-        s.history = History::Unloaded;
-        s.pages = Pagination::Provider(None);
+        s.pagination.history = History::Unloaded;
+        s.pagination.pages = Pagination::Provider(None);
         s.history_revision += 1;
         s.revision += 1;
         true
@@ -1293,14 +1252,18 @@ impl Workspace {
 
     pub fn load_older_page(&mut self, id: SessionId, limit: usize) -> Option<Action> {
         let s = self.sessions.get_mut(id.0)?;
-        if s.syncing || s.history != History::Ready || s.loading_older || s.outdated() {
+        if s.syncing
+            || s.pagination.history != History::Ready
+            || s.pagination.loading_older
+            || s.outdated()
+        {
             return None;
         }
         if !s.has_older() {
             return None;
         }
         let action = s.request_page(limit.clamp(1, HISTORY_PAGE))?;
-        s.loading_older = true;
+        s.pagination.loading_older = true;
         Some(action)
     }
 
@@ -1310,9 +1273,9 @@ impl Workspace {
 
     pub fn cancel_history(&mut self, id: SessionId) {
         if let Some(session) = self.sessions.get_mut(id.0)
-            && session.history == History::Loading
+            && session.pagination.history == History::Loading
         {
-            session.history = History::Unloaded;
+            session.pagination.history = History::Unloaded;
             session.local.restore_limit = None;
             session.revision += 1;
         }
@@ -1321,11 +1284,11 @@ impl Workspace {
     pub fn load_recent(&mut self, id: SessionId, initial: usize) -> Option<Action> {
         let session = self.sessions.get_mut(id.0)?;
         if session.syncing
-            || (!matches!(session.history, History::Failed(_)) && !session.outdated())
+            || (!matches!(session.pagination.history, History::Failed(_)) && !session.outdated())
         {
             return None;
         }
-        session.conversation.as_ref()?;
+        session.meta.conversation.as_ref()?;
         let added = session.activity.saturating_sub(session.seen_activity);
         let limit = match session.restore_limit {
             Some(0) => 0,
@@ -1334,10 +1297,10 @@ impl Workspace {
             None if !session.has_older() => 0,
             None => session.turns.len().saturating_add(added),
         };
-        session.older_failed = false;
-        session.history = History::Loading;
-        session.newer.clear();
-        session.pages = if self.local_history && session.host.is_none() {
+        session.pagination.older_failed = false;
+        session.pagination.history = History::Loading;
+        session.pagination.newer.clear();
+        session.pagination.pages = if self.local_history && session.host.is_none() {
             Pagination::Stored(None)
         } else {
             Pagination::Provider(Some(HistoryCursor {
@@ -1374,7 +1337,7 @@ impl Workspace {
         }
         s.summary.completed_at = at;
         s.updated_at = s.updated_at.max(at);
-        if s.history == History::Ready && !s.outdated() {
+        if s.pagination.history == History::Ready && !s.outdated() {
             for (i, t) in turns.iter_mut().enumerate() {
                 t.id.index = s.turns.len() + i;
             }
@@ -1397,10 +1360,10 @@ impl Workspace {
         let Some(s) = self.sessions.get_mut(page.session.0) else {
             return false;
         };
-        if s.deleted || (!s.loading_older && s.history != History::Loading) {
+        if s.deleted || (!s.pagination.loading_older && s.pagination.history != History::Loading) {
             return false;
         }
-        if !s.loading_older && s.active_turn().is_none() {
+        if !s.pagination.loading_older && s.active_turn().is_none() {
             let local = page.turns.len();
             s.local.joined = page
                 .join_index
@@ -1419,15 +1382,15 @@ impl Workspace {
             s.summary_revision += 1;
         }
         let before_summary = s.summary_revision;
-        s.pages = match s.pages {
+        s.pagination.pages = match s.pagination.pages {
             Pagination::Remote { .. } => Pagination::Remote {
                 has_older: page.before.is_some(),
             },
             _ => Pagination::Stored(page.before),
         };
-        s.older_failed = page.failed.is_some();
-        if s.loading_older {
-            s.loading_older = false;
+        s.pagination.older_failed = page.failed.is_some();
+        if s.pagination.loading_older {
+            s.pagination.loading_older = false;
             s.prepend(page.turns);
         } else if page.turns.is_empty()
             && let Some(PageFailure::Read(reason)) = page.failed
@@ -1509,9 +1472,9 @@ impl Workspace {
                         let mut changed = false;
                         for (key, value) in options {
                             if !s.dirty_options.contains(&key)
-                                && s.options.get(&key) != Some(&value)
+                                && s.meta.options.get(&key) != Some(&value)
                             {
-                                s.options.insert(key, value);
+                                s.meta.options.insert(key, value);
                                 changed = true;
                             }
                         }
@@ -1534,28 +1497,28 @@ impl Workspace {
                 let Some(s) = self.sessions.get_mut(session.0) else {
                     return false;
                 };
-                if !s.loading_older && s.history != History::Loading {
+                if !s.pagination.loading_older && s.pagination.history != History::Loading {
                     return false;
                 }
-                let expected = match &s.pages {
+                let expected = match &s.pagination.pages {
                     Pagination::Provider(Some(cursor)) => cursor.conversation(s),
-                    _ => s.conversation.as_ref(),
+                    _ => s.meta.conversation.as_ref(),
                 };
                 if expected != Some(&conversation) {
                     return false;
                 }
                 let before = s.summary_revision;
                 match result {
-                    Err(_) if s.loading_older => {
-                        s.loading_older = false;
-                        s.older_failed = true;
+                    Err(_) if s.pagination.loading_older => {
+                        s.pagination.loading_older = false;
+                        s.pagination.older_failed = true;
                     }
-                    Err(reason) if matches!(s.pages, Pagination::Provider(_)) => {
+                    Err(reason) if matches!(s.pagination.pages, Pagination::Provider(_)) => {
                         s.fail_window(reason)
                     }
                     Err(_) => return false,
                     Ok(mut history) => {
-                        let Pagination::Provider(next) = &mut s.pages else {
+                        let Pagination::Provider(next) = &mut s.pagination.pages else {
                             return false;
                         };
                         let cursor = next.take().unwrap_or_else(|| HistoryCursor {
@@ -1565,18 +1528,18 @@ impl Workspace {
                         s.drop_live(&cursor, &mut history);
                         let (mut turns, next) = s.backfill_page(cursor, history, older);
                         let previous = next.as_ref().is_some_and(|c| c.older.is_none());
-                        s.pages = Pagination::Provider(next);
-                        if s.loading_older {
-                            s.loading_older = false;
-                            s.older_failed = false;
+                        s.pagination.pages = Pagination::Provider(next);
+                        if s.pagination.loading_older {
+                            s.pagination.loading_older = false;
+                            s.pagination.older_failed = false;
                             s.prepend(turns);
                         } else {
-                            turns.append(&mut s.newer);
+                            turns.append(&mut s.pagination.newer);
                             if previous
                                 && s.restore_limit
                                     .is_some_and(|limit| limit == 0 || turns.len() < limit)
                             {
-                                s.newer = turns;
+                                s.pagination.newer = turns;
                                 return true;
                             }
                             s.finish_window(turns);
@@ -1596,15 +1559,15 @@ impl Workspace {
         let mut touched = false;
         for session in &mut self.sessions {
             let before = session.summary_revision;
-            if let Pagination::Provider(Some(cursor)) = &session.pages
+            if let Pagination::Provider(Some(cursor)) = &session.pagination.pages
                 && cursor
                     .conversation(session)
                     .is_some_and(|r| r.provider == provider)
             {
-                if session.loading_older {
-                    session.loading_older = false;
-                    session.older_failed = true;
-                } else if session.history == History::Loading {
+                if session.pagination.loading_older {
+                    session.pagination.loading_older = false;
+                    session.pagination.older_failed = true;
+                } else if session.pagination.history == History::Loading {
                     session.fail_window(reason.into());
                     session.revision += 1;
                 }
@@ -1681,13 +1644,13 @@ mod tests {
         ws.apply(page(current.clone(), None, Ok(vec![turn("new")])));
         ws.apply(page(previous.clone(), None, Err("offline".into())));
         let s = ws.get(session).unwrap();
-        assert_eq!(s.history, History::Ready);
+        assert_eq!(s.pagination.history, History::Ready);
         assert_eq!(s.turns[0].prompt, "new");
         assert_eq!(
             s.turns[0].provider_change,
             Some(("codex".into(), "claude".into()))
         );
-        assert!(s.older_failed);
+        assert!(s.pagination.older_failed);
         assert!(
             matches!(ws.load_older(session), Some(Action::LoadHistory { conversation, cursor: None, .. }) if conversation == previous)
         );
@@ -2070,8 +2033,8 @@ mod tests {
         let live_key = ws.get(session).unwrap().turns.last().unwrap().key;
         assert_eq!(live_key, 5);
 
-        ws.sessions[session.0].history = History::Loading;
-        ws.sessions[session.0].pages = Pagination::Provider(Some(HistoryCursor {
+        ws.sessions[session.0].pagination.history = History::Loading;
+        ws.sessions[session.0].pagination.pages = Pagination::Provider(Some(HistoryCursor {
             segment: 0,
             ..Default::default()
         }));

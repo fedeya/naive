@@ -37,7 +37,7 @@ impl Runtime {
                     added.insert(id, callback);
                     Some(Binding::Callback(id))
                 }
-                Value::String(_) if mode == "i" => {
+                Value::String(ref rhs) if mode == "i" && rhs.to_str()?.as_ref() == "<Esc>" => {
                     updated
                         .set_insert(&keys, Some(InsertAction::Escape))
                         .map_err(mlua::Error::runtime)?;

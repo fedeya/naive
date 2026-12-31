@@ -138,6 +138,9 @@ struct InputState {
     insert: Option<insert::Pending>,
     next_input: Option<Input>,
     pending: PendingKeys,
+    terminal_keys: Vec<String>,
+    terminal_events: Vec<Event>,
+    terminal_owner: Option<ResourceId>,
     float_keys: float::Pending,
     preview_at: Option<Instant>,
     repeat_until: Option<Instant>,
@@ -265,6 +268,7 @@ impl Tui {
             theme.styles.get("base").and_then(|p| p.bg),
         ]
     }
+
     pub fn terminal_process(&mut self, app: &mut App, id: u64, title: String) {
         let resource = ResourceId::Terminal(id);
         let name = (!title.is_empty()).then_some(title);
@@ -274,6 +278,7 @@ impl Tui {
             naive_client::Foreground::new(move || name.clone()),
         );
     }
+
     pub fn awaiting_terminal(&self, app: &App) -> bool {
         Self::captured(app).is_some_and(|id| {
             !self.terminals.children.contains_key(&id)
@@ -282,11 +287,13 @@ impl Tui {
                     .is_some_and(|t| t.spec.host.is_none())
         })
     }
+
     pub fn begin_terminal_attach(&mut self, id: u64) {
         self.terminals
             .attaching
             .insert(ResourceId::Terminal(id), Vec::new());
     }
+
     pub fn terminal_attached(&self, id: u64) -> bool {
         self.terminals
             .children
@@ -313,9 +320,11 @@ impl Tui {
             }
         }
     }
+
     pub fn terminal_size(&self) -> naive_pty::PtySize {
         terminal::content_size(self.screen.size(), true, self.screen.cell())
     }
+
     pub fn attach_terminal(
         &mut self,
         app: &mut App,
@@ -348,15 +357,18 @@ impl Tui {
             .insert(resource, child.bind(app, resource));
         Ok(())
     }
+
     pub fn resize_terminal(&mut self, id: u64, size: naive_pty::PtySize) -> std::io::Result<()> {
         if let Some(child) = self.terminals.children.get_mut(&ResourceId::Terminal(id)) {
             child.borrow_mut().resize_grid(size)?;
         }
         Ok(())
     }
+
     pub fn feed_terminal(&mut self, app: &mut App, id: u64, bytes: Vec<u8>) -> bool {
         self.terminal_output(app, TerminalOutput { id, bytes })
     }
+
     pub fn terminal_output(&mut self, app: &mut App, output: TerminalOutput) -> bool {
         let resource = ResourceId::Terminal(output.id);
         let active = app.terminal_visible(resource);
@@ -414,6 +426,7 @@ impl Tui {
 
     fn reset_input(&mut self) {
         self.cancel_prefix();
+        self.clear_terminal_keys();
         self.input.repeat_until = None;
         self.pointer.press = None;
         self.pointer.divider = None;
@@ -495,9 +508,7 @@ impl Tui {
             }
             self.cancel_prefix();
             self.input.float_keys = float::Pending::default();
-            for child in self.terminals.children.values_mut() {
-                child.borrow_mut().reset_prefix();
-            }
+            self.clear_terminal_keys();
             self.input.pending.start_global(&app.keymap);
             return if self.update_preview(0) {
                 Redraw
@@ -672,10 +683,8 @@ impl Tui {
             }
         });
         let captured = Self::captured(app);
-        for (resource, child) in &mut self.terminals.children {
-            if captured != Some(*resource) {
-                child.borrow_mut().reset_prefix();
-            }
+        if captured != self.input.terminal_owner {
+            self.clear_terminal_keys();
         }
         self.focus_terminals(app);
     }
@@ -1033,14 +1042,18 @@ impl Tui {
             }
         }
         if app.float().is_none()
-            && matches!(event, Event::Key(key) if key.code == KeyCode::F(12)
-            && key.modifiers.is_empty() && key.kind != KeyEventKind::Release)
+            && app.mode() == Mode::Insert
+            && let Event::Key(key) = event
+            && key.kind != KeyEventKind::Release
+            && matches!(key.code, KeyCode::F(_))
+            && let Some(name) = float::canonical(key)
+            && let Some(action) = app.keymap.insert_function(&name)
         {
             self.cancel_prefix();
-            for child in self.terminals.children.values_mut() {
-                child.borrow_mut().reset_prefix();
-            }
-            return Dispatch::Return(Some(Command::ToggleTerminal));
+            return Dispatch::Return(match action {
+                naive_client::InsertAction::Escape => Some(Command::Normal),
+                naive_client::InsertAction::Run(b) => input::binding_command(app, &self.hits, b),
+            });
         }
         Dispatch::Forward
     }
@@ -1089,23 +1102,49 @@ impl Tui {
         }
     }
 
+    fn clear_terminal_keys(&mut self) {
+        self.input.terminal_owner = None;
+        self.input.terminal_keys.clear();
+        self.input.terminal_events.clear();
+    }
+
     fn handle_terminal(&mut self, app: &mut App, mut event: Event) -> EventStep {
-        if app.mode() == Mode::Terminal
+        let owner = Self::captured(app);
+        if self.input.terminal_owner != owner {
+            self.clear_terminal_keys();
+        }
+        if owner.is_some()
             && let Event::Key(key) = &event
-            && let Some(ch) = input::control_char(*key)
-            && Some(ch) != app.keymap.prefix
-            && let Some(binding) = app.keymap.terminal_control(ch)
+            && key.kind != KeyEventKind::Release
+            && let Some(mut name) = float::canonical(key)
         {
-            match naive_client::Keymap::resolve(app, binding) {
-                Ok(binding) => {
-                    let command = binding.and_then(|b| input::binding_command(app, &self.hits, b));
-                    if command.is_some() {
-                        return EventStep::Return(command);
+            if name == "<C-4>" {
+                name = r"<C-\>".into();
+            }
+            self.input.terminal_keys.push(name);
+            let (partial, binding) = app.keymap.terminal_match(&self.input.terminal_keys);
+            if partial {
+                self.input.terminal_owner = owner;
+                self.input.terminal_events.push(event);
+                return EventStep::Continue;
+            }
+            self.input.terminal_keys.clear();
+            if let Some(binding) = binding {
+                match naive_client::Keymap::resolve(app, binding) {
+                    Ok(binding) => {
+                        if let Some(command) =
+                            binding.and_then(|b| input::binding_command(app, &self.hits, b))
+                        {
+                            self.clear_terminal_keys();
+                            self.cancel_prefix();
+                            return EventStep::Return(Some(command));
+                        }
                     }
-                }
-                Err(error) => {
-                    app.notify(format!("Lua · {error}"));
-                    return EventStep::Return(None);
+                    Err(error) => {
+                        self.clear_terminal_keys();
+                        app.notify(format!("Lua · {error}"));
+                        return EventStep::Return(None);
+                    }
                 }
             }
         }
@@ -1115,19 +1154,29 @@ impl Tui {
             .and_then(|id| app.window_terminal(id))
         {
             self.cancel_prefix();
+            let buffered = if matches!(event, Event::Key(_) | Event::Paste(_)) {
+                self.input.terminal_keys.clear();
+                std::mem::take(&mut self.input.terminal_events)
+            } else {
+                Vec::new()
+            };
             let Some(child) = self.terminals.children.get_mut(&live.resource) else {
                 if live.spec.host.is_some() {
                     if let Some(input) = self.terminals.attaching.get_mut(&live.resource)
                         && matches!(event, Event::Key(_) | Event::Paste(_))
                     {
+                        input.extend(buffered);
                         input.push(event);
                     }
                     return EventStep::Continue;
                 }
                 return EventStep::Return(Some(Command::Normal));
             };
-            return match child.borrow_mut().input(&event) {
-                terminal::Action::Hide => EventStep::Return(Some(Command::Normal)),
+            let mut child = child.borrow_mut();
+            for key in buffered {
+                child.input(&key);
+            }
+            return match child.input(&event) {
                 terminal::Action::Redraw => EventStep::Return(None),
                 _ => EventStep::Continue,
             };

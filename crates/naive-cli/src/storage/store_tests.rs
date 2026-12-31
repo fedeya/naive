@@ -352,14 +352,14 @@ async fn reserved_sessions_reject_metadata_edits_until_released() {
 
     let mut c = Client::open(dir.path()).await;
     let id = c.app.sessions()[0].id;
-    assert_eq!(c.app.sessions()[0].stage.as_deref(), Some("review"));
-    assert_eq!(c.app.sessions()[0].links["issue:42"], "open");
+    assert_eq!(c.app.sessions()[0].meta.stage.as_deref(), Some("review"));
+    assert_eq!(c.app.sessions()[0].meta.links["issue:42"], "open");
     assert!(c.app.set_link(id, "issue:42".into(), None));
     c.save().await;
     drop(c);
 
     let d = Client::open(dir.path()).await;
-    assert!(d.app.sessions()[0].links.is_empty());
+    assert!(d.app.sessions()[0].meta.links.is_empty());
 }
 
 #[tokio::test]
@@ -379,7 +379,7 @@ async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
     drop(owner);
     let mut reader = Client::open(dir.path()).await;
     let s = &reader.app.sessions()[0];
-    assert_eq!(s.history, History::Unloaded);
+    assert_eq!(s.pagination.history, History::Unloaded);
     assert_eq!(s.summary.result, Some(LastResult::Completed));
     assert!(s.summary.unread());
     let session = s.id;
@@ -402,7 +402,7 @@ async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
     let anchor = Anchor {
         turn: 0,
         item: 0,
-        offset: Anchor::before(1, 7),
+        offset: 0x2000_0000_0001_0007,
     };
     reader.app.dispatch(Command::Read {
         session,
@@ -532,6 +532,7 @@ async fn reported_session_options_persist_and_respect_user_edits_and_backend_swi
     assert!(update.redraw && update.persist);
     assert_eq!(
         owner.app.sessions()[0]
+            .meta
             .options
             .get("model")
             .map(String::as_str),
@@ -540,6 +541,7 @@ async fn reported_session_options_persist_and_respect_user_edits_and_backend_swi
     );
     assert_eq!(
         owner.app.sessions()[0]
+            .meta
             .options
             .get("reasoning")
             .map(String::as_str),
@@ -708,7 +710,7 @@ async fn restoring_a_window_across_handovers_reads_each_thread_in_order() {
         backend: "claude".into(),
     });
     assert_eq!(app.current().unwrap().unseen_turns(), Some(1));
-    assert_eq!(app.current().unwrap().options["model"], "chosen");
+    assert_eq!(app.current().unwrap().meta.options["model"], "chosen");
     let Effect::Agent(Action::Submit(submit)) = app.dispatch(Command::Submit) else {
         panic!()
     };

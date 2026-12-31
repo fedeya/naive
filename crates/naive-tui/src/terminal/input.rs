@@ -15,13 +15,11 @@ pub enum Action {
     Ignore,
     Write(Vec<u8>),
     Redraw,
-    Hide,
 }
 
 pub(super) struct Input {
     keys: key::Encoder,
     mouse: mouse::Encoder,
-    prefix: Option<KeyEvent>,
 }
 
 impl Input {
@@ -29,12 +27,7 @@ impl Input {
         Ok(Self {
             keys: key::Encoder::new()?,
             mouse: mouse::Encoder::new()?,
-            prefix: None,
         })
-    }
-
-    pub fn reset_prefix(&mut self) {
-        self.prefix = None;
     }
 
     pub fn handle(&mut self, term: &mut Terminal, event: &Event) -> Result<Action> {
@@ -47,23 +40,9 @@ impl Input {
             .set_macos_option_as_alt(key::OptionAsAlt::True);
         match event {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
-                if let Some(prefix) = self.prefix.take() {
-                    if k.code == KeyCode::Char('n') && k.modifiers == Mods::CONTROL {
-                        return Ok(Action::Hide);
-                    }
-                    self.encode_key(&prefix, &mut bytes)?;
-                } else if matches!(k.code, KeyCode::Char('\\' | '4'))
-                    && k.modifiers == Mods::CONTROL
-                {
-                    self.prefix = Some(*k);
-                    return Ok(Action::Ignore);
-                }
                 self.encode_key(k, &mut bytes)?;
             }
             Event::Paste(text) => {
-                if let Some(prefix) = self.prefix.take() {
-                    self.encode_key(&prefix, &mut bytes)?;
-                }
                 let start = bytes.len();
                 bytes.resize(start + text.len() + 12, 0);
                 let len = paste::encode(
@@ -247,7 +226,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn program_owns_leader_escape_and_control_keys_except_the_escape_chord() {
+    fn unmapped_keys_are_encoded_for_the_program() {
         let mut term = Terminal::new(Default::default()).unwrap();
         let mut input = Input::new().unwrap();
         let mut press = |code, modifiers| {
@@ -267,13 +246,14 @@ mod tests {
             );
         }
         for ch in ['4', '\\'] {
-            assert_eq!(press(KeyCode::Char(ch), Mods::CONTROL), Action::Ignore);
-            assert_eq!(press(KeyCode::Char('n'), Mods::CONTROL), Action::Hide);
+            assert_eq!(
+                press(KeyCode::Char(ch), Mods::CONTROL),
+                Action::Write(vec![28])
+            );
         }
-        assert_eq!(press(KeyCode::Char('4'), Mods::CONTROL), Action::Ignore);
         assert_eq!(
             press(KeyCode::Char('5'), Mods::CONTROL),
-            Action::Write(vec![28, 29])
+            Action::Write(vec![29])
         );
     }
 

@@ -5,19 +5,18 @@ use std::rc::Rc;
 
 use crate::modal::{self, Modal, Mode};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Key {
     Char(char),
     Ctrl(char),
     Enter,
+    Named(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Binding {
-    Pick,
-    NewSession,
-    Previous,
-    Next,
+    ToggleTerminal,
+    Normal,
     Alternate,
     Insert,
     Quit,
@@ -45,8 +44,8 @@ pub trait Expressions {
 
 const COMMANDS: &[(&str, Binding)] = &[
     ("quit", Binding::Quit),
-    ("projects.pick", Binding::Pick),
-    ("sessions.new", Binding::NewSession),
+    ("terminal.toggle", Binding::ToggleTerminal),
+    ("normal", Binding::Normal),
     ("prompt.insert", Binding::Insert),
     ("turn.interrupt", Binding::Interrupt),
     ("transcript.up", Binding::Up),
@@ -61,28 +60,90 @@ const COMMANDS: &[(&str, Binding)] = &[
     ("panels.down", Binding::Panel(Direction::Down)),
     ("panels.up", Binding::Panel(Direction::Up)),
     ("panels.right", Binding::Panel(Direction::Right)),
-    ("sessions.previous", Binding::Previous),
-    ("sessions.next", Binding::Next),
     ("sessions.alternate", Binding::Alternate),
     ("transcript.toggle_fold", Binding::ToggleFold),
 ];
 
-const DEFAULTS: &[(&str, Binding)] = &[
-    ("i", Binding::Insert),
-    ("k", Binding::Up),
-    ("j", Binding::Down),
-    ("<C-u>", Binding::ScrollUp),
-    ("<C-d>", Binding::ScrollDown),
-    ("<C-b>", Binding::PageUp),
-    ("<C-f>", Binding::PageDown),
-    ("gg", Binding::FirstBlock),
-    ("G", Binding::Follow),
-    ("<C-h>", Binding::Panel(Direction::Left)),
-    ("<C-j>", Binding::Panel(Direction::Down)),
-    ("<C-k>", Binding::Panel(Direction::Up)),
-    ("<C-l>", Binding::Panel(Direction::Right)),
-    ("za", Binding::ToggleFold),
+const NAMED: &[&str] = &[
+    "CR", "Esc", "Tab", "BS", "Del", "Up", "Down", "Left", "Right", "Home", "End", "PageUp",
+    "PageDown",
 ];
+
+/// Split a mapping such as `gg` or `<C-n>` into keys with one canonical spelling.
+pub fn parse_keys(text: &str) -> Result<Vec<String>, String> {
+    let mut keys = Vec::new();
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        let Some(end) = rest.find('>').filter(|&end| ch == '<' && end > 1) else {
+            if ch.is_control() {
+                return Err("Key sequences must contain printable characters".into());
+            }
+            keys.push(ch.to_string());
+            rest = &rest[ch.len_utf8()..];
+            continue;
+        };
+        keys.push(special(&rest[1..end]).ok_or_else(|| format!("Unknown key · {text}"))?);
+        rest = &rest[end + 1..];
+    }
+    if keys.is_empty() {
+        return Err("Expected a key".into());
+    }
+    Ok(keys)
+}
+
+fn special(name: &str) -> Option<String> {
+    let mut parts: Vec<_> = name.split('-').collect();
+    let base = parts.pop()?;
+    let has = |flag: &str| parts.iter().any(|part| part.eq_ignore_ascii_case(flag));
+    let (ctrl, alt, shift) = (has("C"), has("A") || has("M"), has("S"));
+    if parts.len() != usize::from(ctrl) + usize::from(alt) + usize::from(shift) {
+        return None;
+    }
+    let function;
+    let base = match base.to_ascii_lowercase().as_str() {
+        "enter" | "return" => "CR",
+        "space" => " ",
+        "lt" => "<",
+        lower if lower.starts_with('f') && lower.len() > 1 => {
+            let n = lower[1..].parse::<u8>().ok()?;
+            function = format!("F{n}");
+            &function
+        }
+        lower => match NAMED.iter().find(|name| name.eq_ignore_ascii_case(lower)) {
+            Some(name) => name,
+            None => base,
+        },
+    };
+    key_name(base, ctrl, alt, shift)
+}
+
+/// The canonical name of one key press. Shift is part of a printable character.
+pub fn key_name(base: &str, ctrl: bool, alt: bool, shift: bool) -> Option<String> {
+    let named = NAMED.contains(&base)
+        || base
+            .strip_prefix('F')
+            .and_then(|s| s.parse::<u8>().ok())
+            .is_some_and(|n| (1..=25).contains(&n));
+    if !named && base.chars().count() != 1 {
+        return None;
+    }
+    if !named && !ctrl && !alt {
+        return Some(base.into());
+    }
+    let mut name = String::from("<");
+    for (flag, on) in [("C-", ctrl), ("A-", alt), ("S-", shift && named)] {
+        if on {
+            name.push_str(flag);
+        }
+    }
+    name.push_str(&if ctrl && !named {
+        base.to_lowercase()
+    } else {
+        base.into()
+    });
+    name.push('>');
+    Some(name)
+}
 
 impl Binding {
     pub fn named(name: &str) -> Result<Self, String> {
@@ -111,61 +172,52 @@ impl Keys {
     }
 }
 
-fn encode_key(key: Key, out: &mut String) {
+fn encode_key(key: &Key, out: &mut String) {
     match key {
         Key::Char('\t') => out.push_str("<Tab>"),
-        Key::Char(ch) => out.push(ch),
+        Key::Char(ch) => out.push(*ch),
         Key::Ctrl(ch) => {
             out.push_str("<C-");
-            out.push(ch);
+            out.push(*ch);
             out.push('>');
         }
+        Key::Named(name) => out.push_str(name),
         Key::Enter => out.push_str("<CR>"),
     }
 }
 
 fn encode_keys(keys: &[Key]) -> String {
     let mut out = String::new();
-    for &key in keys {
+    for key in keys {
         encode_key(key, &mut out);
     }
     out
 }
 
-fn parse_tokens(text: &str, allow_special: bool) -> Result<Vec<Key>, String> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(ch) = rest.chars().next() {
-        if ch.is_control() {
-            return Err("Key sequences must contain printable characters".into());
+impl Key {
+    pub fn canonical(token: String) -> Self {
+        match token.as_str() {
+            "<CR>" => Self::Enter,
+            "<Tab>" => Self::Char('\t'),
+            _ if let Some(c) = Keymap::control_chord(&token) => Self::Ctrl(c),
+            _ if let Some(c) = token.chars().next()
+                && c.len_utf8() == token.len() =>
+            {
+                Self::Char(c)
+            }
+            _ => Self::Named(token),
         }
-        if allow_special
-            && ch == '<'
-            && let Some(end) = rest.find('>')
-        {
-            let token = &rest[..=end];
-            if rest == "<Tab>" && !out.is_empty() {
-                out.push(Key::Char('\t'));
-                break;
-            }
-            if token == "<CR>" {
-                out.push(Key::Enter);
-                rest = &rest[end + 1..];
-                continue;
-            }
-            if let Some(ctrl) = Keymap::control_chord(token) {
-                if ctrl == 'm' {
-                    return Err("Enter is reserved".into());
-                }
-                out.push(Key::Ctrl(ctrl));
-                rest = &rest[end + 1..];
-                continue;
-            }
-        }
-        out.push(Key::Char(ch));
-        rest = &rest[ch.len_utf8()..];
     }
-    Ok(out)
+}
+
+fn parse_tokens(text: &str) -> Result<Vec<Key>, String> {
+    parse_keys(text)?
+        .into_iter()
+        .map(|token| match Key::canonical(token) {
+            Key::Ctrl('m') => Err("Enter is reserved".into()),
+            key => Ok(key),
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -192,7 +244,8 @@ pub struct Keymap {
     insert: Vec<(String, InsertAction)>,
     /// Control chord that starts a global sequence in any input mode.
     pub prefix: Option<char>,
-    terminal: std::collections::HashMap<char, Binding>,
+    terminal: std::collections::HashMap<Vec<String>, Binding>,
+    functions: std::collections::HashMap<String, InsertAction>,
     leader: char,
     bindings: Vec<Mapping>,
     defaults: Vec<Mapping>,
@@ -208,22 +261,18 @@ impl Keymap {
     pub const DEFAULT_INSERT_TIMEOUT_MS: u64 = 300;
 
     pub fn new(leader: char) -> Self {
-        let mut map = Self {
+        Self {
             modal: None,
             expressions: None,
             insert_timeout: std::time::Duration::from_millis(Self::DEFAULT_INSERT_TIMEOUT_MS),
             insert: Vec::new(),
             prefix: Some('a'),
             terminal: Default::default(),
+            functions: Default::default(),
             leader,
             bindings: Vec::new(),
             defaults: Vec::new(),
-        };
-        for &(keys, action) in DEFAULTS {
-            let _ = map.bind(keys, action, false);
         }
-        map.defaults = map.bindings.clone();
-        map
     }
 
     pub fn leader(&self) -> char {
@@ -272,10 +321,10 @@ impl Keymap {
         }
         if let Some(rest) = keys.strip_prefix("<prefix>") {
             let mut seq = vec![Key::Char(self.leader)];
-            seq.extend(parse_tokens(&self.expand(rest), false)?);
+            seq.extend(parse_tokens(&self.expand(rest))?);
             return Ok(Keys::Global(seq));
         }
-        let seq = parse_tokens(&self.expand(keys), true)?;
+        let seq = parse_tokens(&self.expand(keys))?;
         if seq.len() > 1 && seq.contains(&Key::Enter) {
             return Err("Enter must be bound on its own".into());
         }
@@ -323,6 +372,7 @@ impl Keymap {
                                 out.push(*ch);
                                 prev_special = true;
                             }
+                            Key::Named(name) => out.push_str(name),
                             Key::Enter => {
                                 if idx > 0 {
                                     out.push(' ');
@@ -422,20 +472,29 @@ impl Keymap {
     }
 
     pub fn set_terminal(&mut self, keys: &str, action: Option<Binding>) -> Result<(), String> {
-        let ch =
-            Self::control_chord(keys).ok_or("Terminal mappings require a single Ctrl chord")?;
+        let seq = parse_keys(keys)?;
+        if !seq[0].starts_with('<') || seq[0].len() == 1 {
+            return Err("Terminal mappings must start with a modified or named key".into());
+        }
         if let Some(action) = action {
-            self.terminal.insert(ch, action);
+            self.terminal.insert(seq, action);
         } else {
-            self.terminal.remove(&ch);
+            self.terminal.remove(&seq);
         }
         Ok(())
     }
 
-    pub fn terminal_control(&self, ch: char) -> Option<Binding> {
-        self.terminal.get(&ch).copied()
+    pub fn terminal_match(&self, pressed: &[String]) -> (bool, Option<Binding>) {
+        let action = self.terminal.get(pressed).copied();
+        (
+            action.is_none() && self.terminal.keys().any(|seq| seq.starts_with(pressed)),
+            action,
+        )
     }
 
+    pub fn insert_function(&self, name: &str) -> Option<InsertAction> {
+        self.functions.get(name).copied()
+    }
     /// Settle an expression into the binding it chooses.
     pub fn resolve(app: &mut App, binding: Binding) -> Result<Option<Binding>, String> {
         let Binding::Expression(id) = binding else {
@@ -448,7 +507,15 @@ impl Keymap {
     }
 
     pub fn set_insert(&mut self, keys: &str, action: Option<InsertAction>) -> Result<(), String> {
-        let keys = crate::parse_keys(&self.expand(keys))?;
+        let mut keys = parse_keys(&self.expand(keys))?;
+        if keys.len() == 1 && keys[0].starts_with("<F") {
+            if let Some(action) = action {
+                self.functions.insert(keys.swap_remove(0), action);
+            } else {
+                self.functions.remove(&keys[0]);
+            }
+            return Ok(());
+        }
         if keys.iter().any(|k| k.chars().count() != 1) {
             return Err("Insert mappings require printable characters".into());
         }
@@ -510,7 +577,7 @@ impl Keymap {
         prefix: &'a str,
         global: bool,
     ) -> impl Iterator<Item = (String, Option<&'a str>)> {
-        let prefix_keys = parse_tokens(prefix, !global).unwrap_or_default();
+        let prefix_keys = parse_tokens(prefix).unwrap_or_default();
         self.bindings.iter().filter_map(move |m| {
             let rest = m.keys.slice(global)?.strip_prefix(prefix_keys.as_slice())?;
             if rest.is_empty() || !self.visible(m) {
@@ -562,10 +629,15 @@ impl Keymap {
             .iter()
             .chain(&self.defaults)
             .map(|mapping| mapping.action);
-        let insert = self.insert.iter().filter_map(|(_, action)| match action {
-            InsertAction::Run(binding) => Some(*binding),
-            InsertAction::Escape => None,
-        });
+        let insert = self
+            .insert
+            .iter()
+            .map(|(_, action)| action)
+            .chain(self.functions.values())
+            .filter_map(|action| match action {
+                InsertAction::Run(binding) => Some(*binding),
+                InsertAction::Escape => None,
+            });
         normal
             .chain(insert)
             .chain(self.terminal.values().copied())
@@ -618,9 +690,11 @@ impl PendingKeys {
     pub fn hint(&self) -> Option<(String, bool)> {
         self.stream.as_ref()?.hint()
     }
+
     pub fn queued(&self) -> Option<char> {
         self.stream.as_ref()?.queued()
     }
+
     pub fn busy(&self) -> bool {
         !self.sequence.is_empty() || self.stream.as_ref().is_some_and(|s| s.pending())
     }
@@ -749,8 +823,8 @@ impl PendingKeys {
     }
 
     pub fn push_key(&mut self, keymap: &Keymap, key: Key) -> Option<Binding> {
+        encode_key(&key, &mut self.sequence);
         self.keys.push(key);
-        encode_key(key, &mut self.sequence);
         for explicit in [true, false] {
             let mut partial = false;
             for mapping in keymap.bindings.iter().filter(|m| m.explicit == explicit) {

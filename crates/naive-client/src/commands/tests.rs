@@ -48,7 +48,7 @@ fn opening_and_importing_emit_only_new_sessions_with_their_initial_metadata() {
             uuid,
             cwd: "/tree".into(),
             parent_uuid: Some(parent_uuid),
-            meta: SessionMeta {
+            meta: Box::new(SessionMeta {
                 project: Some("/work".into()),
                 stage: Some("imported".into()),
                 backend: Some("one".into()),
@@ -56,7 +56,7 @@ fn opening_and_importing_emit_only_new_sessions_with_their_initial_metadata() {
                 title: Some("example".into()),
                 links,
                 conversation: Some(conversation),
-            },
+            }),
             prepare: false,
         }]
     );
@@ -253,7 +253,7 @@ fn terminal_checkout_and_a_prompt_during_setup_each_emit_once() {
         app.take_workspace_commands(),
         [Submit {
             session,
-            run,
+            run: Some(run),
             text: "queued".into(),
             origin: None
         }]
@@ -275,7 +275,7 @@ fn direct_and_background_prompts_are_addressed_to_their_own_runs() {
         app.take_workspace_commands(),
         [Submit {
             session,
-            run: sent.run,
+            run: Some(sent.run),
             text: "immediate".into(),
             origin: None
         }]
@@ -293,7 +293,7 @@ fn direct_and_background_prompts_are_addressed_to_their_own_runs() {
         .unwrap();
     assert!(matches!(
         app.take_workspace_commands().as_slice(),
-        [CreateSession { uuid, .. }, Submit { session, run, text, .. }]
+        [CreateSession { uuid, .. }, Submit { session, run: Some(run), text, .. }]
             if uuid == session && run.session == child && text == "later"
     ));
 }
@@ -386,7 +386,7 @@ fn follow_up_keeps_the_origin_and_leaves_the_draft_local() {
         app.take_workspace_commands(),
         [Submit {
             session,
-            run: sent.run,
+            run: Some(sent.run),
             text: "continue".into(),
             origin
         }]
@@ -446,8 +446,10 @@ fn attached_clients_cannot_place_a_checkout_locally() {
         )
         .unwrap();
     app.take_workspace_commands();
-    assert_eq!(app.place(id, "/elsewhere".into(), None), Effect::None);
-    assert!(app.notice().unwrap().contains("wrap in naive.on_daemon"));
+    assert_eq!(
+        app.place(id, "/elsewhere".into(), None),
+        Err(SessionError::DaemonRequired)
+    );
     assert_eq!(app.current().unwrap().directory, PathBuf::from("/work"));
     assert!(app.take_workspace_commands().is_empty());
 }

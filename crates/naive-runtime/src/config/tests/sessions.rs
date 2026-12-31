@@ -495,7 +495,7 @@ fn deleting_asks_first_and_keeps_the_other_ids() {
     assert_eq!(notification(&runtime).as_deref(), Some("Deleted · task 2"));
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1]);
     assert!(app.saved_state().sessions[1].deleted);
-    assert_eq!(app.sessions()[1].title, None);
+    assert_eq!(app.sessions()[1].meta.title, None);
     history(&mut runtime, &mut app, 1, "hello", "hi");
     run(&mut runtime, &mut app, Command::Alternate);
     assert_eq!(active(&app), 4);
@@ -593,7 +593,7 @@ fn previews_evict_old_history_but_keep_the_active_session() {
     assert_eq!(
         app.sessions()
             .iter()
-            .filter(|s| s.history == History::Ready)
+            .filter(|s| s.pagination.history == History::Ready)
             .count(),
         8
     );
@@ -825,7 +825,10 @@ fn switching_agents_preserves_the_session_and_quotes_chat_once() {
     assert_eq!(app.saved_state().sessions[0].draft, "continue");
     let failed = Change::Finished(Outcome::Failed("offline".into()));
     rt.update(&mut app, Msg::Agent(AgentEvent::turn(first.run, failed)));
-    assert_eq!(app.current().unwrap().conversation, Some(conversation(1)));
+    assert_eq!(
+        app.current().unwrap().meta.conversation,
+        Some(conversation(1))
+    );
     let Effect::Agent(Action::Submit(retry)) = composer(&mut rt, &mut app, "continue") else {
         panic!()
     };
@@ -842,7 +845,7 @@ fn switching_agents_preserves_the_session_and_quotes_chat_once() {
     }
     let s = app.current().unwrap();
     assert_eq!(s.uuid, original);
-    assert_eq!(s.title.as_deref(), Some("task 1"));
+    assert_eq!(s.meta.title.as_deref(), Some("task 1"));
     assert_eq!(s.previous_conversations[0].conversation, conversation(1));
     let Effect::Agent(Action::Submit(follow)) = composer(&mut rt, &mut app, "more") else {
         panic!()
@@ -899,7 +902,7 @@ fn attaching_by_directory_reports_each_result_and_chains_from_its_callback() {
     let update = rt.update(&mut app, Msg::Resolved(token, Ok(path)));
     assert_eq!(loading(update.effect), 3);
     let current = app.current().unwrap();
-    assert_eq!(current.title.as_deref(), Some("Imported b"));
+    assert_eq!(current.meta.title.as_deref(), Some("Imported b"));
     assert_eq!(app.backend(current.id), "claude");
     let results: Vec<String> = rt.lua.globals().get("results").unwrap();
     assert_eq!(
@@ -1112,7 +1115,7 @@ fn idle_open_pr_settles_before_the_next_worktree_scan() {
     );
     let merged = open.replace("OPEN", "MERGED");
     assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
-    assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
+    assert_eq!(app.sessions()[0].meta.stage.as_deref(), Some("settled"));
     assert!(runtime.process_requests().is_empty());
     assert!(runtime.keep_alive());
     tick(&mut runtime, &mut app);
@@ -1128,18 +1131,18 @@ fn worktree_pr_links_follow_merges_across_restarts_without_resettling() {
     assert!(!runtime.keep_alive());
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(runtime.keep_alive());
-    assert_eq!(app.sessions()[0].links[PR], "open");
+    assert_eq!(app.sessions()[0].meta.links[PR], "open");
     assert!(sidebar(&mut runtime, &mut app)[0].1.contains("#42"));
     let (mut app, first) = App::restore(app.saved_state());
     let mut runtime = parse("").unwrap().runtime;
     run(&mut runtime, &mut app, first);
     assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
     assert!(!runtime.keep_alive());
-    assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
-    assert_eq!(app.sessions()[0].links[PR], "merged");
+    assert_eq!(app.sessions()[0].meta.stage.as_deref(), Some("settled"));
+    assert_eq!(app.sessions()[0].meta.links[PR], "merged");
     app.set_stage(app.sessions()[0].id, None);
     assert!(!lookup(&mut runtime, &mut app, &merged, "feature"));
-    assert!(app.sessions()[0].stage.is_none());
+    assert!(app.sessions()[0].meta.stage.is_none());
 }
 
 #[test]
@@ -1155,9 +1158,9 @@ fn a_prompt_that_waits_for_the_merge_keeps_its_session_open() {
     let merged = open.replace("OPEN", "MERGED");
     assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
     let session = &app.sessions()[0];
-    assert_eq!(session.links[PR], "merged");
-    assert!(session.stage.is_none());
-    assert!(session.links["naive:schedule:1"].contains("was merged."));
+    assert_eq!(session.meta.links[PR], "merged");
+    assert!(session.meta.stage.is_none());
+    assert!(session.meta.links["naive:schedule:1"].contains("was merged."));
     assert!(runtime.process_requests().is_empty());
 }
 
@@ -1186,7 +1189,7 @@ fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
         &(merged + &other),
         "feature"
     ));
-    assert!(app.sessions()[0].stage.is_none());
+    assert!(app.sessions()[0].meta.stage.is_none());
     assert!(runtime.keep_alive());
     assert!(lookup(
         &mut runtime,
@@ -1194,7 +1197,7 @@ fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
         &other.replace("OPEN", "CLOSED"),
         "feature"
     ));
-    assert!(app.sessions()[0].stage.is_none());
+    assert!(app.sessions()[0].meta.stage.is_none());
     assert!(!runtime.keep_alive());
 }
 
@@ -1234,7 +1237,7 @@ fn detached_turn_completion_checks_its_worktree_and_protects_drafts() {
         "feature"
     ));
     assert_eq!(app.sessions()[0].draft, "unfinished");
-    assert!(app.sessions()[0].stage.is_none());
+    assert!(app.sessions()[0].meta.stage.is_none());
 }
 
 #[test]
@@ -1250,8 +1253,8 @@ fn side_chats_do_not_discover_the_parent_worktree_pr() {
     let mut runtime = parse("").unwrap().runtime;
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
-    assert_eq!(app.sessions()[0].links[PR], "open");
-    assert!(app.sessions()[1].links.is_empty());
+    assert_eq!(app.sessions()[0].meta.links[PR], "open");
+    assert!(app.sessions()[1].meta.links.is_empty());
     assert!(runtime.process_requests().is_empty());
 }
 
@@ -1278,14 +1281,14 @@ fn shared_checkout_requires_an_explicit_pr_command() {
         &unchanged,
         "feature"
     ));
-    assert_eq!(app.sessions()[0].links.len(), 1);
+    assert_eq!(app.sessions()[0].meta.links.len(), 1);
     assert!(lookup(
         &mut runtime,
         &mut app,
         &open.replace("OPEN", "MERGED"),
         "feature"
     ));
-    assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
+    assert_eq!(app.sessions()[0].meta.stage.as_deref(), Some("settled"));
 }
 
 #[test]
@@ -1303,8 +1306,8 @@ fn linked_prs_from_other_branches_and_repositories_follow_their_state() {
         tick(&mut runtime, &mut app);
         finish_lookup_with(&mut runtime, &mut app, output, others, "feature");
         let session = &app.sessions()[0];
-        let states = [PR, FIX, OTHER].map(|url| session.links[url].clone());
-        (states.join(" "), session.stage.is_some())
+        let states = [PR, FIX, OTHER].map(|url| session.meta.links[url].clone());
+        (states.join(" "), session.meta.stage.is_some())
     };
     let seen = check(&open, &[(FIX, Some("OPEN\n")), (OTHER, Some("OPEN\n"))]);
     assert_eq!(seen, ("open open open".into(), false));
@@ -1338,7 +1341,7 @@ fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
     let clean = open.replace("CONFLICTING", "MERGEABLE");
     let row = check(&clean, "MERGED\tUNKNOWN\n");
     assert!(row.ends_with("#42"), "{row}");
-    assert_eq!(app.sessions()[0].links[PR], "open");
+    assert_eq!(app.sessions()[0].meta.links[PR], "open");
 }
 
 #[test]
@@ -1355,8 +1358,8 @@ fn clearing_the_merge_listener_preserves_github_tracking() {
         &open.replace("OPEN", "MERGED"),
         "feature"
     ));
-    assert_eq!(app.sessions()[0].links[PR], "merged");
-    assert!(app.sessions()[0].stage.is_none());
+    assert_eq!(app.sessions()[0].meta.links[PR], "merged");
+    assert!(app.sessions()[0].meta.stage.is_none());
     runtime
         .lua
         .load("naive.scope('github', { clear = true }):close()")
@@ -1394,7 +1397,7 @@ fn github_settings_and_failed_lookups_leave_sessions_active() {
         runtime.update(&mut app, Msg::Process(*id, failure));
         tick(&mut runtime, &mut app);
         assert_eq!(runtime.keep_alive(), attempt < 3);
-        assert_eq!(app.sessions()[0].links[PR], "open");
+        assert_eq!(app.sessions()[0].meta.links[PR], "open");
     }
     assert!(lookup(
         &mut runtime,
@@ -1402,8 +1405,8 @@ fn github_settings_and_failed_lookups_leave_sessions_active() {
         &open.replace("OPEN", "MERGED"),
         "feature"
     ));
-    assert_eq!(app.sessions()[0].links[PR], "merged");
-    assert!(app.sessions()[0].stage.is_none());
+    assert_eq!(app.sessions()[0].meta.links[PR], "merged");
+    assert!(app.sessions()[0].meta.stage.is_none());
 }
 
 #[test]
@@ -1424,9 +1427,9 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     runtime
         .call_tool(&mut app, session, "link_pull_request", args.clone())
         .unwrap();
-    assert_eq!(app.sessions()[0].links[PR], "linked");
+    assert_eq!(app.sessions()[0].meta.links[PR], "linked");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
-    assert_eq!(app.sessions()[0].links[PR], "open");
+    assert_eq!(app.sessions()[0].meta.links[PR], "open");
     runtime
         .call_tool(&mut app, session, "unlink_pull_request", args)
         .unwrap();
@@ -1442,7 +1445,10 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
         reply.unwrap(),
         crate::ToolReply::Value(serde_json::json!({"title":"Parser rewrite"}))
     );
-    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
+    assert_eq!(
+        app.sessions()[0].meta.title.as_deref(),
+        Some("Parser rewrite")
+    );
     for bad in [
         serde_json::json!({}),
         serde_json::json!({"title":"Two\nlines"}),
@@ -1451,7 +1457,10 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     ] {
         assert!(rename(&mut runtime, &mut app, bad).is_err());
     }
-    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
+    assert_eq!(
+        app.sessions()[0].meta.title.as_deref(),
+        Some("Parser rewrite")
+    );
     runtime.update(&mut app, turn(Change::Finished(Outcome::Completed)));
     assert!(!lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(!runtime.keep_alive());
@@ -1462,7 +1471,7 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
         &open.replace("OPEN", "MERGED"),
         "feature"
     ));
-    assert!(app.sessions()[0].stage.is_none());
+    assert!(app.sessions()[0].meta.stage.is_none());
 }
 
 #[test]
@@ -1550,7 +1559,7 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
             run(&mut rt, &mut app, switch),
             Effect::Connect("claude".into(), None)
         );
-        assert!(!app.current().unwrap().loading_older);
+        assert!(!app.current().unwrap().pagination.loading_older);
         let effect = composer(&mut rt, &mut app, "continue");
         assert!(
             matches!(effect, Effect::Agent(Action::LoadHistory { conversation: thread, cursor: Some(c), .. }) if thread == conversation(1) && c == "page")

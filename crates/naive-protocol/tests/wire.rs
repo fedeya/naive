@@ -14,11 +14,11 @@ fn golden<T: DeserializeOwned + Serialize>(expected: Value) -> T {
 }
 
 #[test]
-fn version_two_handshake_and_summary_exclude_private_state() {
-    assert_eq!(VERSION, 2);
-    assert!(compatible(2));
-    assert!(!compatible(0) && !compatible(1) && !compatible(3));
-    golden::<ClientFrame>(json!({"Request":{"id":1,"request":{"Hello":2}}}));
+fn version_three_handshake_and_summary_exclude_private_state() {
+    assert_eq!(VERSION, 3);
+    assert!(compatible(3));
+    assert!(!compatible(0) && !compatible(1) && !compatible(2));
+    golden::<ClientFrame>(json!({"Request":{"id":1,"request":{"Hello":3}}}));
     let mut ws = Workspace::default();
     let id = ws.restore_on_host(
         Some("lab".into()),
@@ -33,14 +33,14 @@ fn version_two_handshake_and_summary_exclude_private_state() {
     let summary = SessionSummary::from_session(&ws, ws.get(id).unwrap());
     let expected = json!({
         "uuid": ID, "host":"lab", "cwd":"/work", "project":null, "title":null,
-        "stage":null, "links":{}, "status":"Idle", "needs_input":false, "unread":false,
-        "completed_at":0, "background":0, "context":null, "conversation":null, "setup_error":null,
+        "stage":null, "links":{}, "setup":null,"active_turn":null,"summary":{"completed_at":0,"read_at":0,"result":null},
+        "background":0, "context":null,"conversation":null,
         "activity":0, "updated_at":0, "backend":null, "options":{}, "parent_uuid":null
     });
     assert_eq!(serde_json::to_value(summary).unwrap(), expected);
     golden::<DaemonEvent>(json!({"SessionUpdated":expected}));
     golden::<DaemonEvent>(json!({"Reply":{"id":1,"result":{"Ok":{"Welcome":{
-        "version":2,"daemon_id":ID,"storage_failed":false,"host_label":"lab","capabilities":["pty"],
+        "version":3,"daemon_id":ID,"storage_failed":false,"host_label":"lab","capabilities":{"remote":false,"control":null,"turn_relations":true,"search_turns":true,"sync_history":true},
         "providers":[{"name":"p","offline":"missing executable","capabilities":{"history":true,"interrupt":true,
             "respond":true,"steer":true},"options":[]}],
         "sessions":[expected],"terminals":[]
@@ -79,7 +79,10 @@ fn late_subscribers_see_setup_and_activity_without_acknowledging_new_results() {
     );
     ws.fail_setup(id, "checkout failed".into());
     let summary = SessionSummary::from_session(&ws, ws.get(id).unwrap());
-    assert_eq!(summary.setup_error.as_deref(), Some("checkout failed"));
+    assert_eq!(
+        summary.setup,
+        Some(naive_core::Setup::Failed("checkout failed".into()))
+    );
 
     let id = ws.create("/another".into());
     ws.set_draft(id, "run".into());
@@ -105,13 +108,20 @@ fn late_subscribers_see_setup_and_activity_without_acknowledging_new_results() {
         summary.options.get("model").map(String::as_str),
         Some("gemini")
     );
-    assert!(summary.completed_at > 0);
-    ws.mark_read(id, summary.completed_at - 1);
+    assert!(summary.summary.completed_at > 0);
+    ws.mark_read(id, summary.summary.completed_at - 1);
     assert!(ws.get(id).unwrap().summary.unread());
-    let ClientRequest::MarkRead { session, through } = summary.mark_read() else {
+    let ClientRequest::Session(WorkspaceCommand::MarkRead {
+        session,
+        completed_at: through,
+    }) = summary.mark_read()
+    else {
         panic!()
     };
-    assert_eq!((session, through), (summary.uuid, summary.completed_at));
+    assert_eq!(
+        (session, through),
+        (summary.uuid, summary.summary.completed_at)
+    );
     ws.mark_read(id, through);
     assert!(!ws.get(id).unwrap().summary.unread());
 }
@@ -127,26 +137,26 @@ fn commands_and_host_services() {
         json!({"TurnRelations":{"Save":{"from":ID,"to":ID,"kind":"k","data":{"n":1}}}}),
         json!({"TurnRelations":{"Find":{"turns":[ID],"sessions":[],"direction":"incoming","kind":null,
             "limit":200,"offset":0}}}),
-        json!({"MarkRead":{"session":ID,"through":42}}),
+        json!({"Session":{"MarkRead":{"session":ID,"completed_at":42}}}),
         json!({"CachedImages":["a"]}),
-        json!({"CreateSession":{"cwd":"/w","project":null,"parent_uuid":ID,
-            "backend":"p","options":{},"title":null,"stage":null,"links":{},"conversation":null,"prepare":true}}),
-        json!({"CreateSession":{"cwd":"/w","project":null,"parent_uuid":null,
-            "backend":"p","options":{},"title":null,"stage":"settled","links":{},"conversation":null,"prepare":false}}),
-        json!({"PromoteSession":{"session":ID}}),
-        json!({"Submit":{"session":ID,"text":"hi","origin":null}}),
+        json!({"Session":{"CreateSession":{"uuid":ID,"cwd":"/w","project":null,"parent_uuid":ID,
+            "backend":"p","options":{},"title":null,"stage":null,"links":{},"conversation":null,"prepare":true}}}),
+        json!({"Session":{"CreateSession":{"uuid":ID,"cwd":"/w","project":null,"parent_uuid":null,
+            "backend":"p","options":{},"title":null,"stage":"settled","links":{},"conversation":null,"prepare":false}}}),
+        json!({"Session":{"PromoteSession":{"session":ID}}}),
+        json!({"Session":{"Submit":{"session":ID,"text":"hi","origin":null}}}),
         json!({"Steer":{"session":ID,"run":2,"text":"go","origin":null}}),
         json!({"Interrupt":{"session":ID,"run":2}}),
         json!({"RespondRequest":{"session":ID,"run":2,
             "request":"r","action":"yes","text":null}}),
-        json!({"SetBackend":{"session":ID,"remember":false,"backend":"p","options":{}}}),
-        json!({"SetTitle":{"session":ID,"title":"work"}}),
-        json!({"SetStage":{"session":ID,"stage":null}}),
-        json!({"SetLink":{"session":ID,"key":"k","value":null}}),
-        json!({"MoveSession":{"session":ID,"cwd":"/w"}}),
-        json!({"MoveSession":{"session":ID,"cwd":"/w","project":"/p"}}),
-        json!({"DeleteSession":ID}),
-        json!({"PrepareCheckout":ID}),
+        json!({"Session":{"SetBackend":{"session":ID,"remember":false,"backend":"p","options":{}}}}),
+        json!({"Session":{"SetTitle":{"session":ID,"title":"work"}}}),
+        json!({"Session":{"SetStage":{"session":ID,"stage":null}}}),
+        json!({"Session":{"SetLink":{"session":ID,"key":"k","value":null}}}),
+        json!({"Session":{"MoveSession":{"session":ID,"cwd":"/w"}}}),
+        json!({"Session":{"MoveSession":{"session":ID,"cwd":"/w","project":"/p"}}}),
+        json!({"Session":{"DeleteSession":{"session":ID}}}),
+        json!({"Session":{"PrepareCheckout":{"session":ID}}}),
         json!("ListProjects"),
         json!({"ResolvePath":"/w"}),
     ] {
@@ -155,11 +165,11 @@ fn commands_and_host_services() {
     #[cfg(unix)]
     {
         golden::<ClientRequest>(json!({"ResolvePath":[47,255]}));
-        golden::<ClientRequest>(json!({"CreateSession":{
+        golden::<ClientRequest>(json!({"Session":{"CreateSession":{"uuid":ID,
             "cwd":[47,255],"project":[47,254],"parent_uuid":null,
             "backend":"p","options":{},"title":null,"stage":null,"links":{},
             "conversation":null,"prepare":false
-        }}));
+        }}}));
     }
     golden::<DaemonEvent>(json!({"Reply":{"id":7,"result":{"Err":"missing"}}}));
 }
@@ -426,4 +436,14 @@ fn a_full_page_of_the_largest_relations_fits_in_one_frame() {
         panic!()
     };
     assert_eq!(page.len(), RelationQuery::MAX_LIMIT);
+}
+
+#[test]
+#[cfg(unix)]
+fn control_capability_preserves_non_unicode_paths() {
+    use std::os::unix::ffi::OsStrExt;
+    let caps: WorkspaceCapabilities = golden(
+        json!({"control":[47,255],"remote":false,"sync_history":true,"search_turns":true,"turn_relations":true}),
+    );
+    assert_eq!(caps.control.unwrap().0.as_os_str().as_bytes(), b"/\xff");
 }

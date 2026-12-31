@@ -687,7 +687,7 @@ async fn older_disconnect_across_segments_releases_pending_load_and_sqlite_curso
     local.app.update(msg);
     assert!(loads.pending.is_empty());
     let s = &local.app.sessions()[id.index()];
-    assert!(!s.loading_older && s.older_failed);
+    assert!(!s.pagination.loading_older && s.pagination.older_failed);
     local.app.update(Msg::StorageFailed);
     let request = local.app.workspace_mut().load_older(id).unwrap();
     let ReadRoute::Failed(failure) = local.saves.read(&local.app, &request) else {
@@ -696,7 +696,7 @@ async fn older_disconnect_across_segments_releases_pending_load_and_sqlite_curso
     assert!(failure.failed.is_some());
     local.app.update(Msg::Stored(*failure));
     let s = &local.app.sessions()[id.index()];
-    assert!(s.older_failed && !s.loading_older && s.has_older());
+    assert!(s.pagination.older_failed && !s.pagination.loading_older && s.has_older());
     assert_eq!(s.turns.len(), 2);
     assert!(matches!(request, Action::LoadHistory { cursor: None, .. }));
     close(local).await;
@@ -790,7 +790,7 @@ async fn a_second_client_only_previews_provider_pages_until_the_running_turn_is_
     );
     let failed = reply(&mut reader, &mut loads, id, Err("unavailable".into()));
     reader.app.update(failed);
-    assert!(reader.app.sessions()[id.index()].older_failed);
+    assert!(reader.app.sessions()[id.index()].pagination.older_failed);
     let request = reader.app.workspace_mut().load_older(id).unwrap();
     page(
         &mut reader,
@@ -877,7 +877,7 @@ async fn ambiguous_history_stays_readable_without_advancing_backfill() {
     )
     .await;
     let s = &local.app.sessions()[id.index()];
-    assert!(!s.older_failed);
+    assert!(!s.pagination.older_failed);
     assert_eq!(
         s.turns
             .iter()
@@ -1658,7 +1658,7 @@ async fn submit_only_backend_reopens_and_interrupts_without_native_reads() {
     let request = local.app.workspace_mut().load_recent(id, 0).unwrap();
     page(&mut local, &mut Loads::default(), request, &[]).await;
     let s = local.app.workspace().get(id).unwrap();
-    assert_eq!(s.history, History::Ready);
+    assert_eq!(s.pagination.history, History::Ready);
     assert_eq!(s.turns.len(), 4);
     assert_eq!(s.turns[2].items[0].text, "Echo three");
     assert_eq!(s.turns[3].status, Status::Finished(Outcome::Interrupted));
@@ -1764,7 +1764,7 @@ fn submit_only_backend_without_storage_settles_the_history_request() {
         app.update(Msg::Agent(event));
     }
     assert_eq!(
-        app.workspace().get(id).unwrap().history,
+        app.workspace().get(id).unwrap().pagination.history,
         History::Failed("Backend does not support history".into())
     );
 }
@@ -1823,8 +1823,8 @@ async fn unsupported_legacy_head_allows_submit_and_keeps_the_import_cursor() {
         let Route::Message(msg) = route else { panic!() };
         local.app.update(msg);
         let s = local.app.workspace().get(id).unwrap();
-        assert_eq!(s.history, History::Ready);
-        assert!(s.older_failed && s.has_older() && s.turns.is_empty());
+        assert_eq!(s.pagination.history, History::Ready);
+        assert!(s.pagination.older_failed && s.has_older() && s.turns.is_empty());
         assert!(
             local
                 .app
@@ -1852,7 +1852,7 @@ async fn unsupported_legacy_head_allows_submit_and_keeps_the_import_cursor() {
                 .collect::<Vec<_>>(),
             ["continue", "more"]
         );
-        assert!(s.older_failed && s.has_older());
+        assert!(s.pagination.older_failed && s.has_older());
         close(local).await;
         let mut db = Store::open(dir.path()).await.unwrap();
         assert_eq!(db.backfill_state(uuid).await.unwrap().unwrap().0, cursor);

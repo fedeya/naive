@@ -340,7 +340,7 @@ impl Runtime {
                     .id;
                 let id = app
                     .set_window_resource(spec.get("id")?, resource)
-                    .map_err(mlua::Error::runtime)?;
+                    .map_err(crate::workspace::resource_error)?;
                 if let Some(mounted) = spec.get::<Option<Function>>("mounted")? {
                     mounted.call::<()>(id.get())?;
                 }
@@ -452,6 +452,7 @@ impl Runtime {
             }
             let id = session_id(app, place.get("id")?)?;
             app.place(id, place.get("cwd")?, project_path(&place)?)
+                .map_err(|e| mlua::Error::runtime(super::sessions::session_error(e)))?
         } else if let Some(to) = pending.get::<Option<Table>>("move")? {
             if open.is_some() || float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(

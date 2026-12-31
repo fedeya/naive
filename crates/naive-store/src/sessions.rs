@@ -4,8 +4,8 @@ use std::{
 };
 
 use naive_core::{
-    Anchor, ContextWindow, ConversationRef, HistoryCursor, LastResult, SavedSession, SavedState,
-    Segment, SessionLocks, SessionMeta, Summary, Uuid,
+    Anchor, ContextWindow, ConversationRef, HistoryCursor, LastResult, Navigation, SavedSession,
+    SavedState, Segment, SessionEdit, SessionLocks, SessionMeta, Summary, Uuid,
 };
 use sqlx::{Connection, QueryBuilder, Sqlite, SqliteConnection};
 
@@ -100,13 +100,14 @@ impl SessionRow {
             .collect(),
             activity: index(self.activity)?,
             summary: Summary {
-                result: match self.last_result.as_deref() {
-                    Some("completed") => Some(LastResult::Completed),
-                    Some("interrupted") => Some(LastResult::Interrupted),
-                    Some("failed") => Some(LastResult::Failed),
-                    None => None,
-                    _ => return Err(sqlx::Error::Decode("Unknown session result".into())),
-                },
+                result: self
+                    .last_result
+                    .as_deref()
+                    .map(|v| {
+                        LastResult::parse(v)
+                            .ok_or_else(|| sqlx::Error::Decode("Unknown session result".into()))
+                    })
+                    .transpose()?,
                 completed_at: self.completed_at,
                 read_at: self.read_at,
             },
@@ -195,10 +196,96 @@ impl Store {
     ) -> sqlx::Result<()> {
         let previous: std::collections::HashMap<_, _> =
             before.sessions.iter().map(|s| (s.uuid, s)).collect();
-        let deleting = state
+        let rows = state
             .sessions
             .iter()
-            .any(|s| s.deleted && previous.get(&s.uuid).is_none_or(|old| !old.deleted));
+            .filter_map(|record| {
+                let old = previous.get(&record.uuid).copied();
+                (old != Some(record)).then_some((old, record))
+            })
+            .collect();
+        let navigation = |state: &SavedState| {
+            let uuid = |i: usize| state.sessions[i].uuid;
+            Navigation {
+                active: state.active.map(uuid),
+                previous: state.previous.map(uuid),
+            }
+        };
+        let nav = navigation(state);
+        self.write_edits(
+            rows,
+            &[],
+            (navigation(before) != nav).then_some(nav),
+            changes,
+        )
+        .await
+    }
+
+    pub async fn save_edits(
+        &mut self,
+        previous: &mut std::collections::HashMap<Uuid, SavedSession>,
+        mut edits: Vec<(Uuid, SessionEdit)>,
+        navigation: Option<Navigation>,
+        changes: Vec<super::Boundary>,
+    ) -> sqlx::Result<()> {
+        edits.retain_mut(|(uuid, edit)| {
+            if edit.record.is_none()
+                && let Some(old) = previous.get(uuid)
+            {
+                if edit.draft.as_ref() == Some(&old.draft) {
+                    edit.draft = None;
+                }
+                if edit.position.as_ref().is_some_and(|p| {
+                    (p.anchor, &p.item_id, p.window)
+                        == (old.anchor, &old.anchor_item_id, old.anchor_window)
+                }) {
+                    edit.position = None;
+                }
+            }
+            edit.record.is_some() || edit.position.is_some() || edit.draft.is_some()
+        });
+        for (_, edit) in &mut edits {
+            if let Some(mut full) = edit.record.take() {
+                std::mem::take(edit).apply(&mut full);
+                edit.record = Some(full);
+            }
+        }
+        let rows = edits
+            .iter()
+            .filter_map(|(uuid, edit)| {
+                let record = edit.record.as_deref()?;
+                let old = previous.get(uuid);
+                (old != Some(record)).then_some((old, record))
+            })
+            .collect();
+        self.write_edits(rows, &edits, navigation, changes).await?;
+        for (uuid, mut edit) in edits {
+            if let Some(record) = edit.record.take() {
+                previous.insert(uuid, *record);
+            } else if let Some(record) = previous.get_mut(&uuid) {
+                edit.apply(record);
+            }
+        }
+        Ok(())
+    }
+
+    async fn write_edits(
+        &mut self,
+        rows: Vec<(Option<&SavedSession>, &SavedSession)>,
+        edits: &[(Uuid, SessionEdit)],
+        navigation: Option<Navigation>,
+        changes: Vec<super::Boundary>,
+    ) -> sqlx::Result<()> {
+        if rows.is_empty()
+            && edits.iter().all(|(_, e)| e.record.is_some())
+            && navigation.is_none()
+            && changes.is_empty()
+        {
+            return Ok(());
+        }
+        let deleting = rows
+            .iter()
+            .any(|(old, s)| s.deleted && old.is_none_or(|o| !o.deleted));
         let guard = if deleting || !changes.is_empty() {
             Some(super::blobs::guard(&self.blobs, deleting).await?)
         } else {
@@ -207,10 +294,9 @@ impl Store {
         let mut candidates = Vec::new();
         let changes = super::history::prepare(&self.blobs, self.media, changes).await?;
         let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
-        let mut keys = Vec::with_capacity(state.sessions.len());
+
         let mut created = Vec::new();
-        for record in &state.sessions {
-            let old = previous.get(&record.uuid).copied();
+        for (old, record) in rows {
             if record.deleted {
                 let key = self.keys.get(&record.uuid).copied();
                 if let Some(id) = key
@@ -222,7 +308,7 @@ impl Store {
                     ).bind(id).fetch_all(&mut *tx).await?);
                     delete(&mut tx, id).await?;
                 }
-                keys.push(key);
+
                 continue;
             }
             let id = match self.keys.get(&record.uuid).copied() {
@@ -243,16 +329,8 @@ impl Store {
                     id
                 }
             };
-            keys.push(Some(id));
-            if old == Some(record) {
-                continue;
-            }
             let new = created.last().is_some_and(|(i, _)| *i == record.uuid);
-            let result = record.summary.result.map(|value| match value {
-                LastResult::Completed => "completed",
-                LastResult::Interrupted => "interrupted",
-                LastResult::Failed => "failed",
-            });
+            let result = record.summary.result.map(LastResult::as_str);
             let writable = !self.locks.reserved(record.uuid);
             let reference = record.conversation.as_ref();
             let conversation_changed =
@@ -332,33 +410,40 @@ impl Store {
                     assign!("pending = ");
                     query.push_bind(record.pending);
                 }
-                if old.is_none_or(|o| {
-                    o.updated_at != record.updated_at
-                        || o.summary != record.summary
-                        || o.activity != record.activity
-                        || o.draft != record.draft
-                        || o.title != record.title
-                        || o.options != record.options
-                        || o.backend != record.backend
-                        || o.stage != record.stage
-                }) {
-                    let options = serde_json::to_string(&record.options)
-                        .map_err(|e| sqlx::Error::Encode(e.into()))?;
-                    let activity = integer(record.activity)?;
+                if old.is_none_or(|o| o.draft != record.draft) {
                     assign!("draft = ");
                     query.push_bind(&record.draft);
+                }
+                if old.is_none_or(|o| o.title != record.title) {
                     assign!("title = ");
                     query.push_bind(&record.title);
-                    assign!("activity = max(activity, ");
-                    query.push_bind(activity).push(")");
-                    assign!("options = ");
-                    query.push_bind(options);
+                }
+                if old.is_none_or(|o| o.backend != record.backend) {
                     assign!("backend = ");
                     query.push_bind(&record.backend);
-                    assign!("updated_at = max(updated_at, ");
-                    query.push_bind(record.updated_at).push(")");
+                }
+                if old.is_none_or(|o| o.stage != record.stage) {
                     assign!("stage = ");
                     query.push_bind(&record.stage);
+                }
+                if old.is_none_or(|o| o.options != record.options) {
+                    let options = serde_json::to_string(&record.options)
+                        .map_err(|e| sqlx::Error::Encode(e.into()))?;
+                    assign!("options = ");
+                    query.push_bind(options);
+                }
+                if old.is_none_or(|o| o.updated_at != record.updated_at) {
+                    assign!("updated_at = max(updated_at, ");
+                    query.push_bind(record.updated_at).push(")");
+                }
+                if old.is_none_or(|o| {
+                    o.activity != record.activity
+                        || o.summary.result != record.summary.result
+                        || o.summary.completed_at != record.summary.completed_at
+                }) {
+                    let activity = integer(record.activity)?;
+                    assign!("activity = max(activity, ");
+                    query.push_bind(activity).push(")");
                     assign!("last_result = CASE WHEN activity <= ");
                     query
                         .push_bind(activity)
@@ -452,12 +537,35 @@ impl Store {
                 query.build().execute(&mut *tx).await?;
             }
         }
-        if (before.active, before.previous) != (state.active, state.previous) {
-            sqlx::query("UPDATE navigation SET active=?1, previous=?2 WHERE singleton=1")
-                .bind(state.active.and_then(|i| keys[i]))
-                .bind(state.previous.and_then(|i| keys[i]))
-                .execute(&mut *tx)
-                .await?;
+        for (uuid, edit) in edits {
+            if edit.record.is_some() {
+                continue;
+            }
+            let id = self
+                .keys
+                .get(uuid)
+                .copied()
+                .ok_or(sqlx::Error::RowNotFound)?;
+            if let Some(draft) = &edit.draft
+                && !self.locks.reserved(*uuid)
+            {
+                sqlx::query("UPDATE sessions SET draft=? WHERE id=? AND NOT deleted")
+                    .bind(draft)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            if let Some(pos) = &edit.position {
+                sqlx::query("UPDATE sessions SET anchor_turn=?, anchor_item=?, anchor_offset=?, anchor_item_id=?, anchor_window=? WHERE id=? AND NOT deleted")
+ .bind(pos.anchor.map(|a|integer(a.turn)).transpose()?)
+ .bind(pos.anchor.map(|a|integer(a.item)).transpose()?)
+ .bind(pos.anchor.map(|a|integer(a.offset)).transpose()?)
+ .bind(&pos.item_id).bind(pos.window.map(integer).transpose()?).bind(id).execute(&mut *tx).await?;
+            }
+        }
+        if let Some(nav) = navigation {
+            sqlx::query("UPDATE navigation SET active=(SELECT id FROM sessions WHERE uuid=?1 AND NOT deleted), previous=(SELECT id FROM sessions WHERE uuid=?2 AND NOT deleted) WHERE singleton=1")
+ .bind(nav.active).bind(nav.previous).execute(&mut *tx).await?;
         }
         for change in changes {
             if !self.locks.reserved(change.uuid()) {

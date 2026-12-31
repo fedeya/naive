@@ -1816,7 +1816,8 @@ fn tools_appear_and_remain_navigable_after_a_queued_prompt() {
         let queued = screen.render(120).1.join("");
         assert!(queued.contains("Inspect"), "{queued}");
 
-        let Effect::Open(id, path) = screen.app.place(session, "/tree".into(), None) else {
+        let Effect::Open(id, path) = screen.app.place(session, "/tree".into(), None).unwrap()
+        else {
             panic!("expected checkout resolution")
         };
         let Effect::Agent(Action::Submit(submit)) =
@@ -3118,7 +3119,7 @@ fn reading_position(large: bool) {
     let session = reader.app.current().unwrap();
     let event = AgentEvent::History {
         session: session.id,
-        conversation: session.conversation.clone().unwrap(),
+        conversation: session.meta.conversation.clone().unwrap(),
         older: None,
         result: Ok(vec![naive_client::HistoricalTurn {
             provider_change: None,
@@ -3765,7 +3766,7 @@ fn plugin_vim_input_edits_its_local_buffer_and_leaves_the_draft_alone() {
     assert_eq!(screen.app.mode(), Mode::Normal);
     assert_eq!(screen.app.current().unwrap().draft, "");
     assert!(
-        matches!(&screen.app.panels.get(panel).unwrap().input, Some(naive_client::InputBuffer::Local(text)) if text == "界")
+        matches!(&screen.app.panels.get(panel).unwrap().input(), Some(naive_client::InputBuffer::Local(text)) if text == "界")
     );
 }
 
@@ -3800,7 +3801,7 @@ fn notes_editor(draft: &str) -> (Screen, Tui, PanelId) {
         .map(|p| p.0)
         .find(|&id| {
             matches!(
-                screen.app.panels.get(id).and_then(|p| p.input.as_ref()),
+                screen.app.panels.get(id).and_then(|p| p.input()),
                 Some(naive_client::InputBuffer::Local(_))
             )
         })
@@ -3892,7 +3893,7 @@ fn local_vim_normal_mapping_overrides_delete_without_editing_the_draft() {
     notes_keys(&mut screen, &mut tui, "notes\x1bx");
     assert_eq!(screen.lua("=calls"), "1");
     assert_eq!(screen.lua("=mapped_text"), "\"notes\"");
-    assert!(matches!(&screen.app.panels.get(panel).unwrap().input,
+    assert!(matches!(&screen.app.panels.get(panel).unwrap().input(),
         Some(naive_client::InputBuffer::Local(text)) if text == "notes"));
     assert_eq!(screen.app.current().unwrap().draft, "keep draft");
 }

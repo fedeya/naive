@@ -72,21 +72,21 @@ async fn repeatable_prefix_keys_expire_and_forward_the_next_character() {
 #[tokio::test]
 async fn control_chord_ends_prefix_repeat_and_runs_its_own_mapping() {
     let (mut app, _runtime, mut tui, tx) = setup();
-    app.keymap.set("<C-h>", Some("projects.pick")).unwrap();
+    app.keymap.set("<C-h>", Some("quit")).unwrap();
     prefix(&tx);
     press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
     let first = next(&mut tui, &mut app).await.unwrap();
     key(&tx, KeyCode::Char('h'));
     assert_eq!(next(&mut tui, &mut app).await, Some(first));
     press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
-    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Pick));
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Quit));
     assert!(tui.input.repeat_until.is_none());
 }
 
 #[tokio::test]
 async fn ctrl_c_cancels_editing_before_running_a_custom_normal_binding() {
     let (mut app, mut runtime, mut tui, tx) = setup();
-    app.keymap.set("<C-c>", Some("projects.pick")).unwrap();
+    app.keymap.set("<C-c>", Some("quit")).unwrap();
     app.dispatch(Command::Insert);
     tui.draw(&mut app, &mut runtime);
     press(&tx, KeyCode::Char('c'), KeyModifiers::CONTROL);
@@ -94,7 +94,7 @@ async fn ctrl_c_cancels_editing_before_running_a_custom_normal_binding() {
     app.dispatch(Command::Normal);
     tui.draw(&mut app, &mut runtime);
     press(&tx, KeyCode::Char('c'), KeyModifiers::CONTROL);
-    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Pick));
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Quit));
 }
 
 #[tokio::test]
@@ -102,8 +102,8 @@ async fn global_prefix_uses_its_own_map_and_preserves_insert_on_cancel() {
     let (mut app, mut runtime, mut tui, tx) = setup();
     app.keymap = naive_client::Keymap::new(',');
     app.keymap.prefix = Some('g');
-    app.keymap.set("<leader>ab", Some("sessions.new")).unwrap();
-    app.keymap.set("<prefix>ab", Some("projects.pick")).unwrap();
+    app.keymap.set("<leader>ab", Some("normal")).unwrap();
+    app.keymap.set("<prefix>ab", Some("quit")).unwrap();
     app.dispatch(Command::Insert);
     tui.draw(&mut app, &mut runtime);
     press(&tx, KeyCode::Char('g'), KeyModifiers::CONTROL);
@@ -117,7 +117,7 @@ async fn global_prefix_uses_its_own_map_and_preserves_insert_on_cancel() {
     press(&tx, KeyCode::Char('g'), KeyModifiers::CONTROL);
     key(&tx, KeyCode::Char('a'));
     key(&tx, KeyCode::Char('b'));
-    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Pick));
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Quit));
 }
 
 #[cfg(unix)]
@@ -843,7 +843,7 @@ fn attaching_terminal() -> (App, Tui, mpsc::Sender<Input>) {
 #[tokio::test]
 async fn attaching_mount_keeps_input_in_order_and_runs_global_bindings_immediately() {
     let (mut app, mut tui, tx) = attaching_terminal();
-    app.keymap.set("<prefix>x", Some("projects.pick")).unwrap();
+    app.keymap.set("<prefix>x", Some("quit")).unwrap();
     for ch in "echo ".chars() {
         key(&tx, KeyCode::Char(ch));
     }
@@ -852,7 +852,7 @@ async fn attaching_mount_keeps_input_in_order_and_runs_global_bindings_immediate
         .unwrap();
     prefix(&tx);
     key(&tx, KeyCode::Char('x'));
-    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Pick));
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Quit));
     let (commands, mut rx) = mpsc::unbounded_channel();
     tui.attach_terminal(&mut app, 15, tui.terminal_size(), commands.clone(), &[])
         .unwrap();
@@ -913,5 +913,30 @@ async fn stalled_mount_discards_terminal_input_on_detach_but_accepts_navigation(
             .unwrap();
         assert!(rx.is_empty());
         assert!(app.current().unwrap().draft.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn terminal_sequences_resolve_or_replay_the_original_bytes() {
+    for first in ['4', '\\'] {
+        let (mut app, mut tui, tx) = attaching_terminal();
+        press(&tx, KeyCode::Char(first), KeyModifiers::CONTROL);
+        press(&tx, KeyCode::Char('n'), KeyModifiers::CONTROL);
+        assert_eq!(next(&mut tui, &mut app).await, Some(Command::Normal));
+        press(&tx, KeyCode::Char(first), KeyModifiers::CONTROL);
+        press(&tx, KeyCode::Char('5'), KeyModifiers::CONTROL);
+        key(&tx, KeyCode::F(12));
+        assert_eq!(
+            next(&mut tui, &mut app).await,
+            Some(Command::ToggleTerminal)
+        );
+        let (commands, mut rx) = mpsc::unbounded_channel();
+        tui.attach_terminal(&mut app, 14, tui.terminal_size(), commands, &[])
+            .unwrap();
+        let mut bytes = vec![];
+        while let Ok(TerminalCommand::Write(14, data)) = rx.try_recv() {
+            bytes.extend(data);
+        }
+        assert_eq!(bytes, [28, 29]);
     }
 }

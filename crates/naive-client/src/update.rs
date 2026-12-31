@@ -324,7 +324,7 @@ impl App {
             .projection
             .workspace
             .get(session)
-            .is_some_and(|s| s.loading_older);
+            .is_some_and(|s| s.pagination.loading_older);
         let before = self
             .projection
             .workspace
@@ -362,15 +362,13 @@ impl App {
             };
         }
         let loaded = history_event
-            && self
-                .projection
-                .workspace
-                .get(session)
-                .is_some_and(|s| s.history == History::Ready && (!older || !s.older_failed));
+            && self.projection.workspace.get(session).is_some_and(|s| {
+                s.pagination.history == History::Ready && (!older || !s.pagination.older_failed)
+            });
         if applied
             && loaded
             && self.view.active == Some(session)
-            && self.current().is_some_and(|s| s.older_failed)
+            && self.current().is_some_and(|s| s.pagination.older_failed)
         {
             self.notify(failure.unwrap_or_else(|| "Some earlier turns are unavailable".into()));
         }

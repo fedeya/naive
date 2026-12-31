@@ -652,10 +652,6 @@ impl Terminal {
         Ok(())
     }
 
-    pub fn reset_prefix(&mut self) {
-        self.input.reset_prefix();
-    }
-
     pub fn input(&mut self, event: &Event) -> Action {
         let scrolled = matches!(self.emulator.is_viewport_active(), Ok(false));
         let action = match self.input.handle(&mut self.emulator, event) {

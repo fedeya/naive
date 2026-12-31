@@ -105,7 +105,7 @@ impl App {
         let mut layers = vec![overrides];
         if let Some(session) = id.and_then(|id| self.projection.workspace.get(id)) {
             if session.provider_or(self.default_for(session.host.as_deref())) == backend {
-                layers.push(&session.options);
+                layers.push(&session.meta.options);
             } else {
                 layers.extend(session.provider_options.get(backend));
             }
@@ -185,7 +185,7 @@ impl App {
         let defaults = self.option_defaults.get(backend);
         let mut settings = defaults.map(|d| d.values.clone()).unwrap_or_default();
         if let Some(session) = self.projection.workspace.get(id) {
-            settings.extend(session.options.clone());
+            settings.extend(session.meta.options.clone());
         }
         if let Some(specs) = self.catalog_for(id).options.get(backend) {
             let listed = self.options(id);

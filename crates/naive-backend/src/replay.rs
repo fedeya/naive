@@ -1022,7 +1022,7 @@ fn missing_or_mismatched_thread_never_starts_a_replacement_or_sends_the_prompt()
         assert!(ws.apply(ev));
         let s = ws.get(session).unwrap();
         assert_eq!(s.draft, "saved draft");
-        assert_eq!(s.conversation.as_ref().unwrap().native_id, "native");
+        assert_eq!(s.meta.conversation.as_ref().unwrap().native_id, "native");
         assert!(p.0.runs.is_empty());
     }
 }
@@ -1986,7 +1986,10 @@ fn following_a_mismatched_thread_does_not_start_a_turn() {
         }}})),
     );
     let session = ws.get(id).unwrap();
-    assert!(matches!(session.history, naive_core::History::Failed(_)));
+    assert!(matches!(
+        session.pagination.history,
+        naive_core::History::Failed(_)
+    ));
     assert!(session.turns.is_empty());
     assert_eq!(session.draft, "Unsent");
 }

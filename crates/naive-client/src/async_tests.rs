@@ -210,7 +210,7 @@ fn a_launched_session_works_in_the_background_whatever_the_user_does() {
     assert!(app.sessions()[queued.index()].queued());
     assert_eq!(app.take_setup_events().len(), 2);
     assert!(app.begin_setup(queued));
-    let Effect::Open(place, _) = app.place(queued, "/tree".into(), None) else {
+    let Effect::Open(place, _) = app.place(queued, "/tree".into(), None).unwrap() else {
         panic!()
     };
     let Effect::Agent(Action::Submit(sent)) =
@@ -364,12 +364,12 @@ fn a_rename_is_saved_and_survives_later_prompts() {
         Some("Persistent session titles")
     );
     assert_eq!(app.sessions()[0].draft, "next draft");
-    assert_eq!(app.current().unwrap().title, None);
+    assert_eq!(app.current().unwrap().meta.title, None);
     app.dispatch(Command::Alternate);
     let followup = send(&mut app, "Another question");
     event(&mut app, followup, Change::Finished(Outcome::Completed));
     assert_eq!(
-        app.sessions()[0].title.as_deref(),
+        app.sessions()[0].meta.title.as_deref(),
         Some("Persistent session titles")
     );
 }
@@ -426,7 +426,7 @@ fn native_titles_follow_the_setting_and_preserve_manual_renames() {
             app.saved_state().sessions[0].title.as_deref(),
             Some(expected)
         );
-        assert!(app.current().unwrap().title.is_none());
+        assert!(app.current().unwrap().meta.title.is_none());
         assert!(app.projection.workspace.replace_title(
             run.session,
             &conversation,
@@ -434,7 +434,7 @@ fn native_titles_follow_the_setting_and_preserve_manual_renames() {
             "Manual".into()
         ));
         assert!(!app.update(suggest()).persist);
-        assert_eq!(app.sessions()[0].title.as_deref(), Some("Manual"));
+        assert_eq!(app.sessions()[0].meta.title.as_deref(), Some("Manual"));
         app.dispatch(Command::Alternate);
         edit(&mut app, "Next");
         let Effect::Agent(Action::Submit(next)) = app.dispatch(Command::Submit) else {
@@ -450,7 +450,7 @@ fn title_comes_from_the_accepted_prompt_even_after_the_draft_changes() {
     app.open("/app".into());
     let run = send(&mut app, "  Review\tthe API  \nDetailed instructions");
     edit(&mut app, "my next draft");
-    assert_eq!(app.current().unwrap().title, None);
+    assert_eq!(app.current().unwrap().meta.title, None);
     let conversation = ConversationRef {
         provider: "codex".into(),
         native_id: "thread".into(),
@@ -468,7 +468,7 @@ fn title_comes_from_the_accepted_prompt_even_after_the_draft_changes() {
     let next = send(&mut app, "Something else");
     event(&mut app, next, Change::Started(conversation));
     assert_eq!(
-        app.current().unwrap().title.as_deref(),
+        app.current().unwrap().meta.title.as_deref(),
         Some("Review the API")
     );
 }
@@ -577,7 +577,7 @@ fn new_session_in_the_same_project_has_its_own_draft_and_thread() {
     assert_eq!(app.mode(), Mode::Insert);
     let second = app.current().unwrap();
     assert!(second.draft.is_empty());
-    assert!(second.conversation.is_none());
+    assert!(second.meta.conversation.is_none());
     assert_eq!(app.label(second), "app");
     assert_eq!(app.adjacent_session(1), Some(first.session));
     assert_eq!(app.adjacent_session(-1), Some(first.session));
