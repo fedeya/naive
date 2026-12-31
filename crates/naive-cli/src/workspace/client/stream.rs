@@ -2,6 +2,7 @@ use super::*;
 pub(super) enum Incoming {
     Ready(Box<R>),
     Frame(Box<E>, Vec<u8>),
+    ImageCached,
     Lost(io::Error),
 }
 pub(super) type Sender = mpsc::Sender<(u64, Incoming)>;
@@ -52,6 +53,30 @@ pub(super) async fn drive(
     let receive = async {
         loop {
             let event = wire::read::<E>(&mut reader).await?;
+            if let E::Image(header) = event {
+                let len = header
+                    .png
+                    .checked_add(header.source)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "oversized image"))?;
+                let bytes = wire::payload(&mut reader, len).await?;
+                if bytes.len() >= 256 << 10 {
+                    tokio::task::spawn_blocking(move || {
+                        naive_backend::restore_image(header, &bytes)
+                    })
+                    .await
+                    .map_err(io::Error::other)??;
+                } else {
+                    naive_backend::restore_image(header, &bytes)?;
+                }
+                if incoming
+                    .send((generation, Incoming::ImageCached))
+                    .await
+                    .is_err()
+                {
+                    return Ok::<_, io::Error>(());
+                }
+                continue;
+            }
             let len = match &event {
                 E::Reply {
                     result: Ok(R::TerminalOpened(t)),
@@ -59,16 +84,9 @@ pub(super) async fn drive(
                 }
                 | E::TerminalReset(t) => t.len,
                 E::TerminalOutput { len, .. } => *len,
-                E::Image(h) => h.png.saturating_add(h.source),
                 _ => 0,
             };
             let bytes = wire::payload(&mut reader, len).await?;
-            if let E::Image(h) = &event {
-                naive_protocol::frame::image(&mut bytes.as_slice(), h)?;
-                let header: naive_backend::ImageHeader =
-                    serde_json::from_value(serde_json::to_value(h)?)?;
-                header.receive(&mut bytes.as_slice()).await?;
-            }
             let ending = matches!(event, E::Bye(_) | E::Restart(..));
             if incoming
                 .send((generation, Incoming::Frame(Box::new(event), bytes)))

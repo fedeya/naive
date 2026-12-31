@@ -553,7 +553,7 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
                 .position(|b| *b == b'\n')
                 .ok_or(io::ErrorKind::InvalidData)?;
             let header: naive_backend::ImageHeader = serde_json::from_slice(&bytes[..split])?;
-            header.restore(&bytes[split + 1..])
+            naive_backend::restore_image(header, &bytes[split + 1..])
         },
     });
     let (mut app, first) = App::restore(store.load().await.map_err(io::Error::other)?);

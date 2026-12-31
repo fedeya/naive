@@ -1,27 +1,29 @@
 use super::*;
 use serde_json::Value;
-pub fn images(event: &E) -> Vec<String> {
-    fn collect(value: &Value, keys: &mut Vec<String>) {
-        match value {
-            Value::Object(map) => {
-                if let Some(Value::String(key)) = map.get("graphic")
-                    && !keys.contains(key)
-                    && naive_backend::graphic(key).is_some()
-                {
-                    keys.push(key.clone());
-                }
-                for v in map.values() {
-                    collect(v, keys)
-                }
+
+pub(crate) fn collect_graphics(value: &Value, keys: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(key)) = map.get("graphic")
+                && !keys.contains(key)
+                && naive_backend::graphic(key).is_some()
+            {
+                keys.push(key.clone());
             }
-            Value::Array(values) => {
-                for v in values {
-                    collect(v, keys)
-                }
+            for v in map.values() {
+                collect_graphics(v, keys);
             }
-            _ => {}
         }
+        Value::Array(values) => {
+            for v in values {
+                collect_graphics(v, keys);
+            }
+        }
+        _ => {}
     }
+}
+
+pub fn images(event: &E) -> Vec<String> {
     let mut keys = vec![];
     match event {
         E::AgentEvent(
@@ -30,21 +32,21 @@ pub fn images(event: &E) -> Vec<String> {
                 change: naive_client::Change::Item(item),
                 ..
             },
-        ) => collect(&item.info.data, &mut keys),
+        ) => collect_graphics(&item.info.data, &mut keys),
         E::AgentEvent(
             _,
             AgentEvent::Turn {
                 change: naive_client::Change::Requested(r),
                 ..
             },
-        ) => collect(&r.data, &mut keys),
-        E::AgentEvent(_, AgentEvent::Signal { data, .. }) => collect(data, &mut keys),
+        ) => collect_graphics(&r.data, &mut keys),
+        E::AgentEvent(_, AgentEvent::Signal { data, .. }) => collect_graphics(data, &mut keys),
         E::Reply {
             result: Ok(R::Older { turns, .. }),
             ..
         } => {
             for item in turns.iter().flat_map(|t| &t.history.items) {
-                collect(&item.info.data, &mut keys)
+                collect_graphics(&item.info.data, &mut keys)
             }
         }
         E::Reply {
@@ -56,11 +58,11 @@ pub fn images(event: &E) -> Vec<String> {
     }
     fn snapshot_images(snapshot: &SessionSnapshot, keys: &mut Vec<String>) {
         for item in snapshot.turns.iter().flat_map(|t| &t.history.items) {
-            collect(&item.info.data, keys)
+            collect_graphics(&item.info.data, keys)
         }
         if let Some(live) = &snapshot.live {
             for v in live.live().data() {
-                collect(v, keys)
+                collect_graphics(v, keys)
             }
         }
     }
@@ -72,13 +74,14 @@ pub(super) fn cached(peer: &mut Peer, keys: Vec<String>) -> Result<(), String> {
         if !keys.contains(&key)
             && let Some(image) = naive_backend::export_image(&key)
         {
-            let header = serde_json::from_value(serde_json::to_value(image.header).map_err(err)?)
-                .map_err(err)?;
-            let mut bytes = image.png.as_bytes().to_vec();
+            let mut bytes = Vec::with_capacity(
+                image.png.len() + image.source.as_ref().map_or(0, |source| source.len()),
+            );
+            bytes.extend_from_slice(image.png.as_bytes());
             if let Some(source) = image.source {
                 bytes.extend_from_slice(&source);
             }
-            peer.send(&E::Image(header), &bytes);
+            peer.send_image(&E::Image(image.header), &bytes);
         }
     }
     Ok(())

@@ -1,10 +1,72 @@
-//! Messages between a workspace and a process that hosts its agents. Both use
-//! the frames of `protocol`. Sessions travel by UUID, because each process
-//! numbers them in its own way.
+//! Messages between a workspace and a process that hosts its agents. Each
+//! frame carries a 1-byte kind (0 for JSON), a big-endian u32 length, and the
+//! JSON payload. Sessions travel by UUID, because each process numbers them in
+//! its own way.
+use std::io;
+
 use naive_backend::{Provider, Registry};
 use naive_client::{Action, AgentEvent, Capabilities, LiveTurn, OptionSpec, Uuid};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+/// A whole conversation can travel in one message from its agent.
+const LIMIT: u32 = 1 << 30;
+const JSON: u8 = 0;
+
+pub async fn send(out: &mut (impl AsyncWrite + Unpin), message: &impl Serialize) -> io::Result<()> {
+    send_encoded(out, &serde_json::to_vec(message)?).await
+}
+
+pub async fn send_encoded(out: &mut (impl AsyncWrite + Unpin), json: &[u8]) -> io::Result<()> {
+    let len = u32::try_from(json.len()).map_err(io::Error::other)?;
+    let mut header = [0u8; 5];
+    header[0] = JSON;
+    header[1..5].copy_from_slice(&len.to_be_bytes());
+    let mut h_off = 0usize;
+    let mut p_off = 0usize;
+    while h_off < header.len() || p_off < json.len() {
+        let written = if h_off < header.len() {
+            let slices = [
+                io::IoSlice::new(&header[h_off..]),
+                io::IoSlice::new(&json[p_off..]),
+            ];
+            out.write_vectored(&slices).await?
+        } else {
+            out.write(&json[p_off..]).await?
+        };
+        if written == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        let from_header = written.min(header.len() - h_off);
+        h_off += from_header;
+        p_off += written - from_header;
+    }
+    out.flush().await
+}
+
+/// Return None at a clean end of stream. Dropping this future can lose part of a frame.
+pub async fn receive<T: DeserializeOwned>(
+    input: &mut (impl AsyncRead + Unpin),
+) -> io::Result<Option<T>> {
+    let mut kind = [0];
+    if input.read(&mut kind).await? == 0 {
+        return Ok(None);
+    }
+    if kind[0] != JSON {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    let len = input.read_u32().await?;
+    if len > LIMIT {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    let mut payload = Vec::with_capacity((len as usize).min(64 * 1024));
+    input.take(len.into()).read_to_end(&mut payload).await?;
+    if payload.len() != len as usize {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+    }
+    naive_protocol::frame::decode_body(&payload).map(Some)
+}
 
 /// Increase this after any change to the messages below or the types they
 /// carry. Version 11 adds Retain for revoking deleted sessions' MCP grants.

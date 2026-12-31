@@ -20,7 +20,45 @@ use tokio::{
 
 use crate::workspace::wire;
 use naive_protocol::{ClientFrame, ClientRequest, DaemonEvent, DaemonReply};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const LEGACY_CELL_PROBE: &[u8] = b"\x00\x00\x00\x00\x0d{\"Cell\":null}";
+
+async fn probe_legacy(path: &Path) -> bool {
+    let Ok(mut probe) = UnixStream::connect(path).await else {
+        return false;
+    };
+    if probe.write_all(LEGACY_CELL_PROBE).await.is_err() || probe.flush().await.is_err() {
+        return false;
+    }
+    let mut header = [0u8; 5];
+    if probe.read_exact(&mut header).await.is_err() || header[0] != 0 {
+        return false;
+    }
+    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+    let Ok(len) = naive_protocol::frame::checked_len(len) else {
+        return false;
+    };
+    let mut payload = Vec::with_capacity(len.min(64 * 1024));
+    if probe
+        .take(len as u64)
+        .read_to_end(&mut payload)
+        .await
+        .is_err()
+        || payload.len() != len
+    {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(&payload)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("Refused")
+                .and_then(serde_json::Value::as_str)
+                .map(|_| ())
+        })
+        .is_some()
+}
 
 pub fn incompatible() -> io::Error {
     io::Error::other(
@@ -52,16 +90,7 @@ pub async fn exchange(
     let legacy = async {
         sleep(Duration::from_millis(250)).await;
         if let Endpoint::Local(Some(path)) = endpoint
-            && let Ok(mut probe) = UnixStream::connect(path).await
-            && crate::protocol::send(&mut probe, &crate::protocol::Request::Cell(None))
-                .await
-                .is_ok()
-            && matches!(
-                crate::protocol::reply(&mut probe).await,
-                Ok(Some(crate::protocol::Reply::Control(
-                    crate::protocol::Control::Refused(_)
-                )))
-            )
+            && probe_legacy(&path).await
         {
             return;
         }
@@ -137,7 +166,7 @@ pub(crate) fn private_run_dir(dir: &Path) -> io::Result<()> {
 
 /// Held by the only server for these paths.
 pub struct Lock {
-    file: File,
+    _file: File,
     socket: PathBuf,
 }
 
@@ -151,7 +180,7 @@ pub async fn lock(data: &Path, source: &Source) -> io::Result<Option<Lock>> {
         match file.try_lock() {
             Ok(()) => {
                 return Ok(Some(Lock {
-                    file,
+                    _file: file,
                     socket: paths.socket,
                 }));
             }
@@ -171,7 +200,8 @@ impl Lock {
     pub fn path(&self) -> &Path {
         &self.socket
     }
-    pub fn listen(self) -> io::Result<Listener> {
+
+    pub fn listen(&self) -> io::Result<Listener> {
         private_run_dir(self.socket.parent().expect("socket directory"))?;
         let remote = naive_remote::socket(&self.socket);
         for socket in [&self.socket, &remote] {
@@ -183,8 +213,7 @@ impl Lock {
         Ok(Listener {
             remote: UnixListener::bind(remote)?,
             listener: UnixListener::bind(&self.socket)?,
-            socket: self.socket,
-            lock: Some(self.file),
+            socket: self.socket.clone(),
         })
     }
 }
@@ -193,7 +222,6 @@ pub struct Listener {
     listener: UnixListener,
     remote: UnixListener,
     socket: PathBuf,
-    lock: Option<File>,
 }
 
 impl Listener {
@@ -215,7 +243,6 @@ impl Drop for Listener {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.socket);
         let _ = fs::remove_file(naive_remote::socket(&self.socket));
-        std::mem::forget(self.lock.take());
     }
 }
 
@@ -352,6 +379,16 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 
+    async fn send_legacy_refusal(stream: &mut UnixStream, reason: &str) {
+        let body = serde_json::to_vec(&serde_json::json!({ "Refused": reason })).unwrap();
+        let mut frame = Vec::with_capacity(5 + body.len());
+        frame.push(0);
+        frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&body);
+        stream.write_all(&frame).await.unwrap();
+        stream.flush().await.unwrap();
+    }
+
     #[tokio::test]
     async fn legacy_reader_waiting_for_a_fifth_header_byte_is_identified_promptly() {
         let dir = tempfile::tempdir().unwrap();
@@ -361,13 +398,10 @@ mod tests {
         let (_old, _) = listener.accept().await.unwrap();
         let task = tokio::spawn(async move {
             let (mut probe, _) = listener.accept().await.unwrap();
-            assert!(matches!(
-                crate::protocol::request(&mut probe).await.unwrap(),
-                Some(crate::protocol::Request::Cell(None))
-            ));
-            crate::protocol::control(&mut probe, &crate::protocol::Control::Refused("old".into()))
-                .await
-                .unwrap();
+            let mut received = vec![0; LEGACY_CELL_PROBE.len()];
+            probe.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, LEGACY_CELL_PROBE);
+            send_legacy_refusal(&mut probe, "old").await;
         });
         let hello = ClientFrame::Request {
             id: 0,
@@ -397,12 +431,7 @@ mod tests {
                         ..
                     }
                 ) {
-                    crate::protocol::control(
-                        &mut server,
-                        &crate::protocol::Control::Refused("old".into()),
-                    )
-                    .await
-                    .unwrap();
+                    send_legacy_refusal(&mut server, "old").await;
                 }
             });
             let error = handshake(&mut client, &ClientFrame::Request { id: 0, request })
@@ -438,6 +467,16 @@ mod tests {
         assert!(timeout(Duration::from_millis(100), rival).await.is_err());
         drop(listener);
         assert!(!socket.exists());
+
+        let still_held = lock(&data, &Source::Bundled);
+        assert!(
+            timeout(Duration::from_millis(100), still_held)
+                .await
+                .is_err()
+        );
+        drop(first);
+        let reacquired = lock(&data, &Source::Bundled).await.unwrap();
+        assert!(reacquired.is_some());
     }
 
     #[test]

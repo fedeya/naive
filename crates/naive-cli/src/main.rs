@@ -1,6 +1,5 @@
 //! Local host. Run the workspace, execute its I/O requests and attach terminals to it.
 mod agents;
-mod attach;
 mod cli;
 #[cfg(unix)]
 mod daemon;
@@ -9,11 +8,10 @@ mod ipc;
 mod net;
 mod process;
 mod projects;
-mod protocol;
 #[cfg(unix)]
 mod remote;
-mod server;
 mod storage;
+mod terminal;
 mod workspace;
 
 use std::{
@@ -24,12 +22,13 @@ use std::{
 
 use agents::{Agents, Call};
 use naive_backend::Event as BackendEvent;
-use naive_client::{App, Command, Effect, Msg, Setup};
+use naive_client::{App, Command, Effect, Msg, RunId, Setup};
 use naive_runtime::{Runtime, config};
-use naive_tui::{Farewell, Tui};
+use naive_tui::{Appearance, Farewell};
+use terminal::{LocalTerminal, TerminalEvent};
 use tokio::{
     sync::mpsc,
-    task::JoinSet,
+    task::{JoinHandle, JoinSet},
     time::{Duration, Instant, sleep, sleep_until},
 };
 
@@ -227,21 +226,7 @@ async fn standalone(
     let executable = std::env::current_exe()?;
     let data = prepare_standalone_data_dir(&source, restart_clean.as_deref())?;
     let shutdown = signals()?;
-    let (server, client) = tokio::io::duplex(1 << 16);
-    let (processes, jobs) = process::Processes::interactive();
-    let (ended, farewell) = tokio::join!(
-        run(
-            &source,
-            data.path(),
-            restart,
-            shutdown,
-            server::Listener::Once(Some(server)),
-            processes
-        ),
-        attach::attach(client, jobs, std::future::pending()),
-    );
-    ended?;
-    let farewell = farewell?;
+    let farewell = run_standalone(&source, data.path(), restart, shutdown).await?;
     match farewell {
         Some(restart @ Farewell::Restart(..)) => finish(&executable, restart, data.restart_clean()),
         _ => Ok(()),
@@ -298,15 +283,7 @@ async fn serve(source: config::Source, restart: Option<String>) -> io::Result<()
     let Some(lock) = daemon::lock(&dir, &source).await? else {
         return Ok(());
     };
-    run(
-        &source,
-        &dir,
-        restart,
-        shutdown,
-        server::Listener::Shared(lock),
-        process::Processes::new(),
-    )
-    .await
+    run_daemon(&source, &dir, restart, shutdown, lock).await
 }
 
 #[cfg(unix)]
@@ -327,138 +304,857 @@ fn signals() -> io::Result<impl Future<Output = io::Result<()>>> {
     Ok(tokio::signal::ctrl_c())
 }
 
-async fn run(
-    source: &config::Source,
-    dir: &Path,
-    restart: Option<String>,
-    shutdown: impl Future<Output = io::Result<()>>,
-    listener: server::Listener,
+struct WorkspaceHost {
+    app: App,
+    runtime: Runtime,
     processes: process::Processes,
-) -> io::Result<()> {
-    let shared_mode = !matches!(listener, server::Listener::Once(_));
-    let mut config = source.load_as(if shared_mode {
-        naive_runtime::Role::Daemon
-    } else {
-        naive_runtime::Role::Combined
-    })?;
-    if shared_mode {
-        config
-            .runtime
-            .attach_bridge()
-            .map_err(|e| io::Error::other(e.to_string()))?;
-    }
-    if let Some(data) = restart {
-        config
-            .runtime
-            .restarted(data)
-            .map_err(|e| io::Error::other(e.to_string()))?;
-    }
-    let local = storage::open(dir)
-        .await
-        .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", dir.display())))?;
-    let storage::LocalWorkspace {
-        mut app,
-        first,
-        saves,
-        search,
-        synced,
-        writer,
-    } = local;
-    if shared_mode {
-        app.clear_focus();
-    }
-    app.keymap = config.keymap;
-    app.panels = config.panels;
-    app.titles = config.titles;
-    app.default_backend = config.backends.default.clone();
-    app.option_defaults = config.backends.options.clone();
-    let control = ipc::Server::start()?;
-    #[cfg(unix)]
-    let shared = match &listener {
-        server::Listener::Shared(lock) => {
+    sockets: net::Net,
+    saves: storage::Saves,
+    synced: storage::Synced,
+    search: naive_store::SearchReader,
+    loads: storage::Loads,
+    imports: storage::Imports,
+    agents: Agents,
+    events: mpsc::Receiver<BackendEvent>,
+    calls: mpsc::Receiver<Call>,
+    control: ipc::Server,
+    jobs: JoinSet<Msg>,
+    executable: PathBuf,
+    writer: JoinHandle<io::Result<()>>,
+}
+
+struct OpenedHost {
+    host: WorkspaceHost,
+    first: Command,
+    appearance: Appearance,
+}
+
+impl WorkspaceHost {
+    async fn open(
+        source: &config::Source,
+        dir: &Path,
+        restart: Option<String>,
+        role: naive_runtime::Role,
+        processes: process::Processes,
+        #[cfg(unix)] lock: Option<&daemon::Lock>,
+    ) -> io::Result<OpenedHost> {
+        let mut config = source.load_as(role)?;
+        let daemon = role == naive_runtime::Role::Daemon;
+        if daemon {
+            config
+                .runtime
+                .attach_bridge()
+                .map_err(|e| io::Error::other(e.to_string()))?;
+        }
+        if let Some(data) = restart {
+            config
+                .runtime
+                .restarted(data)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+        }
+        let local = storage::open(dir)
+            .await
+            .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", dir.display())))?;
+        let storage::LocalWorkspace {
+            mut app,
+            first,
+            saves,
+            search,
+            synced,
+            writer,
+        } = local;
+        if daemon {
+            app.clear_focus();
+        }
+        app.keymap = config.keymap;
+        app.panels = config.panels;
+        app.titles = config.titles;
+        app.default_backend = config.backends.default.clone();
+        app.option_defaults = config.backends.options.clone();
+        let control = ipc::Server::start()?;
+        #[cfg(unix)]
+        if let Some(lock) = lock {
             config
                 .runtime
                 .workspace_start(lock.path())
                 .map_err(|e| io::Error::other(e.to_string()))?;
-            Some(lock.agents())
         }
-        server::Listener::Once(_) => None,
-    };
-    config
-        .runtime
-        .storage_ready()
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let mut imports = storage::Imports::new(config.backends.providers());
-    let (mut connections, mut tui) = server::Connections::open(listener, control.path.clone())?;
-    tui.appearance = config.appearance;
-    #[cfg(unix)]
-    let opened = match shared {
-        Some(prefix) => Agents::shared(config.backends, &prefix, dir, &mut app).await?,
-        None => Agents::local(config.backends, control.directory.path())?,
-    };
-    #[cfg(not(unix))]
-    let opened = Agents::local(config.backends, Path::new(""))?;
-    let (mut agents, events, calls) = opened;
-    if agents.persistent() {
         config
             .runtime
-            .keep_agents()
+            .storage_ready()
             .map_err(|e| io::Error::other(e.to_string()))?;
+        let imports = storage::Imports::new(config.backends.providers());
+        #[cfg(unix)]
+        let opened = match lock {
+            Some(lock) => Agents::shared(config.backends, &lock.agents(), dir, &mut app).await?,
+            None => Agents::local(config.backends, control.directory.path())?,
+        };
+        #[cfg(not(unix))]
+        let opened = Agents::local(config.backends, Path::new(""))?;
+        let (agents, events, calls) = opened;
+        if agents.persistent() {
+            config
+                .runtime
+                .keep_agents()
+                .map_err(|e| io::Error::other(e.to_string()))?;
+        }
+        saves.adopted(&app);
+        let executable = std::env::current_exe()?;
+        let host = Self {
+            app,
+            runtime: config.runtime,
+            processes,
+            sockets: net::Net::new(),
+            saves,
+            synced,
+            search,
+            loads: storage::Loads::default(),
+            imports,
+            agents,
+            events,
+            calls,
+            control,
+            jobs: JoinSet::new(),
+            executable,
+            writer,
+        };
+        Ok(OpenedHost {
+            host,
+            first,
+            appearance: config.appearance,
+        })
     }
-    let result = tokio::select! {
-        result = shutdown => result.map(|()| Ending::Stop),
-        result = event_loop(&mut tui, &mut app, (config.runtime, first,processes), (saves, synced, search), &mut imports, &mut agents, (events, calls), control, &mut connections) => result,
-    };
-    imports.close().await;
-    drop(tui);
-    connections.close().await;
-    let saved = writer.await?;
-    if saved.is_ok() {
-        agents.committed(&app, u64::MAX);
+
+    fn route_message(&mut self, mut msg: Msg) -> Msg {
+        loop {
+            match self.loads.provider(&mut self.app, &self.saves, msg) {
+                storage::Route::Message(msg) => return msg,
+                storage::Route::Provider(action) => match self.agents.send(&self.app, action) {
+                    Ok(()) => return Msg::Wake,
+                    Err(event) => msg = Msg::Agent(*event),
+                },
+            }
+        }
     }
-    agents
-        .close(matches!(result, Ok(Ending::Restart)) || saved.is_err())
+
+    fn persist(&mut self, persist: bool, settled: Option<RunId>, boundaries: Vec<RunId>) {
+        if persist || settled.is_some() || !boundaries.is_empty() {
+            self.agents.retain(&self.app);
+            let revision = self.saves.record(&self.app, boundaries);
+            if let Some(run) = settled {
+                self.agents.settle(&self.app, run, revision);
+            }
+        }
+    }
+
+    fn handle_effect(&mut self, effect: Effect, base: &Path) -> Option<Msg> {
+        match effect {
+            Effect::Discover(id) => {
+                self.jobs.spawn_blocking(move || {
+                    Msg::Discovered(id, projects::discover(&projects::roots()))
+                });
+            }
+            Effect::Open(id, path) => {
+                let base = base.to_owned();
+                self.jobs.spawn(async move {
+                    Msg::Resolved(
+                        id,
+                        projects::resolve(&base, &path)
+                            .await
+                            .map_err(|e| e.to_string()),
+                    )
+                });
+            }
+            Effect::Connect(name, _) => {
+                self.agents.connect(&name);
+            }
+            Effect::Search(token, query) => {
+                if self.app.storage_failed() {
+                    return Some(Msg::Searched(
+                        token,
+                        Err("Local history storage is unavailable".into()),
+                    ));
+                }
+                let reader = self.search.clone();
+                self.jobs.spawn(async move {
+                    Msg::Searched(
+                        token,
+                        reader.search_turns(query).await.map_err(|e| e.to_string()),
+                    )
+                });
+            }
+            Effect::Relations(token, _) if self.app.storage_failed() => {
+                return Some(Msg::Related(
+                    token,
+                    Err("Local history storage is unavailable".into()),
+                ));
+            }
+            Effect::Relations(token, naive_client::RelationRequest::Save(relation)) => {
+                self.saves.relate(token, relation);
+            }
+            Effect::Relations(token, naive_client::RelationRequest::Find(query)) => {
+                let reader = self.search.clone();
+                self.jobs.spawn(async move {
+                    Msg::Related(
+                        token,
+                        reader
+                            .turn_relations(query)
+                            .await
+                            .map_err(|e| e.to_string()),
+                    )
+                });
+            }
+            Effect::Backfill(id) => {
+                return self
+                    .imports
+                    .backfill(&self.app, &self.saves, &self.loads, id);
+            }
+            Effect::Sync(id) => {
+                if let Err(reason) = self.imports.sync(&mut self.app, &self.saves, id) {
+                    return Some(Msg::HistorySynced(id, Err(reason)));
+                }
+            }
+            #[cfg_attr(
+                not(unix),
+                allow(
+                    unused_mut,
+                    reason = "Only the Unix session transport uses this binding"
+                )
+            )]
+            Effect::Agent(mut action) => {
+                #[cfg(unix)]
+                if let naive_client::Action::Submit(submit) = &mut action {
+                    match agent_config(&self.runtime, &self.app, submit.run.session) {
+                        Ok(config) => submit.integration = Some(config),
+                        Err(error) => {
+                            return Some(Msg::Agent(naive_client::AgentEvent::turn(
+                                submit.run,
+                                naive_client::Change::Finished(naive_client::Outcome::Failed(
+                                    format!("Agent configuration · {error}"),
+                                )),
+                            )));
+                        }
+                    }
+                }
+                match self.saves.read(&self.app, &action) {
+                    storage::ReadRoute::Queued => {}
+                    storage::ReadRoute::Failed(page) => {
+                        return Some(Msg::Stored(*page));
+                    }
+                    storage::ReadRoute::Provider => {
+                        if let Err(event) = self.agents.send(&self.app, action) {
+                            return Some(Msg::Agent(*event));
+                        }
+                    }
+                }
+            }
+            Effect::Ui(_) => unreachable!("Lua effects run synchronously"),
+            Effect::None
+            | Effect::Quit
+            | Effect::Restart { .. }
+            | Effect::Terminal(..)
+            | Effect::CloseTerminal(_) => {}
+        }
+        None
+    }
+
+    fn handle_synced(&mut self, event: storage::SyncEvent) -> Option<Msg> {
+        match event {
+            storage::SyncEvent::Import(event) => {
+                self.imports
+                    .handle(&mut self.app, &self.saves, &self.loads, *event)
+            }
+            storage::SyncEvent::History(load) => {
+                match self.loads.advance(&self.app, &self.saves, load) {
+                    storage::Route::Message(msg) => Some(msg),
+                    storage::Route::Provider(action) => self
+                        .agents
+                        .send(&self.app, action)
+                        .err()
+                        .map(|e| Msg::Agent(*e)),
+                }
+            }
+            storage::SyncEvent::Related(token, result) => Some(Msg::Related(token, result)),
+            storage::SyncEvent::Committed(revision) => {
+                self.agents.committed(&self.app, revision);
+                None
+            }
+        }
+    }
+
+    fn handle_tool_call(&mut self, call: Call) -> (bool, Option<Msg>) {
+        #[cfg(not(unix))]
+        match call {}
+        #[cfg(unix)]
+        {
+            if call.reply.is_closed() {
+                return (false, None);
+            }
+            let before = self.app.organized();
+            let result = self
+                .runtime
+                .call_tool(&mut self.app, call.session, &call.name, call.args);
+            let organized = self.app.organized() != before;
+            if organized {
+                self.saves.queue(&self.app);
+            }
+            let wake = match result {
+                Ok(naive_runtime::ToolReply::Later(request)) => {
+                    self.runtime
+                        .finish_tool(&mut self.app, request, move |result| {
+                            let _ = call.reply.send(result);
+                        });
+                    Some(Msg::Wake)
+                }
+                Ok(naive_runtime::ToolReply::Program(spec)) => {
+                    tokio::spawn(process::tool(spec, call.reply));
+                    None
+                }
+                Ok(naive_runtime::ToolReply::Value(value)) => {
+                    let _ = call.reply.send(Ok(value));
+                    None
+                }
+                Err(error) => {
+                    let _ = call.reply.send(Err(error.to_string()));
+                    None
+                }
+            };
+            (organized, wake)
+        }
+    }
+
+    /// Give providers a short chance to record the interruption before closing
+    /// their transports. Preserve acknowledgements that arrive during shutdown.
+    async fn interrupt(&mut self) {
+        for session in self.app.sessions() {
+            if let Some(turn) = session.active_turn() {
+                let _ = self
+                    .agents
+                    .send(&self.app, naive_client::Action::Interrupt(turn.id));
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while self
+                .app
+                .sessions()
+                .iter()
+                .any(|s| s.active_turn().is_some())
+            {
+                match self.events.recv().await {
+                    Some(BackendEvent::Agent(event)) => {
+                        let msg = Msg::Agent(event);
+                        let runs = storage::boundaries(&self.app, &msg);
+                        self.app.update(msg);
+                        if !runs.is_empty() {
+                            self.saves.record(&self.app, runs);
+                        }
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        })
         .await;
-    saved?;
-    result.map(drop)
+    }
+
+    async fn finish_storage_and_agents(self, keep_agents: bool) -> io::Result<()> {
+        let Self {
+            app,
+            runtime,
+            processes,
+            sockets,
+            saves,
+            synced,
+            search,
+            loads,
+            imports,
+            mut agents,
+            events,
+            calls,
+            control,
+            jobs,
+            executable: _,
+            writer,
+        } = self;
+        drop((
+            runtime, processes, sockets, saves, synced, search, loads, imports, events, calls,
+            control, jobs,
+        ));
+        let saved = writer.await?;
+        if saved.is_ok() {
+            agents.committed(&app, u64::MAX);
+        }
+        agents.close(keep_agents || saved.is_err()).await;
+        saved
+    }
 }
 
-/// Why the workspace closes. Only a restart leaves agents running.
-enum Ending {
+fn settled_run(msg: &Msg) -> Option<RunId> {
+    match msg {
+        Msg::Agent(naive_client::AgentEvent::Turn {
+            run,
+            change: naive_client::Change::Finished(_) | naive_client::Change::Joined(..),
+            ..
+        }) => Some(*run),
+        _ => None,
+    }
+}
+
+pub(crate) fn apply_interactive_requests(
+    app: &mut App,
+    runtime: &mut Runtime,
+    processes: &mut process::Processes,
+    sockets: &mut net::Net,
+    terminal: &mut LocalTerminal,
+) {
+    let base = terminal.directory();
+    for request in runtime.process_requests() {
+        processes.apply(request, base);
+    }
+    for request in runtime.net_requests() {
+        sockets.apply(request);
+    }
+    if let Some(text) = runtime.take_clipboard()
+        && let Err(reason) = terminal.copy(&text)
+    {
+        app.notify(format!("Could not copy · {reason}"));
+    }
+}
+
+enum StandaloneEnding {
+    Stop,
+    Restart(Option<String>),
+}
+
+async fn run_standalone(
+    source: &config::Source,
+    dir: &Path,
+    restart: Option<String>,
+    shutdown: impl Future<Output = io::Result<()>>,
+) -> io::Result<Option<Farewell>> {
+    let (processes, jobs) = process::Processes::interactive();
+    let OpenedHost {
+        mut host,
+        first,
+        appearance,
+    } = WorkspaceHost::open(
+        source,
+        dir,
+        restart,
+        naive_runtime::Role::Combined,
+        processes,
+        #[cfg(unix)]
+        None,
+    )
+    .await?;
+    let mut terminal = LocalTerminal::open(appearance, jobs)?;
+    let executable = host.executable.clone();
+    let result = tokio::select! {
+        result = shutdown => result.map(|()| StandaloneEnding::Stop),
+        result = standalone_loop(&mut host, &mut terminal, first) => result,
+    };
+    terminal.close().await;
+    host.imports.close().await;
+    let keep = matches!(result, Ok(StandaloneEnding::Restart(_)));
+    host.finish_storage_and_agents(keep).await?;
+    match result? {
+        StandaloneEnding::Stop => Ok(None),
+        StandaloneEnding::Restart(data) => Ok(Some(Farewell::Restart(executable, data))),
+    }
+}
+
+async fn standalone_loop(
+    host: &mut WorkspaceHost,
+    terminal: &mut LocalTerminal,
+    first: Command,
+) -> io::Result<StandaloneEnding> {
+    let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
+    let mut quit_armed = None;
+    let mut restart: Option<(Option<String>, Instant)> = None;
+    let mut frames = Frames::default();
+    let mut msg = Msg::Command(first);
+    loop {
+        msg = host.route_message(msg);
+        let boundaries = storage::boundaries(&host.app, &msg);
+        let immediate = !matches!(
+            msg,
+            Msg::Agent(_) | Msg::Process(..) | Msg::Net(..) | Msg::Timer
+        );
+        let command = matches!(msg, Msg::Command(_));
+        let settled = settled_run(&msg);
+        let update = host.runtime.update(&mut host.app, msg);
+        if command && host.app.float().is_none() && !matches!(update.effect, Effect::Quit) {
+            quit_armed = None;
+        }
+        host.persist(update.persist, settled, boundaries);
+        if update.redraw {
+            frames.request(Instant::now(), immediate);
+        }
+        apply_interactive_requests(
+            &mut host.app,
+            &mut host.runtime,
+            &mut host.processes,
+            &mut host.sockets,
+            terminal,
+        );
+        match update.effect {
+            Effect::Restart { force, data } => {
+                if !cfg!(unix) || !host.executable.is_file() {
+                    host.app.notify("Cannot restart this executable".into());
+                } else if host.app.storage_failed() || !terminal.is_attached() {
+                } else if force {
+                    host.app.notify("Restarting Naive…".into());
+                    terminal.draw(&mut host.app, &mut host.runtime)?;
+                    if !host.agents.persistent() {
+                        host.interrupt().await;
+                    }
+                    host.saves.queue(&host.app);
+                    return Ok(StandaloneEnding::Restart(data));
+                } else {
+                    restart = Some((data, Instant::now() + PATIENCE));
+                }
+            }
+            Effect::Quit if !host.app.terminals().is_empty() => {
+                let now = Instant::now();
+                if quit_armed.is_some_and(|deadline| deadline > now) {
+                    return Ok(StandaloneEnding::Stop);
+                }
+                quit_armed = Some(now + Duration::from_secs(3));
+                host.app
+                    .notify("Live terminals · quit again within 3s to stop them".into());
+                frames.request(now, true);
+            }
+            Effect::Quit => return Ok(StandaloneEnding::Stop),
+            Effect::CloseTerminal(id) => terminal.tui().close_terminal(id),
+            Effect::Terminal(spec, placement) => terminal.tui_mut().open_terminal(
+                &mut host.app,
+                spec,
+                placement,
+                host.control.path.as_deref(),
+                terminal_tx.clone(),
+            ),
+            effect => {
+                if let Some(next) = host.handle_effect(effect, terminal.directory()) {
+                    msg = next;
+                    continue;
+                }
+            }
+        }
+        if let Some(event) = host.runtime.next_local_completion() {
+            msg = Msg::Agent(event);
+            continue;
+        }
+        msg = loop {
+            if let Some((data, deadline)) = &mut restart {
+                let turns = if host.agents.persistent() {
+                    0
+                } else {
+                    turns(&host.app)
+                };
+                let lasting = describe(&host.app, 0, turns);
+                let work = describe(&host.app, host.processes.len(), turns);
+                if !terminal.is_attached() {
+                    restart = None;
+                } else if let Some(work) = work {
+                    if lasting.is_some() || *deadline <= Instant::now() {
+                        host.app
+                            .notify(format!("Cannot restart · {work} still running"));
+                        frames.request(Instant::now(), true);
+                        restart = None;
+                    }
+                } else {
+                    return Ok(StandaloneEnding::Restart(data.take()));
+                }
+            }
+            if frames.take_due(Instant::now()) {
+                let reading = |app: &App| app.current().and_then(|s| app.anchor(s.id));
+                let before = reading(&host.app);
+                terminal.draw(&mut host.app, &mut host.runtime)?;
+                if before != reading(&host.app) {
+                    host.saves.queue(&host.app);
+                }
+            }
+            let timer = host.runtime.next_timer().map(Instant::from_std);
+            let preparing = host
+                .app
+                .current()
+                .is_some_and(|s| matches!(s.setup, Some(Setup::Running { .. })));
+            tokio::select! {
+                _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
+                _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
+                _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
+                _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
+                event = host.imports.next() => {
+                    if let Some(message) = host.imports.handle(&mut host.app, &host.saves, &host.loads, event) {
+                        break message;
+                    }
+                }
+                _ = host.saves.closed(), if !host.app.storage_failed() => break Msg::StorageFailed,
+                Some(event) = host.synced.recv() => {
+                    if let Some(message) = host.handle_synced(event) {
+                        break message;
+                    }
+                }
+                Some(result) = host.jobs.join_next(), if !host.jobs.is_empty() => break result?,
+                (id, event) = host.processes.next() => break Msg::Process(id, event),
+                (id, event) = host.sockets.next() => break Msg::Net(id, event),
+                Some(event) = host.events.recv() => break host.agents.message(&mut host.app, event),
+                Some(call) = host.calls.recv() => {
+                    let (organized, wake) = host.handle_tool_call(call);
+                    if organized {
+                        frames.request(Instant::now(), true);
+                    }
+                    if let Some(message) = wake {
+                        break message;
+                    }
+                }
+                Some(request) = host.control.requests.recv() => {
+                    if let Some(cmd) = request.apply(terminal.tui(), &mut host.app, &mut host.runtime) {
+                        break Msg::Command(cmd);
+                    }
+                    frames.request(Instant::now(), true);
+                }
+                Some(output) = terminal_rx.recv() => {
+                    let mut dirty = terminal.tui_mut().terminal_output(&mut host.app, output);
+                    for _ in 0..31 {
+                        let Ok(more) = terminal_rx.try_recv() else {
+                            break;
+                        };
+                        dirty |= terminal.tui_mut().terminal_output(&mut host.app, more);
+                    }
+                    if dirty {
+                        frames.request(Instant::now(), false);
+                    }
+                    let events = terminal.tui_mut().terminal_events(&host.app);
+                    if !events.is_empty() {
+                        break Msg::Terminal(events);
+                    }
+                }
+                event = terminal.next(&mut host.app, false) => match event? {
+                    TerminalEvent::Command(command) => break Msg::Command(command),
+                    TerminalEvent::Redraw => frames.request(Instant::now(), true),
+                    TerminalEvent::Closed => return Ok(StandaloneEnding::Stop),
+                },
+            }
+        };
+    }
+}
+
+/// Why the shared daemon closes. Only a restart leaves agents running.
+#[cfg(unix)]
+enum DaemonEnding {
     Stop,
     Restart,
 }
 
-/// Give providers a short chance to record the interruption before closing
-/// their transports. Preserve acknowledgements that arrive during shutdown.
-async fn interrupt(
-    saves: &storage::Saves,
-    app: &mut App,
-    agents: &mut Agents,
-    events: &mut mpsc::Receiver<BackendEvent>,
-) {
-    for session in app.sessions() {
-        if let Some(turn) = session.active_turn() {
-            let _ = agents.send(app, naive_client::Action::Interrupt(turn.id));
+#[cfg(unix)]
+async fn run_daemon(
+    source: &config::Source,
+    dir: &Path,
+    restart: Option<String>,
+    shutdown: impl Future<Output = io::Result<()>>,
+    lock: daemon::Lock,
+) -> io::Result<()> {
+    let OpenedHost { mut host, .. } = WorkspaceHost::open(
+        source,
+        dir,
+        restart,
+        naive_runtime::Role::Daemon,
+        process::Processes::new(),
+        Some(&lock),
+    )
+    .await?;
+    let mut server = workspace::Server::open(&lock)?;
+    let result = tokio::select! {
+        result = shutdown => result.map(|()| DaemonEnding::Stop),
+        result = daemon_loop(&mut host, &mut server) => result,
+    };
+    host.imports.close().await;
+    server.close().await;
+    let keep = matches!(result, Ok(DaemonEnding::Restart));
+    let saved = host.finish_storage_and_agents(keep).await;
+    drop(lock);
+    saved?;
+    result.map(drop)
+}
+
+#[cfg(unix)]
+async fn daemon_loop(
+    host: &mut WorkspaceHost,
+    server: &mut workspace::Server,
+) -> io::Result<DaemonEnding> {
+    let mut restart: Option<(Option<String>, Instant)> = None;
+    let mut ownership: Option<tokio::time::Interval> = None;
+    let mut msg = Msg::Timer;
+    loop {
+        msg = host.route_message(msg);
+        let boundaries = storage::boundaries(&host.app, &msg);
+        let settled = settled_run(&msg);
+        server.hub.before(&host.app, &mut msg);
+        let update = host.runtime.update(&mut host.app, msg);
+        host.persist(update.persist, settled, boundaries);
+        for request in host.runtime.process_requests() {
+            host.processes.apply(request, Path::new("."));
         }
-    }
-    let _ = tokio::time::timeout(Duration::from_secs(1), async {
-        while app.sessions().iter().any(|s| s.active_turn().is_some()) {
-            match events.recv().await {
-                Some(BackendEvent::Agent(event)) => {
-                    let msg = Msg::Agent(event);
-                    let runs = storage::boundaries(app, &msg);
-                    app.update(msg);
-                    if !runs.is_empty() {
-                        saves.record(app, runs);
+        for request in host.runtime.net_requests() {
+            host.sockets.apply(request);
+        }
+        let effect = server
+            .hub
+            .restart
+            .take()
+            .map_or(update.effect, |(force, data)| Effect::Restart {
+                force,
+                data,
+            });
+        match effect {
+            Effect::Restart { force, data } => {
+                if !host.executable.is_file() {
+                    host.app.notify("Cannot restart this executable".into());
+                } else if host.app.storage_failed() || !server.hub.attached() {
+                } else if force {
+                    if !host.agents.persistent() {
+                        host.interrupt().await;
                     }
+                    host.saves.queue(&host.app);
+                    server.hub.broadcast(&naive_protocol::DaemonEvent::Restart(
+                        naive_protocol::HostPath(host.executable.clone()),
+                        data,
+                    ));
+                    return Ok(DaemonEnding::Restart);
+                } else {
+                    restart = Some((data, Instant::now() + PATIENCE));
                 }
-                Some(_) => {}
-                None => break,
+            }
+            effect => {
+                if matches!(effect, Effect::Agent(naive_client::Action::Submit(_))) {
+                    server.hub.publish(&mut host.app, &mut host.runtime);
+                }
+                if let Some(next) = host.handle_effect(effect, Path::new(".")) {
+                    msg = next;
+                    continue;
+                }
             }
         }
-    })
-    .await;
+        if server.hub.publish(&mut host.app, &mut host.runtime) {
+            msg = Msg::Timer;
+            continue;
+        }
+        if let Some(event) = host.runtime.next_local_completion() {
+            msg = Msg::Agent(event);
+            continue;
+        }
+        msg = loop {
+            if let Some((data, deadline)) = &mut restart {
+                let turns = if host.agents.persistent() {
+                    0
+                } else {
+                    turns(&host.app)
+                };
+                let lasting = describe(&host.app, 0, turns);
+                let work = describe(&host.app, host.processes.len(), turns);
+                if !server.hub.attached() {
+                    restart = None;
+                } else if let Some(work) = work {
+                    if lasting.is_some() || *deadline <= Instant::now() {
+                        server
+                            .hub
+                            .broadcast(&naive_protocol::DaemonEvent::Notice(format!(
+                                "Cannot restart · {work} still running"
+                            )));
+                        restart = None;
+                    }
+                } else {
+                    server.hub.broadcast(&naive_protocol::DaemonEvent::Restart(
+                        naive_protocol::HostPath(host.executable.clone()),
+                        data.take(),
+                    ));
+                    return Ok(DaemonEnding::Restart);
+                }
+            }
+            let idle = !is_running(&host.app, 0)
+                && !host.processes.active()
+                && host.jobs.is_empty()
+                && !host.runtime.keep_alive()
+                && !host.sockets.keep_alive();
+            if server.finished(idle) {
+                return Ok(DaemonEnding::Stop);
+            }
+            let timer = host.runtime.next_timer().map(Instant::from_std);
+            let watch_ownership =
+                server.hub.attached() && (host.app.has_external_locks() || server.hub.has_locked());
+            if watch_ownership {
+                if ownership.is_none() {
+                    let mut interval = tokio::time::interval_at(
+                        Instant::now() + Duration::from_secs(1),
+                        Duration::from_secs(1),
+                    );
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    ownership = Some(interval);
+                }
+            } else {
+                ownership = None;
+            }
+            tokio::select! {
+                _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
+                _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
+                event = host.imports.next() => {
+                    if let Some(message) = host.imports.handle(&mut host.app, &host.saves, &host.loads, event) {
+                        break message;
+                    }
+                }
+                _ = async { ownership.as_mut().unwrap().tick().await }, if ownership.is_some() => {
+                    server.hub.refresh_ownership(&host.app);
+                }
+                incoming = server.next_event() => match incoming {
+                    workspace::ServerEvent::Peer(input) => {
+                        let mutation = input.mutates();
+                        let work = running(&host.app, host.processes.len());
+                        if server.hub.input(
+                            *input,
+                            &mut host.app,
+                            &mut host.runtime,
+                            &mut host.agents,
+                            host.control.path.clone(),
+                            work,
+                        ).await {
+                            return Ok(DaemonEnding::Stop);
+                        }
+                        if mutation {
+                            host.agents.retain(&host.app);
+                            host.saves.queue(&host.app);
+                        }
+                        break Msg::Timer;
+                    }
+                    workspace::ServerEvent::Output(id, event) => {
+                        server.hub.output(id, event, &mut host.app);
+                        if server.hub.drop_failed(&mut host.runtime) {
+                            break Msg::Timer;
+                        }
+                    }
+                    workspace::ServerEvent::Accepted => {}
+                },
+                _ = host.saves.closed(), if !host.app.storage_failed() => break Msg::StorageFailed,
+                Some(event) = host.synced.recv() => {
+                    if let Some(message) = host.handle_synced(event) {
+                        break message;
+                    }
+                }
+                Some(result) = host.jobs.join_next(), if !host.jobs.is_empty() => break result?,
+                (id, event) = host.processes.next() => break Msg::Process(id, event),
+                (id, event) = host.sockets.next() => break Msg::Net(id, event),
+                Some(event) = host.events.recv() => break host.agents.message(&mut host.app, event),
+                Some(call) = host.calls.recv() => {
+                    if let (_, Some(message)) = host.handle_tool_call(call) {
+                        break message;
+                    }
+                }
+                Some(request) = host.control.requests.recv() => {
+                    server.hub.window(request);
+                }
+            }
+        };
+    }
 }
 
 /// How long a restart waits for programs started from Lua. Most only take a
@@ -536,446 +1232,6 @@ fn agent_config(
         config["tools"] = tools.into();
     }
     Ok(Box::new(config))
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The event loop borrows the independent client services"
-)]
-async fn event_loop(
-    tui: &mut Tui,
-    app: &mut App,
-    (mut runtime, first, mut processes): (Runtime, Command, process::Processes),
-    (saves, mut synced, search): (storage::Saves, storage::Synced, naive_store::SearchReader),
-    imports: &mut storage::Imports,
-    agents: &mut Agents,
-    (mut events, mut calls): (mpsc::Receiver<BackendEvent>, mpsc::Receiver<Call>),
-    mut control: ipc::Server,
-    connections: &mut server::Connections,
-) -> io::Result<Ending> {
-    let mut jobs = JoinSet::new();
-    let executable = std::env::current_exe()?;
-
-    let mut loads = storage::Loads::default();
-    saves.adopted(app);
-    let mut sockets = net::Net::new();
-    let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
-    let mut quit_armed = None;
-    let mut restart: Option<(Option<String>, Instant)> = None;
-    let mut frames = Frames::default();
-    let shared = connections.shared();
-    let mut ownership: Option<tokio::time::Interval> = None;
-    let mut msg = if shared {
-        Msg::Timer
-    } else {
-        Msg::Command(first)
-    };
-    loop {
-        msg = loop {
-            match loads.provider(app, &saves, msg) {
-                storage::Route::Message(msg) => break msg,
-                storage::Route::Provider(action) => match agents.send(app, action) {
-                    Ok(()) => break Msg::Wake,
-                    Err(event) => msg = Msg::Agent(*event),
-                },
-            }
-        };
-        let boundaries = storage::boundaries(app, &msg);
-        let immediate = !matches!(
-            msg,
-            Msg::Agent(_) | Msg::Process(..) | Msg::Net(..) | Msg::Timer
-        );
-        let command = matches!(msg, Msg::Command(_));
-
-        let settled = match &msg {
-            Msg::Agent(naive_client::AgentEvent::Turn {
-                run,
-                change: naive_client::Change::Finished(_) | naive_client::Change::Joined(..),
-                ..
-            }) => Some(*run),
-            _ => None,
-        };
-        if shared {
-            connections.hub.before(app, &mut msg);
-        }
-        let update = runtime.update(app, msg);
-        if command && app.float().is_none() && !matches!(update.effect, Effect::Quit) {
-            quit_armed = None;
-        }
-        if update.persist || settled.is_some() || !boundaries.is_empty() {
-            agents.retain(app);
-            let revision = saves.record(app, boundaries);
-            if let Some(run) = settled {
-                agents.settle(app, run, revision);
-            }
-        }
-        if update.redraw {
-            frames.request(Instant::now(), immediate);
-        }
-        for request in runtime.process_requests() {
-            processes.apply(request, tui.directory().unwrap_or(Path::new(".")));
-        }
-        for request in runtime.net_requests() {
-            sockets.apply(request);
-        }
-        if let Some(text) = runtime.take_clipboard()
-            && let Err(reason) = tui.copy(text)
-        {
-            app.notify(format!("Could not copy · {reason}"));
-        }
-        let effect = connections
-            .hub
-            .restart
-            .take()
-            .map_or(update.effect, |(force, data)| Effect::Restart {
-                force,
-                data,
-            });
-        match effect {
-            Effect::Restart { force, data } => {
-                if !cfg!(unix) || !executable.is_file() {
-                    app.notify("Cannot restart this executable".into());
-                } else if app.storage_failed() || !(tui.is_attached() || connections.hub.attached())
-                {
-                } else if force {
-                    app.notify("Restarting Naive…".into());
-                    tui.draw(app, &mut runtime);
-                    if !agents.persistent() {
-                        interrupt(&saves, app, agents, &mut events).await;
-                    }
-                    saves.queue(app);
-                    if shared {
-                        connections
-                            .hub
-                            .broadcast(&naive_protocol::DaemonEvent::Restart(
-                                naive_protocol::HostPath(executable.clone()),
-                                data,
-                            ));
-                    } else {
-                        tui.restart(&executable, data);
-                    }
-                    return Ok(Ending::Restart);
-                } else {
-                    restart = Some((data, Instant::now() + PATIENCE));
-                }
-            }
-            Effect::Quit if connections.shared() => {
-                tui.detach(
-                    running(app, processes.len()).map_or_else(String::new, |work| {
-                        format!("Detached · {work} still running")
-                    }),
-                );
-            }
-            Effect::Quit if !app.terminals().is_empty() => {
-                let now = Instant::now();
-                if quit_armed.is_some_and(|deadline| deadline > now) {
-                    return Ok(Ending::Stop);
-                }
-                quit_armed = Some(now + Duration::from_secs(3));
-                app.notify("Live terminals · quit again within 3s to stop them".into());
-            }
-            Effect::Quit => return Ok(Ending::Stop),
-            Effect::CloseTerminal(id) => tui.close_terminal(id),
-            Effect::Terminal(spec, placement) => tui.open_terminal(
-                app,
-                spec,
-                placement,
-                control.path.as_deref(),
-                terminal_tx.clone(),
-            ),
-            Effect::Discover(id) => {
-                jobs.spawn_blocking(move || {
-                    Msg::Discovered(id, projects::discover(&projects::roots()))
-                });
-            }
-            Effect::Open(id, path) => {
-                let base = tui.directory().unwrap_or(Path::new(".")).to_owned();
-                jobs.spawn(async move {
-                    Msg::Resolved(
-                        id,
-                        projects::resolve(&base, &path)
-                            .await
-                            .map_err(|e| e.to_string()),
-                    )
-                });
-            }
-            Effect::Connect(name, _) => {
-                agents.connect(&name);
-            }
-            Effect::Search(token, query) => {
-                if app.storage_failed() {
-                    msg = Msg::Searched(token, Err("Local history storage is unavailable".into()));
-                    continue;
-                }
-                let reader = search.clone();
-                jobs.spawn(async move {
-                    Msg::Searched(
-                        token,
-                        reader.search_turns(query).await.map_err(|e| e.to_string()),
-                    )
-                });
-            }
-            Effect::Relations(token, _) if app.storage_failed() => {
-                msg = Msg::Related(token, Err("Local history storage is unavailable".into()));
-                continue;
-            }
-            Effect::Relations(token, naive_client::RelationRequest::Save(relation)) => {
-                saves.relate(token, relation);
-            }
-            Effect::Relations(token, naive_client::RelationRequest::Find(query)) => {
-                let reader = search.clone();
-                jobs.spawn(async move {
-                    Msg::Related(
-                        token,
-                        reader
-                            .turn_relations(query)
-                            .await
-                            .map_err(|e| e.to_string()),
-                    )
-                });
-            }
-            Effect::Backfill(id) => {
-                if let Some(result) = imports.backfill(app, &saves, &loads, id) {
-                    msg = result;
-                    continue;
-                }
-            }
-            Effect::Sync(id) => {
-                if let Err(reason) = imports.sync(app, &saves, id) {
-                    msg = Msg::HistorySynced(id, Err(reason));
-                    continue;
-                }
-            }
-            #[cfg_attr(
-                not(unix),
-                allow(
-                    unused_mut,
-                    reason = "Only the Unix session transport uses this binding"
-                )
-            )]
-            Effect::Agent(mut action) => {
-                if shared && matches!(action, naive_client::Action::Submit(_)) {
-                    connections.hub.publish(app, &mut runtime);
-                }
-                #[cfg(unix)]
-                if let naive_client::Action::Submit(submit) = &mut action {
-                    match agent_config(&runtime, app, submit.run.session) {
-                        Ok(config) => submit.integration = Some(config),
-                        Err(error) => {
-                            msg = Msg::Agent(naive_client::AgentEvent::turn(
-                                submit.run,
-                                naive_client::Change::Finished(naive_client::Outcome::Failed(
-                                    format!("Agent configuration · {error}"),
-                                )),
-                            ));
-                            continue;
-                        }
-                    }
-                }
-                match saves.read(app, &action) {
-                    storage::ReadRoute::Queued => {}
-                    storage::ReadRoute::Failed(page) => {
-                        msg = Msg::Stored(*page);
-                        continue;
-                    }
-                    storage::ReadRoute::Provider => {
-                        if let Err(event) = agents.send(app, action) {
-                            msg = Msg::Agent(*event);
-                            continue;
-                        }
-                    }
-                }
-            }
-            Effect::Ui(_) => unreachable!("Lua effects run synchronously"),
-            Effect::None => {}
-        }
-        if shared && connections.hub.publish(app, &mut runtime) {
-            msg = Msg::Timer;
-            continue;
-        }
-        if let Some(event) = runtime.next_local_completion() {
-            msg = Msg::Agent(event);
-            continue;
-        }
-        msg = loop {
-            if let Some((data, deadline)) = &mut restart {
-                let turns = if agents.persistent() { 0 } else { turns(app) };
-                let lasting = describe(app, 0, turns);
-                let work = describe(app, processes.len(), turns);
-                if !(tui.is_attached() || connections.hub.attached()) {
-                    restart = None;
-                } else if let Some(work) = work {
-                    if lasting.is_some() || *deadline <= Instant::now() {
-                        let message = format!("Cannot restart · {work} still running");
-                        if shared {
-                            connections
-                                .hub
-                                .broadcast(&naive_protocol::DaemonEvent::Notice(message));
-                        } else {
-                            app.notify(message);
-                        }
-                        frames.request(Instant::now(), true);
-                        restart = None;
-                    }
-                } else {
-                    if shared {
-                        connections
-                            .hub
-                            .broadcast(&naive_protocol::DaemonEvent::Restart(
-                                naive_protocol::HostPath(executable.clone()),
-                                data.take(),
-                            ));
-                    } else {
-                        tui.restart(&executable, data.take());
-                    }
-                    return Ok(Ending::Restart);
-                }
-            }
-
-            let idle = !is_running(app, 0)
-                && !processes.active()
-                && jobs.is_empty()
-                && !runtime.keep_alive()
-                && !sockets.keep_alive();
-            if connections.finished(tui.is_attached() || connections.hub.attached(), idle) {
-                return Ok(Ending::Stop);
-            }
-            if frames.take_due(Instant::now()) && !shared {
-                let reading = |app: &App| app.current().and_then(|s| app.anchor(s.id));
-                let before = reading(app);
-                tui.draw(app, &mut runtime);
-                if before != reading(app) {
-                    saves.queue(app);
-                }
-            }
-            let timer = runtime.next_timer().map(Instant::from_std);
-            let preparing = app
-                .current()
-                .is_some_and(|s| matches!(s.setup, Some(Setup::Running { .. })));
-            let watch_ownership = shared
-                && connections.hub.attached()
-                && (app.has_external_locks() || connections.hub.has_locked());
-            if watch_ownership {
-                if ownership.is_none() {
-                    let mut interval = tokio::time::interval_at(
-                        Instant::now() + Duration::from_secs(1),
-                        Duration::from_secs(1),
-                    );
-                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                    ownership = Some(interval);
-                }
-            } else {
-                ownership = None;
-            }
-            tokio::select! {
-                _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
-                _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
-                _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
-                _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
-                event = imports.next() => if let Some(message) = imports.handle(app, &saves, &loads, event) {
-                    break message
-                },
-                _ = async { ownership.as_mut().unwrap().tick().await }, if ownership.is_some() => {
-                    connections.hub.refresh_ownership(app);
-                }
-                incoming = connections.next_input() => match incoming {
-                    server::Incoming::Peer(input) => {
-                        let mutation = input.mutates();
-                        let work = running(app, processes.len());
-                        if connections.hub.input(*input, app, &mut runtime, agents, control.path.clone(), work).await {
-                            return Ok(Ending::Stop)
-                        }
-                        if mutation {
-                            agents.retain(app);
-                            saves.queue(app);
-                        }
-                        break Msg::Timer
-                    }
-                    server::Incoming::Output(id, event) => {
-                        connections.hub.output(id, event, app);
-                        if connections.hub.drop_failed(&mut runtime) {
-                            break Msg::Timer
-                        }
-                    }
-                    server::Incoming::Accepted => {}
-                    server::Incoming::Stop(stop) => if let Some(work) = running(app,processes.len()).filter(|_| !stop.force) {
-                        let _ = stop.refused.send(work);
-                    } else {
-                        return Ok(Ending::Stop)
-                    }
-                },
-                _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
-                Some(event) = synced.recv() => match event {
-                    storage::SyncEvent::Import(event) => if let Some(message) = imports.handle(app, &saves, &loads, *event) {
-                        break message
-                    },
-                    storage::SyncEvent::History(load) => match loads.advance(app, &saves, load) {
-                        storage::Route::Message(msg) => break msg,
-                        storage::Route::Provider(action) => if let Err(event) = agents.send(app, action) {
-                            break Msg::Agent(*event)
-                        },
-                    },
-                    storage::SyncEvent::Related(token, result) => break Msg::Related(token, result),
-                    storage::SyncEvent::Committed(revision) => agents.committed(app, revision),
-                },
-                Some(result) = jobs.join_next(), if !jobs.is_empty() => break result?,
-                (id, event) = processes.next() => break Msg::Process(id, event),
-                (id, event) = sockets.next() => break Msg::Net(id, event),
-                Some(event) = events.recv() => break agents.message(app, event),
-                Some(call) = calls.recv() => {
-                    #[cfg(not(unix))]
-                    match call {}
-                    #[cfg(unix)]
-                    if !call.reply.is_closed() {
-                        let before = app.organized();
-                        let result = runtime.call_tool(app, call.session, &call.name, call.args);
-                        if app.organized() != before {
-                            saves.queue(app);
-                            frames.request(Instant::now(), true);
-                        }
-                        match result {
-                            Ok(naive_runtime::ToolReply::Later(request)) => {
-                                runtime.finish_tool(app, request, move |result| { let _ = call.reply.send(result); });
-                                break Msg::Wake;
-                            }
-                            Ok(naive_runtime::ToolReply::Program(spec)) => {
-                                tokio::spawn(process::tool(spec, call.reply));
-                            }
-                            Ok(naive_runtime::ToolReply::Value(value)) => { let _ = call.reply.send(Ok(value)); }
-                            Err(error) => { let _ = call.reply.send(Err(error.to_string())); }
-                        }
-                    }
-                }
-                Some(request) = control.requests.recv() => {
-                    if shared{connections.hub.window(request);continue;}
-                    if let Some(cmd) = request.apply(tui, app, &mut runtime) {
-                        break Msg::Command(cmd);
-                    }
-                    frames.request(Instant::now(), true);
-                }
-                Some(output) = terminal_rx.recv() => {
-                    let mut dirty = tui.terminal_output(app, output);
-                    for _ in 0..31 {
-                        let Ok(more) = terminal_rx.try_recv() else {
-                            break;
-                        };
-                        dirty |= tui.terminal_output(app, more);
-                    }
-                    if dirty {
-                        frames.request(Instant::now(), false);
-                    }
-                    let events = tui.terminal_events(app);
-                    if !events.is_empty() {
-                        break Msg::Terminal(events);
-                    }
-                }
-                command = tui.next_command(app) => match command {
-                    Some(command) => break Msg::Command(command),
-                    None => frames.request(Instant::now(), true),
-                },
-            }
-        };
-    }
 }
 
 #[cfg(test)]

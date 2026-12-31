@@ -38,6 +38,19 @@ pub enum TerminalAlert {
     Notification { title: String, body: String },
 }
 
+/// Metadata for an image cache transfer. Immediately followed by `png` bytes
+/// then `source` bytes, outside the JSON frame.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ImageHeader {
+    pub key: String,
+    pub original: (u32, u32),
+    pub size: (u32, u32),
+    pub rgba: String,
+    pub dimensions: (u32, u32),
+    pub png: u32,
+    pub source: u32,
+}
+
 impl ResourceId {
     /// The session associated with this resource, independent of its placement.
     pub fn session(self) -> Option<SessionId> {

@@ -27,9 +27,8 @@ use tokio::{
 
 use super::{
     SHUTDOWN, integrate,
-    wire::{Executable, Handoff, Reply, Request, VERSION},
+    wire::{self, Executable, Handoff, Reply, Request, VERSION},
 };
-use crate::protocol;
 
 /// Wait this long for the workspace that started this process.
 const START: Duration = Duration::from_secs(30);
@@ -155,7 +154,7 @@ impl Agents {
                         Ok((_, Request::Stop)) => return,
                         Ok((mut stream, Request::StopIfIdle)) => {
                             if self.live.is_empty() { return; }
-                            let _ = protocol::send(&mut stream, &Reply::Busy).await;
+                            let _ = wire::send(&mut stream, &Reply::Busy).await;
                         }
                         _ => {}
                     }
@@ -409,8 +408,8 @@ impl Agents {
 
 async fn hello(listener: &UnixListener) -> io::Result<(UnixStream, Request)> {
     let (mut stream, _) = listener.accept().await?;
-    protocol::send(&mut stream, &Reply::Welcome(VERSION)).await?;
-    let request = timeout(START, protocol::receive(&mut stream, protocol::AGENTS))
+    wire::send(&mut stream, &Reply::Welcome(VERSION)).await?;
+    let request = timeout(START, wire::receive(&mut stream))
         .await??
         .ok_or(io::ErrorKind::UnexpectedEof)?;
     Ok((stream, request))
@@ -423,48 +422,33 @@ struct Encoded {
 }
 
 fn encode(reply: &Reply) -> Encoded {
-    fn collect(value: &Value, keys: &mut Vec<String>) {
-        match value {
-            Value::Object(map) => {
-                if let Some(Value::String(key)) = map.get("graphic")
-                    && !keys.contains(key)
-                    && naive_backend::graphic(key).is_some()
-                {
-                    keys.push(key.clone());
-                }
-                for child in map.values() {
-                    collect(child, keys);
-                }
-            }
-            Value::Array(array) => {
-                for child in array {
-                    collect(child, keys);
-                }
-            }
-            _ => {}
-        }
-    }
     let mut images = Vec::new();
     match reply {
         Reply::Turn(_, turn) => {
             for data in turn.data() {
-                collect(data, &mut images);
+                crate::workspace::services::collect_graphics(data, &mut images);
             }
         }
         Reply::Agent(_, event) => match event {
             AgentEvent::Turn { change, .. } => match change {
-                Change::Item(item) => collect(&item.info.data, &mut images),
-                Change::Requested(request) => collect(&request.data, &mut images),
+                Change::Item(item) => {
+                    crate::workspace::services::collect_graphics(&item.info.data, &mut images)
+                }
+                Change::Requested(request) => {
+                    crate::workspace::services::collect_graphics(&request.data, &mut images)
+                }
                 _ => {}
             },
             AgentEvent::History {
                 result: Ok(turns), ..
             } => {
                 for item in turns.iter().flat_map(|turn| &turn.items) {
-                    collect(&item.info.data, &mut images);
+                    crate::workspace::services::collect_graphics(&item.info.data, &mut images);
                 }
             }
-            AgentEvent::Signal { data, .. } => collect(data, &mut images),
+            AgentEvent::Signal { data, .. } => {
+                crate::workspace::services::collect_graphics(data, &mut images)
+            }
             _ => {}
         },
         _ => {}
@@ -490,7 +474,7 @@ impl CacheChecks {
         if self.pending && self.answers.try_recv().is_err() {
             return Ok(());
         }
-        protocol::send(out, &Reply::CheckImages(images.clone())).await?;
+        wire::send(out, &Reply::CheckImages(images.clone())).await?;
         self.pending = true;
         if let Ok(Some(keys)) = timeout(Duration::from_millis(250), self.answers.recv()).await {
             self.pending = false;
@@ -510,14 +494,14 @@ async fn send_reply(
     }
     for key in reply.images {
         if let Some(image) = naive_backend::export_image(&key) {
-            protocol::send(out, &Reply::Image(Box::new(image.header))).await?;
+            wire::send(out, &Reply::Image(Box::new(image.header))).await?;
             out.write_all(image.png.as_bytes()).await?;
             if let Some(source) = image.source {
                 out.write_all(&source).await?;
             }
         }
     }
-    protocol::send_encoded(out, &reply.json).await
+    wire::send_encoded(out, &reply.json).await
 }
 
 async fn write(
@@ -541,7 +525,7 @@ async fn read(
     requests: mpsc::Sender<Request>,
     answers: mpsc::Sender<Vec<String>>,
 ) {
-    while let Ok(Some(request)) = protocol::receive(&mut input, protocol::AGENTS).await {
+    while let Ok(Some(request)) = wire::receive(&mut input).await {
         if let Request::CachedImages(keys) = request {
             let _ = answers.try_send(keys);
         } else if requests.send(request).await.is_err() {
@@ -706,13 +690,13 @@ mod tests {
     }
 
     async fn next(client: &mut UnixStream) -> Reply {
-        let reply = protocol::receive(client, protocol::AGENTS);
+        let reply = wire::receive(client);
         let reply = timeout(Duration::from_secs(5), reply).await.unwrap();
         reply.unwrap().expect("the host closed the connection")
     }
 
     async fn ask(client: &mut UnixStream, request: Request) {
-        protocol::send(client, &request).await.unwrap();
+        wire::send(client, &request).await.unwrap();
     }
 
     #[tokio::test]
@@ -768,7 +752,9 @@ mod tests {
                 let Reply::Image(header) = next(&mut client).await else {
                     panic!("missing image")
                 };
-                header.receive(&mut client).await.unwrap();
+                naive_backend::receive_image(*header, &mut client)
+                    .await
+                    .unwrap();
             }
             let Reply::Agent(
                 _,

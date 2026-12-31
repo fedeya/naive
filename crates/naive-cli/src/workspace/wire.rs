@@ -7,16 +7,17 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub async fn read<T: DeserializeOwned>(input: &mut (impl AsyncRead + Unpin)) -> io::Result<T> {
     let len = input.read_u32().await?;
-    frame::payload(&mut &[][..], len)?;
-    let mut bytes = vec![0; len as usize + 4];
-    bytes[..4].copy_from_slice(&len.to_be_bytes());
-    input.read_exact(&mut bytes[4..]).await?;
-    frame::decode(&mut bytes.as_slice())?.ok_or(io::ErrorKind::UnexpectedEof.into())
+    let bytes = payload(input, len).await?;
+    frame::decode_body(&bytes)
 }
+
 pub async fn payload(input: &mut (impl AsyncRead + Unpin), len: u32) -> io::Result<Vec<u8>> {
-    frame::payload(&mut &[][..], len)?;
-    let mut data = vec![0; len as usize];
-    input.read_exact(&mut data).await?;
+    let len = frame::checked_len(len)?;
+    let mut data = Vec::with_capacity(len.min(64 * 1024));
+    input.take(len as u64).read_to_end(&mut data).await?;
+    if data.len() != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(data)
 }
 pub fn encode(value: &impl serde::Serialize, data: &[u8]) -> io::Result<Vec<u8>> {
@@ -34,16 +35,20 @@ pub async fn write(
     Ok(())
 }
 
+const IMAGE_QUEUE_BYTES: usize = 64 << 20;
+
 #[derive(Default)]
 struct Queue {
     frames: VecDeque<Frame>,
     controls: usize,
+    image_bytes: usize,
     sessions: HashMap<Uuid, usize>,
     bytes: HashMap<u64, usize>,
 }
 
 enum Frame {
     Control(Vec<u8>),
+    Image(Vec<u8>),
     Session(Uuid, Vec<u8>),
     Delta(Uuid, RunId, String, String),
     Pty(u64, Vec<u8>),
@@ -80,7 +85,7 @@ impl Outbox {
         let mut queue = self.queue.lock().unwrap();
         std::iter::from_fn(|| queue.pop())
             .filter_map(|frame| match frame {
-                Frame::Control(bytes) | Frame::Session(_, bytes) => {
+                Frame::Control(bytes) | Frame::Image(bytes) | Frame::Session(_, bytes) => {
                     Some(frame::decode(&mut bytes.as_slice()).unwrap().unwrap())
                 }
                 _ => None,
@@ -100,6 +105,30 @@ impl Outbox {
         }
         queue.controls += 1;
         queue.frames.push_back(Frame::Control(encode(event, data)?));
+        self.notify()
+    }
+    /// Image warm-up transfers use their own byte budget so large bursts never
+    /// starve control frames or disconnect a peer.
+    pub fn image(&self, event: &E, data: &[u8]) -> io::Result<()> {
+        {
+            let queue = self.queue.lock().unwrap();
+            if queue.image_bytes > 0
+                && queue.image_bytes.saturating_add(data.len()) > IMAGE_QUEUE_BYTES
+            {
+                drop(queue);
+                return self.notify();
+            }
+        }
+        let bytes = encode(event, data)?;
+        let mut queue = self.queue.lock().unwrap();
+        if queue.image_bytes > 0
+            && queue.image_bytes.saturating_add(bytes.len()) > IMAGE_QUEUE_BYTES
+        {
+            drop(queue);
+            return self.notify();
+        }
+        queue.image_bytes += bytes.len();
+        queue.frames.push_back(Frame::Image(bytes));
         self.notify()
     }
     pub fn session(&self, uuid: Uuid, event: &E) -> io::Result<bool> {
@@ -176,6 +205,8 @@ impl Queue {
             if *count == 0 {
                 self.bytes.remove(id);
             }
+        } else if let Frame::Image(bytes) = &frame {
+            self.image_bytes -= bytes.len();
         } else if let Some(uuid) = frame.session() {
             let count = self.sessions.get_mut(&uuid).unwrap();
             *count -= 1;
@@ -200,6 +231,7 @@ async fn drain(
             let bytes = match frame {
                 Some(
                     Frame::Control(bytes)
+                    | Frame::Image(bytes)
                     | Frame::Session(_, bytes)
                     | Frame::Pty(_, bytes)
                     | Frame::Reset(_, bytes),
@@ -354,5 +386,74 @@ mod tests {
         );
         assert_eq!(bytes, b"last");
         assert!(queue.pop().is_none());
+    }
+
+    #[test]
+    fn image_bursts_do_not_exhaust_the_control_queue() {
+        let (out, _rx) = Outbox::new();
+        let header = |i: usize| {
+            E::Image(naive_protocol::ImageHeader {
+                key: format!("img-{i}"),
+                original: (1, 1),
+                size: (1, 1),
+                rgba: "AAAA".into(),
+                dimensions: (1, 1),
+                png: 4,
+                source: 0,
+            })
+        };
+        for i in 0..300 {
+            out.image(&header(i), b"AAAA").unwrap();
+        }
+        out.send(&E::Notice("after burst".into()), &[]).unwrap();
+        let events = out.events();
+        assert_eq!(events.len(), 301);
+        assert!(matches!(events.last(), Some(E::Notice(text)) if text == "after burst"));
+        assert_eq!(out.queue.lock().unwrap().image_bytes, 0);
+
+        let large = vec![b'A'; 40 << 20];
+        let big_header = E::Image(naive_protocol::ImageHeader {
+            key: "big".into(),
+            original: (1, 1),
+            size: (1, 1),
+            rgba: "AAAA".into(),
+            dimensions: (1, 1),
+            png: large.len() as u32,
+            source: 0,
+        });
+        out.image(&big_header, &large).unwrap();
+        out.image(&big_header, &large).unwrap();
+        let mut queue = out.queue.lock().unwrap();
+        assert!(matches!(queue.pop(), Some(Frame::Image(_))));
+        assert!(queue.pop().is_none());
+        assert_eq!(queue.image_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn read_and_payload_validate_length_and_detect_truncation() {
+        let wire = encode(&E::Notice("ok".into()), b"raw").unwrap();
+        let mut slice = wire.as_slice();
+        assert!(matches!(read::<E>(&mut slice).await.unwrap(), E::Notice(t) if t == "ok"));
+        assert_eq!(payload(&mut slice, 3).await.unwrap(), b"raw");
+
+        let oversized = (frame::LIMIT + 1).to_be_bytes();
+        assert_eq!(
+            read::<E>(&mut oversized.as_slice())
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            payload(&mut &[][..], frame::LIMIT + 1)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            payload(&mut &b"ab"[..], 4).await.unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
     }
 }

@@ -116,10 +116,9 @@ impl Hub {
     }
     pub fn close_shell(&mut self, peer: u64, request: u64, id: u64) {
         let Some(shell) = self.shells.get(&id) else {
-            self.peers
-                .get_mut(&peer)
-                .unwrap()
-                .reply(request, Err("Terminal exited".into()));
+            if let Some(p) = self.peers.get_mut(&peer) {
+                p.reply(request, Err("Terminal exited".into()));
+            }
             return;
         };
         let host = shell.host.clone();
@@ -165,7 +164,7 @@ impl Hub {
         self.next_shell = id;
         let tx = self.pty.clone();
         let mut tracker = Responder::new(grid(initial)).map_err(err)?;
-        let [fg, bg] = self.peers[&peer].colors;
+        let [fg, bg] = self.peers.get(&peer).ok_or("Peer disconnected")?.colors;
         tracker.colors(fg, bg).map_err(err)?;
         let (limit, outstanding) = std::sync::mpsc::sync_channel(128);
         let launch = spec.clone();
@@ -253,7 +252,7 @@ impl Hub {
                 .await?
             }
             C::TerminalColors(colors) => {
-                self.peers.get_mut(&peer).unwrap().colors = colors;
+                self.peers.get_mut(&peer).ok_or("Peer disconnected")?.colors = colors;
                 for shell in self.shells.values_mut().filter(|s| s.controller == peer) {
                     shell.palette(colors)?;
                 }
@@ -261,18 +260,21 @@ impl Hub {
             }
             C::AttachTerminal(id) => id,
             C::DetachTerminal(id) => {
-                self.peers.get_mut(&peer).unwrap().terminals.remove(&id);
+                if let Some(p) = self.peers.get_mut(&peer) {
+                    p.terminals.remove(&id);
+                }
                 self.reclaim(id, peer);
                 return ok();
             }
             C::TerminalInput { id, .. } => {
+                let p = self.peers.get(&peer).ok_or("Peer disconnected")?;
                 let shell = self.shells.get_mut(&id).ok_or("Terminal exited")?;
-                shell.control(peer, &self.peers[&peer])?;
+                shell.control(peer, p)?;
                 shell.host.write(data).map_err(err)?;
                 return ok();
             }
             C::TerminalResize { id, size } => {
-                let p = self.peers.get_mut(&peer).unwrap();
+                let p = self.peers.get_mut(&peer).ok_or("Peer disconnected")?;
                 p.terminals
                     .get_mut(&id)
                     .ok_or("Terminal is not attached")?
@@ -291,13 +293,17 @@ impl Hub {
             .ok_or("Terminal exited")?
             .snapshot()
             .map_err(err)?;
-        self.peers.get_mut(&peer).unwrap().terminals.insert(
-            id,
-            Viewer {
-                next: snapshot.next_seq,
-                proposed: None,
-            },
-        );
+        self.peers
+            .get_mut(&peer)
+            .ok_or("Peer disconnected")?
+            .terminals
+            .insert(
+                id,
+                Viewer {
+                    next: snapshot.next_seq,
+                    proposed: None,
+                },
+            );
         Ok((R::TerminalOpened(snapshot), bytes))
     }
     pub fn output(&mut self, id: u64, event: PtyEvent, app: &mut App) {

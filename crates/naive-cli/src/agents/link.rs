@@ -24,9 +24,8 @@ use tokio::{
 
 use super::{
     SHUTDOWN,
-    wire::{Handoff, Reply, Request, VERSION, compatible},
+    wire::{self, Handoff, Reply, Request, VERSION, compatible},
 };
-use crate::protocol;
 
 const START: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_millis(10);
@@ -149,10 +148,10 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
     };
     let version = welcome(&mut stream).await?;
     if !compatible(version) {
-        protocol::send(&mut stream, &Request::Stop).await?;
+        wire::send(&mut stream, &Request::Stop).await?;
         return Ok(None);
     }
-    protocol::send(&mut stream, &Request::Attach).await?;
+    wire::send(&mut stream, &Request::Attach).await?;
     let mut turns = Vec::new();
     let mut described = Vec::new();
     let mut handoff = None;
@@ -176,9 +175,9 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
 }
 
 async fn receive(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> io::Result<Reply> {
-    while let Some(reply) = protocol::receive(stream, protocol::AGENTS).await? {
+    while let Some(reply) = wire::receive(stream).await? {
         match reply {
-            Reply::Image(header) => header.receive(stream).await?,
+            Reply::Image(header) => naive_backend::receive_image(*header, stream).await?,
             other => return Ok(other),
         }
     }
@@ -210,7 +209,7 @@ async fn connect(child: &mut Child, socket: &Path) -> io::Result<UnixStream> {
             {
                 return Err(io::Error::other("Naive was rebuilt while it started"));
             }
-            protocol::send(&mut stream, &Request::Attach).await?;
+            wire::send(&mut stream, &Request::Attach).await?;
             return Ok(stream);
         }
         if let Some(status) = child.try_wait()? {
@@ -590,13 +589,8 @@ pub async fn stop(prefix: &Path, force: bool) -> io::Result<bool> {
                     "Unknown agent version · use `naive stop --force` to end its work",
                 ));
             }
-            protocol::send(&mut stream, &Request::StopIfIdle).await?;
-            if let Some(reply) = timeout(
-                STATE,
-                protocol::receive::<Reply>(&mut stream, protocol::AGENTS),
-            )
-            .await??
-            {
+            wire::send(&mut stream, &Request::StopIfIdle).await?;
+            if let Some(reply) = timeout(STATE, wire::receive::<Reply>(&mut stream)).await?? {
                 return Err(io::Error::other(match reply {
                     Reply::Busy => {
                         "Agents still running or awaiting recovery · `naive stop --force` ends that work"
@@ -605,7 +599,7 @@ pub async fn stop(prefix: &Path, force: bool) -> io::Result<bool> {
                 }));
             }
         } else {
-            protocol::send(&mut stream, &Request::Stop).await?;
+            wire::send(&mut stream, &Request::Stop).await?;
             if timeout(SHUTDOWN + Duration::from_secs(1), drain(&mut stream))
                 .await
                 .is_err()
@@ -652,7 +646,7 @@ async fn pump(
     let (mut input, mut output) = stream.into_split();
     let writer = tokio::spawn(async move {
         while let Some(request) = requests.recv().await {
-            if protocol::send(&mut output, &request).await.is_err() {
+            if wire::send(&mut output, &request).await.is_err() {
                 return;
             }
         }
@@ -926,7 +920,7 @@ mod tests {
             run.index = 2;
             let event = AgentEvent::turn(run, change);
             let reply = Reply::Agent(self.uuid(), event);
-            protocol::send(&mut self.old, &reply).await.unwrap();
+            wire::send(&mut self.old, &reply).await.unwrap();
         }
 
         async fn event(&mut self) -> AgentEvent {
@@ -939,7 +933,7 @@ mod tests {
     }
 
     async fn request(stream: &mut UnixStream) -> Request {
-        let request = protocol::receive(stream, protocol::AGENTS);
+        let request = wire::receive(stream);
         let request = timeout(Duration::from_secs(5), request).await.unwrap();
         request.unwrap().unwrap()
     }
@@ -1047,11 +1041,11 @@ mod tests {
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
             let server = tokio::spawn(async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                protocol::send(&mut stream, &Reply::Welcome(version))
+                wire::send(&mut stream, &Reply::Welcome(version))
                     .await
                     .unwrap();
                 assert!(matches!(request(&mut stream).await, Request::Attach));
-                protocol::send(&mut stream, &Reply::Ready).await.unwrap();
+                wire::send(&mut stream, &Reply::Ready).await.unwrap();
             });
             assert!(find(&path).await.unwrap().unwrap().handoff.is_none());
             server.await.unwrap();
@@ -1064,11 +1058,11 @@ mod tests {
         let socket = tokio::net::UnixListener::bind(dir.path().join("a-1.agents")).unwrap();
         let server = tokio::spawn(async move {
             let (mut stream, _) = socket.accept().await.unwrap();
-            protocol::send(&mut stream, &Reply::Welcome(VERSION + 1))
+            wire::send(&mut stream, &Reply::Welcome(VERSION + 1))
                 .await
                 .unwrap();
             assert!(
-                protocol::receive::<Request>(&mut stream, protocol::AGENTS)
+                wire::receive::<Request>(&mut stream)
                     .await
                     .unwrap()
                     .is_none()
@@ -1155,7 +1149,7 @@ mod tests {
         assert!(
             timeout(
                 Duration::from_millis(50),
-                protocol::receive::<Request>(&mut f.old, protocol::AGENTS),
+                wire::receive::<Request>(&mut f.old),
             )
             .await
             .is_err()
@@ -1164,7 +1158,7 @@ mod tests {
         assert!(
             timeout(
                 Duration::from_millis(50),
-                protocol::receive::<Request>(&mut f.new, protocol::AGENTS),
+                wire::receive::<Request>(&mut f.new),
             )
             .await
             .is_err()
@@ -1196,11 +1190,11 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            protocol::send(&mut stream, &Reply::Welcome(VERSION))
+            wire::send(&mut stream, &Reply::Welcome(VERSION))
                 .await
                 .unwrap();
             assert!(matches!(request(&mut stream).await, Request::Attach));
-            protocol::send(
+            wire::send(
                 &mut stream,
                 &Reply::Handoff(Handoff {
                     executable: super::super::wire::Executable::current(),
@@ -1210,7 +1204,7 @@ mod tests {
             )
             .await
             .unwrap();
-            protocol::send(&mut stream, &Reply::Ready).await.unwrap();
+            wire::send(&mut stream, &Reply::Ready).await.unwrap();
             let Request::Retain(live) = request(&mut stream).await else {
                 panic!("expected Request::Retain immediately on reconnect")
             };
