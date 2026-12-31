@@ -53,4 +53,68 @@ t.describe("naive.fuzzy", function()
     assert(not pcall(naive.fuzzy.filter, { "a" }, "a", { unknown = true }))
     assert(not pcall(naive.fuzzy.new, { 123 }))
   end)
+
+  t.it("returns 1-based Unicode codepoint positions across multi-codepoint graphemes", function()
+    local label = "👩‍💻 task"
+    local score, pos = naive.fuzzy.match(label, "task", { positions = true })
+    assert(score and score > 0)
+    t.eq({ 5, 6, 7, 8 }, pos)
+
+    local hits = naive.fuzzy.new({ label }):search("task", { positions = true })
+    t.eq(1, #hits)
+    t.eq({ 5, 6, 7, 8 }, hits[1].positions)
+
+    local _, combined = naive.fuzzy.match("e\u{0301}x", "e", { positions = true })
+    t.eq({ 1, 2 }, combined)
+  end)
+
+  t.it("fuzzy matches command names, :set options, and :set values with exact match first", function()
+    local options = {
+      {
+        id = "model",
+        label = "Model",
+        value = "claude-sonnet-4-6",
+        choices = {
+          { id = "claude-sonnet-4-6", label = "Sonnet 4.6" },
+          { id = "claude-opus-4-6", label = "Opus 4.6" },
+        },
+      },
+      {
+        id = "reasoning",
+        label = "Reasoning",
+        value = "medium",
+        choices = {
+          { id = "low", label = "Low" },
+          { id = "medium", label = "Medium" },
+          { id = "high", label = "High" },
+        },
+      },
+    }
+
+    local cmds = naive.commands.complete("stloc", options)
+    t.eq("setlocal", cmds[1].label)
+    assert(cmds[1].positions and #cmds[1].positions == 5)
+
+    local exact = naive.commands.complete("set", options)
+    t.eq("set", exact[1].label)
+
+    local keys = naive.commands.complete("set rsn", options)
+    t.eq("reasoning", keys[1].label)
+
+    local values = naive.commands.complete("set model=opus", options)
+    t.eq("claude-opus-4-6", values[1].label)
+    t.eq({ 8, 9, 10, 11 }, values[1].positions)
+
+    local verb = naive.commands.complete("set verbosity=cmp", options)
+    t.eq("compact", verb[1].label)
+
+    local prompt_values = naive.commands.complete("set model=opus", options, true)
+    t.eq("claude-opus-4-6", prompt_values[1].label)
+
+    local static = { { label = "alpha", text = "x alpha", detail = "" }, { label = "beta", text = "x beta", detail = "" } }
+    local filtered = naive.commands.filter(static, "bt")
+    t.eq("beta", filtered[1].label)
+    t.eq({ 1, 3 }, filtered[1].positions)
+    t.eq(nil, static[2].positions)
+  end)
 end)

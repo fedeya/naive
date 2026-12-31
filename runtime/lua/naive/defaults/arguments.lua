@@ -153,12 +153,9 @@ local function complete(name, tail, ctx)
 
   local items = {}
   local function offer(id, detail, insert, run, current)
-    if id:sub(1, #query) ~= query then return end
-    local item = {
+    items[#items + 1] = {
       label = id, detail = detail, text = name .. " " .. prefix .. insert, run = run, current = current,
     }
-    local exact = id == query and (not items[1] or items[1].label ~= query)
-    table.insert(items, exact and 1 or #items + 1, item)
   end
   local function apply(agent, cwd, settings)
     if new and chosen then return pickers.new_session(agent, settings, cwd, host) end
@@ -175,7 +172,7 @@ local function complete(name, tail, ctx)
     local candidates, exact = {}, false
     for _, entry in ipairs(hosts) do
       local id = entry.name or entry.label
-      if id:sub(1, #query) == query then
+      if naive.fuzzy.match(id, query, { case = "ignore" }) then
         candidates[#candidates + 1] = { id = id, on = entry.name or false }
         exact = exact or id == query
       end
@@ -189,13 +186,13 @@ local function complete(name, tail, ctx)
         apply(backend, found.path, values)
       end)
     end
-    return items, "Unknown computer"
+    return naive.commands.filter(items, query), "Unknown computer"
   end
 
   local found, reason = resolve(host, true)
   if not found then
     if mounted and not chosen and not key then offer("host", "Choose computer", "host=") end
-    return items, reason
+    return naive.commands.filter(items, query), reason
   end
   local path, options, by_id = found.path, found.options, found.by_id
   if not key then
@@ -225,7 +222,8 @@ local function complete(name, tail, ctx)
       if not ambiguous then run = function() naive.sessions.focus(session.id) end end
       offer(id, projects.on(session.root, session.host), quote(ambiguous and root or id), run, session.active)
     end
-    return items, "No matching open project · use :new"
+    return naive.commands.filter(items, query, { paths = query:find("/", 1, true) ~= nil }),
+      "No matching open project · use :new"
   elseif key == "project" then
     local choices = directories(ctx, query, host)
     if not choices then return {}, "Loading projects…" end
@@ -234,7 +232,7 @@ local function complete(name, tail, ctx)
       if not choice.ambiguous then run = function() apply(backend, choice.path, values) end end
       offer(choice.id, choice.path, quote(choice.ambiguous and choice.path or choice.id), run)
     end
-    return items, "No matching project · try a path"
+    return naive.commands.filter(items, query, { paths = true }), "No matching project · try a path"
   elseif by_id[key] then
     local option = by_id[key]
     for _, choice in ipairs(option.choices) do
@@ -243,8 +241,9 @@ local function complete(name, tail, ctx)
         apply(backend, path, values)
       end, choice.id == option.value)
     end
-    return items, "No matching value for " .. key
+    return naive.commands.filter(items, query), "No matching value for " .. key
   end
+  items = naive.commands.filter(items, query)
   if #items == 0 and #options == 0 and not directory and key ~= "agent" then
     return items, "The agent has not listed its options yet"
   end
@@ -260,14 +259,12 @@ end
 function M.options(tail)
   local items = {}
   for _, option in ipairs(naive.sessions.options()) do
-    if option.id:sub(1, #tail) == tail then
-      items[#items + 1] = {
-        label = option.id, text = "options " .. option.id, detail = option.label,
-        run = function() pickers.options(option.id) end,
-      }
-    end
+    items[#items + 1] = {
+      label = option.id, text = "options " .. option.id, detail = option.label,
+      run = function() pickers.options(option.id) end,
+    }
   end
-  return items, "No matching option"
+  return naive.commands.filter(items, tail), "No matching option"
 end
 
 return M

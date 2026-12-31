@@ -17,6 +17,7 @@ end
 ---@field detail string
 ---@field shortcut? string Key that runs the same action.
 ---@field current? boolean
+---@field positions? integer[] Sorted 1-based character positions matched in `label`.
 ---@field run? fun() Absent when another argument is needed.
 
 ---@class Naive.CommandContext
@@ -88,6 +89,36 @@ local function verbosity()
   return current, choices
 end
 
+---Filter and rank command completions with `naive.fuzzy`, keeping an exact label match first.
+---@param items Naive.Completion[]
+---@param query string
+---@param opts? {paths?: boolean}
+---@return Naive.Completion[]
+function M.filter(items, query, opts)
+  if query == "" or #items == 0 then return items end
+  local labels = {}
+  for i, item in ipairs(items) do labels[i] = item.label end
+  local hits = naive.fuzzy.filter(labels, query, {
+    case = "ignore",
+    paths = opts and opts.paths == true,
+    positions = true,
+  })
+  local ranked, exact = {}, nil
+  for _, hit in ipairs(hits) do
+    local source = items[hit.index]
+    local copy = {}
+    for key, value in pairs(source) do copy[key] = value end
+    copy.positions = hit.positions
+    if not exact and copy.label == query then
+      exact = copy
+    else
+      ranked[#ranked + 1] = copy
+    end
+  end
+  if exact then table.insert(ranked, 1, exact) end
+  return ranked
+end
+
 ---@param text string
 ---@param options? Naive.SessionOption[] Available when completing from a render callback.
 ---@param prompt? boolean Complete a slash command in the composer.
@@ -97,14 +128,12 @@ end
 function M.complete(text, options, prompt, draft, ctx)
   ---@type Naive.Completion[]
   local items = {}
+  local filter_query = ""
   ---@param prefix string
   ---@param item Naive.Completion
   local function offer(prefix, item)
-    if item.label == prefix then
-      table.insert(items, 1, item)
-    elseif item.label:sub(1, #prefix) == prefix then
-      items[#items + 1] = item
-    end
+    filter_query = prefix
+    items[#items + 1] = item
   end
 
   local name, tail = text:match("^(%S+)%s+(.*)$")
@@ -134,7 +163,18 @@ function M.complete(text, options, prompt, draft, ctx)
     for _, scope in ipairs({ "setlocal", "setglobal" }) do
       offer(text, { text = scope .. " ", label = scope, detail = settings[scope] })
     end
-    return items, "Unknown command"
+    if prompt then
+      local prefixed = {}
+      for _, item in ipairs(items) do
+        if item.label == text then
+          table.insert(prefixed, 1, item)
+        elseif item.label:sub(1, #text) == text then
+          prefixed[#prefixed + 1] = item
+        end
+      end
+      return prefixed, "Unknown command"
+    end
+    return M.filter(items, text), "Unknown command"
   end
 
   local args = tail
@@ -169,7 +209,7 @@ function M.complete(text, options, prompt, draft, ctx)
 
   if name ~= "set" then
     local reason = draft_options.settings(name, draft, setting)
-    return items, reason or "Unknown draft option"
+    return M.filter(items, filter_query), reason or "Unknown draft option"
   end
 
   for _, option in ipairs(options) do
@@ -177,18 +217,18 @@ function M.complete(text, options, prompt, draft, ctx)
     if id == "verbosity" or id == "conceallevel" or id == "concealcursor" then id = "agent." .. id end
     if setting(id, option.value, option.choices, function(choice)
       naive.sessions.set_option(option.id, choice.id)
-    end) then return items, "No matching value for " .. id end
+    end) then return M.filter(items, value), "No matching value for " .. id end
   end
 
   local current, choices = verbosity()
   if setting("verbosity", current, choices, function(choice)
     naive.transcript.render = choice.render
-  end) then return items, "No matching value for verbosity" end
+  end) then return M.filter(items, value), "No matching value for verbosity" end
   local reason = draft_options.settings(name, draft, setting)
-  if reason then return items, reason end
-  if not session then return items, "Open a session first" end
-  if #options == 0 then return items, "The agent has not listed its options yet" end
-  return items, "Unknown session option"
+  if reason then return M.filter(items, filter_query), reason end
+  if not session then return M.filter(items, filter_query), "Open a session first" end
+  if #options == 0 then return M.filter(items, filter_query), "The agent has not listed its options yet" end
+  return M.filter(items, filter_query), "Unknown session option"
 end
 
 function M.open()

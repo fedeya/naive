@@ -5,6 +5,7 @@ use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
 };
 use std::{cell::RefCell, cmp::Reverse};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy)]
 pub(crate) struct MatchOptions {
@@ -47,9 +48,53 @@ pub(crate) struct Hit {
     pub positions: Vec<u32>,
 }
 
+struct GraphemeSpans(Box<[(u32, u32)]>);
+
+impl GraphemeSpans {
+    fn of(text: &str) -> Option<Self> {
+        if text.is_ascii() {
+            return None;
+        }
+        let mut spans = Vec::new();
+        let mut codepoint = 1u32;
+        let mut multi = false;
+        for grapheme in text.graphemes(true) {
+            let len = grapheme.chars().count() as u32;
+            if len > 1 {
+                multi = true;
+            }
+            spans.push((codepoint, len));
+            codepoint += len;
+        }
+        multi.then(|| Self(spans.into_boxed_slice()))
+    }
+
+    fn expand(&self, indices: &[u32]) -> Vec<u32> {
+        let mut out = Vec::with_capacity(indices.len());
+        for &idx in indices {
+            if let Some(&(start, len)) = self.0.get(idx as usize) {
+                for offset in 0..len {
+                    out.push(start + offset);
+                }
+            }
+        }
+        out
+    }
+}
+
+fn to_codepoint_positions(indices: &mut Vec<u32>, spans: Option<&GraphemeSpans>) -> Vec<u32> {
+    indices.sort_unstable();
+    indices.dedup();
+    match spans {
+        Some(spans) => spans.expand(indices),
+        None => indices.iter().map(|pos| *pos + 1).collect(),
+    }
+}
+
 /// Pre-encoded UTF-32 corpus for repeated fuzzy queries without copying strings across Lua.
 pub(crate) struct Corpus {
     items: Vec<Utf32String>,
+    spans: Vec<Option<GraphemeSpans>>,
     defaults: MatchOptions,
     matcher: RefCell<Matcher>,
 }
@@ -60,6 +105,7 @@ impl Corpus {
     }
 
     pub(crate) fn from_slice(items: &[String], defaults: MatchOptions) -> Self {
+        let spans = items.iter().map(|item| GraphemeSpans::of(item)).collect();
         let items = items
             .iter()
             .map(|item| Utf32String::from(item.as_str()))
@@ -67,6 +113,7 @@ impl Corpus {
         let matcher = RefCell::new(Matcher::new(defaults.config()));
         Self {
             items,
+            spans,
             defaults,
             matcher,
         }
@@ -125,9 +172,7 @@ impl Corpus {
                 let positions = if opts.positions {
                     buf.clear();
                     pattern.indices(self.items[index].slice(..), &mut matcher, &mut buf);
-                    buf.sort_unstable();
-                    buf.dedup();
-                    buf.iter().map(|pos| *pos + 1).collect()
+                    to_codepoint_positions(&mut buf, self.spans[index].as_ref())
                 } else {
                     Vec::new()
                 };
@@ -153,11 +198,8 @@ pub(crate) fn match_one(text: &str, query: &str, opts: SearchOptions) -> Option<
     if opts.positions {
         let mut positions = Vec::new();
         let score = pattern.indices(haystack, &mut matcher, &mut positions)?;
-        positions.sort_unstable();
-        positions.dedup();
-        for pos in &mut positions {
-            *pos += 1;
-        }
+        let spans = GraphemeSpans::of(text);
+        let positions = to_codepoint_positions(&mut positions, spans.as_ref());
         Some((score, positions))
     } else {
         pattern
@@ -447,5 +489,26 @@ mod tests {
             },
         );
         assert_eq!(items[hits[0].index], "src/composer.lua");
+    }
+
+    #[test]
+    fn maps_grapheme_matches_back_to_unicode_codepoint_positions() {
+        let items = vec!["👩‍💻 task".into(), "e\u{0301}x".into()];
+        let corpus = Corpus::new(items, MatchOptions::default());
+        let search = SearchOptions {
+            positions: true,
+            ..Default::default()
+        };
+
+        let hits = corpus.search("task", search);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].positions, [5, 6, 7, 8]);
+
+        let (_, one_pos) = match_one("👩‍💻 task", "task", search).unwrap();
+        assert_eq!(one_pos, [5, 6, 7, 8]);
+
+        let combined = corpus.search("e", search);
+        assert_eq!(combined.len(), 1);
+        assert_eq!(combined[0].positions, [1, 2]);
     }
 }

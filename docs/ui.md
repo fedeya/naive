@@ -414,7 +414,7 @@ naive.commands.add("echo", function(text) naive.notify(text) end,
   { desc = "Show a message", args = true, prompt = false })
 ```
 
-For custom `:` suggestions, pass `complete = function(tail, ctx) ... end` to `naive.commands.add`. Return completions and an optional empty message. Each item's `text` replaces the whole line without the colon. Include `run` to execute on confirmation. The callback receives the text after the command name and a per-command `ctx.cache` for this dialog. After asynchronous results arrive, call `ctx.refresh()` to recompute the latest query if the dialog is still open. Slash commands retain their own argument behavior.
+For custom `:` suggestions, pass `complete = function(tail, ctx) ... end` to `naive.commands.add`. Return completions and an optional empty message. Each item's `text` replaces the whole line without the colon. Include `run` to execute on confirmation. Pass candidate arrays through `naive.commands.filter(items, query, opts?)` to reuse the built-in fuzzy ranking (keeping an exact label match first) and match highlights (`positions`). The callback receives the text after the command name and a per-command `ctx.cache` for this dialog. After asynchronous results arrive, call `ctx.refresh()` to recompute the latest query if the dialog is still open. Slash commands retain their own argument behavior.
 
 For plugins that run other actions, `naive.try_action(callback)` returns success, the first result or error, and whether the callback requested a view or operation that conflicts with another float. Call it before staging any requests except closing the current dialog. It refreshes the layout and discards requests on callback failure. Host validation still runs after the outer action returns. Use `naive.traceback(message)` inside an `xpcall` error handler to capture the Lua stack.
 
@@ -2542,7 +2542,7 @@ The composer matches a label prefix or text anywhere in the detail. It replaces 
 
 ### Fuzzy matching from Lua
 
-`naive.fuzzy` exposes the shared Rust matcher (`nucleo-matcher`) used by `naive.ui.select` and `naive.fs.index`. Queries accept space-separated terms in any order, smart-case matching, and Unicode folding.
+`naive.fuzzy` exposes the shared Rust matcher (`nucleo-matcher`) used by `naive.ui.select`, `naive.commands.complete` and `naive.fs.index`. Queries accept space-separated terms in any order, smart-case matching, and Unicode folding.
 
 - `naive.fuzzy.match(text, query, opts?)` returns a score (or `nil`) and, with `positions = true`, sorted 1-based Unicode character positions.
 - `naive.fuzzy.filter(items, query, opts?)` scores and ranks a string array in one call, returning `{ index, score, positions? }[]`. Pass `limit` to keep only the top matches.
