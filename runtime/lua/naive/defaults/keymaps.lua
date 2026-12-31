@@ -27,8 +27,8 @@ map("n", "<C-l>", "<Cmd>panels.right<CR>")
 map("n", "za", "<Cmd>transcript.toggle_fold<CR>")
 map("n", "<F12>", "<Cmd>terminal.toggle<CR>")
 map("i", "<F12>", "<Cmd>terminal.toggle<CR>")
-map("t", "<F12>", "terminal.toggle")
-map("t", [[<C-\><C-n>]], "normal")
+map("t", "<F12>", "<Cmd>terminal.toggle<CR>")
+map("t", [[<C-\><C-n>]], "<Cmd>normal<CR>")
 
 naive.keymap.set({ "n", "x", "o" }, "n", search.next, { desc = "Next match", default = true })
 naive.keymap.set({ "n", "x", "o" }, "N", search.previous, { desc = "Previous match", default = true })
@@ -138,19 +138,22 @@ for i = 1, 9 do
 end
 map("n", "<prefix><leader>", "<Cmd>sessions.alternate<CR>", { desc = "Last session" })
 
-map("t", "<C-h>", "panels.left")
-map("t", "<C-j>", "panels.down")
-map("t", "<C-k>", "panels.up")
-map("t", "<C-l>", "panels.right")
+map("t", "<C-h>", "<Cmd>panels.left<CR>")
+map("t", "<C-j>", "<Cmd>panels.down<CR>")
+map("t", "<C-k>", "<Cmd>panels.up<CR>")
+map("t", "<C-l>", "<Cmd>panels.right<CR>")
 
-naive.g.which_key_groups = {
-  ["yi"] = "Yank",
-  ["g"] = "Go",
-  ["ga"] = "Agent",
-  ["<C-w>"] = "Windows",
-  ["<prefix>w"] = "Windows",
-  ["<prefix>a"] = "Agent",
-}
+local scope = naive.scope("defaults.keymaps", { clear = true })
+for _, entry in ipairs({
+  { "yi", "Yank" },
+  { "g", "Go" },
+  { "ga", "Agent" },
+  { "<C-w>", "Windows" },
+  { "<prefix>w", "Windows" },
+  { "<prefix>a", "Agent" },
+}) do
+  scope:defer(naive.keymap.group(entry[1], entry[2]))
+end
 
 local leader_maps = {
   { "<leader><leader>", pickers.smart, { desc = "Switch session or project" } },

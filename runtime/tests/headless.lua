@@ -1141,7 +1141,7 @@ mapped:open("/work/chat")
 mapped:lua([[
   naive.keymap.del("t", "<C-h>")
   naive.keymap.set("t", "<C-b>", function()
-    naive.keymap.set("t", "<C-b>", "panels.left")
+    naive.keymap.set("t", "<C-b>", "<Cmd>panels.left<CR>")
     called = true
   end)
 ]])
@@ -1156,13 +1156,17 @@ local expr = naive.headless.new({ width = 100, height = 24 })
 expr:open("/work/chat")
 expr:lua([[
   assert(naive.terminals.current() == nil)
+  naive.commands.add("expr_hello", function() naive.notify("from cmd") end)
   naive.keymap.set("t", "<C-h>", function()
     local term = naive.terminals.current()
     seen = term.process .. " " .. term.resource.uri
-    if term.process ~= "nvim" then return "panels.left" end
+    if term.process ~= "nvim" then return "<Cmd>panels.left<CR>" end
   end, { expr = true })
   naive.keymap.set("t", "<C-g>", function()
     return function() naive.notify("chosen") end
+  end, { expr = true })
+  naive.keymap.set("t", "<C-y>", function()
+    return "<Cmd>expr_hello<CR>"
   end, { expr = true })
   naive.terminals.open({ command = { "/usr/bin/nvim", "." }, split = "right" })
 ]])
@@ -1178,6 +1182,8 @@ assert(expr:lua("=seen"):find("sh terminal://", 1, true), expr:lua("=seen"))
 assert(expr:inspect().focused == editor)
 expr:feed("<C-g>")
 assert(expr:screen():find("chosen"), expr:screen())
+expr:feed("<C-y>")
+assert(expr:screen():find("from cmd"), expr:screen())
 local move = naive.headless.new({ width = 100, height = 24 })
 move:open("/work/chat")
 move:submit("Inspect")
@@ -1213,7 +1219,9 @@ local ok, err = pcall(move.lua, move, 'naive.panels.focus("north")')
 assert(not ok and tostring(err):find("expected left, down, up or right", 1, true), tostring(err))
 
 for body, message in pairs({
-  ['return "missing.command"'] = "Unknown command · missing.command",
+  ['return "panels.left"'] = "command names now require <Cmd>panels.left<CR> or a function",
+  ['return "missing.command"'] = "expected <Cmd>command<CR> or a function",
+  ['return "<Cmd>missing.command<CR>"'] = "Unknown command: missing.command",
   ["return 42"] = "to return an action or nil, got integer",
   ["naive.windows.close()"] = "from an action callback",
 }) do

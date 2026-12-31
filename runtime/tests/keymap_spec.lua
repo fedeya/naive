@@ -28,7 +28,7 @@ end)
 
 map("n", "Y", function()
   map("n", "<leader>yx", "<Cmd>transcript.follow<CR>")
-  del("n", "G", {default=true})
+  del("n", "G")
   del("n", "<leader>y")
 end)
 
@@ -78,7 +78,10 @@ local function refuses(message, ...)
 end
 refuses("<Cmd>", "n", "X", "transcript.follow")
 refuses("<Cmd>", "n", "X", "quit")
-refuses("require a function", "t", "<C-h>", "panels.left", { expr = true })
+refuses("<Cmd>", "t", "<C-h>", "panels.left")
+refuses("<Cmd>", "t", "<C-h>", "normal")
+refuses("<Cmd>command<CR>", "t", "<C-h>", "dw")
+refuses("require a function", "t", "<C-h>", "<Cmd>panels.left<CR>", { expr = true })
 for _, key in ipairs { "<C-g>", "<CR>", "<Tab>", "<prefix>g" } do
   refuses("printable", "n", key, "dw")
   refuses("printable", "n", key, function() return "dw" end, { expr = true })

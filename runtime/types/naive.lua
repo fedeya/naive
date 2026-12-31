@@ -28,7 +28,6 @@
 ---@field hide_sidebar? boolean
 ---@field insert_timeout integer Milliseconds to wait for the next key in an insert mapping.
 ---@field which_key_delay? integer Milliseconds before a partial mapping shows its continuations.
----@field which_key_groups table<string, string>
 
 ---Use <prefix> at the start for a global shortcut. Normal-mode <leader> mappings are independent.
 ---@alias Naive.MapMode "n"|"i"|"t"|"v"|"x"|"o"
@@ -47,6 +46,8 @@
 ---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: Naive.MapOptions)
 ---@field after_setup fun(run: fun(buf: Naive.Document)): fun()
 ---@field hint fun(action: Naive.Mapping): string?
+---@field group fun(keys: string, name: string): fun()
+---@field groups fun(): table<string, string>
 
 ---Directories that hold `lua/`, `doc/` and other plugin files. The directory of init.lua comes first.
 ---@class Naive.RuntimePath

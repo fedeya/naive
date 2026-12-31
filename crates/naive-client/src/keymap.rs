@@ -442,6 +442,17 @@ impl Keymap {
         Ok(())
     }
 
+    pub fn delete_layer(&mut self, keys: &str, default_only: bool) -> Result<(), String> {
+        let expanded = self.parse_keys(keys)?;
+        self.defaults.retain(|m| m.keys != expanded);
+        if default_only {
+            self.bindings.retain(|m| m.keys != expanded || m.explicit);
+        } else {
+            self.bindings.retain(|m| m.keys != expanded);
+        }
+        Ok(())
+    }
+
     pub fn set_layer(
         &mut self,
         keys: &str,

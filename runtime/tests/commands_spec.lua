@@ -6,10 +6,10 @@ local function greet() naive.notify("hello") end
 naive.commands.add("hello", greet, "Say hello")
 map("n", "<leader>h", greet)
 naive.commands.add("s", function() end)
-naive.keymap.del("n", "gs", { default = true })
-naive.keymap.del("n", "<prefix>d", { default = true })
-naive.keymap.del("n", "<C-w>s", { default = true })
-naive.keymap.del("n", "<prefix>ws", { default = true })
+naive.keymap.del("n", "gs")
+naive.keymap.del("n", "<prefix>d")
+naive.keymap.del("n", "<C-w>s")
+naive.keymap.del("n", "<prefix>ws")
 map("n", "gs", require("naive.defaults.window_actions").split_down)
 
 local function check() end
