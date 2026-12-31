@@ -5,10 +5,10 @@ local function map(mode, keys, rhs, opts)
 end
 local pickers = require("naive.pickers")
 local sessions = require("naive.sessions")
-local windows = require("naive.windows")
+local windows = require("naive.defaults.window_actions")
 local search = require("naive.search")
 local subagents = require("naive.subagents")
-local tabs = require("naive.tabs")
+local tabs = require("naive.defaults.tab_actions")
 local jumplist = require("naive.jumplist")
 
 map("n", "i", "<Cmd>prompt.insert<CR>")

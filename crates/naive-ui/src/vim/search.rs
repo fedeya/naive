@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn rows_above_an_item_have_no_matches() {
         let mut text = document(&["one", "two one"], 80);
-        text.prepend_filler();
+        text.prepend_fillers(1);
         let doc = Document::joined([document(&["one"], 80), text].into_iter().map(Arc::new));
         let one = Pattern::new("one", false);
         assert_eq!(starts(&doc, "one", false), [0, 4, 12]);

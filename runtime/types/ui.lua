@@ -562,8 +562,8 @@
 ---@field window_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
 ---@field highlight Naive.Highlights
 ---@field color Naive.Color
----@field root (fun(): Naive.Root)|(fun(render: Naive.Root, owner?: table))
----@field layout_owner? table
+---@field root (fun(): Naive.Root)|(fun(render: Naive.Root, provider?: Naive.LayoutProvider))
+---@field layout_owner? Naive.LayoutProvider
 ---@field overlay fun(spec: Naive.Children): Naive.Node Base and floating child in paint order.
 ---@field responsive fun(render: fun(width: integer, height: integer): Naive.Node): Naive.Responsive
 ---@field split fun(spec: Naive.LayoutSplit): Naive.Node
@@ -734,6 +734,7 @@ function ui.select(items, opts, choose) end
 ---@field footer? Naive.TranscriptFooter Fixed rows and optional delay until the next redraw in milliseconds.
 ---@field render Naive.TranscriptProjection
 ---@field views { full: Naive.TranscriptProjection, compact: Naive.TranscriptProjection, summary: Naive.TranscriptProjection, minimal: Naive.TranscriptProjection }
+---@field version fun(render: Naive.TranscriptProjection): integer, boolean Current projection version and whether the renderer differs from the built-in full view.
 ---@field invalidate fun() Refresh all projections after changing a captured value.
 ---@field progress table<string, Naive.Line> Activity labels by progress key. Omit a key to hide its label.
 ---@field spinner? Naive.Spinner Shown during a turn. Set to nil to hide it.

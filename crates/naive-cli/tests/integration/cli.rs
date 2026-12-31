@@ -1693,7 +1693,7 @@ exec /bin/sh -c "$4"
         remote.send("\x03");
         wait_visible(&remote, &mut remote_grid, "NORMAL");
         remote.send(":scratch\r");
-        wait_visible(&remote, &mut remote_grid, "No proj…");
+        wait_visible(&remote, &mut remote_grid, "No project");
         wait_visible(&remote, &mut remote_grid, "INSERT");
         let scratch = |agent: &Agent| {
             fs::read_dir(agent.dir().join("data"))

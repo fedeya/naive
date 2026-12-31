@@ -194,8 +194,11 @@ fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
         let (_, sidebar) = document_pane(panes, app, "sessions").unwrap();
         sidebar
             .rows
-            .iter()
-            .filter_map(|row| row.geometry.item.parse::<i64>().ok())
+            .chunks(2)
+            .map(|pair| {
+                assert_eq!(pair[0].geometry.item, pair[1].geometry.item);
+                pair[0].geometry.item.parse::<i64>().unwrap()
+            })
             .collect::<Vec<_>>()
     };
     let (mut runtime, mut app, _) = restored(3);
@@ -379,7 +382,8 @@ fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
     for key in ["sessions", "settled"] {
         let view = document_pane(panes, app, key);
         assert!(view.is_some() || key == "settled");
-        for row in view.iter().flat_map(|(_, view)| &view.rows) {
+        let mut lines = view.iter().flat_map(|(_, view)| &view.rows);
+        while let Some(row) = lines.next() {
             let id = match &*row.geometry.item {
                 "section" => 0,
                 item => match item.parse() {
@@ -387,7 +391,14 @@ fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
                     Err(_) => continue,
                 },
             };
-            rows.push((id, text(&row.line)));
+            let mut label = text(&row.line);
+            if id != 0 {
+                let subtitle = lines.next().expect("session subtitle");
+                assert_eq!(row.geometry.item, subtitle.geometry.item);
+                label.push('\n');
+                label.push_str(&text(&subtitle.line));
+            }
+            rows.push((id, label));
         }
     }
     rows

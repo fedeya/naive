@@ -602,3 +602,15 @@ t.describe("Image previews", function()
     naive.image.on_missing {}
   end)
 end)
+
+t.it("versions transcript projections by function until invalidation", function()
+  local render = transcript.views.full
+  local function wrapped(turn) return render(turn) end
+  local full, custom = transcript.version(render)
+  assert(not custom)
+  local version, wrapped_custom = transcript.version(wrapped)
+  assert(wrapped_custom and version ~= full)
+  t.eq(version, transcript.version(wrapped))
+  transcript.invalidate()
+  assert(version ~= transcript.version(wrapped))
+end)

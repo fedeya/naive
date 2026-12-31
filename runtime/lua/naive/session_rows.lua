@@ -28,16 +28,32 @@ function M.heading(id, target, label, count, opts)
   }
 end
 
----Compact project label for a session row, capped to eight cells.
 ---@param session Naive.Session
----@param duplicate_label? boolean True when another computer has a project with the same name.
+---@param duplicate_label? boolean
+---@param label? string Full project label for a subtitle. Omit for a compact tag.
 ---@return Naive.Span
-function M.project_tag(session, duplicate_label)
-  local _, label = organize.group(session)
-  local text = session.host and duplicate_label and ("@" .. session.host) or label
-  local span = ui.span(naive.str.truncate(text, 8), session.host and "special" or "muted")
+function M.project_tag(session, duplicate_label, label)
+  local name = label or select(2, organize.group(session))
+  local text = session.host and duplicate_label and ("@" .. session.host) or name
+  local span = ui.span(label and text or naive.str.truncate(text, 8), session.host and "special" or "muted")
   span.priority = 2
   return span
+end
+
+local function checkout(session, branches)
+  if projects.key(session) == "" then return "No project" end
+  if session.ready == false then return session.setup_step or "Pending setup" end
+  local path = session.cwd
+  local dir = path
+  while branches and dir do
+    local branch = branches[dir]
+    if branch then return branch end
+    if branch == false or dir == "/" then break end
+    dir = dir:match("^(.*)/[^/]*$")
+    if dir == "" then dir = "/" end
+  end
+  if path and path ~= session.root then return path:match("([^/]+)/?$") or path end
+  return "Project root"
 end
 
 ---@param session Naive.Session
@@ -68,7 +84,7 @@ end
 
 ---The row of a session. Its ID is the session's as a string.
 ---@param session Naive.Session
----@param opts? {indent?: string, right?: Naive.Span[], sessions?: Naive.Session[]} Pass every session to add what plugins show.
+---@param opts? {indent?: string, right?: Naive.Span[], project_labels?: table<string, boolean>, branches?: table<string, string|false>, sessions?: Naive.Session[]} Pass every session to add what plugins show. Map worktree roots to branch names or false for detached worktrees.
 ---@return Naive.SessionRow
 function M.session(session, opts)
   opts = opts or {}
@@ -82,10 +98,17 @@ function M.session(session, opts)
   }
   local right = opts.right or {}
   if opts.sessions then right = decorate(session, opts.sessions, prefix, right) end
+  local key, label = organize.located(session)
+  local subtitle
+  if opts.project_labels then
+    subtitle = { M.project_tag(session, opts.project_labels[label], label) }
+  else
+    subtitle = { ui.span(checkout(session, opts.branches), "muted") }
+  end
   local title = conversation.title(session)
   return {
     id = tostring(session.id), copy = title,
-    prefix = prefix, right = right,
+    prefix = prefix, right = right, project = key, subtitle = subtitle,
     text = { ui.span(title, session.active and "sidebar.active" or settled and "muted" or "text") },
     background = session.active and "sidebar.current" or nil,
     on_activate = function() naive.sessions.focus(session.id) end,

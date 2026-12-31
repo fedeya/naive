@@ -875,6 +875,14 @@ pub(super) mod tests {
     }
 
     fn frame_hits(app: &mut App, width: u16, runtime: &mut Runtime) -> Hits {
+        test_frame(app, width, runtime).0
+    }
+
+    fn test_frame(
+        app: &mut App,
+        width: u16,
+        runtime: &mut Runtime,
+    ) -> (Hits, Terminal<TestBackend>) {
         let mut terminal = Terminal::new(TestBackend::new(width, 16)).unwrap();
         let mut hits = Hits::default();
         terminal
@@ -882,7 +890,7 @@ pub(super) mod tests {
                 hits = draw(frame, app, Appearance::default(), runtime);
             })
             .unwrap();
-        hits
+        (hits, terminal)
     }
 
     fn press(app: &mut App, hits: &Hits, key: crossterm::event::KeyCode, modifiers: KeyModifiers) {
@@ -1280,19 +1288,29 @@ pub(super) mod tests {
     #[test]
     fn scrolling_a_list_from_the_prompt_preserves_focus_and_clicks_the_visible_row() {
         use naive_client::Msg;
+        let pointer = Position::new(2, 2);
         let mut app = App::default();
         for i in 0..20 {
             app.open(format!("/project-{i}").into());
         }
+        let target = app.sessions()[7].id;
+        app.set_title(target, "Scroll target".into());
         app.dispatch(Command::Focus(app.sessions()[0].id));
         app.dispatch(Command::Insert);
         let mut runtime = one_project().runtime;
-        let mut hits = frame_hits(&mut app, 100, &mut runtime);
+        let under_pointer = |terminal: &Terminal<TestBackend>| {
+            let buffer = terminal.backend().buffer();
+            (0..30)
+                .map(|x| buffer[(x, pointer.y)].symbol())
+                .collect::<String>()
+        };
+        let (hits, before) = test_frame(&mut app, 100, &mut runtime);
+        assert_eq!(under_pointer(&before).trim(), "Project root");
         let mouse = |app: &mut App, runtime: &mut Runtime, hits: &Hits, kind| {
             let event = Event::Mouse(MouseEvent {
                 kind,
-                column: 2,
-                row: 2,
+                column: pointer.x,
+                row: pointer.y,
                 modifiers: KeyModifiers::NONE,
             });
             let cmd = input::command(app, hits, &mut Default::default(), &event).unwrap();
@@ -1300,8 +1318,8 @@ pub(super) mod tests {
         };
         let wheel = Event::Mouse(MouseEvent {
             kind: MouseEventKind::ScrollUp,
-            column: 2,
-            row: 2,
+            column: pointer.x,
+            row: pointer.y,
             modifiers: KeyModifiers::NONE,
         });
         assert!(matches!(
@@ -1309,7 +1327,8 @@ pub(super) mod tests {
             Command::ScrollList(_, -9)
         ));
         mouse(&mut app, &mut runtime, &hits, MouseEventKind::ScrollUp);
-        hits = frame_hits(&mut app, 100, &mut runtime);
+        let (hits, after) = test_frame(&mut app, 100, &mut runtime);
+        assert!(under_pointer(&after).contains("Scroll target"));
         assert_eq!(app.panel(), app.panels.prompt());
         assert_eq!(app.mode(), Mode::Insert);
         mouse(
@@ -1318,7 +1337,7 @@ pub(super) mod tests {
             &hits,
             MouseEventKind::Down(MouseButton::Left),
         );
-        assert_eq!(app.current().unwrap().id.index(), 15);
+        assert_eq!(app.current().unwrap().id, target);
     }
 
     #[test]

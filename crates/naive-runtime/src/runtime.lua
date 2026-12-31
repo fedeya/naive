@@ -875,7 +875,8 @@ end
 for _, action in ipairs({ "swap", "zoom" }) do
   naive.windows[action] = function()
     layout(function()
-      assert(naive.tabs.bundled() and workspace.action(action, pending and pending.panel), "Only one window")
+      local owner = naive.ui.layout_owner
+      assert(owner and owner.action and owner.action(action, pending and pending.panel), "Only one window")
     end)
   end
 end
