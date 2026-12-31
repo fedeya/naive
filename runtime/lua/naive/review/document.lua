@@ -86,6 +86,12 @@ function M.get(pr)
       table.remove(parts, 1)
     end
     local marker = gutter(row, parts)
+    if row.line.activity then
+      row.used = naive.str.width(marker.open.text) + naive.str.width(row.line.activity)
+      for _, part in ipairs(parts) do
+        row.used = row.used + naive.str.width(part.text)
+      end
+    end
     if row.line.rule then
       parts = {}
     end
@@ -119,8 +125,9 @@ function M.get(pr)
       id = row.id,
       parent = row.parent,
       folded = closed,
+      gap = row.gap,
       gutter = marker,
-      wrap_words = not row.source and not row.split_row and not row.line.background,
+      wrap_words = row.line.wrap_words or (not row.source and not row.split_row and not row.line.background),
       lines = { line },
     }
   end, "\u{fffd}")
@@ -212,6 +219,9 @@ function M.mount(pr)
         if row.fit then
           local strips, column = row.fit(width, cell)
           return { graphics = { { column = column, pixels = strips[pos.row_index].pixels } } }
+        end
+        if row.line and row.line.activity and width >= row.used + 3 then
+          return { suffix = ui.span((" "):rep(width - row.used - 1) .. row.line.activity, "muted") }
         end
         if row.line and row.line.clock then
           return { suffix = ui.span("  " .. checks.elapsed(row.line.clock, os.time()), "muted") }

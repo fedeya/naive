@@ -268,7 +268,7 @@ do
     api.threads = function(_, done)
       done({ { id = "t", path = "src/main.lua", comments = { nodes = {
         { id = "root", body = "Question", createdAt = date(80) },
-        { id = "reply", body = "Answer", createdAt = date(5) },
+        { id = "reply", author = { login = "maya" }, body = "Answer", createdAt = date(5) },
       } } } })
     end
     require("naive.review").open("https://github.com/example/demo/pull/38")
@@ -282,10 +282,18 @@ do
   activity:feed("<C-w>z")
   activity:feed("gcgg")
   assert(activity:screen():find("Newest first.*Latest.*Question.*Answer.*Approved.*Earlier"), activity:screen())
+  assert(activity:screen():find("↳  @maya  5m ago", 1, true), activity:screen())
+  assert(not activity:screen():find("@ghost  Comment", 1, true), activity:screen())
   activity:feed("jj<Tab>jza")
   local folded = activity:screen()
   assert(not folded:find("Latest") and not folded:find("Question") and not folded:find("Answer"), folded)
   assert(folded:find("Last reply 5m ago") and folded:find("Earlier"), folded)
+  activity:feed("<C-w>z")
+  activity:resize(40, 14)
+  local narrow = activity:screen()
+  assert(narrow:find("src/main.lua  Open", 1, true) and not narrow:find("Last reply"), narrow)
+  activity:feed("za")
+  assert(activity:screen():find("Question.*↳  @maya.*Answer"), activity:screen())
 end
 
 do

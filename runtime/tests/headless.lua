@@ -2142,7 +2142,11 @@ assert(review:screen():find("Good catch") and review:screen():find("Outdated"), 
 assert(review:screen():find("▀"), review:screen())
 review:lua("assert(downloads == 1 and lookups == 1)")
 assert(not review:screen():find("Old question"), review:screen())
-review:click(74, 8)
+do
+  local before = assert(review:screen():match("^(.-)r Reply"), review:screen())
+  local _, row = before:gsub("\n", "")
+  review:click(64, row)
+end
 assert(review:screen():find("Reply #12", 1, true), review:screen())
 review:feed("<Esc>")
 review:lua("assert(replies == 0)")
