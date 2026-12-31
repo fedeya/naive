@@ -3470,6 +3470,39 @@ fn document_row_tracks_wrapping_and_viewport_bounds() {
 }
 
 #[test]
+fn document_margin_decorations_follow_wraps_and_padding_without_moving_source() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "edges")
+        b:replace({
+          {id="a", folded=true, padding_top=1, padding_bottom=1, lines={{id="line",text=string.rep("x", 44)}}},
+          {id="b", parent="a", lines={{id="line",text="hidden"}}}
+        })
+        ui.root(function()
+          return ui.document{key="edges",buffer=b,margin=2,decorate=function(pos)
+            assert(pos.folded)
+            return {left_margin=ui.span(pos.padding or "|"),right_margin={ui.span("!"),ui.span("|")}}
+          end}
+        end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    let view = runtime.compose(&mut app, 40, 8)[0].document().unwrap();
+    let rows = &view.rows;
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows.iter()
+            .map(|r| r.left_margin[0].text.as_str())
+            .collect::<Vec<_>>(),
+        ["top", "|", "|", "bottom"]
+    );
+    assert_eq!(rows[2].right_margin[1].text, "|");
+    assert_eq!(rows[1].geometry.cells[0], (0..1, 0..1));
+    assert_eq!(rows[2].geometry.cells[0].0, 0..1);
+    assert_eq!(rows[2].geometry.byte, 36);
+}
+
+#[test]
 fn document_wheel_only_pauses_follow_when_the_viewport_moves() {
     let config=parse(r#"
         local ui = naive.ui

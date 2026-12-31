@@ -3,6 +3,7 @@ local ui = require("naive.ui")
 local images = require("naive.review.images")
 local markdown = require("naive.markdown")
 local checks = require("naive.review.checks")
+local frames = require("naive.review.frames")
 local rows = require("naive.review.rows")
 local order = require("naive.review.order")
 local render = require("naive.diff.render")
@@ -15,7 +16,7 @@ function M.key(pr)
 end
 
 local function gutter(row, parts)
-  local prefix = " "
+  local prefix = row.edge == "top" and "" or " "
   if row.fold then
     if row.line.indent then
       prefix = prefix .. row.line.indent
@@ -40,6 +41,9 @@ local function gutter(row, parts)
   elseif row.line.indent then
     prefix = prefix .. row.line.indent
     table.remove(parts, 1)
+  end
+  if row.edge == "reply" then
+    return { open = ui.span("── ", "border") }
   end
   return { open = ui.span(prefix, row.line.background or "muted") }
 end
@@ -66,6 +70,9 @@ function M.get(pr)
     width = width,
     needs_decorate = false,
   }
+  if key == "Comments" then
+    frames.group(doc.rows)
+  end
   render.pack(doc, function(row)
     local block = row.code_block or (row.line and row.line.code_block)
     if block then
@@ -86,8 +93,8 @@ function M.get(pr)
       table.remove(parts, 1)
     end
     local marker = gutter(row, parts)
-    if row.line.activity then
-      row.used = naive.str.width(marker.open.text) + render.spans_width(parts) + naive.str.width(row.line.activity)
+    if row.line.activity or row.edge then
+      row.used = naive.str.width(marker.open.text) + render.spans_width(parts)
     end
     if row.line.rule then
       parts = {}
@@ -112,6 +119,7 @@ function M.get(pr)
       return {
         id = row.id,
         parent = row.parent,
+        padding_bottom = row.padding_bottom,
         lines = { { id = "image", media = row.media } },
       }
     end
@@ -123,7 +131,7 @@ function M.get(pr)
       parent = row.parent,
       folded = closed,
       gap = row.gap,
-      padding_top = row.padding_top,
+      padding_bottom = row.padding_bottom,
       gutter = marker,
       wrap_words = row.line.wrap_words or (not row.source and not row.split_row and not row.line.background),
       lines = { line },
@@ -209,21 +217,22 @@ function M.mount(pr, width)
     pr.prepare(pr.id, pr)
     return ui.text({ { ui.span("Loading pull request…", "muted") } }, { dim_with = pr.reader })
   end
+  local margin = pr.tab == "Comments" and ((width or 0) >= 64 and 3 or 2) or 0
   local decorate = (doc.needs_decorate or (pr.tab ~= "Diff" and pr.tab ~= "Reading"))
       and function(pos, width, cell)
         local row = render.lookup_row(doc, pos)
         if row.code_block then
           markdown.resolve(row.code_block.language, row.code_block.text)
         end
+        local style = frames.decorate(row, pos, width, margin)
+        if pos.padding then
+          return style
+        end
         if row.fit then
           local strips, column = row.fit(width, cell)
-          return { graphics = { { column = column, pixels = strips[pos.row_index].pixels } } }
-        end
-        if row.padding_top then
-          return { background = "panel" }
-        end
-        if row.line and row.line.activity and width >= row.used + 3 then
-          return { suffix = ui.span((" "):rep(width - row.used - 1) .. row.line.activity, "muted") }
+          style = style or {}
+          style.graphics = { { column = column, pixels = strips[pos.row_index].pixels } }
+          return style
         end
         if row.line and row.line.clock then
           return { suffix = ui.span("  " .. checks.elapsed(row.line.clock, os.time()), "muted") }
@@ -231,11 +240,12 @@ function M.mount(pr, width)
         if row.line and row.line.images then
           pr.gallery.load(row)
         end
+        return style
       end
     or nil
   return ui.document {
     key = "review",
-    margin = pr.tab == "Comments" and width and width >= 50 and 1 or 0,
+    margin = margin,
     background = pr.tab == "Comments" and "base" or nil,
     title = "Pull request",
     buffer = doc.buffer,

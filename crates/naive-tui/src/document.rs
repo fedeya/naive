@@ -37,6 +37,14 @@ pub fn draw(
             band.width = right.saturating_sub(start);
         }
         frame.render_widget(Block::new().bg(bg), band);
+        for (x, spans) in [
+            (rect.x.saturating_sub(view.margin), &row.left_margin),
+            (rect.right(), &row.right_margin),
+        ] {
+            if !spans.is_empty() {
+                frame.render_widget(palette.line(spans), Rect::new(x, rect.y, view.margin, 1));
+            }
+        }
         frame.render_widget(palette.line(&row.line.spans), rect);
         let indicator = if view.margin > 0
             && row.geometry.row_index.is_some()
@@ -204,6 +212,8 @@ mod tests {
                 background_start: 0,
                 underlines: vec![],
                 extend: 0,
+                left_margin: Box::default(),
+                right_margin: Box::default(),
                 selection: None,
                 cursor: None,
                 matches: vec![],
@@ -311,6 +321,14 @@ mod tests {
                 background_start: 20,
                 underlines: vec![0..20, 21..30],
                 extend: 5,
+                left_margin: Box::new([naive_ui::Span {
+                    text: "L!".into(),
+                    ..Default::default()
+                }]),
+                right_margin: Box::new([naive_ui::Span {
+                    text: "R!".into(),
+                    ..Default::default()
+                }]),
                 selection: Some(0..20),
                 cursor: Some(0..20),
                 matches: vec![],
@@ -354,6 +372,12 @@ mod tests {
                     )
                 })
                 .unwrap();
+            if area.width == 5 {
+                let buffer = terminal.backend().buffer();
+                assert_eq!(buffer[(0, 0)].symbol(), "L");
+                assert_eq!(buffer[(1, 0)].symbol(), " ");
+                assert_eq!(buffer[(4, 0)].symbol(), "R");
+            }
         }
     }
 }

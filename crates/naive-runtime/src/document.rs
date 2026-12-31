@@ -520,22 +520,34 @@ impl Mount {
                 }
             }
             let mut extend = 0;
+            let mut left_margin = Box::default();
+            let mut right_margin = Box::default();
             if i - base >= usize::from(p.item.gap)
                 && let Some(f) = &decorate
-                && let Some(style) = f.call::<Option<Table>>((
-                    layout.point(lua, &layout.start(i))?,
-                    bounds.width,
-                    cell.as_ref(),
-                ))?
             {
-                if i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i) {
-                    line.spans.extend(store::decoration(style.get("suffix")?)?)
+                let pos = layout.point(lua, &layout.start(i))?;
+                pos.raw_set("folded", p.folded)?;
+                if i - base < usize::from(p.item.gap) + usize::from(p.item.padding_top) {
+                    pos.raw_set("padding", "top")?;
+                } else if i - base >= p.rows.len() - usize::from(p.item.padding_bottom) {
+                    pos.raw_set("padding", "bottom")?;
                 }
-                extend = style
-                    .get::<Option<u16>>("extend")?
-                    .unwrap_or_default()
-                    .min(margin);
-                crate::workspace::placements(&style, &mut line)?;
+                if let Some(style) = f.call::<Option<Table>>((pos, bounds.width, cell.as_ref()))? {
+                    if margin > 0 {
+                        left_margin =
+                            store::decoration(style.get("left_margin")?)?.into_boxed_slice();
+                        right_margin =
+                            store::decoration(style.get("right_margin")?)?.into_boxed_slice();
+                    }
+                    if i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i) {
+                        line.spans.extend(store::decoration(style.get("suffix")?)?)
+                    }
+                    extend = style
+                        .get::<Option<u16>>("extend")?
+                        .unwrap_or_default()
+                        .min(margin);
+                    crate::workspace::placements(&style, &mut line)?;
+                }
             }
             let source_line = &p.item.lines[r.line];
             let mut background_start = 0;
@@ -654,6 +666,8 @@ impl Mount {
                 background_start,
                 underlines,
                 extend,
+                left_margin,
+                right_margin,
                 key: key(i),
                 line,
                 geometry,

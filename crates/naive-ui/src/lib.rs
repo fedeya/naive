@@ -290,6 +290,8 @@ pub struct DocumentRow {
     pub background_start: u16,
     pub underlines: Vec<std::ops::Range<u16>>,
     pub extend: u16,
+    pub left_margin: Box<[Span]>,
+    pub right_margin: Box<[Span]>,
     pub key: ItemId,
     pub line: Line,
     pub selection: Option<std::ops::Range<u16>>,

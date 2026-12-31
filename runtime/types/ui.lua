@@ -23,6 +23,8 @@
 ---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
 
 ---@class Naive.StyledLine
+---@field left_margin? Naive.Span|Naive.Span[] Decoration clipped to the left document margin.
+---@field right_margin? Naive.Span|Naive.Span[] Decoration clipped to the right document margin.
 ---@field extend? integer Extend the document row background into each side margin.
 ---@field suffix? Naive.Span|Naive.Span[] Visible after the final wrap when returned by document decoration.
 ---@field prefix? string Structural prefix on a logical Markdown line.
@@ -508,6 +510,8 @@
 ---@field row integer One-based strip.
 
 ---@class Naive.DocumentRowPosition: Naive.DocumentPosition
+---@field padding? "top"|"bottom" Padding row in a document decoration callback.
+---@field folded? boolean Whether this item is folded in the reader being decorated.
 ---@field media? Naive.MediaSlot[] Fitted strips for media lines and Markdown, including adjacent table cells.
 ---@field row_index? integer One-based visual row within a media line.
 

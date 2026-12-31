@@ -171,7 +171,7 @@ local function comment(item, key, at, add, gallery)
   local preview, links = compact(list(item.author).login or "", text(item.body))
   local lines = body_rows(item)
   local empty = #lines == 0 and not preview
-  local header = { span(empty and "   " or " ▾ ", "muted"), span(author(item.author), "special", true) }
+  local header = { span(empty and "  " or "▾ ", "muted"), span(author(item.author), "special", true) }
   if item.state == "APPROVED" then
     header[#header + 1] = span("  ✓ Approved", "success")
   elseif item.state == "CHANGES_REQUESTED" then
@@ -182,8 +182,9 @@ local function comment(item, key, at, add, gallery)
   if at then
     header[#header + 1] = span("  " .. ago(at), "muted")
   end
-  add(header, nil, not empty and key or nil, key).gap = 1
-  local prefix = "   "
+  local title = add(header, nil, not empty and key or nil, key)
+  title.gap, title.edge = 1, not empty and "top" or nil
+  local prefix = ""
   local function child(line, suffix, full, fold)
     local id = fold and ("fence:" .. key .. ":" .. suffix) or (key .. ":" .. suffix)
     local row = add(line, nil, fold and id or nil, id)
@@ -226,7 +227,7 @@ local function thread_header(thread, count, at)
   local file = path:match("[^/]+$") or path
   local directory = path:sub(1, #path - #file)
   local inactive = thread.isOutdated or thread.isResolved
-  local header = { span(" ▾ ", "muted"), span(directory, "muted"), span(file, inactive and "muted" or "text", true) }
+  local header = { span("▾ ", "muted"), span(directory, "muted"), span(file, inactive and "muted" or "text", true) }
   header.wrap_words = true
   local state = thread.isOutdated and "Outdated" or thread.isResolved and "✓ Resolved" or "Open"
   header[#header + 1] = span("  " .. state, inactive and "muted" or "accent")
@@ -312,14 +313,13 @@ local function excerpt(thread, hunks, emit)
       elseif line.kind == "removed" then
         sign, color = "−", "removed"
       end
-      local label = string.format("  %" .. digits .. "d ", n)
+      local label = string.format("%" .. digits .. "d ", n)
       code.prefix_spans =
         { span(label, i == index and "accent" or "muted", i == index), span("│ " .. sign .. " ", color) }
       code.continuation_span = { span(string.rep(" ", #label)), span("│   ", color) }
       emit(code, "code:" .. i).jump = current
     end
   end
-  return true
 end
 
 local function discussion(thread, add, hunk, gallery, hunks)
@@ -342,28 +342,28 @@ local function discussion(thread, add, hunk, gallery, hunks)
   end
   local at = posted(comments[#comments] or {})
   local header = hunk and inline_header(thread, comments, count, at) or thread_header(thread, count, at)
-  header.background = (hunk or thread.isOutdated or thread.isResolved) and "surface" or "review.heading"
-  emit(header).gap = not hunk and 1 or nil
-  local has_code = not hunk and excerpt(thread, hunks, emit)
+  local title = emit(header)
+  if hunk then
+    header.background = "surface"
+  else
+    title.gap, title.edge = 1, "top"
+    excerpt(thread, hunks, emit)
+  end
   for i, item in ipairs(comments) do
-    local prefix, marker = "   ", " ● "
-    if hunk then
-      prefix, marker = " │  ", i == 1 and " ╭─ " or " ├─ "
-    elseif i > 1 then
-      prefix, marker = "      ", "   ↳  "
-    end
-    local by =
-      { span(marker, not hunk and i == 1 and "special" or "muted"), span(author(item.author), "special", true) }
+    local prefix = hunk and " │  " or i > 1 and "  " or ""
+    local marker = hunk and (i == 1 and " ╭─ " or " ├─ ") or prefix
+    local by = { span(marker, "muted"), span(author(item.author), "special", true) }
+    by.indent = not hunk and prefix or nil
     local row = emit(join(by, { span(ago(posted(item)), "muted") }), item.id .. ":author")
-    if not hunk and (has_code or i > 1) then
-      row.padding_top = 1
+    if not hunk then
+      row.edge = i == 1 and "join" or "reply"
     end
     body(body_rows(item), prefix, function(line, part, fold)
       return emit(line, item.id .. ":" .. part, fold)
     end, gallery)
   end
   if hunk or thread.viewerCanReply then
-    local last = { span(hunk and " ╰─" or "  ╰─", hunk and "muted" or "border") }
+    local last = { span(hunk and " ╰─" or " ", "muted") }
     if thread.viewerCanReply then
       last[2], last[3] = span(" r ", "accent", true), span(hunk and "reply" or "Reply", "muted")
     end
@@ -498,17 +498,11 @@ local function comments(pr, add)
   for _, file in ipairs(pr.files or {}) do
     by_path[file.filename] = file.hunks
   end
-  local function card(line, style, fold, id)
-    if not line.background then
-      line.background, line.wrap_words = "panel", true
-    end
-    return add(line, style, fold, id)
-  end
   for _, entry in ipairs(entries) do
     if entry.thread then
-      discussion(entry.item, card, nil, pr.gallery, by_path[entry.item.path])
+      discussion(entry.item, add, nil, pr.gallery, by_path[entry.item.path])
     else
-      comment(entry.item, "comment:" .. (entry.item.id or entry.index), entry.at, card, pr.gallery)
+      comment(entry.item, "comment:" .. (entry.item.id or entry.index), entry.at, add, pr.gallery)
     end
   end
 end
