@@ -18,7 +18,7 @@ pub(crate) struct FloatSpec {
 }
 
 #[derive(Default)]
-struct Target {
+pub(crate) struct Target {
     click: Option<Function>,
     scroll: Option<Function>,
     drag: Option<Function>,
@@ -79,7 +79,6 @@ impl FloatSpec {
         action: &FloatAction,
         mode: Mode,
     ) -> Result<Option<(Function, MultiValue)>> {
-        let target = |view: &usize| self.targets.get(*view);
         let (callback, arguments) = match action {
             FloatAction::Close => (self.close.clone(), ().into_lua_multi(lua)?),
             FloatAction::Edit { text, .. } => {
@@ -89,29 +88,7 @@ impl FloatSpec {
                 let key = (mode == Mode::Insert, keys.clone());
                 (self.keys.get(&key).cloned(), ().into_lua_multi(lua)?)
             }
-            FloatAction::Click { view, row } => (
-                target(view).and_then(|target| target.click.clone()),
-                (*row + 1).into_lua_multi(lua)?,
-            ),
-            FloatAction::Scroll { view, step, at } => {
-                let pointer = lua.create_table()?;
-                pointer.set("x", f64::from(at.column) + 0.5)?;
-                pointer.set("y", f64::from(at.row) + 0.5)?;
-                pointer.set("width", at.width)?;
-                pointer.set("height", at.height)?;
-                (
-                    target(view).and_then(|target| target.scroll.clone()),
-                    (*step, pointer).into_lua_multi(lua)?,
-                )
-            }
-            FloatAction::Drag {
-                view,
-                columns,
-                rows,
-            } => (
-                target(view).and_then(|target| target.drag.clone()),
-                (*columns, *rows).into_lua_multi(lua)?,
-            ),
+            _ => return pointer_handler(lua, &self.targets, action),
         };
         Ok(callback.map(|callback| (callback, arguments)))
     }
@@ -140,19 +117,60 @@ impl FloatSpec {
             ctx.set("cell", size)?;
         }
         let spec: Table = lend(lua, lent, app, || self.render.call(ctx))?;
-        layout(spec, (width, height), cell, Some(&mut self.targets)).map(Some)
+        layout(spec, (width, height), cell, false, &mut self.targets).map(Some)
     }
 }
+
+pub(crate) fn pointer_handler(
+    lua: &Lua,
+    targets: &[Target],
+    action: &FloatAction,
+) -> Result<Option<(Function, MultiValue)>> {
+    let target = |view: &usize| targets.get(*view);
+    let (callback, arguments) = match action {
+        FloatAction::Click { view, row } => (
+            target(view).and_then(|target| target.click.clone()),
+            (*row + 1).into_lua_multi(lua)?,
+        ),
+        FloatAction::Scroll { view, step, at } => {
+            let pointer = lua.create_table()?;
+            pointer.set("x", f64::from(at.column) + 0.5)?;
+            pointer.set("y", f64::from(at.row) + 0.5)?;
+            pointer.set("width", at.width)?;
+            pointer.set("height", at.height)?;
+            (
+                target(view).and_then(|target| target.scroll.clone()),
+                (*step, pointer).into_lua_multi(lua)?,
+            )
+        }
+        FloatAction::Drag {
+            view,
+            columns,
+            rows,
+        } => (
+            target(view).and_then(|target| target.drag.clone()),
+            (*columns, *rows).into_lua_multi(lua)?,
+        ),
+        _ => return Ok(None),
+    };
+    Ok(callback.map(|callback| (callback, arguments)))
+}
+
+pub(crate) type PassiveFloat = (FloatView, Vec<Target>);
 
 pub(crate) fn passive(
     render: Function,
     ctx: &Table,
     width: u16,
     height: u16,
-) -> Result<(Option<FloatView>, Option<u32>)> {
+) -> Result<(Option<PassiveFloat>, Option<u32>)> {
     let (spec, delay): (Option<Table>, Option<u32>) = render.call(ctx)?;
     let view = spec
-        .map(|spec| layout(spec, (width, height), None, None))
+        .map(|spec| {
+            let mut targets = Vec::new();
+            let view = layout(spec, (width, height), None, true, &mut targets)?;
+            Ok::<_, Error>((view, targets))
+        })
         .transpose()?;
     Ok((view, delay))
 }
@@ -161,9 +179,9 @@ fn layout(
     spec: Table,
     (width, height): (u16, u16),
     cell: Option<(u16, u16)>,
-    mut handlers: Option<&mut Vec<Target>>,
+    passive: bool,
+    handlers: &mut Vec<Target>,
 ) -> Result<FloatView> {
-    let passive = handlers.is_none();
     let mut fields = 0;
     let tree = parse(spec.get("view")?, height, cell, passive, &mut fields, 0)?;
     let size = |key, limit: u16, min: u16| -> Result<u16> {
@@ -205,9 +223,7 @@ fn layout(
         return Err(Error::runtime("Passive floats cannot contain input fields"));
     }
     let mut views = Vec::new();
-    if let Some(list) = &mut handlers {
-        list.clear();
-    }
+    handlers.clear();
     for ((node, target), mut area) in tree.layout(columns, rows).map_err(Error::external)? {
         if area.x >= columns || area.y >= rows {
             area = Bounds::default();
@@ -216,9 +232,7 @@ fn layout(
         area.height = area.height.min(rows - area.y);
         area.x += bounds.x;
         area.y += bounds.y;
-        if let Some(list) = &mut handlers {
-            list.push(target);
-        }
+        handlers.push(target);
         views.push((area, node));
     }
     let dim = match spec.get("dim")? {
@@ -297,7 +311,7 @@ fn parse(
     }
     let kind = node.get::<String>("kind")?;
     let handler = |key| {
-        if passive {
+        if passive && key == "on_drag" {
             Ok(None)
         } else {
             node.get::<Option<Function>>(key)

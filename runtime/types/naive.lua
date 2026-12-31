@@ -74,6 +74,12 @@
 ---@field updated_at integer
 ---@field offline boolean
 
+---@class Naive.SessionSetup
+---@field state "deferred"|"running"|"failed"
+---@field seconds? integer
+---@field step? string
+---@field error? string
+
 ---@class Naive.Session
 ---@field conversation Naive.Conversation
 ---@field options Naive.SessionOption[] Empty until the backend connects.
@@ -106,8 +112,14 @@
 ---@field finished boolean
 ---@field ready boolean Whether the session has its directory.
 ---@field queued boolean A submitted prompt is waiting for the directory.
+---@field setup? Naive.SessionSetup
 ---@field setup_seconds? integer Elapsed seconds while preparing the directory.
 ---@field setup_step? string Latest progress reported by the checkout source.
+---@field history? "unloaded"|"loading"|"ready"|"failed"
+---@field advertised? "queued"|"sending"|"running"|"needs_input"
+---@field last_result? "completed"|"interrupted"|"failed"
+---@field active_turn? boolean
+---@field latest_turn? {status: "queued"|"sending"|"running"|"completed"|"interrupted"|"failed", requests: boolean}
 ---@field saved boolean
 ---@field updated_at integer Unix microseconds of last activity, or zero when unknown.
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.

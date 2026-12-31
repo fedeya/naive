@@ -5,6 +5,8 @@ local side = require("naive.side")
 local suggestions = require("naive.suggestions")
 local ui = require("naive.ui")
 
+local menu = ui.completion.new()
+
 ---@param ctx Naive.Context
 ---@return Naive.Node?
 return function(ctx)
@@ -52,12 +54,44 @@ return function(ctx)
 
   local top = ctx.height >= 12 and 1 or 0
   local margin = ctx.height >= 9 and #session.requests == 0 and 1 or 0
+  local key = "composer-" .. id
+  local function submit(text)
+    if side.submit(id, text) then return end
+    if text:sub(1, 1) == "/" then
+      local items, reason = naive.commands.complete(text:sub(2), nil, true)
+      local first = items[1]
+      if first and first.run and "/" .. first.text == text then
+        first.run()
+        return "consume"
+      end
+      if naive.commands.is_setting(text) then
+        if first then naive.sessions.set_draft(id, "/" .. first.text, { undo = true })
+        else naive.notify(reason or "Unknown session option") end
+        return
+      end
+    end
+    if session.queued and text:find("%S") then
+      naive.notify("Message already queued · draft preserved")
+      return
+    end
+    if session.stage == "settled" and text:find("%S") then naive.sessions.set_stage(id) end
+    naive.sessions.submit(id)
+  end
+  local attached = menu:attach {
+    key = key,
+    text = session.active and ctx.draft_text or "",
+    active = session.active,
+    complete = complete,
+    on_accept = function(text) naive.sessions.set_draft(id, text, { undo = true }) end,
+    insert_keys = keys,
+    on_submit = submit,
+  }
   return ui.input {
-    key = "composer-" .. id,
+    key = key,
     buffer = ctx.draft,
     title = "Prompt",
     placeholder = suggestion or "Write a message…",
-    insert_keys = keys,
+    insert_keys = attached.insert_keys,
     vim = true,
     height = margin + top + 2,
     padding = 2,
@@ -65,31 +99,8 @@ return function(ctx)
     margin_top = margin,
     background = "composer",
     footer = footer,
-    complete = complete,
     conceal = require("naive.mentions").conceal,
     max_rows = math.max(1, math.min(6, ctx.height // 4)),
-    ---@param text string
-    on_submit = function(text)
-      if side.submit(id, text) then return end
-      if text:sub(1, 1) == "/" then
-        local items, reason = naive.commands.complete(text:sub(2), nil, true)
-        local first = items[1]
-        if first and first.run and "/" .. first.text == text then
-          first.run()
-          return "consume"
-        end
-        if naive.commands.is_setting(text) then
-          if first then naive.sessions.set_draft(id, "/" .. first.text, { undo = true })
-          else naive.notify(reason or "Unknown session option") end
-          return
-        end
-      end
-      if session.queued and text:find("%S") then
-        naive.notify("Message already queued · draft preserved")
-        return
-      end
-      if session.stage == "settled" and text:find("%S") then naive.sessions.set_stage(id) end
-      naive.sessions.submit(id)
-    end,
+    on_submit = attached.on_submit,
   }
 end

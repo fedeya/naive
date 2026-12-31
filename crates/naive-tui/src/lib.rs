@@ -1,5 +1,4 @@
 //! Ratatui frontend. Terminal events and cursor state stay inside this crate.
-mod completion;
 mod console;
 mod decoration;
 mod document;
@@ -501,7 +500,7 @@ impl Tui {
             );
             self.pending.cancel_unfocused(app.panel());
             self.editors.cancel_unfocused(app, self.hits.vim);
-            if (self.press.is_some() || self.hits.completion.is_some())
+            if self.press.is_some()
                 && let Some(dialog) = &mut self.hits.dialog
                 && let [strip] = dialog.graphics.as_mut_slice()
             {
@@ -553,36 +552,31 @@ impl Tui {
                 None => &mut self.hits.graphics,
             });
             let mut covered = Vec::new();
-            if self.hits.completion.is_none() || prefix.is_some() {
-                let area = frame.area();
-                let (views, delay) = workspace.passive_floats(app, area.width, area.height, prefix);
-                if let Some(delay) = delay {
-                    self.hits.redraw_after(delay);
-                }
-                self.hits.prefix_visible = prefix.is_some() && !views.is_empty();
-                let palette = palette::Palette(workspace.theme());
-                if !views.is_empty()
-                    && let [strip] = graphics.as_mut_slice()
-                {
-                    strip.flush_samples(frame.buffer_mut());
-                }
-                for view in views {
-                    let layer = float::draw(
-                        frame,
-                        float::Layer::Passive(&mut self.hits.passive),
-                        &view,
-                        &mut self.editors,
-                        &palette,
-                    );
-                    covered
-                        .extend(graphics.extract_if(.., |strip| strip.area.intersects(layer.area)));
-                    graphics.extend(layer.graphics);
-                }
+            let area = frame.area();
+            let (views, delay) = workspace.passive_floats(app, area.width, area.height, prefix);
+            if let Some(delay) = delay {
+                self.hits.redraw_after(delay);
+            }
+            self.hits.prefix_visible = prefix.is_some() && !views.is_empty();
+            let palette = palette::Palette(workspace.theme());
+            if !views.is_empty()
+                && let [strip] = graphics.as_mut_slice()
+            {
+                strip.flush_samples(frame.buffer_mut());
+            }
+            for view in views {
+                let mut layer = float::draw(
+                    frame,
+                    float::Layer::Passive(&mut self.hits.passive),
+                    &view,
+                    &mut self.editors,
+                    &palette,
+                );
+                covered.extend(graphics.extract_if(.., |strip| strip.area.intersects(layer.area)));
+                graphics.append(&mut layer.graphics);
+                self.hits.passive_views.push(layer);
             }
             let keys = app.mode() == Mode::Terminal && app.float().is_none();
-            if self.hits.completion.is_some() {
-                covered.append(&mut graphics);
-            }
             covered.retain(graphics::Strip::keep_when_covered);
             graphics::resolve(&mut graphics, has_graphics, |visible| {
                 workspace.resolve_graphics(app, visible);
@@ -636,7 +630,10 @@ impl Tui {
             return false;
         };
         if mouse.kind != MouseEventKind::Down(MouseButton::Left)
-            || (self.hits.completion.as_ref()).is_some_and(|menu| menu.contains(event))
+            || self
+                .hits
+                .passive_click(Position::new(mouse.column, mouse.row))
+                .is_some()
         {
             return false;
         }
@@ -902,6 +899,14 @@ impl Tui {
                     .iter()
                     .any(|layer| layer.area.contains((mouse.column, mouse.row).into()))
             {
+                if app.float().is_none()
+                    && let Some(command) = self.hits.passive_mouse(*mouse)
+                {
+                    if self.pending.busy() {
+                        self.cancel_prefix();
+                    }
+                    return Some(command);
+                }
                 if self.pending.busy() && mouse.kind != MouseEventKind::Moved {
                     self.cancel_prefix();
                     return None;
@@ -932,22 +937,6 @@ impl Tui {
                     float::Reply::Command(command) => return Some(command),
                     float::Reply::Redraw => return None,
                     float::Reply::Ignored => continue,
-                }
-            }
-            if let Some(menu) = &self.hits.completion
-                && self.hits.vim == Some(app.panel())
-                && app.mode() == Mode::Insert
-                && let Some(draft) = app.current()
-            {
-                if let Some(action) = menu.action(&event, &draft.draft) {
-                    let text = self.editors.vim(app)?.complete(action)?;
-                    return Some(Command::SetDraft {
-                        session: draft.id,
-                        text,
-                    });
-                }
-                if menu.contains(&event) {
-                    continue;
                 }
             }
             if app.mode() == Mode::Terminal
@@ -997,17 +986,16 @@ impl Tui {
                 && key.kind != KeyEventKind::Release
                 && key.modifiers.is_empty()
                 && app.mode() == Mode::Insert
-                && let Some(ch) = match key.code {
-                    KeyCode::Tab => Some('\t'),
-                    KeyCode::Esc => Some('\x1b'),
+                && let Some(action) = match key.code {
+                    KeyCode::Tab => Some(naive_client::InputAction::Control('\t')),
+                    KeyCode::Esc => Some(naive_client::InputAction::Control('\x1b')),
+                    KeyCode::Up => Some(naive_client::InputAction::Up),
+                    KeyCode::Down => Some(naive_client::InputAction::Down),
                     _ => None,
                 }
-                && self.hits.controls.contains(&(app.panel(), ch))
+                && self.hits.controls.contains(&(app.panel(), action))
             {
-                return Some(Command::Input(
-                    app.panel(),
-                    naive_client::InputAction::Control(ch),
-                ));
+                return Some(Command::Input(app.panel(), action));
             }
             if let Event::Key(key) = &mut event
                 && key.code == KeyCode::Char('c')
@@ -1168,7 +1156,7 @@ mod prefetch_tests {
         }
 
         fn passive_floats(
-            &self,
+            &mut self,
             _app: &mut App,
             _width: u16,
             _height: u16,

@@ -5,11 +5,36 @@ naive.commands.add("broken", function() error("command failed") end)
 naive.commands.add("s", function() end)
 
 local function completions(app, text)
+  local original = text
   if text then app:draft(text) end
-  for _, pane in ipairs(app:panes(100, 24)) do
-    if pane.prompt then return pane.completions end
+  app:insert()
+  app:panes(100, 24)
+  local floats = app:passive_floats(100, 24)
+  local menu = floats[1]
+  if not menu or #menu.clickable == 0 then
+    app:normal()
+    return {}
   end
-  error("missing composer")
+  local saved = original or app:draft_text()
+  local count = menu.rows[#menu.rows]:match("^%s*%d+/(%d+)")
+  local total = tonumber(count) or #menu.rows
+  local results = {}
+  for i = 1, total do
+    app:draft(saved)
+    app:insert()
+    app:panes(100, 24)
+    app:passive_floats(100, 24)
+    for _ = 2, i do
+      app:input_key("<Down>")
+      app:panes(100, 24)
+      app:passive_floats(100, 24)
+    end
+    app:input_key("<Tab>")
+    results[i] = app:draft_text()
+  end
+  app:draft(saved)
+  app:normal()
+  return results
 end
 
 t.describe("Slash commands", function()
