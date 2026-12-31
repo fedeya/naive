@@ -570,13 +570,4 @@ function provider.restore(session, layout, decode)
   tree:focus(tree.zoomed or assert(target.key))
 end
 
-function M.bundled()
-  return ui.layout_owner ~= nil
-end
-
-function workspace.action(...)
-  local owner = ui.layout_owner
-  return owner and owner.action and owner.action(...)
-end
-
 return workspace

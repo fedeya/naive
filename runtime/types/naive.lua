@@ -330,7 +330,6 @@
 ---@class Naive.Tabs
 ---@field tree fun(id?: integer): Naive.PaneTree?
 ---@field layout Naive.LayoutProvider
----@field bundled fun(): boolean Deprecated. Check the required operation on naive.ui.layout_owner.
 ---@field install fun(root: Naive.Root, tab: function)
 ---@field restore fun(id: integer, tree: Naive.PaneTree): Naive.PaneTree
 ---@field render fun(ctx: Naive.Context, render?: Naive.WindowRenderer, bar?: Naive.Node|false): Naive.Responsive
@@ -705,8 +704,6 @@
 
 ---@class Naive.Windows
 ---@field reading fun(win: Naive.Window, height?: integer)
----@field position? fun(win?: Naive.Window): string? Deprecated alias installed by the legacy windows module.
----@field diff_right? fun(base?: string) Deprecated alias installed by the legacy windows module.
 ---@field track fun(spec: Naive.LayoutView, validate?: fun(resource: Naive.WindowResource))
 ---@field untrack fun(spec: Naive.LayoutView)
 ---@field opened Naive.Topic<{ session: integer, key: string, startup: boolean }>

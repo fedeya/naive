@@ -734,6 +734,7 @@ function ui.select(items, opts, choose) end
 ---@field footer? Naive.TranscriptFooter Fixed rows and optional delay until the next redraw in milliseconds.
 ---@field render Naive.TranscriptProjection
 ---@field views { full: Naive.TranscriptProjection, compact: Naive.TranscriptProjection, summary: Naive.TranscriptProjection, minimal: Naive.TranscriptProjection }
+---@field version fun(render: Naive.TranscriptProjection): integer, boolean Current projection version and whether the renderer differs from the built-in full view.
 ---@field invalidate fun() Refresh all projections after changing a captured value.
 ---@field progress table<string, Naive.Line> Activity labels by progress key. Omit a key to hide its label.
 ---@field spinner? Naive.Spinner Shown during a turn. Set to nil to hide it.

@@ -150,7 +150,7 @@ t.it("refreshes the open model picker on every catalog publication", function(ap
   end
 end)
 
-t.it("resolves the legacy windows import to the public API", function()
-  local windows = require("naive.windows")
-  assert(windows == naive.windows and not windows.split_down and not windows.diff_pager)
+t.it("keeps default actions out of the public window and tab APIs", function()
+  assert(not naive.windows.position and not naive.windows.diff_right and not naive.windows.split_down)
+  assert(not naive.windows.diff_pager and not naive.tabs.bundled)
 end)

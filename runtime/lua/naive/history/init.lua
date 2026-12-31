@@ -7,7 +7,6 @@ local ensure = maps.ensure
 local visible = maps.visible
 
 local projections = setmetatable({}, { __mode = "k" })
-local serial = 0
 local shared_actions = require("naive.links").actions
 
 ---Whether this client just sent its draft as a new turn or into the running one.
@@ -38,10 +37,7 @@ end
 return function(area, opts)
   local api = naive.transcript
   local render = opts.render or area.window.projection or api.render
-  if not projections[render] then
-    serial = serial + 1
-    projections[render] = serial
-  end
+  projections[render] = projections[render] or api.version(render)
   local projection = "custom/" .. projections[render] .. "/" .. area.window.id
   for _, key in ipairs { "full", "compact", "summary", "minimal" } do
     if render == api.views[key] and (not api.actions or api.actions == shared_actions) then
