@@ -101,7 +101,8 @@ impl Scene {
                 anchor,
             }) if app.view_anchor(*window, *session).is_some() == anchor.is_some() => {}
             Msg::Command(Command::FocusPanel(id))
-                if app.panels.window(app.panels.owner(*id)).is_some()
+                if self.modal_input(*id)
+                    || app.panels.window(app.panels.owner(*id)).is_some()
                     || app.panels.window(app.panels.owner(app.panel())).is_some() =>
             {
                 self.size = None

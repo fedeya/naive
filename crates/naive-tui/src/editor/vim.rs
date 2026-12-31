@@ -94,14 +94,18 @@ pub(super) fn plain_event(event: &Event) -> Option<buffer::Input> {
 impl Vim {
     fn leave_insert(app: &mut App) -> Edit {
         let panel = app.panel();
-        if panel == app.panels.prompt() {
+        if panel == app.panels.prompt()
+            || app.panels.window(app.panels.owner(panel)).is_some_and(|w| {
+                matches!(
+                    w.resource,
+                    naive_client::ResourceId::Plugin(..) | naive_client::ResourceId::Terminal(_)
+                )
+            })
+        {
             return Edit::Changed(Command::Normal);
         }
         app.dispatch(Command::Normal);
-        if app.panel() != panel {
-            app.dispatch(Command::FocusPanel(panel));
-        }
-        Edit::Cursor
+        Edit::Changed(Command::FocusPanel(panel))
     }
 
     /// Edit the focused input. Workspace keys pass through when Vim has no use for them.
@@ -138,13 +142,12 @@ impl Vim {
                 self.inner.set_grammar(&app.keymap);
                 let editing = self.inner.handle_field(insert, true, &input)?;
                 if value != self.inner.text() {
+                    let change = Command::SetField(panel, self.inner.text().into());
                     if editing && !insert {
-                        app.dispatch(Command::EditField(panel));
+                        app.dispatch(change);
+                        return Some(Edit::Changed(Command::EditField(panel)));
                     }
-                    return Some(Edit::Changed(Command::SetField(
-                        panel,
-                        self.inner.text().into(),
-                    )));
+                    return Some(Edit::Changed(change));
                 }
                 return Some(match (insert, editing) {
                     (true, false) => Self::leave_insert(app),

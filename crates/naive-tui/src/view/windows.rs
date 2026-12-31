@@ -3859,3 +3859,20 @@ fn local_repeat_replays_multiline_edits() {
         "first\nabc\nabc"
     );
 }
+
+#[test]
+fn local_mode_transitions_refresh_the_root() {
+    let (mut screen, mut tui, _) = notes_editor("");
+    for (keys, label) in [
+        ("abc", "Notes-insert"),
+        ("\x1b", "Notes-normal"),
+        ("i", "Notes-insert"),
+        ("\x1b", "Notes-normal"),
+        ("o", "Notes-insert"),
+        ("\x1b", "Notes-normal"),
+        ("k0cw", "Notes-insert"),
+    ] {
+        let frame = notes_keys(&mut screen, &mut tui, keys);
+        assert!(frame.contains(label), "{frame}");
+    }
+}
