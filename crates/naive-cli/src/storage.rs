@@ -537,7 +537,7 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
     let mut store = Store::open(dir).await?;
     store.set_media(naive_store::Media {
         export: |key| {
-            let Some(image) = naive_backend::export_image(key) else {
+            let Some(image) = naive_media::export_image(key) else {
                 return Ok(None);
             };
             let mut bytes = serde_json::to_vec(&image.header)?;
@@ -553,8 +553,8 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
                 .iter()
                 .position(|b| *b == b'\n')
                 .ok_or(io::ErrorKind::InvalidData)?;
-            let header: naive_backend::ImageHeader = serde_json::from_slice(&bytes[..split])?;
-            naive_backend::restore_image(header, &bytes[split + 1..])
+            let header: naive_media::ImageHeader = serde_json::from_slice(&bytes[..split])?;
+            naive_media::restore_image(header, &bytes[split + 1..])
         },
     });
     let (mut app, first) = App::restore(store.load().await.map_err(io::Error::other)?);

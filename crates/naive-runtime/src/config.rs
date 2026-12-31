@@ -106,7 +106,7 @@ pub fn lua_for(file: Option<&Path>) -> mlua::Result<Lua> {
     let lua = Lua::new();
     let file = file.map(std::path::absolute).transpose()?;
     let dir = file.as_deref().and_then(Path::parent);
-    naive_backend::runtimepath::install(&lua, dir.map(Path::to_owned).into_iter().collect())?;
+    naive_lua::runtimepath::install(&lua, dir.map(Path::to_owned).into_iter().collect())?;
     Ok(lua)
 }
 

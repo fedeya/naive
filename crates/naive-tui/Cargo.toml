@@ -5,7 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
+naive-vt.workspace = true
 naive-client.workspace = true
 naive-ui.workspace = true
 base64.workspace = true
@@ -15,14 +19,11 @@ ratatui.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 naive-pty.workspace = true
-ghostty-vt = { workspace = true, features = ["png"] }
+ghostty-vt.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
 naive-client = { workspace = true, features = ["test-support"] }
-naive-runtime.workspace = true
-serde_json.workspace = true
-tempfile.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

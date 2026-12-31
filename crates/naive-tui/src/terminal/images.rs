@@ -15,57 +15,13 @@ static NEXT_TERMINAL: AtomicU64 = AtomicU64::new(1);
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ghostty_vt::{
     Terminal,
-    alloc::Allocator,
     error::Result,
-    kitty::graphics::{
-        Compression, DecodePng, DecodedImage, Image, ImageFormat, RustPngDecoder, set_png_decoder,
-    },
+    kitty::graphics::{Compression, Image, ImageFormat},
     render::{ImageIterator, ImageLayer, Snapshot},
 };
 use naive_ui::{Graphic, Pixels};
 
 use crate::graphics::Embedded;
-
-/// Pixels that one screen of a terminal keeps. Older images make room.
-pub(super) const STORAGE: u64 = 64 << 20;
-
-struct Decoder(RustPngDecoder);
-
-impl DecodePng for Decoder {
-    fn decode_png(&mut self, alloc: &Allocator, data: &[u8]) -> Option<DecodedImage> {
-        let side = |at: usize| {
-            let bytes = data.get(at..at + 4)?.try_into().ok()?;
-            Some(u64::from(u32::from_be_bytes(bytes)))
-        };
-        if data.get(12..16)? != b"IHDR" || side(16)? * side(20)? * 4 > STORAGE {
-            return None;
-        }
-        self.0.decode_png(alloc, data)
-    }
-}
-
-/// Let programs send images inline, in temporary files or in shared memory.
-/// Reading any other file on their behalf stays off.
-pub(super) fn enable(term: &mut Terminal) -> Result<()> {
-    if term.kitty_image_storage_limit()? != STORAGE {
-        configure(term)?;
-    }
-    Ok(())
-}
-
-pub(super) fn configure(term: &mut Terminal) -> Result<()> {
-    thread_local! {
-        static DECODER: std::cell::OnceCell<Result<()>> = const { std::cell::OnceCell::new() };
-    }
-    DECODER.with(|slot| {
-        *slot.get_or_init(|| set_png_decoder(Some(Box::new(Decoder(RustPngDecoder::new())))))
-    })?;
-    term.set_kitty_image_storage_limit(STORAGE)?
-        .set_kitty_image_temp_file_dir(std::env::temp_dir().to_str())?
-        .set_kitty_image_from_shared_mem_allowed(true)?;
-    term.set_size_reports(true);
-    Ok(())
-}
 
 /// More parts than this over one image and a fresh copy replaces them all.
 const PARTS: usize = 8;
@@ -427,7 +383,7 @@ mod tests {
     fn emulator(columns: u16, rows: u16, cell: (u32, u32)) -> Terminal {
         let mut term = Terminal::new(TerminalOptions::default()).unwrap();
         term.resize(columns, rows, cell.0, cell.1).unwrap();
-        enable(&mut term).unwrap();
+        naive_vt::images::enable(&mut term).unwrap();
         term
     }
 

@@ -1,6 +1,6 @@
 //! Time what the user waits for in a workspace with long conversations.
 //!
-//! cargo run -p naive-tui --example latency
+//! cargo run -p naive-cli --example latency
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};

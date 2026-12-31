@@ -8,7 +8,7 @@ use ratatui::{
     text::Line,
 };
 
-pub(crate) struct Palette(pub Rc<Theme>);
+pub struct Palette(pub Rc<Theme>);
 
 fn rgb([r, g, b]: [u8; 3]) -> Color {
     Color::Rgb(r, g, b)

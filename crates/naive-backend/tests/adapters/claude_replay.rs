@@ -4,7 +4,7 @@ use super::{
     replay::{TALL_PNG, WIDE_PNG},
 };
 use crate::{
-    Provider,
+    connect as open,
     process::{Event, Exit, Request, Spec},
 };
 use naive_core::{
@@ -32,13 +32,12 @@ impl Agent {
     }
 
     fn with_suggestions(enabled: bool) -> Self {
-        let protocol = Protocol::new(&Provider {
-            name: "claude".into(),
-            module: "naive.backends.claude".into(),
-            path: String::new(),
-            dirs: Vec::new(),
-            flags: [("prompt_suggestions".into(), enabled)].into(),
-        })
+        let protocol = open(
+            "claude",
+            "naive.backends.claude".into(),
+            String::new(),
+            [("prompt_suggestions".into(), enabled)].into(),
+        )
         .unwrap();
         assert!(protocol.ready() && protocol.command.is_none());
         let mut workspace = Workspace::default();

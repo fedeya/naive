@@ -113,9 +113,9 @@ impl Runtime {
             )?,
         )?;
         api.set("str", strings)?;
-        api.set("json", naive_backend::json_api(&lua)?)?;
-        api.set("fs", naive_backend::fs_api(&lua)?)?;
-        api.set("runtimepath", naive_backend::runtimepath::api(&lua)?)?;
+        api.set("json", naive_lua::json_api(&lua)?)?;
+        api.set("fs", naive_lua::fs_api(&lua)?)?;
+        api.set("runtimepath", naive_lua::runtimepath::api(&lua)?)?;
         api.set(
             "traceback",
             lua.create_function(|lua, message: String| lua.traceback(Some(&message), 1))?,
@@ -290,7 +290,7 @@ impl Runtime {
                 }
             })?,
         )?;
-        markdown.set("links", lua.create_function(naive_backend::markdown_links)?)?;
+        markdown.set("links", lua.create_function(naive_lua::markdown_links)?)?;
         api.set("markdown", markdown)?;
         ui.set(
             "pane_bounds",
@@ -470,20 +470,20 @@ impl Runtime {
         lent.set(
             "image_cached",
             lua.create_function(|_, key: mlua::LuaString| {
-                Ok(naive_backend::image_cached(&key.to_str()?))
+                Ok(naive_media::image_cached(&key.to_str()?))
             })?,
         )?;
         lent.set(
             "decode_image",
-            lua.create_function(naive_backend::decode_image)?,
+            lua.create_function(naive_media::decode_image)?,
         )?;
         lent.set(
             "original_image",
-            lua.create_function(naive_backend::original_image)?,
+            lua.create_function(naive_media::original_image)?,
         )?;
         lent.set(
             "frames_image",
-            lua.create_function(naive_backend::frames_image)?,
+            lua.create_function(naive_media::frames_image)?,
         )?;
         lent.set(
             "image_resolution",
@@ -609,9 +609,8 @@ impl Runtime {
     /// Bundled UI modules that a file in the runtimepath replaces.
     pub fn replacements(
         &self,
-    ) -> mlua::Result<std::collections::BTreeMap<String, naive_backend::runtimepath::Replacement>>
-    {
-        naive_backend::runtimepath::replacements(&self.lua)
+    ) -> mlua::Result<std::collections::BTreeMap<String, naive_lua::runtimepath::Replacement>> {
+        naive_lua::runtimepath::replacements(&self.lua)
     }
 
     pub fn pack_resources(&self, app: &App) -> mlua::Result<Option<String>> {

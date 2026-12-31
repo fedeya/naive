@@ -212,14 +212,14 @@ fn doctor(source: Source, out: &mut impl Write) -> io::Result<()> {
             .backends
             .get(name)
             .ok_or_else(|| io::Error::other(format!("Unknown backend {name}")))?;
-        let program = backend
-            .program()
+        let metadata = backend
+            .metadata()
             .map_err(|e| io::Error::other(format!("Backend {name} · {e}")))?;
-        match program {
+        match metadata.program {
             Some(program) => check_program(out, &format!("Backend {name}"), &program)?,
             None => writeln!(out, "[ok] Backend {name} · Lua only")?,
         }
-        for (module, file) in backend.replacements().map_err(lua_error)? {
+        for (module, file) in metadata.replacements {
             replaced
                 .entry(module)
                 .and_modify(|shared| shared.used |= file.used)

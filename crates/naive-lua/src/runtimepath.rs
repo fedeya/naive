@@ -13,7 +13,7 @@ use mlua::{Lua, LuaString, Result, Table, Value};
 /// Files considered by backend workers, including absent overrides that can
 /// appear before a restart. UI-only modules never enter this set.
 #[derive(Default, Clone)]
-pub(crate) struct Sources(Arc<Mutex<BTreeMap<PathBuf, Option<SystemTime>>>>);
+pub struct Sources(Arc<Mutex<BTreeMap<PathBuf, Option<SystemTime>>>>);
 
 impl Sources {
     fn modified(path: &Path) -> Option<SystemTime> {
@@ -71,7 +71,7 @@ pub fn install(lua: &Lua, dirs: Vec<PathBuf>) -> Result<()> {
     searchers.raw_insert(1, lua.create_function(search)?)
 }
 
-pub(crate) fn dirs(lua: &Lua) -> Vec<PathBuf> {
+pub fn dirs(lua: &Lua) -> Vec<PathBuf> {
     lua.app_data_ref::<RuntimePath>()
         .map(|path| path.dirs.clone())
         .unwrap_or_default()

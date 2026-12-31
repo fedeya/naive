@@ -16,7 +16,7 @@ fn setup_with(source: Source) -> (App, Runtime, Tui, mpsc::Sender<Input>) {
     app.open("/two".into());
     let (tx, rx) = mpsc::channel(32);
     let mut tui = Tui::new(rx);
-    tui.screen.attach(
+    tui.attach_view(
         1,
         View {
             size: ratatui::layout::Size::new(110, 30),
@@ -62,7 +62,7 @@ async fn repeatable_prefix_keys_expire_and_forward_the_next_character() {
     tui.draw(&mut app, &mut runtime);
     key(&tx, KeyCode::Char('h'));
     assert_eq!(next(&mut tui, &mut app).await, Some(first));
-    tui.input.repeat_until = Some(Instant::now());
+    *tui.repeat_until() = Some(Instant::now());
     key(&tx, KeyCode::Char('h'));
     let edit = next(&mut tui, &mut app).await.unwrap();
     runtime.update(&mut app, Msg::Command(edit));
@@ -80,7 +80,7 @@ async fn control_chord_ends_prefix_repeat_and_runs_its_own_mapping() {
     assert_eq!(next(&mut tui, &mut app).await, Some(first));
     press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
     assert_eq!(next(&mut tui, &mut app).await, Some(Command::Quit));
-    assert!(tui.input.repeat_until.is_none());
+    assert!(tui.repeat_until().is_none());
 }
 
 #[tokio::test]
@@ -143,20 +143,20 @@ async fn tab_previews_and_pickers_return_to_the_same_pty() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(ready.bytes, b"R");
+    assert_eq!(ready.bytes(), b"R");
     tui.terminal_output(&mut app, ready);
     tui.draw(&mut app, &mut runtime);
     tui.appearance.key_preview_delay = Duration::ZERO;
     prefix(&tx);
     assert_eq!(next(&mut tui, &mut app).await, None);
     tui.draw(&mut app, &mut runtime);
-    assert!(tui.hits.prefix_visible);
+    assert!(tui.hits().prefix_visible);
     assert!(tui.pictures().borrow().terminal_keys);
     key(&tx, KeyCode::Char('s'));
     let open = next(&mut tui, &mut app).await.unwrap();
     runtime.update(&mut app, Msg::Command(open));
     tui.draw(&mut app, &mut runtime);
-    assert!(tui.hits.dialog.is_some());
+    assert!(tui.hits().dialog.is_some());
     assert!(!tui.pictures().borrow().terminal_keys);
     tui.appearance.key_preview_delay = Duration::from_millis(300);
     prefix(&tx);
@@ -191,8 +191,8 @@ async fn tab_previews_and_pickers_return_to_the_same_pty() {
             .await
             .unwrap()
             .unwrap();
-        assert!(!chunk.bytes.is_empty());
-        bytes.extend(chunk.bytes);
+        assert!(!chunk.bytes().is_empty());
+        bytes.extend(chunk.into_bytes());
     }
     assert_eq!(bytes, b"\x03\x01x");
 }
@@ -224,7 +224,7 @@ async fn captured_split_uses_the_last_row_and_only_routes_chords_with_neighbors(
     tui.draw(&mut app, &mut runtime);
     let terminal = app.panel();
     let area = tui
-        .hits
+        .hits()
         .panels
         .iter()
         .find(|(id, _)| *id == terminal)
@@ -234,8 +234,8 @@ async fn captured_split_uses_the_last_row_and_only_routes_chords_with_neighbors(
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(ready.bytes, b"R");
-    ready.bytes = b"\x1b[999;1HX".to_vec();
+    assert_eq!(ready.bytes(), b"R");
+    ready = TerminalOutput::new(ready.id(), b"\x1b[999;1HX".to_vec());
     tui.terminal_output(&mut app, ready);
     tui.draw(&mut app, &mut runtime);
     let last = (area.x, area.bottom() - 1);
@@ -252,7 +252,7 @@ async fn captured_split_uses_the_last_row_and_only_routes_chords_with_neighbors(
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(echo.bytes, b"\x0c");
+    assert_eq!(echo.bytes(), b"\x0c");
 
     press(&tx, KeyCode::Char('l'), KeyModifiers::CONTROL);
     assert_eq!(
@@ -285,7 +285,7 @@ async fn zoom_from_a_captured_split_keeps_typing_in_the_terminal() {
     tui.draw(&mut app, &mut runtime);
     let id = app.panel();
     let width = |tui: &Tui| {
-        tui.hits
+        tui.hits()
             .panels
             .iter()
             .find(|(panel, _)| *panel == id)
@@ -362,12 +362,12 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(ready.bytes, b"R");
-        ids.push(ready.id);
+        assert_eq!(ready.bytes(), b"R");
+        ids.push(ready.id());
         assert!(tui.terminal_output(&mut app, ready));
     }
     assert_ne!(ids[0], ids[1]);
-    assert_eq!(tui.terminals.children.len(), 2);
+    assert_eq!(tui.terminal_children().len(), 2);
     for (index, ch) in [(1, 'x'), (0, 'y')] {
         key(&tx, KeyCode::Char(ch));
         prefix(&tx);
@@ -379,12 +379,11 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(chunk.id, ids[index]);
-        assert_eq!(chunk.bytes, [ch as u8]);
+        assert_eq!(chunk.id(), ids[index]);
+        assert_eq!(chunk.bytes(), [ch as u8]);
         assert!(!tui.terminal_output(&mut app, chunk));
     }
-    let rect = tui
-        .hits
+    let rect = tui.hits()
         .targets
         .iter()
         .find(|(_, command)| matches!(command, Command::Activate(id, Some(naive_client::ItemId::Integer(0))) if app.panels.get(*id).is_some_and(|panel| panel.local_key() == Some("tabs"))))
@@ -410,18 +409,11 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
     let edit = next(&mut tui, &mut app).await.unwrap();
     runtime.update(&mut app, Msg::Command(edit));
     assert_eq!(app.current().unwrap().draft, "axb");
-    tui.terminal_output(
-        &mut app,
-        TerminalOutput {
-            id: ids[0],
-            bytes: vec![],
-        },
-    );
-    assert_eq!(tui.terminals.children.len(), 1);
+    tui.terminal_output(&mut app, TerminalOutput::new(ids[0], vec![]));
+    assert_eq!(tui.terminal_children().len(), 1);
     assert_eq!(app.terminal_windows().count(), 1);
     assert!(
-        tui.terminals
-            .children
+        tui.terminal_children()
             .contains_key(&ResourceId::Terminal(ids[1]))
     );
 }
@@ -557,11 +549,17 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
     tui.open_terminal(&mut app, spec, placement, None, output);
     tui.draw(&mut app, &mut runtime);
     let ready = rx.recv().await.unwrap();
-    let id = ready.id;
+    let id = ready.id();
     tui.terminal_output(&mut app, ready);
 
     let panel = app.panel();
-    let area = tui.hits.panels.iter().find(|(p, _)| *p == panel).unwrap().1;
+    let area = tui
+        .hits()
+        .panels
+        .iter()
+        .find(|(p, _)| *p == panel)
+        .unwrap()
+        .1;
     let mouse = |kind, column, row| {
         Event::Mouse(MouseEvent {
             kind,
@@ -593,7 +591,7 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
             echo = rx.recv() => echo.unwrap(),
             command = tui.next_command(&mut app) => panic!("unexpected {command:?}"),
         };
-        assert_eq!(String::from_utf8(echo.bytes).unwrap(), expected);
+        assert_eq!(String::from_utf8(echo.into_bytes()).unwrap(), expected);
     }
     tx.try_send(Input::Event(1, Event::FocusLost)).ok().unwrap();
     assert!(next(&mut tui, &mut app).await.is_none());
@@ -602,7 +600,7 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
     let mut echo = Vec::new();
     while !echo.ends_with(b"x") {
         tokio::select! {
-            chunk = rx.recv() => echo.extend(chunk.unwrap().bytes),
+            chunk = rx.recv() => echo.extend(chunk.unwrap().into_bytes()),
             command = tui.next_command(&mut app) => {
                 assert!(command.is_none());
                 tui.draw(&mut app, &mut runtime);
@@ -617,9 +615,9 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
     runtime.update(&mut app, Msg::Command(leave));
     let lines: String = (1..100).map(|n| format!("line {n}\r\n")).collect();
     let bytes = lines.into_bytes();
-    tui.terminal_output(&mut app, TerminalOutput { id, bytes });
+    tui.terminal_output(&mut app, TerminalOutput::new(id, bytes));
     tui.draw(&mut app, &mut runtime);
-    assert_eq!(rx.recv().await.unwrap().bytes, b"\x1b[O");
+    assert_eq!(rx.recv().await.unwrap().bytes(), b"\x1b[O");
     let first = |tui: &Tui| -> String {
         let pictures = tui.pictures();
         let picture = pictures.borrow();
@@ -666,11 +664,17 @@ async fn dragging_over_a_program_without_mouse_support_selects_its_unwrapped_lin
             unreachable!()
         };
         let panel = app.panel();
-        let area = tui.hits.panels.iter().find(|(p, _)| *p == panel).unwrap().1;
+        let area = tui
+            .hits()
+            .panels
+            .iter()
+            .find(|(p, _)| *p == panel)
+            .unwrap()
+            .1;
         let width = usize::from(area.width);
         let long = format!("{}  {}界tail", "x".repeat(width - 2), "y".repeat(width - 1));
         let bytes = format!("\x1b[H\x1b[2J{long}\r\nnext\r\n").into_bytes();
-        tui.terminal_output(&mut app, TerminalOutput { id, bytes });
+        tui.terminal_output(&mut app, TerminalOutput::new(id, bytes));
         tui.draw(&mut app, &mut runtime);
         let mouse = |kind, column, row| {
             let event = MouseEvent {
@@ -758,7 +762,7 @@ async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
     let idle = timeout(Duration::from_millis(50), tui.next_command(&mut app)).await;
     assert!(idle.is_err(), "Naive took the key: {idle:?}");
     let echo = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
-    assert_eq!(echo.unwrap().bytes, b"\x08");
+    assert_eq!(echo.unwrap().bytes(), b"\x08");
 
     running(&app, "cat").await;
     press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
@@ -795,7 +799,7 @@ async fn check_maximized_tab(place: bool) {
     app.dispatch(Command::Normal);
     tui.draw(&mut app, &mut runtime);
     let chat = app.panel();
-    let visible = |tui: &Tui| tui.hits.panels.iter().any(|(id, _)| *id == chat);
+    let visible = |tui: &Tui| tui.hits().panels.iter().any(|(id, _)| *id == chat);
     assert!(visible(&tui));
     for ch in if place { "SM" } else { "O" }.chars() {
         key(&tx, KeyCode::Char(ch));
@@ -963,7 +967,7 @@ async fn modified_control_keys_do_not_trigger_normal_or_terminal_bindings() {
         next(&mut tui, &mut app).await,
         Some(Command::ToggleTerminal)
     );
-    assert_eq!(tui.terminals.attaching[&ResourceId::Terminal(14)].len(), 2);
+    assert_eq!(tui.attaching()[&ResourceId::Terminal(14)].len(), 2);
     app.dispatch(Command::Normal);
     assert_eq!(app.mode(), Mode::Normal);
     for extra in [KeyModifiers::SHIFT, KeyModifiers::SUPER] {
@@ -972,7 +976,7 @@ async fn modified_control_keys_do_not_trigger_normal_or_terminal_bindings() {
             KeyModifiers::CONTROL | extra,
         ));
         assert_eq!(
-            input::command(&app, &tui.hits, &mut Default::default(), &event),
+            input::command(&app, tui.hits(), &mut Default::default(), &event),
             None
         );
     }
@@ -1046,8 +1050,8 @@ async fn named_mappings_precede_vim_motions_in_a_nonempty_draft() {
     tui.draw(&mut app, &mut runtime);
     assert_eq!(app.mode(), Mode::Normal);
     assert_eq!(app.panel(), app.panels.prompt());
-    assert!(tui.hits.vim.contains(&app.panel()));
-    let cursor = tui.editors.vim(&app).unwrap().cursor();
+    assert!(tui.hits().vim.contains(&app.panel()));
+    let cursor = tui.editors().vim(&app).unwrap().cursor();
     for code in [KeyCode::Up, KeyCode::Down, KeyCode::Home, KeyCode::End] {
         key(&tx, code);
         assert_eq!(
@@ -1062,7 +1066,7 @@ async fn named_mappings_precede_vim_motions_in_a_nonempty_draft() {
     key(&tx, KeyCode::Left);
     key(&tx, KeyCode::Char('x'));
     assert_eq!(next(&mut tui, &mut app).await, Some(Command::Quit));
-    assert_eq!(tui.editors.vim(&app).unwrap().cursor(), cursor);
+    assert_eq!(tui.editors().vim(&app).unwrap().cursor(), cursor);
     assert_eq!(app.current().unwrap().draft, draft);
     key(&tx, KeyCode::Char('d'));
     assert_eq!(next(&mut tui, &mut app).await, None);

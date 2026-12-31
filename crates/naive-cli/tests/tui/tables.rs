@@ -4,7 +4,6 @@ use super::*;
 use crate::Hits;
 use crossterm::event::{KeyModifiers, MouseEvent};
 use naive_client::{Action, AgentEvent, App, Change, Effect, Msg};
-use naive_ui::Workspace;
 use ratatui::{Terminal, backend::TestBackend};
 
 const AREA: Rect = Rect::new(0, 0, 90, 140);
@@ -49,7 +48,7 @@ impl Reply {
         let mut terminal = Terminal::new(TestBackend::new(AREA.width, AREA.height)).unwrap();
         terminal
             .draw(|frame| {
-                let palette = crate::palette::Palette(self.ui.theme());
+                let palette = Palette(self.ui.theme());
                 let panes = self.ui.compose(&mut self.app, width, AREA.height);
                 let pane = panes
                     .iter()

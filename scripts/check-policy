@@ -53,16 +53,23 @@ GRAMMARS = {
 EDGES = {
     "core": set(),
     "pty": set(),
-    "backend": {"core"},
+    "lua": set(),
+    "process": set(),
+    "media": {"core"},
+    "vt": {"core", "pty"},
+    "backend": {"core", "lua", "media", "process"},
     "client": {"core"},
     "mcp": {"core"},
     "protocol": {"core"},
     "store": {"core"},
     "ui": {"client"},
-    "runtime": {"backend", "client", "protocol", "ui"},
-    "tui": {"client", "pty", "ui"},
+    "runtime": {"backend", "client", "lua", "media", "protocol", "ui"},
+    "tui": {"client", "pty", "ui", "vt"},
     "remote": set(),
-    "cli": {"remote", "protocol", "pty", "backend", "client", "core", "mcp", "runtime", "store", "tui"},
+    "cli": {
+        "backend", "client", "core", "lua", "mcp", "media", "process", "protocol",
+        "pty", "remote", "runtime", "store", "tui", "vt",
+    },
 }
 
 
@@ -78,8 +85,6 @@ def check_graph(packages):
             if dep["name"] not in workspace:
                 continue
             target = dep["name"].removeprefix("naive-")
-            if (name, target, dep["kind"]) == ("tui", "runtime", "dev"):
-                continue
             if target not in EDGES[name]:
                 yield f"{path}: {name} cannot depend on {target} ({dep['kind'] or 'normal'})"
 

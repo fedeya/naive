@@ -206,7 +206,7 @@ fn secondary_split_draft_reports_its_vim_mode_to_lua() {
         let mut editors = Editors::default();
         let event = Event::Key(KeyEvent::from(KeyCode::Char(key)));
         let editor = editors.vim_for(app, draft).unwrap();
-        if let Some(crate::editor::Edit::Changed(command)) = editor.handle(app, &hits, &event) {
+        if let Some(crate::Edit::Changed(command)) = editor.handle(app, &hits, &event) {
             app.dispatch(command);
         }
         let (_, lines) = screen.render_with_editors(120, &mut editors);
@@ -678,7 +678,7 @@ async fn spinner_wakes_a_silent_turn_and_stops_when_it_finishes() {
     use tokio::time::{Duration, timeout};
     let (mut app, mut runtime, mut tui, _send) = scrolling_tui(24).await;
     let run = app.current().unwrap().active_turn().unwrap().id;
-    assert!(tui.hits.redraw_at.is_some());
+    assert!(tui.hits().redraw_at.is_some());
     assert_eq!(
         timeout(Duration::from_secs(1), tui.next_command(&mut app))
             .await
@@ -686,13 +686,13 @@ async fn spinner_wakes_a_silent_turn_and_stops_when_it_finishes() {
         None
     );
     tui.draw(&mut app, &mut runtime);
-    assert!(tui.hits.redraw_at.is_some());
+    assert!(tui.hits().redraw_at.is_some());
     runtime.update(
         &mut app,
         Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
     );
     tui.draw(&mut app, &mut runtime);
-    assert!(tui.hits.redraw_at.is_none());
+    assert!(tui.hits().redraw_at.is_none());
 }
 
 #[tokio::test]
@@ -707,10 +707,10 @@ async fn spinner_keeps_redrawing_behind_an_open_dialog() {
     let command = tui.next_command(&mut app).await.unwrap();
     runtime.update(&mut app, Msg::Command(command));
     tui.draw(&mut app, &mut runtime);
-    assert!(tui.hits.dialog.is_some());
-    assert!(tui.hits.targets.is_empty());
-    assert!(tui.hits.panels.is_empty());
-    assert!(tui.hits.redraw_at.is_some());
+    assert!(tui.hits().dialog.is_some());
+    assert!(tui.hits().targets.is_empty());
+    assert!(tui.hits().panels.is_empty());
+    assert!(tui.hits().redraw_at.is_some());
     assert_eq!(
         timeout(Duration::from_secs(1), tui.next_command(&mut app))
             .await
@@ -718,15 +718,15 @@ async fn spinner_keeps_redrawing_behind_an_open_dialog() {
         None
     );
     tui.draw(&mut app, &mut runtime);
-    assert!(tui.hits.dialog.is_some());
-    assert!(tui.hits.redraw_at.is_some());
+    assert!(tui.hits().dialog.is_some());
+    assert!(tui.hits().redraw_at.is_some());
     runtime.update(
         &mut app,
         Msg::Agent(AgentEvent::turn(run, Change::Finished(Outcome::Completed))),
     );
     tui.draw(&mut app, &mut runtime);
-    assert!(tui.hits.dialog.is_some());
-    assert!(tui.hits.redraw_at.is_none());
+    assert!(tui.hits().dialog.is_some());
+    assert!(tui.hits().redraw_at.is_none());
 }
 
 #[test]
@@ -1091,7 +1091,7 @@ fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
                     modifiers: KeyModifiers::NONE,
                 }),
             );
-            let text = super::tests::passive_text(&mut screen.runtime, &mut screen.app);
+            let text = super::view::passive_text(&mut screen.runtime, &mut screen.app);
             assert!(text.contains(&format!("{notice} {width}")), "{x}: {text}");
         }
     }
@@ -1171,7 +1171,7 @@ async fn transcript_scroll_moves_a_half_page_per_keypress() {
         let (mut app, mut runtime, mut tui, send) = scrolling_tui(height).await;
         let start = cursor_row(&mut runtime, &mut app, height);
         let page = tui
-            .hits
+            .hits()
             .scrolls
             .iter()
             .find(|(id, _)| *id == app.panel())
@@ -1522,7 +1522,7 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
         (click(dialog.x + 3, dialog.y + 1), true),
         (click(2, 2), false),
     ] {
-        super::tests::float_event(
+        super::view::float_event(
             &mut screen.app,
             &mut screen.runtime,
             &mut Editors::default(),
@@ -2252,9 +2252,9 @@ async fn slash_menu_completes_the_draft_before_running_a_command() {
             assert!(update.effects.is_empty());
         }
         tui.draw(app, &mut runtime);
-        !tui.hits.passive_views.is_empty()
+        !tui.hits().passive_views.is_empty()
             && tui
-                .hits
+                .hits()
                 .passive_views
                 .iter()
                 .any(|v| v.click_at(Position::new(v.area.x, v.area.y)).is_some())
@@ -2306,7 +2306,7 @@ async fn slash_menu_mouse_scroll_and_click_route_through_tui() {
         let update = runtime.update(app, Msg::Command(cmd));
         assert!(update.effects.is_empty());
         tui.draw(app, &mut runtime);
-        tui.hits
+        tui.hits()
             .passive_views
             .iter()
             .find(|v| v.click_at(Position::new(v.area.x, v.area.y)).is_some())
@@ -2417,7 +2417,7 @@ fn slash_menu_renders_clickable_rows_above_the_prompt() {
 #[tokio::test]
 async fn passive_views_block_covered_clicks_and_keep_the_keyboard_focus() {
     let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
-    let panels = tui.hits.panels.clone();
+    let panels = tui.hits().panels.clone();
     let focus = app.panel();
     runtime
         .run_action(
@@ -2430,9 +2430,9 @@ async fn passive_views_block_covered_clicks_and_keep_the_keyboard_focus() {
         )
         .unwrap();
     tui.draw(&mut app, &mut runtime);
-    assert_eq!(panels, tui.hits.panels);
-    assert_eq!(tui.hits.passive.len(), 1);
-    assert_eq!(tui.hits.passive[0].area, Rect::new(0, 1, 24, 1));
+    assert_eq!(panels, tui.hits().panels);
+    assert_eq!(tui.hits().passive.len(), 1);
+    assert_eq!(tui.hits().passive[0].area, Rect::new(0, 1, 24, 1));
     send(Event::Mouse(MouseEvent {
         column: 5,
         row: 1,
@@ -3773,8 +3773,8 @@ fn failing_layout_renders_the_core_notice_in_the_emergency_row() {
 fn plugin_vim_input_edits_its_local_buffer_and_leaves_the_draft_alone() {
     let (mut screen, mut tui, panel) = notes_editor("");
     assert_ne!(panel, screen.app.panels.prompt());
-    assert!(tui.hits.vim.contains(&panel));
-    assert!(tui.hits.vim.contains(&screen.app.panels.prompt()));
+    assert!(tui.hits().vim.contains(&panel));
+    assert!(tui.hits().vim.contains(&screen.app.panels.prompt()));
     notes_keys(&mut screen, &mut tui, "界b\x1bx");
     assert_eq!(screen.app.mode(), Mode::Normal);
     assert_eq!(screen.app.current().unwrap().draft, "");
@@ -3806,9 +3806,10 @@ fn notes_editor(draft: &str) -> (Screen, Tui, PanelId) {
     "#,
     );
     let mut tui = Tui::new(tokio::sync::mpsc::channel(1).1);
-    tui.hits = screen.render_with_editors(80, &mut tui.editors).0;
+    let hits = screen.render_with_editors(80, tui.editors()).0;
+    tui.set_hits(hits);
     let panel = tui
-        .hits
+        .hits()
         .panels
         .iter()
         .map(|p| p.0)
@@ -3835,12 +3836,12 @@ fn notes_keys(screen: &mut Screen, tui: &mut Tui, keys: &str) -> String {
             KeyCode::Char(ch)
         };
         if let crate::Dispatch::Return(Some(cmd)) =
-            tui.handle_editor_or_keymap(&mut screen.app, Event::Key(KeyEvent::from(code)))
+            tui.dispatch_key(&mut screen.app, Event::Key(KeyEvent::from(code)))
         {
             screen.runtime.update(&mut screen.app, Msg::Command(cmd));
         }
-        let (hits, lines) = screen.render_with_editors(80, &mut tui.editors);
-        tui.hits = hits;
+        let (hits, lines) = screen.render_with_editors(80, tui.editors());
+        tui.set_hits(hits);
         assert_eq!(screen.app.panel(), panel);
         frame = lines.join("\n");
     }
@@ -3869,7 +3870,7 @@ fn local_repeat_replays_multiline_edits() {
     let (mut screen, mut tui, _) = notes_editor("");
     notes_keys(&mut screen, &mut tui, "first\x1boabc\x1b.");
     assert_eq!(
-        tui.editors.vim(&screen.app).unwrap().text(),
+        tui.editors().vim(&screen.app).unwrap().text(),
         "first\nabc\nabc"
     );
 }
@@ -3917,9 +3918,9 @@ fn local_vim_mapping_expands_keys_into_the_focused_panel() {
     screen.lua(r#"naive.keymap.set("n", "Q", "ciwnew")"#);
     let frame = notes_keys(&mut screen, &mut tui, "old\x1bQ");
     assert!(frame.contains("Notes-insert"), "{frame}");
-    assert_eq!(tui.editors.vim(&screen.app).unwrap().text(), "new");
+    assert_eq!(tui.editors().vim(&screen.app).unwrap().text(), "new");
     notes_keys(&mut screen, &mut tui, "\x1bu");
-    assert_eq!(tui.editors.vim(&screen.app).unwrap().text(), "old");
+    assert_eq!(tui.editors().vim(&screen.app).unwrap().text(), "old");
     assert_eq!(screen.app.current().unwrap().draft, "keep draft");
 }
 
@@ -3929,7 +3930,7 @@ fn named_mapping_precedes_local_vim_motion() {
     screen.lua(r#"naive.keymap.set("n", "<Up>", "<Cmd>quit<CR>")"#);
     notes_keys(&mut screen, &mut tui, "notes\x1b");
     assert!(matches!(
-        tui.handle_editor_or_keymap(&mut screen.app, Event::Key(KeyEvent::from(KeyCode::Up))),
+        tui.dispatch_key(&mut screen.app, Event::Key(KeyEvent::from(KeyCode::Up))),
         crate::Dispatch::Return(Some(Command::Quit))
     ));
 }
