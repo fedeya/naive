@@ -62,7 +62,7 @@ app:feed("<CR>")
 assert(app:screen():match("^  ‹ "), app:screen())
 app:feed("s")
 assert(cursor() == "settled 1", cursor())
-assert(app:screen():find("Fix the parser +alpha"), app:screen())
+assert(app:screen():find("Fix the parser[^\n]*\n    alpha"), app:screen())
 app:feed("-")
 assert(app:screen():match("^  Sessions  2"), app:screen())
 app:feed("s")
@@ -88,7 +88,7 @@ for _, split in ipairs({ false, true }) do
   end
   reader:notify("approval", { session = 2, text = "Run tests?" })
   local screen = reader:screen()
-  assert(screen:find("Update billing[^\n]*\n[^\n]*Working  2[^\n]*\n[^\n]*! Run tests"), screen)
+  assert(screen:find("Update billing[^\n]*\n    Project root[^\n]*\n[^\n]*Working  2[^\n]*\n[^\n]*! Run tests"), screen)
   if split then assert(screen:match("^[^\n]*\n  ! Run tests"), screen) end
   reader:feed(split and "[s" or "]s")
   assert(reader:inspect().session == (split and 1 or 2), reader:screen())
@@ -107,7 +107,7 @@ family:lua([[
 family:feed("<Esc><C-h>")
 assert(not family:screen():find("Test parser", 1, true), family:screen())
 family:notify("approval", { session = 3, text = "Run tests?" })
-assert(family:screen():find("● Fix parser[^\n]*\n    ↳ ! Test parser[^\n]*\n  ● Review docs"), family:screen())
+assert(family:screen():find("● Fix parser[^\n]*\n    Project root[^\n]*\n    ↳ ! Test parser[^\n]*\n        Project root[^\n]*\n  ● Review docs"), family:screen())
 family:feed("]s")
 assert(family:inspect().session == 3, family:screen())
 

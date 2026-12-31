@@ -179,6 +179,7 @@ pub(super) struct Item {
     pub gap: u8,
     pub padding_top: u8,
     pub padding_bottom: u8,
+    pub below: Box<[Span]>,
     pub code: bool,
     pub code_block: Option<Arc<naive_ui::CodeBlock>>,
     pub group: Option<Arc<str>>,
@@ -195,6 +196,10 @@ pub(super) struct Item {
 }
 
 impl Item {
+    pub fn trailing_rows(&self) -> usize {
+        usize::from(self.padding_bottom) + usize::from(!self.below.is_empty())
+    }
+
     /// Compare content settings independently of decorative spacing.
     pub fn same_settings(&self, other: &Self) -> bool {
         let Self {
@@ -213,6 +218,7 @@ impl Item {
             gap: _,
             padding_top: _,
             padding_bottom: _,
+            below: _,
             code,
             code_block,
             group: _,
@@ -385,6 +391,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
     let gap = t.get::<Option<u8>>("gap")?.unwrap_or_default();
     let padding_top = t.get::<Option<u8>>("padding_top")?.unwrap_or_default();
     let padding_bottom = t.get::<Option<u8>>("padding_bottom")?.unwrap_or_default();
+    let below = decoration(t.get("below")?)?.into_boxed_slice();
     if let Some(markdown) = t.get::<Option<mlua::LuaString>>("markdown_table")? {
         if t.contains_key("lines")?
             || t.contains_key("gutter")?
@@ -402,6 +409,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         {
             let old = &store.items[i];
             if old.parent == parent
+                && old.below == below
                 && (old.gap, old.padding_top, old.padding_bottom)
                     == (gap, padding_top, padding_bottom)
                 && old.table.as_ref().is_some_and(|b| {
@@ -420,6 +428,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             gap,
             padding_top,
             padding_bottom,
+            below,
             code: false,
             code_block: None,
             group: None,
@@ -570,6 +579,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         gap,
         padding_top,
         padding_bottom,
+        below,
         id: id(&t)?.into(),
         table: None,
         lines,

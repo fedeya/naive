@@ -228,7 +228,7 @@ for i = 1, 9 do
 end
 sessions:feed("<Esc><C-h>")
 for _, step in ipairs {
-  { "G", 1 }, { "gg", 9 }, { "<C-d>", 5 }, { "<C-f>", 1 }, { "<C-u>", 5 },
+  { "G", 1 }, { "gg", 9 }, { "<C-d>", 7 }, { "<C-f>", 3 }, { "<C-u>", 5 },
   { "<C-b>", 9 }, { "j", 8 }, { "k", 9 }, { "G", 1 },
 } do
   sessions:feed(step[1])

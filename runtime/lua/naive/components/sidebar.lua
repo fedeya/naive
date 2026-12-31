@@ -6,6 +6,7 @@ local schedules = require("naive.schedules")
 local organize = require("naive.sessions")
 local projects = require("naive.projects")
 local rows = require("naive.session_rows")
+local branches = require("naive.components.sidebar_branches")
 local terminals = require("naive.terminals")
 
 ---@param list Naive.SidebarFilter[]
@@ -81,6 +82,7 @@ return function(ctx)
   local show_project = not filter and #plan.projects > 1
   local dupes = show_project and duplicate_labels(plan.projects) or nil
 
+  local checkouts = not show_project and branches(filter or plan.projects[1]) or nil
   local list = { filter = filter, projects = plan.projects }
   for _, section in ipairs(plan.sections) do
     local folded = section.target and organize.folded(section.target)
@@ -93,12 +95,11 @@ return function(ctx)
         local count = counts[session.id]
         local row = rows.session(session, {
           right = details(session, count),
+          branches = checkouts,
           project_labels = dupes,
           sessions = ctx.sessions,
         })
-        if not show_project then
-          row.min_text = count and count > 0 and #row.right == 1 and 4 or 12
-        end
+        if count and count > 0 and #row.right == 1 then row.min_text = 4 end
         list[#list + 1] = row
       end
     end

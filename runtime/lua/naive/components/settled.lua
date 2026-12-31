@@ -1,5 +1,6 @@
 local ui = require("naive.ui")
 local organize = require("naive.sessions")
+local branches = require("naive.components.sidebar_branches")
 local rows = require("naive.session_rows")
 
 ---@param sessions Naive.Session[]
@@ -30,22 +31,16 @@ return function(ctx)
   local section = organize.settled
   local folded = organize.folded(section)
   local list = { filter = plan.filter, rows.heading("section", section, ui.span(section.name, "muted"), #settled) }
-  local labels = several and not plan.filter and dupes or nil
-  local height = 1
+  local labels = several and dupes or nil
+  local checkouts = not several and branches(plan.projects[1]) or nil
   for _, session in ipairs(settled) do
     if session.active or not folded then
-      local right
-      if several and plan.filter then
-        local _, label = organize.group(session)
-        right = { rows.project_tag(session, dupes[label]) }
-      end
-      local row = rows.session(session, { sessions = ctx.sessions, project_labels = labels, right = right })
-      if not row.subtitle then row.min_text = 14 end
-      height = height + (row.subtitle and 2 or 1)
-      list[#list + 1] = row
+      list[#list + 1] = rows.session(session, {
+        sessions = ctx.sessions, project_labels = labels, branches = checkouts,
+      })
     end
   end
   return (rows.mount(ctx, "settled", list, {
-    title = "Settled", height = math.min(height, math.max(1, ctx.height // 3)),
+    title = "Settled", height = math.min(1 + 2 * (#list - 1), math.max(1, ctx.height // 3)),
   }))
 end

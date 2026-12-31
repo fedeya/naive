@@ -82,7 +82,7 @@ end
 t.describe("Sidebar", function()
   t.it("stays flat without project tags when there is only one project", function(app)
     local lines, heading = sidebar(app, { session(1, nil, { active = true }), session(2) }, 1)
-    t.eq({ 2, 1 }, ids(lines))
+    t.eq({ 2, 2, 1, 1 }, ids(lines))
     t.eq("  Sessions  2", heading)
     for _, line in ipairs(lines) do
       assert(not line[2]:find("work", 1, true), line[2])
@@ -107,7 +107,7 @@ t.describe("Sidebar", function()
   t.it("stays flat while a mounted computer has no sessions yet", function(app)
     app:mount("studio")
     t.eq(
-      { 1 },
+      { 1, 1 },
       ids((sidebar(app, { session(1, nil, { active = true }) }, 1)))
     )
   end)
@@ -135,7 +135,7 @@ t.describe("Sidebar", function()
     app:feed("[s")
     t.eq(nil, app:current().host)
     app:feed("]p")
-    t.eq({ remote }, app:list_ids("sessions"))
+    t.eq({ remote, remote }, app:list_ids("sessions"))
   end)
 end)
 
@@ -146,11 +146,11 @@ t.it("clears a remote project filter once that project has no open sessions", fu
   act(app, function()
     require("naive.sessions").root("studio:work")
   end)
-  t.eq({ remote }, app:list_ids("sessions"))
+  t.eq({ remote, remote }, app:list_ids("sessions"))
   act(app, function()
     naive.sessions.set_stage(remote, "settled")
   end)
-  t.eq({ 2, 1 }, app:list_ids("sessions"))
+  t.eq({ 2, 2, 1, 1 }, app:list_ids("sessions"))
 end)
 
 t.describe("Status line", function()

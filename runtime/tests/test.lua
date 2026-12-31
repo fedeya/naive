@@ -112,8 +112,16 @@ end
 ---@return integer[]
 function M.sessions(app, key)
   local ids = {}
-  for _, id in ipairs(app:list_ids(key or "sessions")) do
-    if type(id) == "number" then ids[#ids + 1] = id end
+  local lines = app:list_ids(key or "sessions")
+  local i = 1
+  while i <= #lines do
+    local id = lines[i]
+    if type(id) == "number" then
+      M.eq(id, lines[i + 1])
+      ids[#ids + 1] = id
+      i = i + 1
+    end
+    i = i + 1
   end
   return ids
 end

@@ -90,7 +90,7 @@ impl PartialEq for Ready {
 }
 
 fn gap(item: &Item, source: &mut Document, rows: &mut Vec<Row>) {
-    for _ in 0..item.padding_bottom {
+    for _ in 0..item.trailing_rows() {
         let line = source.lines() - 1;
         source.append_filler();
         rows.push(Row {

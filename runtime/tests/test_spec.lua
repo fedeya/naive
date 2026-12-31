@@ -14,7 +14,7 @@ end)
 
 t.it("refreshes the sidebar when opening another project", function(app)
   app:open("/a")
-  t.eq({ 1 }, app:list_ids("sessions"))
+  t.eq({ 1, 1 }, app:list_ids("sessions"))
   app:open("/b")
   t.eq({ 2, 2, 1, 1 }, app:list_ids("sessions"))
 end)

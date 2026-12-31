@@ -191,7 +191,7 @@ The sidebar shows your open sessions in a single flat list ordered by what needs
 
 When you have several projects open, each session shows its title on the first line and its project on the second, with PRs and other details on the right. [Mounted computers](remote.md#work-with-several-computers) use a distinct color and show `@host` when project names match. Conflicting PRs (`#42!`) take priority over routine details. Click either line to open the session. The cursor moves one session at a time and copying a session takes its title.
 
-With one project open or a project filter active, sessions use one line. **Settled** includes sessions from every project even while filtering, so it keeps compact project tags in the filtered view.
+With one project open or a filter active, the second line shows the branch. When Git has no branch for that directory, it shows the directory name or `Project root`. The sidebar queries Git once per project every five seconds while showing branches. Set `naive.g.statusline_git = false` to disable Git checks in both the sidebar and the status line. **Settled** still includes every project while filtering, so it keeps project names when the workspace spans several projects.
 
 When a turn ends with work pending, look above the prompt for what the agent is waiting for. Click a task or session to open its conversation, or click a PR to open its review. The footer updates as results arrive and clears when work resumes. A [PR watch](agent-tools.md#watch-a-pull-request) can continue after the agent delivers its result, so it appears in the footer without keeping the session under **Working**.
 

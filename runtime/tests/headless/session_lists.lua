@@ -337,3 +337,35 @@ do
   app:feed("-")
   expect(app, "4")
 end
+
+do
+  local app = client()
+  app:lua([[
+    naive.sessions.create({ project = "/work/alpha", cwd = "/trees/feature one" })
+    local system = naive.host.system
+    queries = 0
+    naive.host.system = function(cmd, opts, ...)
+      if cmd[2] ~= "worktree" then return system(cmd, opts, ...) end
+      assert(opts.cwd == "/work/alpha" and table.concat(cmd, " ") == "git worktree list --porcelain -z")
+      queries = queries + 1
+      return { code = 0, stdout = "worktree /work/alpha\0branch refs/heads/main\0\0"
+        .. "worktree /trees/feature one\0branch refs/heads/feature/parser\0\0" }
+    end
+  ]])
+  app:submit("Review changes")
+  app:notify("reply", { session = 5, text = "Done" })
+  app:feed("<Esc><C-h>")
+  app:wait(50)
+  app:lua("assert(queries == 0)")
+  app:feed(".")
+  app:wait(50)
+  local screen = app:screen()
+  assert(screen:find("Review changes[^\n]*\n    feature/parser"), screen)
+  assert(screen:find("Run the tests[^\n]*\n    main"), screen)
+  app:lua("assert(queries == 1)")
+  app:feed("-")
+  assert(app:screen():find("Review changes[^\n]*\n    alpha"), app:screen())
+  app:lua("naive.g.statusline_git = false")
+  app:feed(".")
+  assert(app:screen():find("Review changes[^\n]*\n    feature one"), app:screen())
+end

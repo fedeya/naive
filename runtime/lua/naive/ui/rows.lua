@@ -167,13 +167,13 @@ local function fit(row, columns)
   end
   local text = clip(content, math.max(1, room))
   local used = width(prefix) + width(text) + width(trail) + edge
+  local below
   if row.subtitle then
-    local line = { ui.span((" "):rep(width(prefix))) }
-    table.move(text, 1, #text, 2, line)
-    trail = table.move(trail, 1, #trail, #line + 1, line)
+    below = { ui.span((" "):rep(width(prefix))) }
+    table.move(text, 1, #text, 2, below)
     text = clip(title, math.max(1, columns - width(prefix) - 1))
   end
-  return prefix, text, { trail = trail, right = right, used = used, background = row.background }
+  return prefix, text, { below = below, trail = trail, right = right, used = used, background = row.background }
 end
 
 ---@param out string[]
@@ -205,13 +205,14 @@ function View:publish(widths)
   for i, row in ipairs(rows) do
     local prefix, text, look = fit(row, columns)
     items[i] = {
-      id = row.id, padding_bottom = row.subtitle and 1 or 0,
+      id = row.id, below = look.below,
       lines = { { id = "row", spans = text, prefix = #prefix > 0 and prefix or nil, version = row.copy } },
     }
     by_id[row.id], looks[row.id] = row, look
     seen[#seen + 1] = (row.subtitle and "2" or "1") .. row.id .. "\1" .. (row.copy or "\2")
     describe(seen, prefix)
     describe(seen, text)
+    if look.below then describe(seen, look.below) end
   end
   local content = table.concat(seen, "\3")
   if content ~= self.content then
@@ -261,7 +262,6 @@ function View:document(rows, opts)
   local reader, navigate, on_present = opts.reader or opts.key, opts.navigate, opts.on_present
   opts.reader, self.latest, self.stale = nil, rows, true
   opts.buffer, opts.prepare, opts.decorate, opts.export_lines = self.buffer, self.prepare, self.decorate, self.export
-  opts.focus_item = true
   if opts.activate_on_click == nil then
     opts.activate_on_click = true
   end
