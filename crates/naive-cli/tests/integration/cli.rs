@@ -85,6 +85,31 @@ fn doctor_uses_the_selected_configuration_and_its_lua_directory() {
 }
 
 #[test]
+fn doctor_loads_each_backend_module_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("naive/lua")).unwrap();
+    fs::write(
+        dir.join("naive/init.lua"),
+        r#"naive.backends.register("sample", "sample")"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("naive/lua/sample.lua"),
+        r#"
+        local log = assert(io.open("loads", "a"))
+        log:write("loaded\n")
+        log:close()
+        return { command = { "sh" }, connect = function() error("unexpected connect") end }
+    "#,
+    )
+    .unwrap();
+    let report = naive(dir, &["doctor"], 0);
+    assert!(report.contains("Backend sample"));
+    assert_eq!(fs::read_to_string(dir.join("loads")).unwrap(), "loaded\n");
+}
+
+#[test]
 fn doctor_lists_bundled_modules_that_a_plugin_directory_replaces() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

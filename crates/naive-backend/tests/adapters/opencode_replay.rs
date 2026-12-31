@@ -3,7 +3,7 @@ use super::{
     Output, Protocol,
     replay::{TALL_PNG, WIDE_PNG},
 };
-use crate::{Provider, process};
+use super::{connect as open, process};
 use naive_core::{
     Action, AgentEvent, ConversationRef, ItemStatus, Outcome, Record, Response, Status, Workspace,
 };
@@ -18,14 +18,7 @@ fn provider(name: &str) -> Protocol {
 }
 
 fn provider_with_flags(name: &str, flags: std::collections::BTreeMap<String, bool>) -> Protocol {
-    let p = Protocol::new(&Provider {
-        name: name.into(),
-        module: format!("naive.backends.{name}"),
-        path: String::new(),
-        dirs: Vec::new(),
-        flags,
-    })
-    .unwrap();
+    let p = open(name, format!("naive.backends.{name}"), String::new(), flags).unwrap();
     assert!(p.ready() && p.command.is_none() && p.capabilities.steer);
     p
 }

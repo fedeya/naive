@@ -15,18 +15,14 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
     sync::{mpsc, oneshot},
-    time::{Duration, sleep, timeout},
+    time::{sleep, timeout},
 };
 
 use crate::projects;
+use naive_process::{GRACE, Group, LIMIT};
 
-/// The most output to keep in memory for one stream.
-const LIMIT: usize = 16 << 20;
 /// The UI cannot wait for a slow child to drain its pipe.
 const INPUT_QUEUE: usize = 64;
-/// How long a process has to exit after a polite request.
-const GRACE: Duration = Duration::from_secs(2);
-
 type Events = mpsc::Sender<(u64, ProcessEvent)>;
 
 struct Handle {
@@ -167,7 +163,7 @@ impl Job {
                 status = exit => {
                     let status = status?;
                     if status.code().is_some() {
-                        group.0 = None;
+                        group.disarm();
                     }
                     return Ok(status);
                 }
@@ -304,44 +300,10 @@ impl Processes {
 async fn spawn_group(mut command: Command) -> io::Result<(Group, Child)> {
     #[cfg(unix)]
     command.process_group(0);
-    tokio::task::spawn_blocking(move || command.spawn().map(|child| (Group(child.id()), child)))
-        .await?
-}
-
-/// The process and its descendants. They end together unless disarmed.
-struct Group(Option<u32>);
-
-impl Group {
-    #[cfg(unix)]
-    fn pid(&self) -> io::Result<rustix::process::Pid> {
-        self.0
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(rustix::process::Pid::from_raw)
-            .ok_or_else(|| io::Error::other("Missing child PID"))
-    }
-
-    #[cfg(unix)]
-    fn signal(&self, signal: rustix::process::Signal) {
-        if let Ok(id) = self.pid() {
-            let _ = rustix::process::kill_process_group(id, signal);
-        }
-    }
-
-    fn terminate(&self) {
-        #[cfg(unix)]
-        self.signal(rustix::process::Signal::TERM);
-    }
-
-    fn kill(&self) {
-        #[cfg(unix)]
-        self.signal(rustix::process::Signal::KILL);
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        self.kill();
-    }
+    tokio::task::spawn_blocking(move || {
+        command.spawn().map(|child| (Group::new(child.id()), child))
+    })
+    .await?
 }
 
 /// A registered tool runs away from the workspace thread. Closing the MCP
@@ -426,7 +388,7 @@ async fn execute(
         .current_dir(&cwd)
         .envs(spec.env)
         .stdin(match &spec.stdin {
-            Some(ProcessInput::File(path)) => naive_backend::file_stdin(cwd.join(path)).await?,
+            Some(ProcessInput::File(path)) => naive_process::file_stdin(cwd.join(path)).await?,
             Some(_) => Stdio::piped(),
             None => Stdio::null(),
         })
@@ -503,7 +465,7 @@ async fn execute(
             }
         }
     };
-    group.0 = None;
+    group.disarm();
     Ok(ProcessResult {
         code: status.code(),
         signal: signal(status),
@@ -566,6 +528,7 @@ async fn read(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn tool_program_uses_the_calling_checkout_and_literal_arguments() {

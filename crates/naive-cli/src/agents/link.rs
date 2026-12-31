@@ -184,7 +184,7 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
 async fn receive(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> io::Result<Reply> {
     while let Some(reply) = wire::receive(stream).await? {
         match reply {
-            Reply::Image(header) => naive_backend::receive_image(*header, stream).await?,
+            Reply::Image(header) => naive_media::receive_image(*header, stream).await?,
             other => return Ok(other),
         }
     }
@@ -686,7 +686,7 @@ impl Reader {
             }
             Reply::CheckImages(mut keys) => {
                 if let Some(out) = self.out.upgrade() {
-                    keys.retain(|key| naive_backend::reuse_image(key));
+                    keys.retain(|key| naive_media::reuse_image(key));
                     let _ = out.send(Request::CachedImages(keys));
                 }
                 return;

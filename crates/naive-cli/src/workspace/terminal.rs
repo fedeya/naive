@@ -1,7 +1,7 @@
 use super::*;
 use naive_protocol::{Terminal, TerminalExit, TerminalSize, TerminalSnapshot};
 use naive_pty::{PtyEvent, PtyExitStatus, PtyHost, PtySize, PtySpec};
-use naive_tui::Responder;
+use naive_vt::Responder;
 use std::{path::PathBuf, sync::Arc};
 
 pub fn grid(size: TerminalSize) -> PtySize {

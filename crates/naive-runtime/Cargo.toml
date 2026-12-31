@@ -9,6 +9,8 @@ publish.workspace = true
 live-lua = []
 
 [dependencies]
+naive-lua.workspace = true
+naive-media.workspace = true
 tokio.workspace = true
 ignore.workspace = true
 nucleo-matcher.workspace = true

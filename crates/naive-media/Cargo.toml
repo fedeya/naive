@@ -1,0 +1,20 @@
+[package]
+name = "naive-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+naive-core.workspace = true
+mlua.workspace = true
+base64.workspace = true
+blake3 = "1"
+fast_image_resize.workspace = true
+image.workspace = true
+imagesize.workspace = true
+resvg.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

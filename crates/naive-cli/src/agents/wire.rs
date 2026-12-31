@@ -168,7 +168,7 @@ pub enum Reply {
     /// One batch per live event. Replay never waits for a cache check.
     CheckImages(Vec<String>),
     /// Followed by exactly the PNG and source bytes declared in the header.
-    Image(Box<naive_backend::ImageHeader>),
+    Image(Box<naive_media::ImageHeader>),
     /// The state is complete. Events follow.
     Ready,
     Capabilities(String, Capabilities),

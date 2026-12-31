@@ -20,10 +20,11 @@ use tokio::{
 
 use crate::{
     Provider, Registry,
-    process::{Group, Processes},
+    process::Processes,
     protocol::{Output, Protocol, TimerRequest},
-    runtimepath::Sources,
 };
+use naive_lua::runtimepath::Sources;
+use naive_process::Group;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 

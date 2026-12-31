@@ -1028,7 +1028,7 @@ impl Client {
                 tui.feed_terminal(app, id, vec![]);
             }
             E::CheckImages(mut keys) => {
-                keys.retain(|k| naive_backend::reuse_image(k));
+                keys.retain(|k| naive_media::reuse_image(k));
                 self.request(C::CachedImages(keys), None)?;
             }
             _ => {}

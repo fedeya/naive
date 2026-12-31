@@ -64,7 +64,7 @@ impl Host {
         })?;
         let api = lua.create_table()?;
         api.set("recording", self.recording.is_some())?;
-        api.set("json", naive_backend::json_api(&lua)?)?;
+        api.set("json", naive_lua::json_api(&lua)?)?;
         lua.globals().set("naive", api.clone())?;
         api.set(
             "headless",

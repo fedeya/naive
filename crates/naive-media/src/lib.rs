@@ -1,6 +1,5 @@
 //! Decode near the provider, so a remote client never needs access to its files.
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, HashMap},
     fs::File,
     io::{BufReader, Cursor, Read},
@@ -12,8 +11,10 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageReader, Limits};
-use mlua::{Lua, Result, Table, UserData, UserDataMethods, Value};
-use tokio::sync::{mpsc, oneshot};
+use mlua::{Lua, Result, Table};
+
+mod viewer;
+pub use viewer::{OriginalImage, decode_image, original_image};
 
 const GRAPHIC_SIZE: (u32, u32) = (1440, 1080);
 const SAMPLE_SIZE: (u32, u32) = (128, 80);
@@ -211,7 +212,7 @@ fn placeholder(lua: &Lua, path: &Path, file: File, color: [u8; 4]) -> Result<Opt
     Ok(Some(result))
 }
 
-pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
+pub fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
     let bytes = if let Some(path) = source.get::<Option<String>>("path")? {
         let path = if let Some(root) = source.get::<Option<String>>("root")? {
             let Ok(root) = Path::new(&root).canonicalize() else {
@@ -248,154 +249,6 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
     preview(&bytes)
         .map(|image| preview_table(lua, &image))
         .transpose()
-}
-
-type Job = Box<dyn FnOnce() + Send>;
-
-/// Wake the same suspendable action on admission and completion.
-/// Build the worker closure only after reserving space, so waiting for a slot
-/// never copies a Lua byte string or creates a second queue of jobs.
-fn enqueue<I: Send + 'static, T: Send + 'static>(
-    lua: &Lua,
-    prepare: impl FnOnce() -> I + 'static,
-    work: fn(I) -> Option<T>,
-    finish: impl Fn(&Lua, T) -> Result<Table> + 'static,
-) -> Result<mlua::Function> {
-    if lua.app_data_ref::<mpsc::Sender<Job>>().is_none() {
-        let (send, mut jobs) = mpsc::channel::<Job>(4);
-        std::thread::Builder::new()
-            .name("image-decoder".into())
-            .spawn(move || {
-                while let Some(job) = jobs.blocking_recv() {
-                    job();
-                }
-            })
-            .map_err(mlua::Error::external)?;
-        lua.set_app_data(send);
-    }
-    let queue = lua.app_data_ref::<mpsc::Sender<Job>>().unwrap().clone();
-    let mut job = Some(Box::pin(async move {
-        let slot = queue.reserve().await.ok()?;
-        let input = prepare();
-        let (tx, rx) = oneshot::channel();
-        slot.send(Box::new(move || {
-            if !tx.is_closed() {
-                let _ = tx.send(work(input));
-            }
-        }));
-        rx.await.ok().flatten()
-    }));
-    lua.create_function_mut(
-        move |lua, (cancel, wake): (bool, Option<mlua::AnyUserData>)| {
-            if cancel {
-                job.take();
-            }
-            let Some(future) = &mut job else {
-                return Ok((true, None));
-            };
-            let wake = wake
-                .as_ref()
-                .map(|w| w.borrow::<std::task::Waker>())
-                .transpose()?;
-            let mut cx =
-                std::task::Context::from_waker(wake.as_deref().unwrap_or(std::task::Waker::noop()));
-            let std::task::Poll::Ready(value) = future.as_mut().poll(&mut cx) else {
-                return Ok((false, None));
-            };
-            job.take();
-            Ok((true, value.map(|value| finish(lua, value)).transpose()?))
-        },
-    )
-}
-
-pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
-    if let Value::Table(source) = source {
-        if let Value::String(graphic) = source.get("graphic")? {
-            let key = graphic.to_string_lossy();
-            return enqueue(
-                lua,
-                move || key,
-                |key| preview(&self::source(&key)?),
-                |lua, entry| preview_table(lua, &entry),
-            );
-        }
-        let path = source.get::<std::path::PathBuf>("path")?;
-        let key = source.get::<Option<String>>("key")?;
-        return enqueue(
-            lua,
-            move || (path, key),
-            |(path, key)| {
-                let file = open(&path)?;
-                if let Some(key) = key.as_deref()
-                    && file_key(&file)? != key
-                {
-                    return None;
-                }
-                let bytes = read(&file)?;
-                if let Some(key) = key.as_deref()
-                    && file_key(&file)? != key
-                {
-                    return None;
-                }
-                preview(&bytes)
-            },
-            |lua, entry| preview_table(lua, &entry),
-        );
-    }
-    let Value::String(bytes) = source else {
-        return Err(mlua::Error::runtime(
-            "Expected image bytes or a thumbnail source",
-        ));
-    };
-    if bytes.as_bytes().len() > MAX_BYTES as usize {
-        return lua.create_function(|_, ()| Ok(true));
-    }
-    enqueue(
-        lua,
-        move || bytes.as_bytes().to_vec(),
-        |bytes| preview(&bytes),
-        |lua, entry| preview_table(lua, &entry),
-    )
-}
-
-/// Decode the source of a thumbnail again without the size limit of previews.
-/// The result owns its pixels, so they never displace previews from the cache.
-pub fn original_image(lua: &Lua, thumbnail: Table) -> Result<mlua::Function> {
-    let Value::String(key) = thumbnail.get("graphic")? else {
-        return lua.create_function(|_, ()| Ok(true));
-    };
-    let key = key.to_string_lossy();
-    enqueue(
-        lua,
-        move || key,
-        |key| original(&key),
-        move |lua, image| {
-            let result = lua.create_table()?;
-            for name in ["width", "height", "columns", "rows", "rgba"] {
-                result.set(name, thumbnail.get::<Value>(name)?)?;
-            }
-            result.set("graphic", OriginalImage(RefCell::new(Some(image))))?;
-            Ok(result)
-        },
-    )
-}
-
-/// Pixels held by Lua until it releases them or drops the handle.
-pub struct OriginalImage(RefCell<Option<(String, Graphic)>>);
-
-impl OriginalImage {
-    pub fn get(&self) -> Option<(String, Graphic)> {
-        self.0.borrow().clone()
-    }
-}
-
-impl UserData for OriginalImage {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("release", |_, image, ()| {
-            image.0.take();
-            Ok(())
-        });
-    }
 }
 
 struct ByteLru<V> {
@@ -787,28 +640,13 @@ fn encode(image: &DynamicImage) -> Option<Graphic> {
     })
 }
 
-pub fn markdown_links(lua: &Lua, text: mlua::LuaString) -> Result<Table> {
-    use pulldown_cmark::{Event, Parser, Tag};
-    let links = lua.create_table()?;
-    let text = text.to_str()?;
-    for (event, range) in Parser::new(&text).into_offset_iter() {
-        if let Event::Start(tag @ (Tag::Link { .. } | Tag::Image { .. })) = event {
-            let link = lua.create_table()?;
-            link.set("image", matches!(tag, Tag::Image { .. }))?;
-            if let Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } = tag {
-                link.set("url", dest_url.as_ref())?;
-            }
-            link.set("offset", range.end)?;
-            links.raw_push(link)?;
-        }
-    }
-    Ok(links)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
+    use mlua::Value;
+    use tokio::sync::mpsc;
+    use viewer::{Job, enqueue};
 
     #[test]
     fn saturated_decoder_waits_for_space_then_finishes_each_request_once() -> Result<()> {

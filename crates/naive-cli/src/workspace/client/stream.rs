@@ -54,7 +54,7 @@ pub(super) async fn drive(
         loop {
             let event = wire::read::<E>(&mut reader).await?;
             if let E::Image(header) = event {
-                naive_backend::receive_image(header, &mut reader).await?;
+                naive_media::receive_image(header, &mut reader).await?;
                 if incoming
                     .send((generation, Incoming::ImageCached))
                     .await
