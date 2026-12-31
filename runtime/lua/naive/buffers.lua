@@ -79,8 +79,8 @@ return function(lent, entry_for)
   end
 
   local hooks, waiting = {}, {}
-  function naive.keymap.after_setup(run)
-    lent.outside_render("naive.keymap.after_setup")
+  function api.after_setup(run)
+    lent.outside_render("naive.buffers.after_setup")
     assert(type(run) == "function")
     local hook = { run = run }
     hooks[#hooks + 1] = hook
@@ -88,7 +88,7 @@ return function(lent, entry_for)
       if data.ready and not data.entry.disposed then run(buffer) end
     end
     return function()
-      lent.outside_render("removing a keymap setup hook")
+      lent.outside_render("removing a buffer setup hook")
       if not hook.run then return end
       hook.run = nil
       for i = 1, #hooks do
@@ -443,7 +443,9 @@ return function(lent, entry_for)
       and not opts.wheel and active.drag_id or serial
     local frame = setmetatable({
       data = data, node = node, cell = opts.cell, native = view, maps = data.maps,
-      decorate = decorations.reader(node.decorate, data.layers, lent.validate_decoration),
+      decorate = node.decorate,
+      decorations = data.layers,
+      decoration_error = data.layers and decorations.report or nil,
       focus_on_click = node.focus_on_click ~= false,
       drag_id = drag_id, replaced = data.replaced, filter = node.filter,
       generation = generation, map_revision = data.map_revision, revision = data.revision,

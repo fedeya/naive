@@ -1,5 +1,31 @@
 local M = {}
 
+local function append_spans(into, value)
+  if type(value) ~= "table" then
+    return value
+  end
+  local result = type(into) == "table" and into or {}
+  if value.text ~= nil then
+    result[#result + 1] = value
+  else
+    for i = 1, #value do
+      result[#result + 1] = value[i]
+    end
+  end
+  return result
+end
+
+local function append_list(into, value)
+  if type(value) ~= "table" then
+    return value
+  end
+  local result = type(into) == "table" and into or {}
+  for i = 1, #value do
+    result[#result + 1] = value[i]
+  end
+  return result
+end
+
 local function merge(base, extra)
   if not extra then
     return base
@@ -9,10 +35,24 @@ local function merge(base, extra)
   end
   local result = {}
   for key, value in pairs(base) do
-    result[key] = value
+    if key == "suffix" or key == "right" then
+      result[key] = append_spans(nil, value)
+    elseif key == "graphics" then
+      result[key] = append_list(nil, value)
+    else
+      result[key] = value
+    end
   end
   for key, value in pairs(extra) do
-    result[key] = value
+    if key == "suffix" or key == "right" then
+      result[key] = append_spans(result[key], value)
+    elseif key == "graphics" then
+      result[key] = append_list(result[key], value)
+    elseif key == "redraw_after" and type(result[key]) == "number" and type(value) == "number" then
+      result[key] = math.min(result[key], value)
+    else
+      result[key] = value
+    end
   end
   return result
 end
@@ -50,40 +90,15 @@ function M.set(data, name, render, opts)
 end
 
 local report = naive.ui.loader(function(_, failure)
-  local layer = failure.layer
-  if not layer.failed then
-    layer.failed = true
-    naive.notify(("Decoration %s failed: %s"):format(layer.name, failure.message), { kind = "error" })
-  end
+  naive.notify(("Decoration %s failed: %s"):format(failure.name, failure.message), { kind = "error" })
 end)
 
-local function provide(layer, validate, style, pos, width, cell)
-  local result = layer.render(pos, width, cell)
-  assert(result == nil or type(result) == "table", "expected a decoration or nil")
-  if result then
-    validate(result)
+function M.report(layer, message)
+  if layer.failed then
+    return
   end
-  return merge(style, result)
-end
-
-function M.reader(base, layers, validate)
-  if not layers then
-    return base
-  end
-  return function(pos, width, cell)
-    local style = base and base(pos, width, cell)
-    for _, layer in ipairs(layers) do
-      if not layer.failed then
-        local ok, result = pcall(provide, layer, validate, style, pos, width, cell)
-        if ok then
-          style = result
-        else
-          report(tostring(layer), { layer = layer, message = tostring(result) })
-        end
-      end
-    end
-    return style
-  end
+  layer.failed = true
+  report(tostring(layer), { name = layer.name, message = message })
 end
 
 return M

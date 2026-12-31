@@ -3522,6 +3522,90 @@ fn document_decorations_measure_the_final_display_row_and_keep_source_positions(
 }
 
 #[test]
+fn document_decoration_layers_compose_additively_report_virtual_rows_and_halt_errors_per_frame() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "layers")
+        local px = ui.image_rows({ width = 2, height = 1, columns = 2, rows = 1, rgba = "/wAA/wAA//8=" }, 2, 1)[1].pixels
+        b:replace({
+          {
+            id = "a",
+            padding_top = 1,
+            padding_bottom = 1,
+            virt_lines = { above = { { ui.span("up") } }, below = { { ui.span("dn") } } },
+            lines = { { id = "t", text = "hi" } },
+          },
+          { id = "b", lines = { { id = "t", text = "ok" } } },
+        })
+        seen = {}
+        broken_calls = 0
+        b:decorate("alpha", function(row)
+          seen[#seen + 1] = (row.padding or row.virtual or "line")
+          if row.item == "b" then
+            return {
+              suffix = ui.span("+"),
+              right = ui.span("a"),
+              fill = ui.span("."),
+              background = "panel",
+              graphics = { { column = 1, pixels = px } },
+              redraw_after = 200,
+            }
+          end
+        end)
+        b:decorate("beta", function(row)
+          if row.item == "b" then
+            return {
+              suffix = ui.span("!"),
+              right = ui.span("b"),
+              fill = ui.span("-"),
+              background = "accent",
+              graphics = { { column = 4, pixels = px } },
+              redraw_after = 50,
+            }
+          end
+        end, { priority = 10 })
+        b:decorate("broken", function()
+          broken_calls = broken_calls + 1
+          return { suffix = ui.span("bad"), fill = ui.span("wide") }
+        end, { priority = 20 })
+        ui.root(function()
+          return ui.document {
+            key = "view",
+            buffer = b,
+            decorate = function(row)
+              if row.item == "b" then
+                return {
+                  suffix = ui.span(":"),
+                  right = ui.span("m"),
+                  graphics = { { column = 0, pixels = px } },
+                  redraw_after = 120,
+                }
+              end
+            end,
+          }
+        end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    let view = runtime.compose(&mut app, 12, 10)[0].document().unwrap();
+    let delay = view.redraw_after.unwrap();
+    assert!(delay <= std::time::Duration::from_millis(50), "{delay:?}");
+    let last = &view.rows[5];
+    let text: String = last.line.spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(text, "ok:+!----mab");
+    assert_eq!(last.line.background.as_deref(), Some("accent"));
+    let columns: Vec<u16> = last.line.graphics.iter().map(|(c, _)| *c).collect();
+    assert_eq!(columns, vec![0, 1, 4]);
+    let seen: Vec<String> = runtime.lua.globals().get("seen").unwrap();
+    assert_eq!(
+        seen,
+        vec!["top", "above", "line", "below", "bottom", "line"]
+    );
+    let broken_calls: usize = runtime.lua.globals().get("broken_calls").unwrap();
+    assert_eq!(broken_calls, 1);
+}
+
+#[test]
 fn document_gutters_follow_wraps_and_padding_without_moving_source() {
     let config = parse(r#"
         local ui = naive.ui

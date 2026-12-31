@@ -217,11 +217,13 @@ end)
 case("a reader decorator coexists with list details", function(app)
   app:lua([[
     options.decorate = function(pos)
-      if pos.item == "a" then return { suffix = ui.span(" +owner") } end
+      if pos.item == "a" then
+        return { suffix = ui.span(" +owner"), right = ui.span("ok ") }
+      end
     end
     ui.redraw()
   ]])
-  assert(app:screen():find("^Before %+owner +Before Notes"), app:screen())
+  assert(app:screen():find("^Before %+owner +Before ok Notes"), app:screen())
   app:feed("ggyy")
   app:lua("assert(naive.registers.get().text == 'Before')")
 end)

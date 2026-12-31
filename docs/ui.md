@@ -1865,23 +1865,26 @@ return ui.document { key = "body", buffer = inbox, navigate = win.state.jump }
 - Use `decorate(position, width, cell)` on a mount to paint visible rows. It can return `background`, `extend`, `pixels`, `graphics`, `redraw_after` (milliseconds until the next decoration pass, without rebuilding layout), `suffix`, `right` and `fill`. On the final display row of each logical line, `suffix` follows the text and `right` aligns to the inner right edge. Both accept a span or an array of spans. The reader skips the entire right label if it cannot fit after the suffix. A one-cell `fill` span repeats across the remaining space up to the label or the edge. These decorations leave wrapping, search and copied text unchanged. Use it for animated media, a running clock or live job status.
 - Use `export_lines(lines)` on the document to format a linewise yank, for example a patch or tab-separated table. Each entry gives the logical `item`, `line` and `text`. Return a string or nil to cancel. Character and block copies use source bytes. Set a buffer line's `version` when export metadata can change independently of those bytes. A changed version within a selection invalidates it on refresh. An object can supply [its own export](#structured-exports), which takes priority.
 
-**Named decorations.** Call `buffer:decorate(name, render, opts)` outside rendering to add or replace a provider across all readers of that buffer. Each reader passes its own visible rows, text width and cell size to the callback. Read prepared data and return a decoration or nil. Registering or removing a provider requests a redraw and leaves the snapshot revision intact. Providers survive `patch` and `replace` until removed or the resource is disposed.
+**Named decorations.** Call `buffer:decorate(name, render, opts)` outside rendering to add or replace a provider across all readers of that buffer. Use `naive.buffers.after_setup(function(buf) ... end)` to discover buffers created by other plugins. Each reader passes its own visible rows, text width and cell size to the callback. Read prepared data and return a decoration or nil. Registering or removing a provider requests a redraw and leaves the snapshot revision intact. Providers survive `patch` and `replace` until removed or the resource is disposed.
 
 ```lua
-buffer:decorate("checks", function(row)
-  if row.last and results[row.item] then
-    return { right = ui.span(results[row.item], "success"), fill = ui.span("·", "muted") }
-  end
-end)
+naive.buffers.after_setup(function(buffer)
+  if buffer.key ~= "output" then return end
+  buffer:decorate("checks", function(row)
+    if not row.virtual and row.last and results[row.item] then
+      return { right = ui.span(results[row.item], "success"), fill = ui.span("·", "muted") }
+    end
+  end)
 
-buffer:decorate("diagnostics", function(row)
-  if row.last and errors[row.item] then
-    return { right = ui.span(errors[row.item], "warning") }
-  end
-end, { priority = 10 })
+  buffer:decorate("diagnostics", function(row)
+    if not row.virtual and row.last and errors[row.item] then
+      return { right = ui.span(" " .. errors[row.item], "warning") }
+    end
+  end, { priority = 10 })
+end)
 ```
 
-The reader starts with its mount decoration, then applies providers in ascending integer priority (default 0), breaking ties by name in ascending order. Each returned field replaces only that field. Here diagnostics can replace the label while keeping the dots. Call `buffer:decorate("diagnostics", nil)` to remove it. A provider that throws or returns an invalid decoration is skipped and disabled after rendering. Naive reports the error once. Register the name again to enable a corrected callback.
+The reader starts with its mount decoration, then applies providers in ascending integer priority (default 0), breaking ties by name in ascending order. Additive fields (`suffix`, `right` and `graphics`) concatenate in that order, `redraw_after` keeps the shortest delay, and scalar fields (`background`, `fill`, `extend` and `pixels`) let the highest priority win. Call `buffer:decorate("diagnostics", nil)` to remove a provider. A provider that throws or returns an invalid decoration is skipped for the rest of the frame without touching earlier layers and disabled after rendering. Naive reports the error once. Register the name again to enable a corrected callback.
 
 **Document gutters.** Use `gutters` on the reader for fixed columns alongside all rows, such as request shortcuts or the two edges of a comment. Use an individual item's `marker` for fold markers that only take space on that item. Both stay outside search, selection and copied text.
 
@@ -1901,7 +1904,7 @@ return ui.document {
 
 The reader reserves `margin` first, then allocates each column in declaration order from its outer edge inward. It keeps at least one cell for text when space permits. The widths passed to `prepare` and `decorate` exclude these columns. Each visible column calls `render(row, width, text_width)` with its actual width and the remaining text width. Return a span or array of spans clipped to the column, or nil to leave the slot blank. A click on a rendered slot targets the corresponding row at the nearest text column.
 
-Both `render` and `decorate` receive the item's `first` and `last` display row flags, including padding and virtual lines. These flags refer to the whole item even when the viewport cuts it off. Neither callback runs for gaps. `row.wrapped` marks a continuation of a source line, `row.padding` is `"top"` or `"bottom"` on padding rows, and `row.folded` reflects the reader's current fold state.
+Both `render` and `decorate` receive the item's `first` and `last` display row flags, including padding and virtual lines. These flags refer to the whole item even when the viewport cuts it off. Neither callback runs for gaps. `row.wrapped` marks a continuation of a source line, `row.padding` is `"top"` or `"bottom"` on padding rows, `row.virtual` is `"above"` or `"below"` on virtual lines, and `row.folded` reflects the reader's current fold state.
 
 **Lists that point at something current.** A list of sessions or running jobs usually has one row that matters while you work elsewhere. Pass its item ID as `home`. The cursor starts there, follows it when it changes and returns to it when the reader loses the focus. Until then you can browse freely. An ID that the reader does not show leaves the cursor alone until the item appears.
 
@@ -1922,7 +1925,7 @@ buffer:replace {
 
 The virtual lines share the adjacent display row’s cursor highlight and item click action. Moving there reveals the group when it fits and keeps the source row visible in a smaller window. Virtual lines have no cursor stops and stay out of searches, selections and copies. With `below` and no bottom padding, a suffix can add details after the final virtual line.
 
-**Plugin migration.** Rename `item.gutter` to `item.marker`. Keep the reader’s `gutters` unchanged. Replace a flat `virt_lines = rows` with `virt_lines = { below = rows }`. If you used `virt_lines_above = true`, use `virt_lines = { above = rows }` and remove the flag.
+**Plugin migration.** Rename `item.gutter` to `item.marker`. Keep the reader’s `gutters` unchanged. Replace a flat `virt_lines = rows` with `virt_lines = { below = rows }`. If you used `virt_lines_above = true`, use `virt_lines = { above = rows }` and remove the flag. Replace `naive.keymap.after_setup` with `naive.buffers.after_setup`.
 
 **Following the cursor.** `on_move = function(item) end` on a mount runs as an action after the cursor of the focused reader reaches another item. It gets nil when that reader loses the focus, runs out of items or leaves the layout. Moving within an item or redrawing does not repeat it, and quick moves only report the latest item. Use it to preload what the row opens or to show its details in another split. The sidebar preloads conversations this way.
 
@@ -1933,7 +1936,7 @@ ui.document {
 }
 ```
 
-[`naive.ui.rows`](../runtime/lua/naive/ui/rows.lua) handles the mapping, truncation, right-aligned details and clean copies that a list needs. The sidebar and the pending requests use it. Create the view in an action and describe the rows while rendering. The view copies them on each render, so what a key does or copies always matches the row on screen. `view:document(rows, opts)` accepts the options of `ui.document` and supplies `buffer`, `prepare` and `export_lines` itself. Its `opts.decorate` callback can override individual decoration fields while keeping the other row details. A click runs the row without taking the focus unless you set `focus_on_click = true`. A mapping can also be a string such as `"<Cmd>prompt.insert<CR>"`.
+[`naive.ui.rows`](../runtime/lua/naive/ui/rows.lua) handles the mapping, truncation, right-aligned details and clean copies that a list needs. The sidebar and the pending requests use it. Create the view in an action and describe the rows while rendering. The view copies them on each render, so what a key does or copies always matches the row on screen. `view:document(rows, opts)` accepts the options of `ui.document` and supplies `buffer`, `prepare` and `export_lines` itself. Its `opts.decorate` callback composes with the row's own details using the same merge rules as named decorations. A click runs the row without taking the focus unless you set `focus_on_click = true`. A mapping can also be a string such as `"<Cmd>prompt.insert<CR>"`.
 
 Add `subtitle` spans to place a second line under the text. By default it follows the title’s prefix. Set `subtitle_indent = 2` to start subtitles two cells from the left even when titles have different prefixes. The row moves `trail` and `right` to that line and applies `min_text` to the subtitle. The view uses `virt_lines` so both lines share the highlight and click action. Only the title is searchable and the row contributes its `copy` value once to linewise yanks.
 
@@ -2130,7 +2133,7 @@ Document actions can move the active reader with `ctx.reader:move(pos)`, select 
 
 Document positions use zero-based byte columns. `ctx.document:slice(first, last)` reads a half-open interval up to 64 KiB. `ctx.document:advance_bytes(first, offset)` converts a byte displacement to a position in the same snapshot. Draft readers use one-based byte indices into `ctx.text`. A draft edit resolves its target again for dot replay. User actions and yanks are never repeated.
 
-Use `naive.keymap.after_setup(function(buf) ... end)` to match `buf.key` and `buf.resource` after the owner installs local mappings. It runs once per buffer, including existing ones, and returns an unsubscribe function. Register and remove hooks and change buffer mappings outside render callbacks.
+Use `naive.buffers.after_setup(function(buf) ... end)` to match `buf.key` and `buf.resource` after the owner installs local mappings and decorations. It runs once per buffer, including existing ones, and returns an unsubscribe function. Register and remove hooks and change buffer mappings or decorations outside render callbacks.
 
 ### Plugin windows
 

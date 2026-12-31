@@ -306,25 +306,127 @@ pub(super) fn decoration(value: Option<Table>) -> Result<Vec<Span>> {
     }
 }
 
-pub(super) fn decorate_end(spans: &mut Vec<Span>, style: &Table, columns: u16) -> Result<()> {
-    spans.extend(decoration(style.get("suffix")?)?);
-    let right = decoration(style.get("right")?)?;
-    let fill = part(style, "fill")?;
+#[derive(Default)]
+pub(super) struct RowDecoration {
+    pub suffix: Vec<Span>,
+    pub right: Vec<Span>,
+    pub fill: Option<Span>,
+    pub extend: Option<u16>,
+    pub background: Option<String>,
+    pub pixels: Option<Arc<naive_ui::PixelRow>>,
+    pub graphics: Vec<(u16, Arc<naive_ui::PixelRow>)>,
+    pub redraw_after: Option<std::time::Duration>,
+}
+
+impl RowDecoration {
+    pub fn parse(style: &Table) -> Result<Self> {
+        let suffix = decoration(style.get("suffix")?)?;
+        let right = decoration(style.get("right")?)?;
+        let fill = part(style, "fill")?;
+        if let Some(ref run) = fill
+            && run.text.width() != 1
+        {
+            return Err(Error::runtime("expected a one-cell decoration fill"));
+        }
+        let extend = style.get::<Option<u16>>("extend")?;
+        let redraw_after = style
+            .get::<Option<u32>>("redraw_after")?
+            .map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
+        let background = style.raw_get("background")?;
+        let pixels = style
+            .raw_get::<Option<AnyUserData>>("pixels")?
+            .map(|data| {
+                data.borrow::<Arc<naive_ui::PixelRow>>()
+                    .map(|p| Arc::clone(&p))
+            })
+            .transpose()?;
+        let mut graphics = Vec::new();
+        if let Some(images) = style.raw_get::<Option<Table>>("graphics")? {
+            for image in images.sequence_values::<Table>() {
+                let image = image?;
+                let column: u16 = image.raw_get("column")?;
+                let data: AnyUserData = image.raw_get("pixels")?;
+                let pixels = data.borrow::<Arc<naive_ui::PixelRow>>()?;
+                graphics.push((column, Arc::clone(&pixels)));
+            }
+        }
+        Ok(Self {
+            suffix,
+            right,
+            fill,
+            extend,
+            background,
+            pixels,
+            graphics,
+            redraw_after,
+        })
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.suffix.extend(other.suffix);
+        self.right.extend(other.right);
+        if other.fill.is_some() {
+            self.fill = other.fill;
+        }
+        if other.extend.is_some() {
+            self.extend = other.extend;
+        }
+        if other.background.is_some() {
+            self.background = other.background;
+        }
+        if other.pixels.is_some() {
+            self.pixels = other.pixels;
+        }
+        self.graphics.extend(other.graphics);
+        if let Some(delay) = other.redraw_after {
+            self.redraw_after = Some(self.redraw_after.map_or(delay, |old| old.min(delay)));
+        }
+    }
+
+    pub fn apply(
+        self,
+        line: &mut Line,
+        columns: u16,
+        final_wrap: bool,
+        max_extend: u16,
+        redraw_after: &mut Option<std::time::Duration>,
+    ) -> u16 {
+        if final_wrap {
+            decorate_end(&mut line.spans, self.suffix, self.right, self.fill, columns);
+        }
+        if let Some(delay) = self.redraw_after {
+            *redraw_after = Some(redraw_after.map_or(delay, |old| old.min(delay)));
+        }
+        line.background = self.background;
+        if let Some(pixels) = self.pixels {
+            let prefix = width(&line.spans).min(u16::MAX as usize) as u16;
+            line.graphics.push((prefix, pixels));
+        }
+        line.graphics.extend(self.graphics);
+        self.extend.unwrap_or_default().min(max_extend)
+    }
+}
+
+fn decorate_end(
+    spans: &mut Vec<Span>,
+    suffix: Vec<Span>,
+    right: Vec<Span>,
+    fill: Option<Span>,
+    columns: u16,
+) {
+    spans.extend(suffix);
     if right.is_empty() && fill.is_none() {
-        return Ok(());
+        return;
     }
     let room = usize::from(columns).saturating_sub(width(spans));
     let gap = room.checked_sub(width(&right));
     if gap.is_none() && fill.is_none() {
-        return Ok(());
+        return;
     }
     let mut run = fill.unwrap_or_else(|| Span {
         text: " ".into(),
         ..Default::default()
     });
-    if run.text.width() != 1 {
-        return Err(Error::runtime("expected a one-cell decoration fill"));
-    }
     let count = gap.unwrap_or(room);
     if count > 0 {
         run.text = run.text.repeat(count);
@@ -333,7 +435,6 @@ pub(super) fn decorate_end(spans: &mut Vec<Span>, style: &Table, columns: u16) -
     if gap.is_some() {
         spans.extend(right);
     }
-    Ok(())
 }
 
 pub(super) fn width(spans: &[Span]) -> usize {

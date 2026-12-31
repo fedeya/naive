@@ -204,32 +204,45 @@ do
   readers:feed("<Esc>")
   readers:lua([[
     ui = naive.ui
+    local stop = naive.buffers.after_setup(function(buf)
+      if buf.key ~= "output" then return end
+      buf:decorate("diagnostics", function(pos, width)
+        if pos.item == "suite" then
+          return {
+            suffix = ui.span("!"),
+            right = ui.span(pos.folded and " fold" or (" " .. tostring(width))),
+          }
+        end
+      end, { priority = 10 })
+      buf:decorate("status", function(pos)
+        if pos.item == "suite" then return { suffix = ui.span(" +"), fill = ui.span("."), right = ui.span("low") } end
+      end)
+    end)
     local resource = naive.resources.create { title = "Build", render = function() end }
     results = naive.buffers.get_or_create(resource, "output")
     header = { id = "suite", marker = { open = ui.span("v "), closed = ui.span("> ") },
       lines = { { id = "title", text = "Build" } } }
-    results:replace { header, { id = "check", parent = "suite", lines = { { id = "result", text = "Unit" } } } }
+    results:replace {
+      header,
+      { id = "check", parent = "suite", lines = { { id = "result", text = "Unit" } } },
+      { id = "extra", lines = { { id = "result", text = "Lint" } } },
+    }
     rev = results.revision
-    results:decorate("diagnostics", function(pos, width)
-      if pos.item == "suite" then return { right = ui.span(pos.folded and "folded" or tostring(width)) } end
-    end, { priority = 10 })
-    results:decorate("status", function(pos)
-      if pos.item == "suite" then return { suffix = ui.span(" +"), fill = ui.span("."), right = ui.span("low") } end
-    end)
     ui.root(function()
       return ui.row {
         ui.row { width = 18, ui.document { key = "short", buffer = results } },
         ui.document { key = "wide", buffer = results },
       }
     end)
+    stop_hook = stop
   ]])
   local function header_is(expected)
     local shown = readers:screen()
     assert(shown:match("^[^\n]+") == expected, shown)
   end
-  header_is("v Build +.......18v Build +.......................34")
+  header_is("v Build +!..low 18v Build +!..................low 34")
   readers:feed("<C-h>za")
-  header_is("> Build +...foldedv Build +.......................34")
+  header_is("> Build +!low foldv Build +!..................low 34")
   readers:feed("yy")
   readers:lua([[
     assert(naive.registers.get().text == "Build" and results.revision == rev)
@@ -237,16 +250,21 @@ do
   ]])
   header_is("> Build +......lowv Build +......................low")
   readers:lua([[
+    broken_calls = 0
     results:decorate("status", function() return { right = ui.span("new") } end)
-    results:decorate("build", function() return { right = ui.span("first") } end)
+    results:decorate("build", function() return { right = ui.span("a ") } end)
     results:decorate("broken", function(row)
-      if row.folded then error("broken provider") end
+      if row.folded then
+        broken_calls = broken_calls + 1
+        error("broken provider")
+      end
       return { suffix = ui.span("unexpected") }
     end)
   ]])
   readers:wait(30)
-  header_is("> Build        newv Build                        new")
+  header_is("> Build      a newv Build                      a new")
   readers:lua([[
+    assert(broken_calls == 1, "expected one failure per frame, got " .. tostring(broken_calls))
     results:decorate("build", nil)
     results:decorate("broken", function(row)
       if row.folded then return { fill = ui.span("no") } end
@@ -265,6 +283,7 @@ do
   readers:lua([[
     results:replace { { id = "other", lines = { { id = "name", text = "Other" } } } }
     results:decorate("status", nil)
+    stop_hook()
   ]])
   assert(readers:screen():find("^Other! +Other!"), readers:screen())
 end

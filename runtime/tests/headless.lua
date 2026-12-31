@@ -1994,7 +1994,7 @@ end
 local review = full_width({ width = 116, height = 24 })
 review:lua([[
   naive.scope("notifications", { clear = true }):close()
-  naive.keymap.after_setup(function(buffer)
+  naive.buffers.after_setup(function(buffer)
     naive.keymap.set("n", "X", function(ctx)
       at, byte = ctx.cursor.item, ctx.cursor.byte
     end, { buffer = buffer })

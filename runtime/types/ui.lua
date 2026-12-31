@@ -521,6 +521,7 @@
 ---@field wrapped boolean Continuation of a wrapped source line.
 ---@field folded boolean Current fold state of the item in this reader.
 ---@field padding? "top"|"bottom" Present on padding rows only.
+---@field virtual? "above"|"below" Present on virtual lines only.
 
 ---@class Naive.DocumentGutter
 ---@field side "left"|"right"

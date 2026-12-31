@@ -256,19 +256,6 @@ pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
         "document_store",
         lua.create_function(|_, ()| Ok(Store::default()))?,
     )?;
-    lent.set(
-        "validate_decoration",
-        lua.create_function(|_, style: Table| {
-            let mut line = Line {
-                spans: vec![],
-                graphics: vec![],
-                background: None,
-            };
-            store::decorate_end(&mut line.spans, &style, 0)?;
-            style.get::<Option<u16>>("extend")?;
-            crate::workspace::placements(&style, &mut line)
-        })?,
-    )?;
     let serial = std::cell::Cell::new(1i64);
     lent.set(
         "mount_reader",
@@ -558,7 +545,31 @@ impl Mount {
             .place_cursor(id, key(current), current, current.saturating_sub(top));
         view.selected = Some(key(current));
         let sel = reader.selection(at);
+        struct DecorationLayer {
+            table: Table,
+            render: Function,
+            failed: bool,
+        }
         let decorate = self.frame.get::<Option<Function>>("decorate")?;
+        let mut layers = Vec::new();
+        if let Some(list) = self.frame.get::<Option<Table>>("decorations")? {
+            for entry in list.sequence_values::<Table>() {
+                let table = entry?;
+                if !table.raw_get::<bool>("failed")? {
+                    let render: Function = table.raw_get("render")?;
+                    layers.push(DecorationLayer {
+                        table,
+                        render,
+                        failed: false,
+                    });
+                }
+            }
+        }
+        let on_error = if layers.is_empty() {
+            None
+        } else {
+            self.frame.get::<Option<Function>>("decoration_error")?
+        };
         for i in top..(top + height).min(doc.rows()) {
             let (segment, base, first_line) = doc.segment(i);
             let p = &layout.parts[segment];
@@ -568,16 +579,17 @@ impl Mount {
                 graphics: vec![],
                 background: None,
             };
-            if let Some((spans, _)) = p.virtual_line(i - base) {
+            let offset = i - base;
+            let virtual_line = p.virtual_line(offset);
+            if let Some((spans, _)) = virtual_line {
                 line.spans.extend_from_slice(spans);
             }
             let mut extend = 0;
             let mut gutters = Vec::with_capacity(columns.len());
-            let offset = i - base;
             let gap = usize::from(p.item.gap);
             let content_start = gap + usize::from(p.item.padding_top);
             let content_end = p.rows.len() - usize::from(p.item.padding_bottom);
-            if offset >= gap && (decorate.is_some() || !columns.is_empty()) {
+            if offset >= gap && (decorate.is_some() || !layers.is_empty() || !columns.is_empty()) {
                 let pos = layout.point(lua, &layout.start(i))?;
                 pos.raw_set("folded", p.folded)?;
                 pos.raw_set("first", offset == gap)?;
@@ -593,6 +605,15 @@ impl Mount {
                     pos.raw_set("padding", "top")?;
                 } else if offset >= content_end {
                     pos.raw_set("padding", "bottom")?;
+                } else if virtual_line.is_some() {
+                    pos.raw_set(
+                        "virtual",
+                        if offset < p.content().start {
+                            "above"
+                        } else {
+                            "below"
+                        },
+                    )?;
                 }
                 for gutter in &columns {
                     if let Some(spans) =
@@ -607,23 +628,53 @@ impl Mount {
                         });
                     }
                 }
+                let mut style = store::RowDecoration::default();
+                let mut has_style = false;
                 if let Some(f) = &decorate
-                    && let Some(style) =
-                        f.call::<Option<Table>>((pos, bounds.width, cell.as_ref()))?
+                    && let Some(returned) =
+                        f.call::<Option<Table>>((&pos, bounds.width, cell.as_ref()))?
                 {
-                    if i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i) {
-                        store::decorate_end(&mut line.spans, &style, bounds.width)?;
+                    style = store::RowDecoration::parse(&returned)?;
+                    has_style = true;
+                }
+                for layer in &mut layers {
+                    if layer.failed {
+                        continue;
                     }
-                    extend = style
-                        .get::<Option<u16>>("extend")?
-                        .unwrap_or_default()
-                        .min(left_inset.max(right_inset));
-                    if let Some(ms) = style.get::<Option<u32>>("redraw_after")? {
-                        let delay = std::time::Duration::from_millis(ms.max(1).into());
-                        view.redraw_after =
-                            Some(view.redraw_after.map_or(delay, |old| old.min(delay)));
+                    let next = layer
+                        .render
+                        .call::<Value>((&pos, bounds.width, cell.as_ref()))
+                        .and_then(|value| match value {
+                            Value::Nil => Ok(None),
+                            Value::Table(returned) => {
+                                store::RowDecoration::parse(&returned).map(Some)
+                            }
+                            _ => Err(Error::runtime("expected a decoration or nil")),
+                        });
+                    match next {
+                        Ok(Some(extra)) => {
+                            style.merge(extra);
+                            has_style = true;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            layer.failed = true;
+                            if let Some(report) = &on_error {
+                                report.call::<()>((&layer.table, err.to_string()))?;
+                            }
+                        }
                     }
-                    crate::workspace::placements(&style, &mut line)?;
+                }
+                if has_style {
+                    let final_wrap =
+                        i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i);
+                    extend = style.apply(
+                        &mut line,
+                        bounds.width,
+                        final_wrap,
+                        left_inset.max(right_inset),
+                        &mut view.redraw_after,
+                    );
                 }
             }
             let source_line = &p.item.lines[r.line];

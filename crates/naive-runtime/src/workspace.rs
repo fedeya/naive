@@ -12,7 +12,7 @@ mod resource;
 mod text;
 mod transcript;
 
-pub(crate) use lines::{display, item_key, line, lines, placements};
+pub(crate) use lines::{display, item_key, line, lines};
 pub(super) use resource::Resource;
 
 mod layout;
