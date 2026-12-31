@@ -552,10 +552,13 @@ fn emergency_history(frame: &mut Frame, palette: &Palette, app: &App, hits: &mut
         let text = match setup {
             Setup::Deferred => "No working directory".into(),
             Setup::Running { .. } => "Preparing…".into(),
-            Setup::Failed(reason) => format!("Setup failed: {reason}"),
+            Setup::Failed(reason) => {
+                format!("Setup failed: {}", reason.replace(char::is_control, " "))
+            }
         };
         frame.render_widget(
-            Paragraph::new(text.fg(palette.fg("muted"))),
+            Paragraph::new(text.fg(palette.fg("muted")))
+                .wrap(ratatui::widgets::Wrap { trim: false }),
             area.inner(Margin::new(2, 0)),
         );
         return;

@@ -899,6 +899,14 @@ impl Tui {
                     .iter()
                     .any(|layer| layer.area.contains((mouse.column, mouse.row).into()))
             {
+                if app.float().is_none()
+                    && let Some(command) = self.hits.passive_mouse(*mouse)
+                {
+                    if self.pending.busy() {
+                        self.cancel_prefix();
+                    }
+                    return Some(command);
+                }
                 if self.pending.busy() && mouse.kind != MouseEventKind::Moved {
                     self.cancel_prefix();
                     return None;
@@ -930,11 +938,6 @@ impl Tui {
                     float::Reply::Redraw => return None,
                     float::Reply::Ignored => continue,
                 }
-            }
-            if let Event::Mouse(mouse) = &event
-                && let Some(command) = self.hits.passive_mouse(*mouse)
-            {
-                return Some(command);
             }
             if app.mode() == Mode::Terminal
                 && let Event::Key(key) = &event

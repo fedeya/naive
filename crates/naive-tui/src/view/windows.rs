@@ -2265,6 +2265,65 @@ async fn slash_menu_completes_the_draft_before_running_a_command() {
     assert!(app.current().unwrap().draft.is_empty());
 }
 
+#[tokio::test]
+async fn slash_menu_mouse_scroll_and_click_route_through_tui() {
+    use futures_util::FutureExt;
+
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
+    let panel = app.panels.prompt();
+    runtime.update(&mut app, Msg::Command(Command::EditField(panel)));
+    tui.draw(&mut app, &mut runtime);
+    let mut step = |app: &mut App, event: Event| {
+        send(event);
+        let cmd = tui
+            .next_command(app)
+            .now_or_never()
+            .unwrap()
+            .expect("expected command from Tui::next_command");
+        let update = runtime.update(app, Msg::Command(cmd));
+        assert_eq!(update.effect, Effect::None);
+        tui.draw(app, &mut runtime);
+        tui.hits
+            .passive_views
+            .iter()
+            .find(|v| v.click_at(Position::new(v.area.x, v.area.y)).is_some())
+            .map(|v| v.area)
+    };
+    let area = step(&mut app, Event::Key(KeyEvent::from(KeyCode::Char('/'))))
+        .expect("visible completion popup");
+    let mouse = |kind, row| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column: area.x + 2,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    assert!(step(&mut app, mouse(MouseEventKind::ScrollDown, area.y)).is_some());
+    assert_eq!(app.current().unwrap().draft, "/");
+    assert!(step(&mut app, Event::Key(KeyEvent::from(KeyCode::Tab))).is_some());
+    assert_eq!(app.current().unwrap().draft, "/set ");
+
+    assert!(step(&mut app, Event::Key(KeyEvent::from(KeyCode::Esc))).is_none());
+    assert!(step(&mut app, Event::Key(KeyEvent::from(KeyCode::Char('u')))).is_none());
+    let area = step(&mut app, Event::Key(KeyEvent::from(KeyCode::Char('A'))))
+        .expect("visible completion popup");
+    assert!(
+        step(
+            &mut app,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: area.x + 2,
+                row: area.y,
+                modifiers: KeyModifiers::NONE,
+            })
+        )
+        .is_none()
+    );
+    assert_eq!(app.current().unwrap().draft, "/side ");
+    assert_eq!(app.mode(), Mode::Insert);
+}
+
 #[test]
 fn empty_completion_hint_uses_the_margin_without_capturing_input() {
     let mut screen = projected_screen(

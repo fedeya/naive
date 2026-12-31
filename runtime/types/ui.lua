@@ -577,7 +577,7 @@
 ---@field image_rows (fun(thumbnail: Naive.Thumbnail, slot: Naive.MediaSlot, cell?: Naive.CellSize): Naive.StyledLine[])|(fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer, cell?: Naive.CellSize): Naive.StyledLine[]) Sample a slot exactly or fit within bounds.
 ---@field html fun(html: string, width: integer?, opts?: {logical?: boolean}): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean, actions?: Naive.TranscriptAction[]}): Naive.StyledLine[]
----@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
+---@field code fun(text: string, language?: string, width?: integer): Naive.StyledLine[]
 ---@field diff fun(patch: string|Naive.DiffLine[], width: integer?, opts?: {path?: string, language?: string, numbers?: boolean, logical?: boolean}): Naive.DiffRow[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
 ---@field input (fun(spec: Naive.Input): Naive.Node)|(fun(prompt: string, initial?: string, opts?: Naive.PromptOptions): string?)

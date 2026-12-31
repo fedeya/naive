@@ -104,7 +104,25 @@ function Menu:reset()
   self.top = 1
 end
 
+function Menu:visible_bounds()
+  if self.closed or not self.key or #self.items == 0 then
+    return nil
+  end
+  local bounds = ui.pane_bounds and ui.pane_bounds(self.key) or nil
+  if not bounds or not bounds.focused or bounds.y == 0 then
+    return nil
+  end
+  local cursor = ui.draft_cursor and ui.draft_cursor() or nil
+  if cursor ~= nil and self.text ~= nil and cursor ~= #self.text then
+    return nil
+  end
+  return bounds
+end
+
 function Menu:move(step)
+  if self.closed then
+    return
+  end
   local count = #self.items
   if count == 0 then
     return
@@ -114,6 +132,9 @@ function Menu:move(step)
 end
 
 function Menu:accept(index)
+  if self.closed or not self:visible_bounds() then
+    return false
+  end
   local item = self.items[index or self.selected]
   if not item or not self.on_accept then
     return false
@@ -134,7 +155,7 @@ function Menu:attach(spec)
     end
   end
   local on_submit = spec.on_submit
-  if not spec.active then
+  if self.closed or not spec.active then
     return { insert_keys = next(insert_keys) and insert_keys or nil, on_submit = on_submit }
   end
   local text = spec.text or ""
@@ -178,10 +199,12 @@ function Menu:attach(spec)
       end
       local submit = on_submit
       on_submit = function(draft)
-        local item = self.items[self.selected]
-        if item and item.text ~= draft and item.text:gsub("%s+$", "") ~= draft then
-          self:accept()
-          return
+        if self:visible_bounds() then
+          local item = self.items[self.selected]
+          if item and item.text ~= draft and item.text:gsub("%s+$", "") ~= draft then
+            self:accept()
+            return
+          end
         end
         if submit then
           return submit(draft)
@@ -193,8 +216,11 @@ function Menu:attach(spec)
 end
 
 function Menu:render(ctx)
-  if self.closed or ctx.dialog or ctx.keys or naive.mode() ~= "insert" then
+  if self.closed or ctx.dialog or naive.mode() ~= "insert" then
     self:reset()
+    return nil
+  end
+  if ctx.keys then
     return nil
   end
   if not self.key then
@@ -247,7 +273,8 @@ function Menu:render(ctx)
       has_detail = true
     end
   end
-  local label_cap = has_detail and math.min(max_label, math.max(8, available // 2)) or math.min(max_label, available)
+  local label_cap = has_detail and math.min(max_label, available, math.max(8, available // 2))
+    or math.min(max_label, available)
 
   local lines = {}
   for i = 0, rows - 1 do
