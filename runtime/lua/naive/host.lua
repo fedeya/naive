@@ -1,9 +1,9 @@
+return function(lent)
 local bridge = naive.bridge
 
 ---@class Naive.HostServices
 ---@field remote boolean Whether the sessions run on another computer than this Lua state. The connection sets it.
-local M = { remote = naive.remote_host == true }
-naive.remote_host = nil
+local M = { remote = lent.remote_host == true }
 
 local options = { cwd = true, env = true, stdin = true, timeout = true, binary = true }
 
@@ -127,3 +127,4 @@ function M.list_files(path, opts)
 end
 
 return M
+end

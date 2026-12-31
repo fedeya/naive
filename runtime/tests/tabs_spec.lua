@@ -185,13 +185,23 @@ t.it("uses a custom startup program as the first tab and appends manual shells",
 end)
 
 t.it("composes plugin window and restart listeners without overwriting bundled handlers", function(app)
-  local seen = {}
+  local seen, payloads = {}, {}
   local stop_open = naive.windows.open_group:add(function(event)
     seen[#seen + 1] = event.key
+  end)
+  local stop_first = naive.restarted:on(function(data)
+    payloads[#payloads + 1] = "first:" .. data
+  end)
+  local stop_second = naive.restarted:on(function(data)
+    payloads[#payloads + 1] = "second:" .. data
   end)
   app:open("/work")
   app:terminal_tab()
   t.eq(1, #seen)
   t.eq(2, t.tab(app).number)
+  naive.restarted:emit("demo")
+  t.eq({ "first:demo", "second:demo" }, payloads)
   stop_open()
+  stop_first()
+  stop_second()
 end)

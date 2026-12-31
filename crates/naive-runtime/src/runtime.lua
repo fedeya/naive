@@ -299,7 +299,7 @@ end
 
 naive.bridge = boot("naive.bridge")
 guard(naive.bridge, "naive.bridge", { "emit", "on", "handle", "call", "shared" })
-naive.host = require("naive.host")
+naive.host = boot("naive.host")
 if naive.role ~= "daemon" then
   naive.hosts = boot("naive.hosts")
   guard(naive.hosts, "naive.hosts", { "connect", "disconnect" })

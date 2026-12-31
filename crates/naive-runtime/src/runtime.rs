@@ -274,7 +274,7 @@ impl Runtime {
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         api.set("role", role.name())?;
-        api.set("remote_host", remote)?;
+        lent.set("remote_host", remote)?;
         let modal = crate::modal::install(&lua, &api)?;
         api.set(
             "executable",

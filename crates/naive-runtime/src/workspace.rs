@@ -1254,24 +1254,7 @@ impl Workspace for Runtime {
                     None,
                     false,
                 );
-                let mut status_pane = pane(status_id, status, height - status);
-                status_pane.text = Some(naive_ui::StyledText {
-                    lines: vec![naive_ui::Line {
-                        graphics: vec![],
-                        spans: vec![Span {
-                            text: app
-                                .notice()
-                                .unwrap_or_default()
-                                .replace(char::is_control, " "),
-                            style: "text".into(),
-                            ..Default::default()
-                        }],
-                        background: Some("panel".into()),
-                    }],
-                    clickable: vec![false],
-                    ..Default::default()
-                });
-                scene.panes.push(status_pane);
+                scene.panes.push(pane(status_id, status, height - status));
                 let restore = app.focused_group().map(str::to_owned);
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
                 if let Some(key) = restore {
@@ -1282,6 +1265,15 @@ impl Workspace for Runtime {
                 }
             }
             FrameState::sync(&self.lua, app, None);
+        }
+        if scene.sources.is_empty()
+            && let Some(status_pane) = scene.panes.last_mut().filter(|pane| {
+                app.panels
+                    .get(pane.id)
+                    .is_some_and(|panel| panel.local_key() == Some("@emergency:status"))
+            })
+        {
+            status_pane.text = Some(emergency_status_text(app));
         }
         let vim = scene.modal_input(app.panel());
         for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
@@ -2667,6 +2659,25 @@ fn parse_node(
         height: node_extent(&node, "height")?,
         view,
     })
+}
+
+fn emergency_status_text(app: &App) -> naive_ui::StyledText {
+    naive_ui::StyledText {
+        lines: vec![naive_ui::Line {
+            graphics: vec![],
+            spans: vec![Span {
+                text: app
+                    .notice()
+                    .unwrap_or_default()
+                    .replace(char::is_control, " "),
+                style: "text".into(),
+                ..Default::default()
+            }],
+            background: Some("panel".into()),
+        }],
+        clickable: vec![false],
+        ..Default::default()
+    }
 }
 
 fn turn_error(error: Error) -> naive_ui::StyledText {

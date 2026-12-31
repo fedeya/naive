@@ -1093,7 +1093,6 @@
 
 ---@class Naive.Host
 ---@field role "daemon"|"client"|"combined" Which side of the workspace this Lua state is. A single process is both.
----@field remote_host boolean True when this Lua state runs on a remote host.
 ---@field on_daemon fun(fn: fun(): ...): ... Run now if this side has the sessions, agents and tools. Otherwise do nothing.
 ---@field on_client fun(fn: fun(): ...): ... Run now if this side has a screen and a keyboard. Otherwise do nothing.
 ---@field bridge Naive.Bridge Messages between the daemon and its clients.

@@ -260,6 +260,12 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         let prompt = app.panels.prompt();
         run(runtime, &mut app, Command::FocusPanel(prompt));
         assert_eq!(runtime.compose(&mut app, 100, 12).len(), 3);
+        app.notify("updated emergency notice".into());
+        let refreshed = runtime.compose(&mut app, 100, 12);
+        assert_eq!(
+            refreshed[2].text.as_ref().unwrap().lines[0].spans[0].text,
+            "updated emergency notice"
+        );
         run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
         assert_eq!(runtime.compose(&mut app, 100, 12).len(), 7);
     }
