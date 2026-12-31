@@ -1344,13 +1344,13 @@ fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
         row
     };
     let row = check(&open, "OPEN\tMERGEABLE\n");
-    assert!(row.ends_with("#42! #7"), "{row}");
+    assert!(row.ends_with("#42! #7 "), "{row}");
     let unknown = open.replace("CONFLICTING", "UNKNOWN");
     let row = check(&unknown, "OPEN\tCONFLICTING\n");
-    assert!(row.ends_with("#42! #7!"), "{row}");
+    assert!(row.ends_with("#42! #7! "), "{row}");
     let clean = open.replace("CONFLICTING", "MERGEABLE");
     let row = check(&clean, "MERGED\tUNKNOWN\n");
-    assert!(row.ends_with("#42"), "{row}");
+    assert!(row.ends_with("#42 "), "{row}");
     assert_eq!(app.sessions()[0].meta.links[PR], "open");
 }
 

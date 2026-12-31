@@ -35,6 +35,7 @@ local function rose_pine(c)
       ["markdown.heading"] = { fg = c.iris }, ["markdown.link"] = { fg = c.iris },
       ["markdown.code"] = { fg = c.foam },
       ["diff.added"] = { bg = c.add }, ["diff.removed"] = { bg = c.delete },
+      ["sidebar.section"] = c.section,
       ["picker.selected"] = { bg = c.picked or c.visual },
     },
   }
@@ -120,6 +121,7 @@ return {
     add = "#d9e1dd", delete = "#ecd7d6", iris = "#907aa9", picked = "#dfdad9",
   },
   ["rose-pine-main"] = rose_pine {
+    section = { bg = "surface" },
     base = "#191724", nc = "#16141f", overlay = "#26233a", visual = "#332d41",
     text = "#e0def4", subtle = "#908caa", rose = "#ebbcba", pine = "#31748f",
     foam = "#9ccfd8", leaf = "#95b1ac", gold = "#f6c177", love = "#eb6f92",

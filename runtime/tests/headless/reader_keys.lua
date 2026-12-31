@@ -50,7 +50,7 @@ expect("w", "local w")
 expect("gx", "local gx")
 app:lua([[
   local ui, map = naive.ui, naive.keymap
-  local setup = map.after_setup
+  local setup = naive.buffers.after_setup
   local stop = setup(function() end)
   local root = ui.root()
   ui.root(function(ctx)
@@ -185,7 +185,7 @@ draft:lua([[check("aed green blue\nnext\nend")]])
 app:lua([[
   local map = naive.keymap.set
   local calls = 0
-  local stop = naive.keymap.after_setup(function(b)
+  local stop = naive.buffers.after_setup(function(b)
     if b.key == "source" then
       assert(b == words and b.resource == words.resource)
       calls = calls+1
@@ -195,7 +195,7 @@ app:lua([[
   assert(calls==1)
   stop()
   local owner=naive.resources.create{render=function() error("not mounted") end}
-  naive.keymap.after_setup(function(b)
+  naive.buffers.after_setup(function(b)
     if b.key=="pending" then
       assert(b.revision==1)
       installed=true

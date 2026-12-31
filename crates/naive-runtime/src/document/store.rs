@@ -179,8 +179,8 @@ pub(super) struct Item {
     pub gap: u8,
     pub padding_top: u8,
     pub padding_bottom: u8,
-    pub virt_lines: Box<[Vec<Span>]>,
-    pub virt_lines_above: bool,
+    pub above: Box<[Vec<Span>]>,
+    pub below: Box<[Vec<Span>]>,
     pub code: bool,
     pub code_block: Option<Arc<naive_ui::CodeBlock>>,
     pub group: Option<Arc<str>>,
@@ -198,22 +198,11 @@ pub(super) struct Item {
 
 impl Item {
     pub fn leading_rows(&self) -> usize {
-        usize::from(self.gap)
-            + usize::from(self.padding_top)
-            + if self.virt_lines_above {
-                self.virt_lines.len()
-            } else {
-                0
-            }
+        usize::from(self.gap) + usize::from(self.padding_top) + self.above.len()
     }
 
     pub fn trailing_rows(&self) -> usize {
-        usize::from(self.padding_bottom)
-            + if self.virt_lines_above {
-                0
-            } else {
-                self.virt_lines.len()
-            }
+        usize::from(self.padding_bottom) + self.below.len()
     }
 
     /// Compare content settings independently of decorative spacing.
@@ -234,8 +223,8 @@ impl Item {
             gap: _,
             padding_top: _,
             padding_bottom: _,
-            virt_lines: _,
-            virt_lines_above: _,
+            above: _,
+            below: _,
             code,
             code_block,
             group: _,
@@ -316,6 +305,138 @@ pub(super) fn decoration(value: Option<Table>) -> Result<Vec<Span>> {
         Some(t) => t.sequence_values().map(|s| span(s?)).collect(),
     }
 }
+
+#[derive(Default)]
+pub(super) struct RowDecoration {
+    pub suffix: Vec<Span>,
+    pub right: Vec<Span>,
+    pub fill: Option<Span>,
+    pub extend: Option<u16>,
+    pub background: Option<String>,
+    pub pixels: Option<Arc<naive_ui::PixelRow>>,
+    pub graphics: Vec<(u16, Arc<naive_ui::PixelRow>)>,
+    pub redraw_after: Option<std::time::Duration>,
+}
+
+impl RowDecoration {
+    pub fn parse(style: &Table) -> Result<Self> {
+        let suffix = decoration(style.get("suffix")?)?;
+        let right = decoration(style.get("right")?)?;
+        let fill = part(style, "fill")?;
+        if let Some(ref run) = fill
+            && run.text.width() != 1
+        {
+            return Err(Error::runtime("expected a one-cell decoration fill"));
+        }
+        let extend = style.get::<Option<u16>>("extend")?;
+        let redraw_after = style
+            .get::<Option<u32>>("redraw_after")?
+            .map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
+        let background = style.raw_get("background")?;
+        let pixels = style
+            .raw_get::<Option<AnyUserData>>("pixels")?
+            .map(|data| {
+                data.borrow::<Arc<naive_ui::PixelRow>>()
+                    .map(|p| Arc::clone(&p))
+            })
+            .transpose()?;
+        let mut graphics = Vec::new();
+        if let Some(images) = style.raw_get::<Option<Table>>("graphics")? {
+            for image in images.sequence_values::<Table>() {
+                let image = image?;
+                let column: u16 = image.raw_get("column")?;
+                let data: AnyUserData = image.raw_get("pixels")?;
+                let pixels = data.borrow::<Arc<naive_ui::PixelRow>>()?;
+                graphics.push((column, Arc::clone(&pixels)));
+            }
+        }
+        Ok(Self {
+            suffix,
+            right,
+            fill,
+            extend,
+            background,
+            pixels,
+            graphics,
+            redraw_after,
+        })
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.suffix.extend(other.suffix);
+        self.right.extend(other.right);
+        if other.fill.is_some() {
+            self.fill = other.fill;
+        }
+        if other.extend.is_some() {
+            self.extend = other.extend;
+        }
+        if other.background.is_some() {
+            self.background = other.background;
+        }
+        if other.pixels.is_some() {
+            self.pixels = other.pixels;
+        }
+        self.graphics.extend(other.graphics);
+        if let Some(delay) = other.redraw_after {
+            self.redraw_after = Some(self.redraw_after.map_or(delay, |old| old.min(delay)));
+        }
+    }
+
+    pub fn apply(
+        self,
+        line: &mut Line,
+        columns: u16,
+        final_wrap: bool,
+        max_extend: u16,
+        redraw_after: &mut Option<std::time::Duration>,
+    ) -> u16 {
+        if final_wrap {
+            decorate_end(&mut line.spans, self.suffix, self.right, self.fill, columns);
+        }
+        if let Some(delay) = self.redraw_after {
+            *redraw_after = Some(redraw_after.map_or(delay, |old| old.min(delay)));
+        }
+        line.background = self.background;
+        if let Some(pixels) = self.pixels {
+            let prefix = width(&line.spans).min(u16::MAX as usize) as u16;
+            line.graphics.push((prefix, pixels));
+        }
+        line.graphics.extend(self.graphics);
+        self.extend.unwrap_or_default().min(max_extend)
+    }
+}
+
+fn decorate_end(
+    spans: &mut Vec<Span>,
+    suffix: Vec<Span>,
+    right: Vec<Span>,
+    fill: Option<Span>,
+    columns: u16,
+) {
+    spans.extend(suffix);
+    if right.is_empty() && fill.is_none() {
+        return;
+    }
+    let room = usize::from(columns).saturating_sub(width(spans));
+    let gap = room.checked_sub(width(&right));
+    if gap.is_none() && fill.is_none() {
+        return;
+    }
+    let mut run = fill.unwrap_or_else(|| Span {
+        text: " ".into(),
+        ..Default::default()
+    });
+    let count = gap.unwrap_or(room);
+    if count > 0 {
+        run.text = run.text.repeat(count);
+        spans.push(run);
+    }
+    if gap.is_some() {
+        spans.extend(right);
+    }
+}
+
 pub(super) fn width(spans: &[Span]) -> usize {
     spans.iter().map(|s| s.text.width()).sum()
 }
@@ -408,22 +529,30 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
     let gap = t.get::<Option<u8>>("gap")?.unwrap_or_default();
     let padding_top = t.get::<Option<u8>>("padding_top")?.unwrap_or_default();
     let padding_bottom = t.get::<Option<u8>>("padding_bottom")?.unwrap_or_default();
-    let virt_lines = match t.get::<Option<Table>>("virt_lines")? {
-        Some(lines) => lines
+    if t.contains_key("gutter")? {
+        return Err(Error::runtime("use marker instead of item.gutter"));
+    }
+    let virtuals = t.get::<Option<Table>>("virt_lines")?;
+    if t.contains_key("virt_lines_above")? || virtuals.as_ref().is_some_and(|v| v.raw_len() > 0) {
+        return Err(Error::runtime("use virt_lines.above and virt_lines.below"));
+    }
+    let lines_at = |key: &str| -> Result<Box<[Vec<Span>]>> {
+        let Some(virtuals) = &virtuals else {
+            return Ok(Box::default());
+        };
+        let Some(lines) = virtuals.get::<Option<Table>>(key)? else {
+            return Ok(Box::default());
+        };
+        lines
             .sequence_values::<Table>()
-            .map(|line| {
-                line?
-                    .sequence_values::<Table>()
-                    .map(|s| span(s?))
-                    .collect::<Result<Vec<_>>>()
-            })
-            .collect::<Result<Box<[_]>>>()?,
-        None => Box::default(),
+            .map(|line| line?.sequence_values::<Table>().map(|s| span(s?)).collect())
+            .collect()
     };
-    let virt_lines_above = t.get::<bool>("virt_lines_above")?;
+    let above = lines_at("above")?;
+    let below = lines_at("below")?;
     if let Some(markdown) = t.get::<Option<mlua::LuaString>>("markdown_table")? {
         if t.contains_key("lines")?
-            || t.contains_key("gutter")?
+            || t.contains_key("marker")?
             || t.contains_key("preview")?
             || t.get::<bool>("folded")?
         {
@@ -438,8 +567,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         {
             let old = &store.items[i];
             if old.parent == parent
-                && old.virt_lines == virt_lines
-                && old.virt_lines_above == virt_lines_above
+                && old.above == above
+                && old.below == below
                 && (old.gap, old.padding_top, old.padding_bottom)
                     == (gap, padding_top, padding_bottom)
                 && old.table.as_ref().is_some_and(|b| {
@@ -458,8 +587,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             gap,
             padding_top,
             padding_bottom,
-            virt_lines,
-            virt_lines_above,
+            above,
+            below,
             code: false,
             code_block: None,
             group: None,
@@ -581,7 +710,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
     };
     let has_media = lines.iter().any(|l| l.media.is_some());
     let foldable = t.get::<Option<bool>>("foldable")? != Some(false);
-    let (open, closed, leaf) = if let Some(g) = t.get::<Option<Table>>("gutter")? {
+    let (open, closed, leaf) = if let Some(g) = t.get::<Option<Table>>("marker")? {
         let open = span(g.get("open")?)?;
         let closed = part(&g, "closed")?;
         let leaf = part(&g, "leaf")?;
@@ -590,7 +719,7 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
             .chain(&leaf)
             .any(|s| s.text.width() != open.text.width())
         {
-            return Err(Error::runtime("expected equal gutter widths"));
+            return Err(Error::runtime("expected equal marker widths"));
         }
         (Some(open), closed, leaf)
     } else {
@@ -610,8 +739,8 @@ fn parse(t: Table, store: Option<&Store>) -> Result<Rc<Item>> {
         gap,
         padding_top,
         padding_bottom,
-        virt_lines,
-        virt_lines_above,
+        above,
+        below,
         id: id(&t)?.into(),
         table: None,
         lines,

@@ -49,7 +49,7 @@ app:lua([[
   naive.agent.ask = function()
     return naive.task.wait(function(done) answer = done end)
   end
-  naive.keymap.after_setup(function(buffer)
+  naive.buffers.after_setup(function(buffer)
     naive.keymap.set("n", "X", function(ctx) at = ctx.cursor.item end, { buffer = buffer })
   end)
   require("naive.review").open("https://github.com/demo/demo/pull/1")
@@ -337,7 +337,7 @@ api.files = function(_,done) done({}) end
 api.threads = function(_,done) done({}) end
 
 require("naive.links").open = function(url) opened = url end
-naive.keymap.after_setup(function(buffer)
+naive.buffers.after_setup(function(buffer)
   naive.keymap.set("n", "X", function(ctx) at = ctx.cursor.item end, {buffer = buffer})
 end)
 require("naive.review").open("https://github.com/example/demo/pull/37")

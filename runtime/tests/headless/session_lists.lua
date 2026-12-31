@@ -32,6 +32,10 @@ local function row(app, text)
   error("missing " .. text .. "\n" .. app:screen())
 end
 
+local function heading(app, text)
+  return app:screen():match("^ +│[^\n]*\n  " .. text)
+end
+
 local function at(app, reader)
   local code = ("local s = naive.ui.document_state(%q); print(s and s.cursor and s.cursor.item)"):format(
     reader or "sessions"
@@ -61,6 +65,30 @@ end
 
 local function color(app, name)
   return app:lua(("=naive.ui.highlight.get(%q).bg"):format(name)):match("#%x+")
+end
+
+do
+  local app = client()
+  app:lua('require("naive.sessions").older_limit = 1')
+  app:submit("Keep going")
+  app:feed("<Esc>")
+  local _, older = row(app, "▸ Older")
+  local _, working = row(app, "▾ Working")
+  assert(background(app, older) == background(app, working))
+  assert(background(app, older) ~= background(app, 1), app:screen())
+  local muted = app:lua('=naive.ui.highlight.get("muted").fg'):match("#%x+")
+  local labels = 0
+  for x, y, _, fg, _, bold in app:cells() do
+    if x == 2 and (y == older or y == working) then
+      assert(fg == muted and not bold, "section labels keep their muted style")
+      labels = labels + 1
+    end
+  end
+  assert(labels == 2)
+  app:feed("<C-h>Gk")
+  expect(app, "section:working")
+  assert(background(app, working) == color(app, "sidebar.selected"))
+  assert(background(app, older) == color(app, "sidebar.section"))
 end
 
 do
@@ -150,27 +178,27 @@ do
   assert(app:inspect().session == 1, app:screen())
   expect(app, "1")
   app:feed("<C-h>gg.")
-  assert(app:screen():match("^  ‹ beta  1"), app:screen())
+  assert(heading(app, "‹ beta  1"), app:screen())
   expect(app, "4")
   app:feed("-")
-  assert(app:screen():match("^  Sessions  4"), app:screen())
+  assert(heading(app, "Sessions  4"), app:screen())
   app:feed("-")
-  assert(app:screen():match("^  Sessions  4"), app:screen())
+  assert(heading(app, "Sessions  4"), app:screen())
 
   app:feed("gg/parser<CR>")
   expect(app, "1")
   app:feed(".")
   expect(app, "1")
-  assert(app:screen():match("^  ‹ alpha  3"), app:screen())
-  app:click(4, 0)
-  assert(app:screen():match("^  Sessions  4"), app:screen())
+  assert(heading(app, "‹ alpha  3"), app:screen())
+  app:click(4, 1)
+  assert(heading(app, "Sessions  4"), app:screen())
 
   app:feed("gg.")
   app:feed("<C-l>")
   app:feed("<C-h>")
   expect(app, "4")
   app:feed("-")
-  assert(app:screen():match("^  Sessions  4"), app:screen())
+  assert(heading(app, "Sessions  4"), app:screen())
 end
 
 do
@@ -204,7 +232,7 @@ end
 
 do
   local app = client { 80, 24 }
-  app:click(28, 0)
+  app:click(28, 1)
   assert(app:screen():find("Choose project", 1, true), app:screen())
   app:feed("<C-c>")
   app:lua([[
@@ -227,7 +255,7 @@ do
   app:lua("naive.sessions.set_stage(4, 'settled')")
   local _, heading = row(app, "▸ Settled  2")
   assert(background(app, heading) == background(app, heading - 1), "no band without focus")
-  assert(background(app, heading) == background(app, 0), "the title dims with its list")
+  assert(background(app, heading) == background(app, 1), "the title dims with its list")
   app:feed("<C-h><C-j>")
   expect(app, "section", "settled")
   assert(background(app, heading) == color(app, "sidebar.selected"))

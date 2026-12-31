@@ -16,7 +16,7 @@ function M.key(pr)
   return pr.tab == "Diff" and order.shown(pr) and "Reading" or pr.tab
 end
 
-local function gutter(row, parts)
+local function marker_for(row, parts)
   local prefix = row.edge == "top" and "" or " "
   if row.fold then
     if row.line.indent then
@@ -93,10 +93,7 @@ function M.get(pr)
       parts = { table.unpack(row.line) }
       table.remove(parts, 1)
     end
-    local marker = gutter(row, parts)
-    if row.line.activity or row.edge then
-      row.used = naive.str.width(marker.open.text) + render.spans_width(parts)
-    end
+    local marker = marker_for(row, parts)
     if row.line.rule then
       parts = {}
     end
@@ -133,7 +130,7 @@ function M.get(pr)
       folded = closed,
       gap = row.gap,
       padding_bottom = row.padding_bottom,
-      gutter = marker,
+      marker = marker,
       wrap_words = row.line.wrap_words or (not row.source and not row.split_row and not row.line.background),
       lines = { line },
     }
@@ -225,7 +222,7 @@ function M.mount(pr, width)
         if row.code_block then
           markdown.resolve(row.code_block.language, row.code_block.text)
         end
-        local style = size and frames.decorate(row, pos, width, size) or nil
+        local style = size and frames.decorate(row, pos, size) or nil
         if pos.padding then
           return style
         end

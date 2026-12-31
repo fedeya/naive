@@ -43,7 +43,6 @@
 ---@class Naive.Keymap
 ---@field set fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, action: Naive.Mapping, opts?: Naive.MapOptions)
 ---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: Naive.MapOptions)
----@field after_setup fun(run: fun(buf: Naive.Document)): fun()
 ---@field hint fun(action: Naive.Mapping): string?
 ---@field group fun(keys: string, name: string): fun()
 ---@field groups fun(): table<string, string>
@@ -426,8 +425,7 @@
 ---@field deferred? integer Number of consecutive unloaded pages represented by this item.
 ---@field gap? integer Empty display rows above the item.
 ---@field padding_top? integer Decorated rows before the first line.
----@field virt_lines? Naive.Span[][] Decorative rows inside the padding, below the item by default.
----@field virt_lines_above? boolean Place virtual lines before the first display row.
+---@field virt_lines? {above?: Naive.Span[][], below?: Naive.Span[][]} Decorative rows inside the padding on either or both sides of the item.
 ---@field padding_bottom? integer Decorated rows after the last line.
 ---@field line_count? integer Number of logical lines in a prepared item.
 ---@field expanded? Naive.Span[] Open header replacing the closed header and its preview lines.
@@ -442,7 +440,7 @@
 ---@field folded? boolean Initial fold state in each reader.
 ---@field foldable? boolean Set false to disable folding this item.
 ---@field wrap_words? boolean Prefer breaks after spaces.
----@field gutter? {open: Naive.Span, closed?: Naive.Span, leaf?: Naive.Span}
+---@field marker? {open: Naive.Span, closed?: Naive.Span, leaf?: Naive.Span}
 ---@field preview? Naive.Span Suffix on a folded one-row preview.
 
 ---@class Naive.DocumentPatch
@@ -453,6 +451,7 @@
 ---@field inserted? {item: Naive.DocumentItem, index?: integer}[]
 
 ---@class Naive.Document
+---@field decorate fun(self: Naive.Document, name: string, render: Naive.DocumentDecorator|nil, opts?: {priority?: integer}) Set or remove a named provider across all readers. Additive fields concatenate in priority order; scalar fields let higher priorities win.
 ---@field patch fun(self: Naive.Document, base_rev: integer, ops: Naive.DocumentPatch): integer?
 ---@field key string
 ---@field resource Naive.WindowResource
@@ -573,6 +572,7 @@
 ---@field close fun(self: Naive.MarkdownStream) Discard pending work.
 
 ---@class Naive.Buffers
+---@field after_setup fun(run: fun(buf: Naive.Document)): fun() Run once per existing and future buffer after the owner finishes setting it up.
 ---@field prepare_item fun(item: Naive.DocumentItem): Naive.DocumentItem Validate and snapshot an eager item before publication.
 ---@field markdown fun(opts: {prefix: string, width: integer, media?: Naive.MarkdownMedia[], gap?: integer, parent?: string, defer_layout?: boolean, disable_links?: boolean}): Naive.MarkdownStream
 ---@field markdown_blocks fun(text: string, opts: {prefix: string, width: integer, media?: Naive.MarkdownMedia[], gap?: integer, parent?: string, disable_links?: boolean, actions?: Naive.TranscriptAction[]}): Naive.DocumentPatch

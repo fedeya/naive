@@ -87,6 +87,15 @@ t.it("uses Neovim syntax and visual colors and resolves the short names", functi
   end
 end)
 
+t.it("uses the native surface for sidebar sections only in Rosé Pine Main", function()
+  naive.colorscheme("rose-pine")
+  t.eq(hl.get("surface").bg, hl.get("sidebar.section").bg)
+  for _, name in ipairs({ "rose-pine-moon", "rose-pine-dawn" }) do
+    naive.colorscheme(name)
+    assert(hl.get("sidebar.section").bg ~= hl.get("surface").bg)
+  end
+end)
+
 t.it("shows selected text on every background it can have", function()
   local rgb = require("naive.ui.color").rgb
   for name in pairs(require("naive.ui.schemes")) do
@@ -145,6 +154,8 @@ t.it("separates surfaces without borders after inactive panels dim", function()
     local function dimmed(group) return color.blend(bg("dim"), bg(group), 0.3) end
     for _, case in ipairs({
       { "active and inactive tabs", bg("tabs.active"), bg("panel"), 48 },
+      { "sidebar section and list", dimmed("sidebar.section"), dimmed("panel"), 24 },
+      { "sidebar section and cursor", bg("sidebar.section"), bg("sidebar.selected"), 24 },
       { "sidebar and conversation", dimmed("panel"), bg("base"), 24 },
       { "focused and unfocused splits", dimmed("base"), bg("base"), 20 },
       { "dialog and conversation", bg("float"), dimmed("base"), 48 },

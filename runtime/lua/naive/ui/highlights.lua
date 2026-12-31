@@ -11,6 +11,7 @@ return function(c, light)
   groups.popover = light and { bg = blend(c.text, c.base, 0.07) } or { link = "float" }
   groups["window.separator.active"] = { fg = blend(c.accent, groups.border.fg, 0.45) }
   groups.cursorline = { bg = groups.border.fg }
+  groups["sidebar.section"] = { bg = blend(light and "#000000" or "#ffffff", c.panel, 0.075) }
   groups["sidebar.selected"] = { link = "cursorline" }
   groups["sidebar.current"] = { link = "selected", dim = false }
   groups.dim = { bg = light and blend(c.text, c.base, 0.3) or "#000000" }

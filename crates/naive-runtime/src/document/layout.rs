@@ -107,21 +107,23 @@ fn gap(item: &Item, source: &mut Document, rows: &mut Vec<Row>) {
 }
 
 impl Part {
-    pub(super) fn virtual_rows(&self) -> std::ops::Range<usize> {
-        let start = if self.item.virt_lines_above {
-            self.item.leading_rows() - self.item.virt_lines.len()
-        } else {
-            self.rows.len() - self.item.trailing_rows()
-        };
-        start..start + self.item.virt_lines.len()
+    pub(super) fn content(&self) -> std::ops::Range<usize> {
+        self.item.leading_rows()..self.rows.len() - self.item.trailing_rows()
     }
 
-    pub(super) fn virtual_anchor(&self) -> usize {
-        if self.item.virt_lines_above {
-            self.item.leading_rows()
+    pub(super) fn virtual_line(&self, offset: usize) -> Option<(&[Span], usize)> {
+        let content = self.content();
+        let (lines, index, owner) = if offset < content.start {
+            let start = content.start - self.item.above.len();
+            (&self.item.above, offset.checked_sub(start)?, content.start)
         } else {
-            self.rows.len() - self.item.trailing_rows() - 1
-        }
+            (
+                &self.item.below,
+                offset.checked_sub(content.end)?,
+                content.end - 1,
+            )
+        };
+        Some((lines.get(index)?, owner))
     }
 
     pub fn prepare(
