@@ -43,15 +43,20 @@ pub enum Input {
     Cancel,
 }
 
-pub struct DraftContext {
+#[derive(Clone, Copy)]
+pub enum PanelBuffer {
+    Local,
+    Draft { session: usize, revision: u64 },
+}
+
+pub struct PanelContext {
     pub modal: Option<Rc<dyn naive_client::Modal>>,
-    pub session: usize,
-    pub revision: u64,
+    pub buffer: PanelBuffer,
     pub insert: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum DraftOutcome {
+pub enum PanelOutcome {
     Binding(Binding),
     Command(Command),
     Applied { inserting: bool },
@@ -87,8 +92,8 @@ pub struct Vim {
     stream: Option<Box<dyn modal::TextStream>>,
     binding: Option<Binding>,
     grammar: Option<Rc<dyn naive_client::Modal>>,
-    session: Option<usize>,
-    revision: u64,
+    panel: Option<PanelBuffer>,
+    local_revision: u64,
     replaying: bool,
     command: Option<Command>,
     copied: Option<(usize, usize)>,
@@ -206,6 +211,7 @@ impl Vim {
             self.changes.edited = false;
             self.undo.clear();
             self.redo.clear();
+            self.local_revision = self.local_revision.wrapping_add(1);
             self.state.text = text.into();
             self.state.at = text.len();
         }
@@ -213,7 +219,10 @@ impl Vim {
 
     fn replace(&mut self, from: usize, to: usize, text: &str, insert: bool) {
         self.layout = None;
-        self.changes.edited |= &self.state.text[from..to] != text;
+        if &self.state.text[from..to] != text {
+            self.changes.edited = true;
+            self.local_revision = self.local_revision.wrapping_add(1);
+        }
         if !self.inserting {
             if self.undo.len() == naive_client::UNDO_LIMIT {
                 self.undo.remove(0);
@@ -259,11 +268,10 @@ impl Vim {
         self.grammar = modal;
     }
 
-    /// Edit a multiline session draft. Returns `None` when the input is not claimed.
-    pub fn handle_draft(&mut self, ctx: DraftContext, input: &Input) -> Option<DraftOutcome> {
+    /// Edit a modal input panel through the workspace key mappings. Returns `None` when the input is not claimed.
+    pub fn handle_panel(&mut self, ctx: PanelContext, input: &Input) -> Option<PanelOutcome> {
         self.grammar = ctx.modal;
-        self.session = Some(ctx.session);
-        self.revision = ctx.revision;
+        self.panel = Some(ctx.buffer);
         let mut editing = self.press(ctx.insert, true, input)?;
         while editing && let Some(ch) = self.stream.as_mut().and_then(|s| s.pop_literal()) {
             let key = match ch {
@@ -274,12 +282,12 @@ impl Vim {
             editing = self.press(true, true, &Input::Key(key))?;
         }
         if let Some(action) = self.binding.take() {
-            return Some(DraftOutcome::Binding(action));
+            return Some(PanelOutcome::Binding(action));
         }
         if let Some(cmd) = self.command.take() {
-            return Some(DraftOutcome::Command(cmd));
+            return Some(PanelOutcome::Command(cmd));
         }
-        Some(DraftOutcome::Applied { inserting: editing })
+        Some(PanelOutcome::Applied { inserting: editing })
     }
 
     /// Apply single-line input without starting modal key sequences or dot recording.
@@ -472,7 +480,7 @@ impl Vim {
 
     fn action(&mut self, ch: char, multiline: bool) -> Option<bool> {
         let grammar = self.grammar.clone()?;
-        let surface = if self.session.is_none() {
+        let surface = if self.panel.is_none() {
             Surface::Field
         } else {
             Surface::Draft {
@@ -482,10 +490,14 @@ impl Vim {
         let mode = self
             .visual
             .map_or(modal::Mode::Normal, |(_, shape)| modal::Mode::Visual(shape));
-        let cmd = if self.session.is_some() && !self.replaying {
+        let mapped = self.panel.filter(|_| !self.replaying);
+        let cmd = if let Some(panel) = mapped {
             let stream = self.stream.get_or_insert_with(|| grammar.clone().stream());
             let view = modal::TextView::Draft {
-                revision: self.revision,
+                revision: match panel {
+                    PanelBuffer::Local => self.local_revision,
+                    PanelBuffer::Draft { revision, .. } => revision,
+                },
                 text: &self.state.text,
                 cursor: self.state.at,
                 anchor: self.visual.map(|v| v.0),
@@ -530,10 +542,10 @@ impl Vim {
         };
         self.copied = None;
         self.copy_register = cmd.register;
-        if let Some(session) = self.session
-            && !self.replaying
-        {
-            if matches!(cmd.action, Op::Put | Op::Before) {
+        if let Some(panel) = mapped {
+            if matches!(panel, PanelBuffer::Draft { .. })
+                && matches!(cmd.action, Op::Put | Op::Before)
+            {
                 match grammar.read(cmd.register) {
                     Ok(Some(value)) => {
                         self.register_kind = match value.kind.as_str() {
@@ -564,7 +576,8 @@ impl Vim {
                 self.changes.recording.pop();
                 return Some(false);
             };
-            if self.copied.is_some() {
+            let callback = matches!(cmd.action, Op::Operator | Op::Callback);
+            if self.copied.is_some() && (callback || matches!(panel, PanelBuffer::Draft { .. })) {
                 let kind = match self.register_kind {
                     Kind::Character => "character",
                     Kind::Line => "line",
@@ -574,16 +587,17 @@ impl Vim {
                     text: self.register.clone(),
                     kind: kind.into(),
                 };
-                if matches!(cmd.action, Op::Operator | Op::Callback) {
+                if callback {
                     let mut cmd = cmd;
                     cmd.span = self.copied;
                     self.command = Some(Command::Modal(cmd, Some(value)));
-                } else if let Err(error) = grammar.write(self.copy_register, value.clone(), session)
-                {
-                    self.reset_keys();
-                    self.command = Some(Command::ModalError(error));
-                } else if cmd.action == Op::Yank {
-                    self.command = Some(Command::Modal(cmd, Some(value)));
+                } else if let PanelBuffer::Draft { session, .. } = panel {
+                    if let Err(error) = grammar.write(self.copy_register, value.clone(), session) {
+                        self.reset_keys();
+                        self.command = Some(Command::ModalError(error));
+                    } else if cmd.action == Op::Yank {
+                        self.command = Some(Command::Modal(cmd, Some(value)));
+                    }
                 }
             }
             Some(editing)
@@ -929,6 +943,7 @@ impl Vim {
                     (&mut self.redo, &mut self.undo)
                 };
                 dst.push(std::mem::replace(&mut self.state, src.pop()?));
+                self.local_revision = self.local_revision.wrapping_add(1);
             }
             _ => return None,
         }
@@ -1251,19 +1266,21 @@ mod tests {
 
         fn send(&mut self, input: Input) {
             self.last_command = None;
-            let outcome = self.vim.handle_draft(
-                DraftContext {
+            let outcome = self.vim.handle_panel(
+                PanelContext {
                     modal: Some(self.modal.clone()),
-                    session: 1,
-                    revision: 0,
+                    buffer: PanelBuffer::Draft {
+                        session: 1,
+                        revision: 0,
+                    },
                     insert: self.insert,
                 },
                 &input,
             );
             match outcome {
-                Some(DraftOutcome::Applied { inserting }) => self.insert = inserting,
-                Some(DraftOutcome::Command(cmd)) => self.last_command = Some(cmd),
-                Some(DraftOutcome::Binding(_)) | None => {}
+                Some(PanelOutcome::Applied { inserting }) => self.insert = inserting,
+                Some(PanelOutcome::Command(cmd)) => self.last_command = Some(cmd),
+                Some(PanelOutcome::Binding(_)) | None => {}
             }
         }
 

@@ -29,7 +29,7 @@ impl Vim {
                 .recording
                 .push(Recorded::Event(false, Input::Key(Key::Char('i'))));
         }
-        if insert || self.session.is_none() {
+        if insert || self.panel.is_none() {
             self.changes
                 .recording
                 .push(Recorded::Event(insert, input.clone()));
@@ -55,7 +55,7 @@ impl Vim {
             find: self.find,
             layout: self.layout.clone(),
             grammar: self.grammar.clone(),
-            session: self.session,
+            panel: self.panel,
             replaying: true,
             ..Vim::default()
         };

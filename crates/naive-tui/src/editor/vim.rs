@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 use super::Edit;
 use crate::{input::Hits, palette::Palette};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use naive_client::{App, Binding, Command, Float, FloatAction, Mode};
+use naive_client::{App, Binding, Command, Float, FloatAction, InputBuffer, Mode};
 use naive_ui::{Conceal, vim::buffer};
 use ratatui::{
     Frame,
@@ -136,55 +136,52 @@ impl Vim {
             return None;
         }
         let input = translate_event(event)?;
-        let draft = match app.panels.get(panel)?.input.as_ref()? {
-            naive_client::InputBuffer::Draft(id) => app.sessions().get(id.index())?,
-            naive_client::InputBuffer::Local(value) => {
-                self.inner.set_grammar(&app.keymap);
-                let editing = self.inner.handle_field(insert, true, &input)?;
-                if value != self.inner.text() {
-                    let change = Command::SetField(panel, self.inner.text().into());
-                    if editing && !insert {
-                        app.dispatch(change);
-                        return Some(Edit::Changed(Command::EditField(panel)));
-                    }
-                    return Some(Edit::Changed(change));
-                }
-                return Some(match (insert, editing) {
-                    (true, false) => Self::leave_insert(app),
-                    (false, true) => Edit::Changed(Command::EditField(panel)),
-                    _ => Edit::Cursor,
-                });
+        let buffer = app.panels.get(panel)?.input.as_ref()?;
+        let (target, text) = match buffer {
+            InputBuffer::Draft(id) => {
+                let draft = app.sessions().get(id.index())?;
+                (
+                    buffer::PanelBuffer::Draft {
+                        session: id.index() + 1,
+                        revision: draft.draft_revision(),
+                    },
+                    draft.draft.as_str(),
+                )
             }
+            InputBuffer::Local(text) => (buffer::PanelBuffer::Local, text.as_str()),
         };
-        let outcome = self.inner.handle_draft(
-            buffer::DraftContext {
+        let outcome = self.inner.handle_panel(
+            buffer::PanelContext {
                 modal: app.keymap.modal.clone(),
-                session: draft.id.index() + 1,
-                revision: draft.draft_revision(),
+                buffer: target,
                 insert,
             },
             &input,
         )?;
         match outcome {
-            buffer::DraftOutcome::Binding(action) => Some(
+            buffer::PanelOutcome::Binding(action) => Some(
                 crate::input::binding_command(app, hits, action)
                     .map_or(Edit::Cursor, Edit::Changed),
             ),
-            buffer::DraftOutcome::Command(cmd) => Some(Edit::Changed(cmd)),
-            buffer::DraftOutcome::Applied { inserting: editing } => {
+            buffer::PanelOutcome::Command(cmd) => Some(Edit::Changed(cmd)),
+            buffer::PanelOutcome::Applied { inserting: editing } => {
                 let entered = editing && !insert;
-                Some(if draft.draft != self.inner.text() {
+                Some(if text != self.inner.text() {
                     let text = self.inner.text().to_owned();
-                    let session = draft.id;
-                    Edit::Changed(if entered {
-                        Command::ChangeDraft {
+                    let command = match buffer {
+                        InputBuffer::Draft(id) if entered => Command::ChangeDraft {
                             panel,
-                            session,
+                            session: *id,
                             text,
+                        },
+                        InputBuffer::Draft(id) => Command::SetDraft { session: *id, text },
+                        InputBuffer::Local(_) if entered => {
+                            app.dispatch(Command::SetField(panel, text));
+                            Command::EditField(panel)
                         }
-                    } else {
-                        Command::SetDraft { session, text }
-                    })
+                        InputBuffer::Local(_) => Command::SetField(panel, text),
+                    };
+                    Edit::Changed(command)
                 } else if entered {
                     Edit::Changed(Command::EditField(panel))
                 } else if insert && !editing {

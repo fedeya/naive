@@ -3876,3 +3876,35 @@ fn local_mode_transitions_refresh_the_root() {
         assert!(frame.contains(label), "{frame}");
     }
 }
+
+#[test]
+fn local_vim_normal_mapping_overrides_delete_without_editing_the_draft() {
+    let (mut screen, mut tui, panel) = notes_editor("keep draft");
+    screen.lua(
+        r#"
+        calls = 0
+        naive.keymap.set("n", "x", function(ctx)
+          calls = calls + 1
+          mapped_text = ctx.text
+        end)
+    "#,
+    );
+    notes_keys(&mut screen, &mut tui, "notes\x1bx");
+    assert_eq!(screen.lua("=calls"), "1");
+    assert_eq!(screen.lua("=mapped_text"), "\"notes\"");
+    assert!(matches!(&screen.app.panels.get(panel).unwrap().input,
+        Some(naive_client::InputBuffer::Local(text)) if text == "notes"));
+    assert_eq!(screen.app.current().unwrap().draft, "keep draft");
+}
+
+#[test]
+fn local_vim_mapping_expands_keys_into_the_focused_panel() {
+    let (mut screen, mut tui, _) = notes_editor("keep draft");
+    screen.lua(r#"naive.keymap.set("n", "Q", "ciwnew")"#);
+    let frame = notes_keys(&mut screen, &mut tui, "old\x1bQ");
+    assert!(frame.contains("Notes-insert"), "{frame}");
+    assert_eq!(tui.editors.vim(&screen.app).unwrap().text(), "new");
+    notes_keys(&mut screen, &mut tui, "\x1bu");
+    assert_eq!(tui.editors.vim(&screen.app).unwrap().text(), "old");
+    assert_eq!(screen.app.current().unwrap().draft, "keep draft");
+}

@@ -79,7 +79,10 @@ impl Vim {
             text.push_str(&insert.typed);
         }
         text.push_str(&self.state.text[last..]);
-        self.changes.edited |= self.state.text != text;
+        if self.state.text != text {
+            self.changes.edited = true;
+            self.local_revision = self.local_revision.wrapping_add(1);
+        }
         self.state.text = text;
         self.state.at =
             boundary_at_or_after(&self.state.text, insert.offsets[0] + insert.typed.len());
