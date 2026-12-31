@@ -425,8 +425,7 @@
 ---@field deferred? integer Number of consecutive unloaded pages represented by this item.
 ---@field gap? integer Empty display rows above the item.
 ---@field padding_top? integer Decorated rows before the first line.
----@field virt_lines? Naive.Span[][] Decorative rows inside the padding, below the item by default.
----@field virt_lines_above? boolean Place virtual lines before the first display row.
+---@field virt_lines? {above?: Naive.Span[][], below?: Naive.Span[][]} Decorative rows inside the padding on either or both sides of the item.
 ---@field padding_bottom? integer Decorated rows after the last line.
 ---@field line_count? integer Number of logical lines in a prepared item.
 ---@field expanded? Naive.Span[] Open header replacing the closed header and its preview lines.
@@ -441,7 +440,7 @@
 ---@field folded? boolean Initial fold state in each reader.
 ---@field foldable? boolean Set false to disable folding this item.
 ---@field wrap_words? boolean Prefer breaks after spaces.
----@field gutter? {open: Naive.Span, closed?: Naive.Span, leaf?: Naive.Span}
+---@field marker? {open: Naive.Span, closed?: Naive.Span, leaf?: Naive.Span}
 ---@field preview? Naive.Span Suffix on a folded one-row preview.
 
 ---@class Naive.DocumentPatch
@@ -452,6 +451,7 @@
 ---@field inserted? {item: Naive.DocumentItem, index?: integer}[]
 
 ---@class Naive.Document
+---@field decorate fun(self: Naive.Document, name: string, render: Naive.DocumentDecorator|nil, opts?: {priority?: integer}) Set or remove a named provider across all readers. Higher priorities win per field.
 ---@field patch fun(self: Naive.Document, base_rev: integer, ops: Naive.DocumentPatch): integer?
 ---@field key string
 ---@field resource Naive.WindowResource

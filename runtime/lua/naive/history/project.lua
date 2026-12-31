@@ -112,7 +112,7 @@ local function project(state, members, original, prefix)
       end
       local row = formatted(key, parent, { single_line(summary, math.max(1, columns - 2)) })
       row.foldable, row.folded, row.gap = true, true, gap
-      row.gutter =
+      row.marker =
         { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted"), leaf = ui.span("▸ ", "muted") }
       return row
     end
@@ -249,7 +249,7 @@ local function project(state, members, original, prefix)
         local tone = first and first.text:sub(1, #marker) == marker and first.style or "muted"
         local summary = single_line(rendered.summary, math.max(1, columns - 2), marker)
         local header = formatted(key, parent, { summary })
-        header.gutter = { open = ui.span("▾ ", tone), closed = ui.span("▸ ", tone), leaf = ui.span("· ", tone) }
+        header.marker = { open = ui.span("▾ ", tone), closed = ui.span("▸ ", tone), leaf = ui.span("· ", tone) }
         header.foldable, header.folded, header.gap = item.foldable, closed, gap
         if not item.foldable then
           return header
@@ -340,7 +340,7 @@ local function project(state, members, original, prefix)
           local fold_id = row.id .. "/source"
           local header = formatted(fold_id, parent, { { ui.span(block.language, "muted") } })
           header.foldable, header.folded, header.gap = true, true, 0
-          header.gutter = {
+          header.marker = {
             open = ui.span(pad .. "▾ ", "muted"),
             closed = ui.span(pad .. "▸ ", "muted"),
             leaf = ui.span(pad .. "▸ ", "muted"),

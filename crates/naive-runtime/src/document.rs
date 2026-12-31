@@ -256,6 +256,19 @@ pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
         "document_store",
         lua.create_function(|_, ()| Ok(Store::default()))?,
     )?;
+    lent.set(
+        "validate_decoration",
+        lua.create_function(|_, style: Table| {
+            let mut line = Line {
+                spans: vec![],
+                graphics: vec![],
+                background: None,
+            };
+            store::decorate_end(&mut line.spans, &style, 0)?;
+            style.get::<Option<u16>>("extend")?;
+            crate::workspace::placements(&style, &mut line)
+        })?,
+    )?;
     let serial = std::cell::Cell::new(1i64);
     lent.set(
         "mount_reader",
@@ -544,7 +557,7 @@ impl Mount {
             .place_cursor(id, key(current), current, current.saturating_sub(top));
         view.selected = Some(key(current));
         let sel = reader.selection(at);
-        let decorate = self.node.get::<Option<Function>>("decorate")?;
+        let decorate = self.frame.get::<Option<Function>>("decorate")?;
         for i in top..(top + height).min(doc.rows()) {
             let (segment, base, first_line) = doc.segment(i);
             let p = &layout.parts[segment];
@@ -554,12 +567,8 @@ impl Mount {
                 graphics: vec![],
                 background: None,
             };
-            if !p.item.virt_lines.is_empty() {
-                let rows = p.virtual_rows();
-                if rows.contains(&(i - base)) {
-                    line.spans
-                        .extend_from_slice(&p.item.virt_lines[i - base - rows.start]);
-                }
+            if let Some((spans, _)) = p.virtual_line(i - base) {
+                line.spans.extend_from_slice(spans);
             }
             let mut extend = 0;
             let mut gutters = Vec::with_capacity(columns.len());
@@ -602,7 +611,7 @@ impl Mount {
                         f.call::<Option<Table>>((pos, bounds.width, cell.as_ref()))?
                 {
                     if i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i) {
-                        line.spans.extend(store::decoration(style.get("suffix")?)?)
+                        store::decorate_end(&mut line.spans, &style, bounds.width)?;
                     }
                     extend = style
                         .get::<Option<u16>>("extend")?

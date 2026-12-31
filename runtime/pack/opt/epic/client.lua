@@ -163,7 +163,7 @@ local function contents(parts, tasks, coordinator, pulls)
     items[#items + 1] = {
       id = id,
       folded = folded,
-      gutter = heading,
+      marker = heading,
       lines = {
         {
           id = "title",
@@ -184,7 +184,7 @@ local function contents(parts, tasks, coordinator, pulls)
         id = id,
         parent = parent,
         wrap_words = true,
-        gutter = { open = ui.span("    " .. icon.text .. " ", icon.style) },
+        marker = { open = ui.span("    " .. icon.text .. " ", icon.style) },
         lines = { { id = "task", spans = row(task) } },
       }
     end
@@ -206,11 +206,11 @@ local function contents(parts, tasks, coordinator, pulls)
       local text = state and block.text:sub(4):gsub("^%s+", "") or block.text
       local id = unique(naive.json.encode { parent or "", block.item, text })
       local lines = markdown(block, text)
-      local gutter = block.item and bullet or { open = ui.span("    ") }
+      local marker = block.item and bullet or { open = ui.span("    ") }
       if state then
         local icon = states[state]
         local mark = ui.span("    " .. icon.text .. " ", icon.style)
-        gutter = { open = mark, closed = mark, leaf = mark }
+        marker = { open = mark, closed = mark, leaf = mark }
       end
       local target
       if coordinator and block.item and epic.request(part.name) then
@@ -234,7 +234,7 @@ local function contents(parts, tasks, coordinator, pulls)
         wrap_words = true,
         folded = block.item and part.name ~= epic.questions,
         foldable = block.item,
-        gutter = gutter,
+        marker = marker,
         preview = block.item and ui.span("…", "muted") or nil,
       }
       if target and target.answer then
@@ -247,7 +247,7 @@ local function contents(parts, tasks, coordinator, pulls)
           folded = true,
           preview = ui.span("…", "muted"),
           foldable = true,
-          gutter = { open = ui.span("      ↳ ", "accent") },
+          marker = { open = ui.span("      ↳ ", "accent") },
           lines = {
             { id = "answer", spans = { ui.span("You  ", "accent", true), ui.span(epic.squash(target.answer)) } },
           },
@@ -281,7 +281,7 @@ local function contents(parts, tasks, coordinator, pulls)
         id = key,
         parent = "pulls",
         wrap_words = true,
-        gutter = { open = ui.span("    ↗ ", "muted") },
+        marker = { open = ui.span("    ↗ ", "muted") },
         lines = {
           {
             id = "pull",

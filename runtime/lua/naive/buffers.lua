@@ -24,6 +24,7 @@ return function(lent, entry_for)
       end,
     }
   end
+  local decorations = require("naive.ui.decorations")
   local keys = lent.reader_keys
   require("naive.text_keys")(keys)
   keys.normal.x, keys.normal.i, keys.visual.x = "ignore", "ignore", "ignore"
@@ -71,6 +72,12 @@ return function(lent, entry_for)
     return revision
   end
 
+  local function decorate(buffer, name, render, opts)
+    lent.outside_render("changing document decorations")
+    decorations.set(model(buffer), id(name), render, opts)
+    ui.redraw()
+  end
+
   local hooks, waiting = {}, {}
   function naive.keymap.after_setup(run)
     lent.outside_render("naive.keymap.after_setup")
@@ -113,11 +120,11 @@ return function(lent, entry_for)
     assert(not entry.disposed, "resource disposed")
     entry.buffers = entry.buffers or {}
     if entry.buffers[id(key)] then return entry.buffers[key] end
-    local data = { entry = entry, resource = resource, key = key, store = lent.document_store(), patch = patch, revision = 0,
+    local data = { entry = entry, resource = resource, key = key, store = lent.document_store(), patch = patch, revision = 0, decorate = decorate,
       replace = replace, maps = { n = {}, x = {}, o = {} } }
     local buffer = setmetatable({}, {
       __index = function(_, name)
-        if name == "resource" or name == "key" or name == "revision" or name == "replace" or name == "patch" then return data[name] end
+        if name == "resource" or name == "key" or name == "revision" or name == "replace" or name == "patch" or name == "decorate" then return data[name] end
       end,
       __newindex = function() error("read-only buffer handle") end,
     })
@@ -436,6 +443,7 @@ return function(lent, entry_for)
       and not opts.wheel and active.drag_id or serial
     local frame = setmetatable({
       data = data, node = node, cell = opts.cell, native = view, maps = data.maps,
+      decorate = decorations.reader(node.decorate, data.layers, lent.validate_decoration),
       focus_on_click = node.focus_on_click ~= false,
       drag_id = drag_id, replaced = data.replaced, filter = node.filter,
       generation = generation, map_revision = data.map_revision, revision = data.revision,
@@ -927,7 +935,7 @@ return function(lent, entry_for)
     for _, buffer in pairs(entry.buffers or {}) do
       local data = models[buffer]
       active_buffers[buffer] = nil
-      data.maps, data.store = {}, nil
+      data.maps, data.store, data.layers = {}, nil, nil
     end
     entry.buffers = nil
   end

@@ -214,6 +214,18 @@ case("a list maps only what it is asked to", function(app)
   assert(app:inspect().mode == "Normal", "i belongs to the reader")
 end)
 
+case("a reader decorator coexists with list details", function(app)
+  app:lua([[
+    options.decorate = function(pos)
+      if pos.item == "a" then return { suffix = ui.span(" +owner") } end
+    end
+    ui.redraw()
+  ]])
+  assert(app:screen():find("^Before %+owner +Before Notes"), app:screen())
+  app:feed("ggyy")
+  app:lua("assert(naive.registers.get().text == 'Before')")
+end)
+
 case("a mapping can name a command", function(app)
   app:lua([[
     local root = require("naive.defaults")

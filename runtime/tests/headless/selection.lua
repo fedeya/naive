@@ -243,13 +243,13 @@ app:lua([[
   local photo = { width = 2, height = 1, columns = 2, rows = 1, rgba = "/wAA/wAA//8=" }
   local marker = { open = ui.span("▾ ", "muted"), closed = ui.span("▸ ", "muted") }
   doc:replace {
-    { id = "section", gutter = marker, lines = {
+    { id = "section", marker = marker, lines = {
       { id = "intro", text = "Café 界🍊 é wrapped across the next row", prefix = guide, continuation = guide },
       { id = "rule", text = "", fill = ui.span("─", "muted") },
       { id = "before", text = "Before" },
       { id = "picture", media = {width_px=2, height_px=1, max_rows=4, alt="ALT"} },
     } },
-    { id = "end", gutter = marker, folded = true, lines = {
+    { id = "end", marker = marker, folded = true, lines = {
       { id = "last", text = "After" }, { id = "hidden", text = "hidden" },
     } },
   }

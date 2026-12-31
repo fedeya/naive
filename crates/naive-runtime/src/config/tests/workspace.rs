@@ -3473,6 +3473,55 @@ fn document_row_tracks_wrapping_and_viewport_bounds() {
 }
 
 #[test]
+fn document_decorations_measure_the_final_display_row_and_keep_source_positions() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "results")
+        b:replace({
+          {id="a", lines={{id="text",text="abcdefghij"}}},
+          {id="b", lines={{id="text",text="123456"}}},
+          {id="c", lines={{id="text",spans={{text="long",display="界"}}}},
+           virt_lines={above={{ui.span("above")}},below={{ui.span("below")}}}},
+          {id="d", lines={{id="text",spans={{text="long",display="界"}}}}},
+        })
+        ui.root(function()
+          return ui.document{key="view",buffer=b,decorate=function(row)
+            return { suffix=ui.span("+"), fill=ui.span("."), right={ui.span("界"),ui.span("!")} }
+          end}
+        end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    let view = runtime.compose(&mut app, 8, 12)[0].document().unwrap();
+    let text = view
+        .rows
+        .iter()
+        .map(|row| {
+            row.line
+                .spans
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        text,
+        [
+            "abcdefgh",
+            "ij+..界!",
+            "123456+.",
+            "above",
+            "界",
+            "below+..",
+            "界+..界!"
+        ]
+    );
+    assert_eq!(view.rows[1].geometry.byte, 8);
+    assert_eq!(view.rows[1].geometry.cells.len(), 2);
+    assert_eq!(view.rows[6].geometry.cells[0], (0..2, 0..4));
+}
+
+#[test]
 fn document_gutters_follow_wraps_and_padding_without_moving_source() {
     let config = parse(r#"
         local ui = naive.ui

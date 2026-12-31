@@ -1,4 +1,5 @@
 local ui = naive.ui
+local decorations = require("naive.ui.decorations")
 local cells = naive.str.width
 
 ---A list of rows in a document. Decorations stay out of searches and copies.
@@ -170,14 +171,14 @@ local function fit(row, columns)
     room = room - edge - 1
   end
   local text = clip(content, math.max(1, room))
-  local used = indent + width(text) + width(trail) + edge
+  if #right > 0 then right[#right + 1] = ui.span(" ") end
   local subtitle
   if row.subtitle then
     subtitle = { ui.span((" "):rep(indent)) }
     table.move(text, 1, #text, 2, subtitle)
     text = clip(title, math.max(1, columns - width(prefix) - 1))
   end
-  return prefix, text, { subtitle = subtitle, trail = trail, right = right, used = used, background = row.background }
+  return prefix, text, { subtitle = subtitle, trail = trail, right = right, background = row.background }
 end
 
 ---@param out string[]
@@ -209,7 +210,7 @@ function View:publish(widths)
   for i, row in ipairs(rows) do
     local prefix, text, look = fit(row, columns)
     items[i] = {
-      id = row.id, virt_lines = look.subtitle and { look.subtitle },
+      id = row.id, virt_lines = look.subtitle and { below = { look.subtitle } },
       lines = { { id = "row", spans = text, prefix = #prefix > 0 and prefix or nil, version = row.copy } },
     }
     by_id[row.id], looks[row.id] = row, look
@@ -256,8 +257,8 @@ function View:jump(ctx, id)
   self.jumps[ctx.key] = { request = { item = id } }
 end
 
----Mount the rows. The view supplies the buffer, `prepare`, `decorate` and
----`export_lines`. A click runs a row without taking the focus by default.
+---Mount the rows. The view supplies the buffer, `prepare` and `export_lines`.
+---A caller’s decoration takes precedence over the matching fields of the row.
 ---@param rows Naive.RowsRow[]
 ---@param opts table Options of `ui.document`. `reader` is the qualified key in a window.
 ---@return Naive.Node
@@ -265,7 +266,8 @@ function View:document(rows, opts)
   opts = copy(opts)
   local reader, navigate, on_present = opts.reader or opts.key, opts.navigate, opts.on_present
   opts.reader, self.latest, self.stale = nil, rows, true
-  opts.buffer, opts.prepare, opts.decorate, opts.export_lines = self.buffer, self.prepare, self.decorate, self.export
+  opts.buffer, opts.prepare, opts.export_lines = self.buffer, self.prepare, self.export
+  opts.decorate = decorations.compose(self.decorate, opts.decorate)
   if opts.activate_on_click == nil then
     opts.activate_on_click = true
   end
@@ -326,17 +328,16 @@ function M.view(resource, key, keys)
   view.prepare = function(widths)
     view:publish(widths)
   end
-  view.decorate = function(position, columns)
+  view.decorate = function(position)
     local look = view.looks[position.item]
     if not look then
       return
     end
-    local suffix = table.move(look.trail, 1, #look.trail, 1, {})
-    if #look.right > 0 then
-      suffix[#suffix + 1] = ui.span((" "):rep(columns - look.used - 1))
-      table.move(look.right, 1, #look.right, #suffix + 1, suffix)
-    end
-    return { background = look.background, suffix = suffix }
+    return {
+      background = look.background,
+      suffix = #look.trail > 0 and look.trail or nil,
+      right = #look.right > 0 and look.right or nil,
+    }
   end
   view.export = function(lines)
     local copied = {}

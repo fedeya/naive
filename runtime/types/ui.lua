@@ -25,6 +25,8 @@
 ---@class Naive.StyledLine
 ---@field extend? integer Extend the document background into the gutters and margins on both sides.
 ---@field suffix? Naive.Span|Naive.Span[] Visible after the final wrap when returned by document decoration.
+---@field right? Naive.Span|Naive.Span[] Align at the right edge after the final wrap if the entire label fits.
+---@field fill? Naive.Span Repeat a one-cell span between the suffix and the right label or edge.
 ---@field prefix? string Structural prefix on a logical Markdown line.
 ---@field prefix_spans? Naive.Span[] Styled parts of the structural prefix.
 ---@field continuation_span? Naive.Span Pass as the document continuation on wrapped rows.
@@ -528,6 +530,8 @@
 ---@field item integer One-based source item or zero for the prompt.
 ---@field offset integer Byte offset in the source item.
 
+---@alias Naive.DocumentDecorator fun(pos: Naive.DocumentDisplayRow, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
+
 ---@class Naive.DocumentMount: Naive.Size
 ---@field on_present? fun() Called after successful composition.
 ---@field on_hidden? fun() Called when the last visible mount of this buffer leaves the layout.
@@ -548,7 +552,7 @@
 ---@field follow? boolean
 ---@field filter? fun(item: string): boolean Include this item and consider its children. Replace the function when visibility changes.
 ---@field navigate? {from?: Naive.Document, follow?: boolean, item?: string, top_offset?: integer, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
----@field decorate? fun(pos: Naive.DocumentDisplayRow, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
+---@field decorate? Naive.DocumentDecorator
 ---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
 ---@field focus_on_click? boolean Set to false so that a click never moves the focus or the cursor, with or without that callback. Defaults to true.
