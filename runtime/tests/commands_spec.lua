@@ -10,7 +10,7 @@ naive.keymap.del("n", "gs", { default = true })
 naive.keymap.del("n", "<prefix>d", { default = true })
 naive.keymap.del("n", "<C-w>s", { default = true })
 naive.keymap.del("n", "<prefix>ws", { default = true })
-map("n", "gs", require("naive.windows").split_down)
+map("n", "gs", require("naive.defaults.window_actions").split_down)
 
 local function check() end
 map("n", "gc", check)
@@ -148,4 +148,9 @@ t.it("refreshes the open model picker on every catalog publication", function(ap
     t.eq(true, naive.backends.options_ready:get().codex)
     check_model()
   end
+end)
+
+t.it("keeps default actions out of the public window and tab APIs", function()
+  assert(not naive.windows.position and not naive.windows.diff_right and not naive.windows.split_down)
+  assert(not naive.windows.diff_pager and not naive.tabs.bundled)
 end)

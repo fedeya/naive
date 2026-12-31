@@ -69,12 +69,15 @@ do
   expect(app, "2")
   local _, active = row(app, "Run the tests")
   assert(background(app, active) == color(app, "sidebar.current"))
+  assert(background(app, active + 1) == color(app, "sidebar.current"))
 
   app:feed("<C-h>")
   assert(background(app, active) == color(app, "sidebar.selected"))
+  assert(background(app, active + 1) == color(app, "sidebar.selected"))
   app:feed("gg")
   expect(app, "4")
   assert(background(app, active) == color(app, "sidebar.current"))
+  assert(background(app, active + 1) == color(app, "sidebar.current"))
   app:feed("j")
   expect(app, "3")
   app:feed("k")
@@ -116,6 +119,11 @@ end
 
 do
   local app = client()
+  local x, y = row(app, "Write the docs")
+  app:click(x, y + 1)
+  assert(app:inspect().session == 4, app:screen())
+  expect(app, "4")
+  app:lua("assert(not naive.ui.document_state('sessions').focused)")
   app:feed("<C-h>G<CR>")
   assert(app:inspect().session == 1, app:screen())
   expect(app, "1")
@@ -181,15 +189,12 @@ do
     naive.sessions.set_link(2, "https://github.com/acme/app/pull/42", "open")
     naive.sessions.set_title(2, "Run every test in the workspace twice")
   ]])
-  local function title()
-    return app:screen():match("› [^\n]-alpha │")
-  end
-  assert(title() and title():find("Run every tes", 1, true), app:screen())
+  assert(app:screen():find("› · Run every test in the wo… │[^\n]*\n    alpha +#42 │"), app:screen())
   app:feed("<Esc><C-h>yy")
   register(app, "Run every test in the workspace twice", "line")
   app:drag(30, 5, 14, 5)
   assert(
-    app:screen():find("› · Run ever… │", 1, true) and not app:screen():find("alpha │", 1, true),
+    app:screen():find("› · Run ever… │", 1, true) and app:screen():find("\n    alpha     │", 1, true),
     app:screen()
   )
 end
@@ -208,7 +213,7 @@ do
   assert(app:screen():find("Nothing to copy", 1, true), app:screen())
   app:feed("<CR>")
   expect(app, "section", "settled")
-  assert(app:screen():find("Write the docs +beta") and app:screen():find("Fix the parser +alpha"), app:screen())
+  assert(app:screen():find("Write the docs[^\n]*\n    beta") and app:screen():find("Fix the parser[^\n]*\n    alpha"), app:screen())
   app:feed("ggVGy")
   register(app, "Write the docs\nFix the parser", "line")
   app:feed("/pars<CR>")
@@ -331,4 +336,67 @@ do
   expect(app, "4")
   app:feed("-")
   expect(app, "4")
+end
+
+do
+  local app = client()
+  app:lua([[
+    naive.sessions.create({ project = "/work/alpha", cwd = "/trees/feature one" })
+    local system = naive.host.system
+    queries = 0
+    naive.host.system = function(cmd, opts, ...)
+      if cmd[2] ~= "worktree" then return system(cmd, opts, ...) end
+      assert(opts.cwd == "/work/alpha" and table.concat(cmd, " ") == "git worktree list --porcelain -z")
+      queries = queries + 1
+      return { code = 0, stdout = "worktree /work/alpha\0branch refs/heads/main\0\0"
+        .. "worktree /trees/feature one\0branch refs/heads/feature/parser\0\0" }
+    end
+  ]])
+  app:submit("Review changes")
+  app:notify("reply", { session = 5, text = "Done" })
+  app:feed("<Esc><C-h>")
+  app:wait(50)
+  app:lua("assert(queries == 0)")
+  app:feed(".")
+  app:wait(50)
+  local screen = app:screen()
+  assert(screen:find("Review changes[^\n]*\n    feature/parser"), screen)
+  assert(screen:find("Run the tests[^\n]*\n    main"), screen)
+  app:lua("assert(queries == 1)")
+  app:feed("-")
+  assert(app:screen():find("Review changes[^\n]*\n    alpha"), app:screen())
+  app:lua("naive.g.statusline_git = false")
+  app:feed(".")
+  assert(app:screen():find("Review changes[^\n]*\n    feature one"), app:screen())
+end
+
+do
+  local app = naive.headless.new { width = 100, height = 24 }
+  app:open("/repo/packages/app")
+  app:lua([[
+    local system = naive.host.system
+    naive.host.system = function(cmd, opts, ...)
+      if cmd[2] ~= "worktree" then return system(cmd, opts, ...) end
+      assert(opts.cwd == "/repo/packages/app")
+      return { code = 0, stdout = "worktree /repo\0branch refs/heads/main\0\0"
+        .. "worktree /repo/trees/feature\0branch refs/heads/feature/parser\0\0"
+        .. "worktree /repo/trees/pinned\0detached\0\0" }
+    end
+  ]])
+  app:submit("Check main")
+  app:notify("reply", { session = 1, text = "Done" })
+  for i, dir in ipairs { "feature", "feature-extra", "pinned" } do
+    app:lua(([[
+      naive.sessions.create({ project = "/repo/packages/app", cwd = "/repo/trees/%s/packages/app" })
+    ]]):format(dir))
+    app:submit("Check " .. dir)
+    app:notify("reply", { session = i + 1, text = "Done" })
+  end
+  app:feed("<Esc><C-h>")
+  app:wait(50)
+  local screen = app:screen()
+  assert(screen:find("Check feature [^\n]*\n    feature/parser"), screen)
+  assert(screen:find("Check main[^\n]*\n    main"), screen)
+  assert(screen:find("Check feature%-extra[^\n]*\n    main"), screen)
+  assert(screen:find("Check pinned[^\n]*\n    app"), screen)
 end

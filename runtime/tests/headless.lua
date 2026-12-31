@@ -1,3 +1,105 @@
+do
+  local app = naive.headless.new { width = 120, height = 30 }
+  app:open("/work/custom")
+  app:lua([[
+    W, ui = naive.windows, naive.ui
+    pair = { { key = "first", resource = W.current().resource } }
+    custom = { name = "example.pair" }
+    function custom.open(resource, opts, primary)
+      assert(opts.split == "right" and not primary)
+      pair[2] = { key = "second", resource = resource, initial = opts.state }
+      W.track(pair[2])
+      ui.redraw()
+      return true
+    end
+    function custom.close(win)
+      assert(win.group == "second")
+      W.untrack(pair[2])
+      W.release(pair[2].key)
+      pair[2] = nil
+      ui.redraw()
+      return true
+    end
+    function custom.place(win, mode)
+      assert(win.group == "first" or win.group == "second")
+      pair.direction = mode
+      ui.redraw()
+      return true
+    end
+    function custom.action(action)
+      if action == "swap" then pair[1], pair[2] = pair[2], pair[1]
+      elseif action == "zoom" then pair.zoom = not pair.zoom
+      else error(action) end
+      ui.redraw()
+      return true
+    end
+    function custom.decorate(win) win.zoomed = pair.zoom end
+    function custom.save(session, encode)
+      return { view = encode(pair[2]), direction = pair.direction }
+    end
+    function custom.restore(session, saved, decode)
+      local view = assert(decode(saved.view))
+      view.key = "second"
+      pair[2], pair.direction = view, saved.direction
+      W.track(view)
+      ui.redraw()
+    end
+    ui.root(function()
+      local function leaf(i) return ui.windows {key=pair[i].key,resource=pair[i].resource} end
+      if not pair[2] or pair.zoom then return leaf(1) end
+      return ui.split {key="demo", direction=pair.direction, leaf(1), leaf(2)}
+    end, custom)
+    naive.resources.register("example", {
+      open = function() return { render = function(win) return ui.text(win.state.label) end } end,
+      save = function(state) return state.label end,
+      restore = function(uri, label) return {state={label=label .. " restored"}} end,
+    })
+  ]])
+  app:lua([[
+    W.open(naive.resources.get_or_create {uri="example://report"}, {split="right",state={label="Report"}})
+  ]])
+  assert(app:screen():find("Report", 1, true), app:screen())
+  app:lua([[second = W.find{group="second"}.id; W.place(second, {split="down"})]])
+  app:lua([[assert(pair.direction=="down" and W.get(second).height < 30); W.move("right")]])
+  app:lua([[assert(pair.direction=="right" and W.get(second).width < 120); W.swap()]])
+  app:lua([[assert(pair[1].key=="second"); W.zoom()]])
+  app:lua([[assert(W.get(second).zoomed and not W.find{group="first"}.visible); W.zoom()]])
+  app:lua([[W.swap()]])
+  local data = assert(app:pack_restart())
+  app:lua([[W.close(second)]])
+  assert(not app:screen():find("Report", 1, true))
+  app:lua([[custom.name = "example.other"]])
+  app:unpack_restart(data)
+  app:wait(60)
+  app:lua([[assert(not pair[2]); custom.name = "example.pair"]])
+  app:unpack_restart(data)
+  app:wait(60)
+  assert(app:screen():find("Report restored", 1, true), app:screen())
+end
+
+do
+  local app = naive.headless.new()
+  app:open("/work/first")
+  app:lua([[
+    ui = naive.ui
+    original = ui.root()
+    ui.root(function(ctx)
+      return ui.windows {key="custom:" .. ctx.active, resource=ctx.session.conversation}
+    end, {})
+  ]])
+  app:open("/work/second")
+  app:lua([[
+    second = naive.sessions.list({active=true})[1]
+    assert(second.id == 2 and naive.windows.current().resource == second.conversation)
+    assert(not naive.tabs.tree(second.id))
+    ui.root(original, naive.tabs.layout)
+  ]])
+  app:lua([[
+    local win = naive.windows.current()
+    assert(win.resource == second.conversation, "restored " .. win.group .. " instead of session 2")
+  ]])
+end
+
 local function eventually(app, ready)
   for _ = 1, 20 do
     app:wait(10)
@@ -121,7 +223,7 @@ do
   app:feed("<Esc>:vsplit<CR>")
   app:lua([[
     local a,b=table.unpack(naive.windows.list())
-    assert(naive.tabs.bundled() and a.group~=b.group)
+    assert(naive.ui.layout_owner == naive.tabs.layout and a.group~=b.group)
     assert(naive.tabs.tree():parent(a.group)==naive.tabs.tree():parent(b.group))
   ]])
 end
@@ -228,7 +330,7 @@ for i = 1, 9 do
 end
 sessions:feed("<Esc><C-h>")
 for _, step in ipairs {
-  { "G", 1 }, { "gg", 9 }, { "<C-d>", 5 }, { "<C-f>", 1 }, { "<C-u>", 5 },
+  { "G", 1 }, { "gg", 9 }, { "<C-d>", 7 }, { "<C-f>", 3 }, { "<C-u>", 5 },
   { "<C-b>", 9 }, { "j", 8 }, { "k", 9 }, { "G", 1 },
 } do
   sessions:feed(step[1])

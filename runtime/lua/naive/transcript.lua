@@ -274,7 +274,7 @@ views.full = render
 return {
   on_invalidate = function(owner, cancel) invalidators[owner] = cancel end,
   default_tool = tool, views = views, actions = links.actions, on_click = on_click,
-  render = render, invalidate = invalidate, _version = version,
+  render = render, invalidate = invalidate, version = version, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
   items = items, origins = origins, blocks = blocks, markdown = {}, gutter = 2,
   _validate = function()

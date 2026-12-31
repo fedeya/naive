@@ -94,7 +94,7 @@ impl Layout {
         let start = p.source.first_row(n);
         if p.rows[start].row_index.is_some() {
             let end = if n + 1 == p.source.lines() {
-                p.rows.len() - usize::from(p.item.padding_bottom)
+                p.rows.len() - p.item.trailing_rows()
             } else {
                 p.source.first_row(n + 1)
             };
@@ -214,8 +214,7 @@ impl Layout {
                 return Some(self.start(base + first.saturating_sub(above)));
             }
             let remaining = old.parts[part].rows.len() - row;
-            if remaining <= usize::from(item.padding_bottom.min(self.parts[i].item.padding_bottom))
-            {
+            if remaining <= item.trailing_rows().min(self.parts[i].item.trailing_rows()) {
                 return Some(self.start(base + self.parts[i].rows.len() - remaining));
             }
         }
@@ -238,8 +237,24 @@ impl Layout {
     fn filler(&self, row: usize) -> bool {
         let (i, start, _) = self.source.segment(row);
         let part = &self.parts[i];
-        let below = usize::from(part.item.padding_bottom);
+        let below = part.item.trailing_rows();
         !(part.source.first_row(0)..part.rows.len() - below).contains(&(row - start))
+    }
+    pub(super) fn cursor_rows(&self, row: usize) -> std::ops::Range<usize> {
+        let (i, start, _) = self.source.segment(row);
+        let part = &self.parts[i];
+        if part.item.virt_lines.is_empty() || row != start + part.virtual_anchor() {
+            return row..row + 1;
+        }
+        let lines = part.virtual_rows();
+        row.min(start + lines.start)..(row + 1).max(start + lines.end)
+    }
+    fn virtual_owner(&self, row: usize) -> Option<usize> {
+        let (i, start, _) = self.source.segment(row);
+        let part = &self.parts[i];
+        part.virtual_rows()
+            .contains(&(row - start))
+            .then(|| start + part.virtual_anchor())
     }
     fn first(&self, id: &str) -> Option<Point> {
         let i = *self.ids.get(id)?;
@@ -502,11 +517,13 @@ impl Reader {
             self.state.shape.unwrap_or(Shape::Character),
         ))
     }
-    /// The closest row that holds a cursor, for a row that only separates or
-    /// pads items. With two at the same distance, the one of its own item. A row
-    /// on screen never leads to one outside it.
+    /// Virtual lines belong to their source row. For gaps and padding, pick the
+    /// closest visible cursor stop, preferring the same item on a tie.
     fn settle(&self, row: usize) -> usize {
         let l = &*self.layout;
+        if let Some(owner) = l.virtual_owner(row) {
+            return owner;
+        }
         if !l.filler(row) {
             return row;
         }
@@ -770,10 +787,7 @@ impl Reader {
                 mark = None
             }
             let tail = || {
-                let padding = layout
-                    .parts
-                    .last()
-                    .map_or(0, |p| usize::from(p.item.padding_bottom));
+                let padding = layout.parts.last().map_or(0, |p| p.item.trailing_rows());
                 layout.start(count - 1 - padding)
             };
             let targeted = target.is_some();
@@ -792,6 +806,9 @@ impl Reader {
                         layout.start(state.cursor.as_ref().map_or(0, |p| p.row.min(count - 1)))
                     })
             });
+            if let Some(owner) = layout.virtual_owner(pos.row) {
+                pos = layout.start(owner);
+            }
             let ended = layout.source.last_stop(pos.row, height);
             if initial == Some(true) && !follow && mark.is_none() && wheel == 0 && start == last {
                 let shut = turned(true, &pos).is_some();
@@ -876,11 +893,16 @@ impl Reader {
                 {
                     start = pos.row.saturating_sub(height / 2).min(last);
                 }
-                start = show(start, pos.row);
                 if (moved || targeted) && pos.row < height && (0..pos.row).all(|r| !layout.holds(r))
                 {
                     start = 0;
                 }
+                let band = layout.cursor_rows(pos.row);
+                if band.len() > 1 {
+                    start = show(start, band.start);
+                    start = show(start, band.end - 1);
+                }
+                start = show(start, pos.row);
                 if pending.is_some_and(|p| p.reveal_line)
                     && layout.row(pos.row).1.row_index.is_some()
                 {
@@ -1355,7 +1377,8 @@ impl Reader {
         t.set("text", r.text.as_str())?;
         t.set("indent", r.indent)?;
         t.set("preview", r.preview)?;
-        t.set("filler", self.layout.filler(row))?;
+        let filler = self.layout.filler(row) && self.layout.virtual_owner(row).is_none();
+        t.set("filler", filler)?;
         if part.item.table.is_some() {
             t.set("mapped", true)?;
         }
@@ -1661,6 +1684,52 @@ mod tests {
 
     fn cursor(r: &Reader) -> usize {
         r.state.cursor.as_ref().unwrap().row
+    }
+
+    #[test]
+    fn virtual_lines_follow_the_cursor_and_leave_padding_and_gaps_inactive() -> Result<()> {
+        let lua = Lua::new();
+        let data = lua.create_userdata(Store::default())?;
+        lua.load(
+            r#"
+            local store = ...
+            store:replace {
+                {id="a", lines={{id="1", text="First"}}},
+                {id="b", gap=1, virt_lines={{{text="Details"}}, {{text="More"}}}, padding_bottom=1, lines={{id="1", text="Second"}}},
+            }
+            "#,
+        )
+        .call::<()>(data.clone())?;
+        for (height, expected) in [(4, 1), (3, 2), (2, 2), (1, 2)] {
+            let r = remount(&lua, &data, None, false, |opts| {
+                opts.set("height", height)?;
+                opts.set("home", "b")
+            })?;
+            assert_eq!((top(&r), cursor(&r)), (expected, 2));
+            let filler = |i| r.row_table(&lua, i)?.unwrap().get::<bool>("filler");
+            assert!(filler(2)?);
+            assert!(!filler(4)?);
+            assert!(!filler(5)?);
+            assert!(filler(6)?);
+            assert_eq!(r.settle(4), 2);
+            assert!(!r.layout.holds(3));
+            assert_eq!(r.layout.source.lines(), 2);
+        }
+        lua.load(
+            r#"
+            local store = ...
+            store:replace {
+                {id="a", virt_lines_above=true, virt_lines={{{text="Details"}}, {{text="More"}}}, lines={{id="1", text="First"}}},
+            }
+            "#,
+        )
+        .call::<()>(data.clone())?;
+        for (height, expected) in [(3, 0), (2, 1), (1, 2)] {
+            let r = remount(&lua, &data, None, false, |opts| opts.set("height", height))?;
+            assert_eq!((top(&r), cursor(&r)), (expected, 2));
+            assert_eq!(r.settle(0), 2);
+        }
+        Ok(())
     }
 
     #[test]
