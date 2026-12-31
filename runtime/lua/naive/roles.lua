@@ -121,9 +121,10 @@ end
 local function without_client()
   naive.hosts = unavailable("naive.hosts")
   naive.keymap.set, naive.keymap.del, naive.keymap.hint = nothing, nothing, nothing
-  naive.keymap.after_setup = ignored
   naive.keymap.group = ignored
-  naive.keymap.groups = function() return {} end
+  naive.keymap.groups = function()
+    return {}
+  end
   naive.commands.add = ignored
   naive.commands.open = wrong("naive.commands.open")
   naive.commands.exec = wrong("naive.commands.exec")
@@ -157,7 +158,9 @@ local function without_client()
     closed = ignored_stream(),
     on_reveal = nothing,
   })
-  naive.buffers = unavailable("naive.buffers")
+  naive.buffers = unavailable("naive.buffers", {
+    after_setup = ignored,
+  })
   naive.display = unavailable("naive.display", { register = ignored, remove_context = nothing })
   naive.tabs = unavailable("naive.tabs")
   naive.panels = unavailable("naive.panels")

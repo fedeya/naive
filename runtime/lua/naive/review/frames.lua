@@ -72,13 +72,13 @@ function M.gutters(rows, size)
     return span(corner .. fill, "border")
   end
 
-  local function right(pos, width, columns)
+  local function right(pos, width)
     local row = rows[pos.item]
     local kind = edge(row, pos)
     if not kind then
       return
     end
-    local solid = kind == "bottom" or (kind ~= "body" and columns > (row.used or 0))
+    local solid = kind ~= "body" and pos.last
     local fill = solid and rule(width - 1) or (" "):rep(width - 1)
     return span(fill .. edges[kind][2], "border")
   end
@@ -89,24 +89,21 @@ function M.gutters(rows, size)
   }
 end
 
-function M.decorate(row, pos, width, size)
-  local activity = row.line.activity
-  local room = width - (row.used or 0)
-  if activity and naive.str.width(activity) + 3 > room then
-    activity = nil
-  end
+function M.decorate(row, pos, size)
   local kind = edge(row, pos)
+  local activity = row.line.activity
   if not kind then
     if activity then
-      return { suffix = span((" "):rep(room - naive.str.width(activity) - 1) .. activity, "muted") }
+      return { right = span("  " .. activity .. " ", "muted") }
     end
-    return
-  end
-  if kind == "bottom" then
-    return { suffix = span(rule(width), "border") }
+  elseif kind == "bottom" then
+    return { fill = span("─", "border") }
   elseif kind ~= "body" then
-    local tail = activity and (" " .. activity .. " ") or ""
-    return { suffix = { span(" " .. rule(room - naive.str.width(tail) - 1), "border"), span(tail, "muted") } }
+    return {
+      suffix = span(" "),
+      fill = span("─", "border"),
+      right = activity and span(" " .. activity .. " ", "muted"),
+    }
   elseif row.line.background then
     return { extend = size - 1 }
   end

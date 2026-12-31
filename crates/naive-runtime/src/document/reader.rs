@@ -243,18 +243,24 @@ impl Layout {
     pub(super) fn cursor_rows(&self, row: usize) -> std::ops::Range<usize> {
         let (i, start, _) = self.source.segment(row);
         let part = &self.parts[i];
-        if part.item.virt_lines.is_empty() || row != start + part.virtual_anchor() {
-            return row..row + 1;
-        }
-        let lines = part.virtual_rows();
-        row.min(start + lines.start)..(row + 1).max(start + lines.end)
+        let content = part.content();
+        let above = if row == start + content.start {
+            part.item.above.len()
+        } else {
+            0
+        };
+        let below = if row + 1 == start + content.end {
+            part.item.below.len()
+        } else {
+            0
+        };
+        row - above..row + 1 + below
     }
     fn virtual_owner(&self, row: usize) -> Option<usize> {
         let (i, start, _) = self.source.segment(row);
-        let part = &self.parts[i];
-        part.virtual_rows()
-            .contains(&(row - start))
-            .then(|| start + part.virtual_anchor())
+        self.parts[i]
+            .virtual_line(row - start)
+            .map(|(_, owner)| start + owner)
     }
     fn first(&self, id: &str) -> Option<Point> {
         let i = *self.ids.get(id)?;
@@ -1695,7 +1701,7 @@ mod tests {
             local store = ...
             store:replace {
                 {id="a", lines={{id="1", text="First"}}},
-                {id="b", gap=1, virt_lines={{{text="Details"}}, {{text="More"}}}, padding_bottom=1, lines={{id="1", text="Second"}}},
+                {id="b", gap=1, virt_lines={below={{{text="Details"}}, {{text="More"}}}}, padding_bottom=1, lines={{id="1", text="Second"}}},
             }
             "#,
         )
@@ -1719,7 +1725,7 @@ mod tests {
             r#"
             local store = ...
             store:replace {
-                {id="a", virt_lines_above=true, virt_lines={{{text="Details"}}, {{text="More"}}}, lines={{id="1", text="First"}}},
+                {id="a", virt_lines={above={{{text="Details"}}, {{text="More"}}}}, lines={{id="1", text="First"}}},
             }
             "#,
         )
@@ -1729,6 +1735,25 @@ mod tests {
             assert_eq!((top(&r), cursor(&r)), (expected, 2));
             assert_eq!(r.settle(0), 2);
         }
+        lua.load(
+            r#"
+            local store = ...
+            store:replace {
+                { id="a", lines={{id="1", text="Title"}}, padding_top=1, padding_bottom=1,
+                  virt_lines={above={{{text="Before"}}}, below={{{text="After"}}}} },
+                { id="b", lines={{id="1", text="One"},{id="2", text="Two"}},
+                  virt_lines={above={{{text="Before"}}}, below={{{text="After"}}}} },
+            }
+        "#,
+        )
+        .call::<()>(data.clone())?;
+        let r = remount(&lua, &data, None, false, |opts| opts.set("height", 10))?;
+        assert_eq!(r.layout.cursor_rows(2), 1..4);
+        assert_eq!((r.settle(1), r.settle(3)), (2, 2));
+        assert_eq!(r.layout.cursor_rows(6), 5..7);
+        assert_eq!(r.layout.cursor_rows(7), 7..9);
+        assert_eq!((r.settle(5), r.settle(8)), (6, 7));
+        assert_eq!(r.layout.source.lines(), 3);
         Ok(())
     }
 
@@ -2045,10 +2070,10 @@ mod tests {
             r#"
             local store = ...
             store:replace {
-                { id = "file:a", folded = false, gutter = { open = { text = "v " }, closed = { text = "> " } }, lines = { { id = "1", text = "a.rs" } } },
-                { id = "hunk:1", parent = "file:a", folded = false, gutter = { open = { text = "v " }, closed = { text = "> " } }, lines = { { id = "1", text = "@@ -1 +1 @@" } } },
+                { id = "file:a", folded = false, marker = { open = { text = "v " }, closed = { text = "> " } }, lines = { { id = "1", text = "a.rs" } } },
+                { id = "hunk:1", parent = "file:a", folded = false, marker = { open = { text = "v " }, closed = { text = "> " } }, lines = { { id = "1", text = "@@ -1 +1 @@" } } },
                 { id = "line:1", parent = "hunk:1", lines = { { id = "1", text = "+one" } } },
-                { id = "file:b", folded = true, gutter = { open = { text = "v " }, closed = { text = "> " } }, lines = { { id = "1", text = "b.rs" } } },
+                { id = "file:b", folded = true, marker = { open = { text = "v " }, closed = { text = "> " } }, lines = { { id = "1", text = "b.rs" } } },
                 { id = "line:2", parent = "file:b", lines = { { id = "1", text = "+two" } } },
             }
         "#,

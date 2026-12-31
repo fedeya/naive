@@ -73,7 +73,7 @@ pub(super) fn styled(row: Value) -> Result<Line> {
     Ok(line)
 }
 
-pub(crate) fn placements(parts: &Table, line: &mut Line) -> Result<()> {
+fn placements(parts: &Table, line: &mut Line) -> Result<()> {
     use std::sync::Arc;
     use unicode_width::UnicodeWidthStr;
     line.background = parts.raw_get("background")?;

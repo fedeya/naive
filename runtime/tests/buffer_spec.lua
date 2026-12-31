@@ -129,7 +129,7 @@ t.it("removes unsubscribed after_setup hooks without leaving tombstones or skipp
   collectgarbage("collect")
   local before = collectgarbage("count")
   for _ = 1, 20000 do
-    local stop = naive.keymap.after_setup(function() end)
+    local stop = naive.buffers.after_setup(function() end)
     stop()
     stop()
   end
@@ -139,13 +139,13 @@ t.it("removes unsubscribed after_setup hooks without leaving tombstones or skipp
   assert(growth < 256, ("expected bounded memory after unsubscribing hooks, grew by %.1f KiB"):format(growth))
   local order, target = {}, nil
   local stop_first
-  stop_first = naive.keymap.after_setup(function(buf)
+  stop_first = naive.buffers.after_setup(function(buf)
     if buf == target then
       order[#order + 1] = "first"
       stop_first()
     end
   end)
-  local stop_second = naive.keymap.after_setup(function(buf)
+  local stop_second = naive.buffers.after_setup(function(buf)
     if buf == target then
       order[#order + 1] = "second"
     end

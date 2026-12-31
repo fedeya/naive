@@ -228,7 +228,7 @@ function M.is_anchored(comment, files)
   return anchored
 end
 
-local function gutter_for(row)
+local function marker_for(row)
   if row.fold and not row.comment then
     return { open = span(" ▾ ", row.hunk and "muted" or "accent"), closed = span(" ▸ ", "muted") }
   end
@@ -472,7 +472,7 @@ function M.build(model, opts)
       gap = row.gap,
       padding_top = row.padding_top,
       padding_bottom = row.padding_bottom,
-      gutter = gutter_for(row),
+      marker = marker_for(row),
       expanded = row.expanded and render.sanitize_spans(row.expanded) or nil,
       wrap_words = not row.source and not row.split_row and not row.comment and not row.line.background,
       lines = { render.source_line(row, "text") },

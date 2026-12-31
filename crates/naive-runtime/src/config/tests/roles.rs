@@ -344,7 +344,7 @@ fn registrations_for_the_other_side_do_nothing() {
         local function register()
           local function setup() end
           weak[1] = setup
-          return naive.keymap.after_setup(setup)
+          return naive.buffers.after_setup(setup)
         end
         local stop = register()
         collectgarbage("collect")
