@@ -49,7 +49,7 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     assert_eq!(panes[6].document().unwrap().rows.len(), 2);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 8);
+    assert_eq!(panes.len(), 9);
     assert!(panes.iter().any(|p| p.document().is_some()));
     let status = panes.iter().find(|p| p.bounds.y == 23).unwrap();
     assert_eq!((status.bounds.width, status.bounds.height), (120, 1));
@@ -62,7 +62,8 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     };
     assert_eq!(panes[0].bounds, bounds(0, 0, 27, 1));
     assert_eq!(panes[1].bounds, bounds(27, 0, 3, 1));
-    assert_eq!(panes[2].bounds, bounds(0, 1, 30, 22));
+    assert_eq!(panes[2].bounds, bounds(0, 1, 30, 1));
+    assert_eq!(panes[3].bounds, bounds(0, 2, 30, 21));
     assert!(app.panels.get(old).is_none());
     run(
         runtime,
@@ -119,7 +120,7 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
         app.panels
             .get(one)
             .unwrap()
-            .list
+            .list()
             .as_ref()
             .unwrap()
             .cursor
@@ -127,14 +128,14 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
         Some(&key)
     );
     assert_eq!(
-        app.panels.get(two).unwrap().list.as_ref().unwrap().cursor,
+        app.panels.get(two).unwrap().list().unwrap().cursor,
         Some(first)
     );
     run(&mut runtime, &mut app, Command::Activate(one, Some(key)));
     assert_eq!(notification(&runtime).as_deref(), Some("one string"));
     assert_eq!(app.panel(), two);
     assert_eq!(
-        app.panels.get(two).unwrap().list.as_ref().unwrap().cursor,
+        app.panels.get(two).unwrap().list().unwrap().cursor,
         Some(second)
     );
 }
@@ -148,8 +149,9 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         require("naive.defaults").setup { sidebar = function(ctx)
           builds = builds + 1
           local view = sidebar(ctx)
-          local decorate = view[2].decorate
-          view[2].decorate = function(...)
+          local document = view[#view]
+          local decorate = document.decorate
+          document.decorate = function(...)
             renders = renders + 1
             return decorate(...)
           end
@@ -184,7 +186,7 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         let revision = "return naive.ui.document_state('sessions').buffer.revision";
         runtime.lua.load(revision).eval::<u64>().unwrap()
     };
-    assert_eq!(count(&runtime) % 12, 0);
+    assert_eq!(count(&runtime) % 11, 0);
     let published = revision(&runtime);
     for _ in 0..50 {
         let before = count(&runtime);
@@ -200,7 +202,7 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         );
         assert!(update.redraw);
         runtime.compose(&mut app, 100, 14);
-        assert_eq!(count(&runtime) - before, 12);
+        assert_eq!(count(&runtime) - before, 11);
     }
     assert_eq!(
         runtime.lua.globals().get::<usize>("builds").unwrap(),
@@ -209,7 +211,7 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
     assert_eq!(revision(&runtime), published);
     let before = count(&runtime);
     runtime.compose(&mut app, 100, 16);
-    assert_eq!(count(&runtime) - before, 14);
+    assert_eq!(count(&runtime) - before, 13);
 }
 
 #[test]
@@ -223,9 +225,9 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         "return naive.ui.input { key = 'bad', initial = 'x', buffer = ctx.draft, on_submit = print }",
         "return naive.ui.input { key = 'bad', insert_keys = { ['<C-c>'] = print }, on_submit = print }",
         "return naive.ui.column { naive.ui.text('a', { key = 'same' }), naive.ui.text('b', { key = 'same' }) }",
-        "local view = sidebar(ctx); view[3] = view[2]; return view",
+        "local view = sidebar(ctx); view[#view + 1] = view[#view]; return view",
         "local rows = require('naive.session_rows'); local mount = rows.mount; rows.mount = function(ctx, key, list, opts) list[2] = list[1]; return mount(ctx, key, list, opts) end; local view = sidebar(ctx); rows.mount = mount; return view",
-        "local view = sidebar(ctx); view[2].decorate = function() error('bad row') end; return view",
+        "local view = sidebar(ctx); view[#view].decorate = function() error('bad row') end; return view",
         "local view = naive.ui.column {}; view[1] = view; return view",
     ] {
         let mut config = parse(&format!(
@@ -264,7 +266,7 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
             "updated emergency notice"
         );
         run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
-        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 7);
+        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 8);
     }
 }
 
@@ -765,7 +767,7 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
         panic!()
     };
     let result = rt.update(&mut app, Msg::Resolved(request, Ok(path)));
-    let Effect::Terminal(editor, naive_client::TerminalPlacement::Split(split)) = result.effect
+    let Effect::Terminal(editor, naive_client::TerminalPlacement::Split(split)) = result.single()
     else {
         panic!()
     };
@@ -849,8 +851,9 @@ fn terminal_split_rejects_stale_placement_and_retires_hidden_windows_on_exit() {
     else {
         panic!()
     };
-    let Effect::Terminal(shell, naive_client::TerminalPlacement::Split(split)) =
-        rt.update(&mut app, Msg::Resolved(request, Ok(path))).effect
+    let Effect::Terminal(shell, naive_client::TerminalPlacement::Split(split)) = rt
+        .update(&mut app, Msg::Resolved(request, Ok(path)))
+        .single()
     else {
         panic!()
     };
@@ -1406,7 +1409,7 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     let open = |rt: &mut Runtime, app: &mut App, keys| {
         let effect = run(rt, app, key(keys));
         let effect = match effect {
-            Effect::Open(serial, path) => rt.update(app, Msg::Resolved(serial, Ok(path))).effect,
+            Effect::Open(serial, path) => rt.update(app, Msg::Resolved(serial, Ok(path))).single(),
             other => other,
         };
         let Effect::Terminal(spec, placement) = effect else {
@@ -1696,7 +1699,7 @@ fn list_keys_are_local_and_can_move_the_cursor_by_id() {
         app.panels
             .get(panel)
             .unwrap()
-            .list
+            .list()
             .as_ref()
             .unwrap()
             .cursor
@@ -1833,7 +1836,7 @@ fn terminal_tab_exit(floating: bool, bundled: bool) {
     run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
     rt.compose(&mut app, 130, 25);
     let list = app.panel();
-    assert!(app.panels.get(list).unwrap().list.is_some());
+    assert!(app.panels.get(list).unwrap().list().is_some());
     let owner = app.panels.owner(list);
     if floating {
         run(&mut rt, &mut app, leader_callback(&config.keymap, 'F'));
@@ -2368,7 +2371,7 @@ fn check_report_restart(replace_home: bool) {
             .unwrap();
     }
     assert_eq!(app.notice(), None);
-    assert!(app.panels.get(app.panel()).unwrap().list.is_some());
+    assert!(app.panels.get(app.panel()).unwrap().list().is_some());
 }
 
 #[test]
@@ -3099,7 +3102,7 @@ fn a_later_strip_moves_to_the_last_one_when_its_image_shrinks() {
                 panes = runtime.compose(&mut app, 40, 8);
             }
         }
-        let cursor = app.panels.get(panel).unwrap().list.as_ref().unwrap();
+        let cursor = app.panels.get(panel).unwrap().list().unwrap();
         let cursor = cursor.cursor.clone().unwrap();
         let rows = &panes[0].document().unwrap().rows;
         let at = rows.iter().find(|r| r.key == cursor).unwrap();
@@ -3162,7 +3165,7 @@ fn render_rejects_effects_even_through_saved_functions_and_recovers() {
             app.notice()
         );
         run(rt, &mut app, leader_callback(&config.keymap, 'b'));
-        assert_eq!(rt.compose(&mut app, 100, 12).len(), 7);
+        assert_eq!(rt.compose(&mut app, 100, 12).len(), 8);
     }
 }
 
@@ -4301,4 +4304,55 @@ fn mode_and_notice_follow_the_frame_without_rebuilding_the_root() {
     run(rt, &mut app, leader_callback(&config.keymap, 'b'));
     assert_eq!(app.notice(), None);
     assert_eq!(rt.lua.globals().get::<String>("action").unwrap(), "normal/");
+}
+
+#[test]
+fn list_motion_reuses_the_root_and_a_mapping_can_redraw_it() {
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create{render=function() end},"words")
+        b:replace{{id="a",lines={{id="r",text="one two"}}}}
+        builds = 0
+        local status = "before"
+        naive.keymap.set("n","j",function() status = "after" end,{buffer=b})
+        ui.root(function()
+          builds = builds + 1
+          return ui.column{ui.document{key="words",buffer=b},ui.text({status},{height=1})}
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let panel = rt.compose(&mut app, 80, 20)[0].id;
+    run(&mut rt, &mut app, Command::FocusPanel(panel));
+    let generation = rt.compose(&mut app, 80, 20)[0]
+        .document()
+        .unwrap()
+        .generation;
+    let builds = rt.lua.globals().get::<usize>("builds").unwrap();
+    run(
+        &mut rt,
+        &mut app,
+        Command::ListKey(panel, "w".into(), Some(generation)),
+    );
+    let generation = rt.compose(&mut app, 80, 20)[0]
+        .document()
+        .unwrap()
+        .generation;
+    rt.lua
+        .load("assert(naive.ui.document_state('words').cursor.byte == 4)")
+        .exec()
+        .unwrap();
+    assert_eq!(rt.lua.globals().get::<usize>("builds").unwrap(), builds);
+    run(
+        &mut rt,
+        &mut app,
+        Command::ListKey(panel, "j".into(), Some(generation)),
+    );
+    assert_eq!(
+        rt.compose(&mut app, 80, 20)[1].text().unwrap().lines[0].spans[0].text,
+        "after"
+    );
 }

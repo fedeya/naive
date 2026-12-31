@@ -62,7 +62,7 @@ local function map(mode, keys, command, opts)
             assert(not (keys:find("%c") or keys:find("<prefix>")), "expected printable keys")
         end
         if name == "i" then
-            assert(command == nil or command == "<Esc>" or type(command) == "function",
+            assert(command == nil or command == "<Esc>" or (action and keys:match("^<F%d+>$")) or type(command) == "function",
                    "insert mappings require <Esc> or a function")
         end
         seen[name] = true

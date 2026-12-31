@@ -112,6 +112,15 @@ impl Vim {
     pub fn handle(&mut self, app: &mut App, hits: &Hits, event: &Event) -> Option<Edit> {
         let panel = app.panel();
         let insert = app.mode() == Mode::Insert;
+        if app.mode() == Mode::Normal
+            && !self.busy()
+            && let Event::Key(key) = event
+            && key.kind != KeyEventKind::Release
+            && let Some(named) = crate::input::named_key(key)
+            && app.keymap.starts_normal_mapping(&named)
+        {
+            return None;
+        }
         if let Event::Key(k) = event
             && k.kind != KeyEventKind::Release
             && ((!insert
@@ -136,7 +145,7 @@ impl Vim {
             return None;
         }
         let input = translate_event(event)?;
-        let buffer = app.panels.get(panel)?.input.as_ref()?;
+        let buffer = app.panels.get(panel)?.input()?;
         let (target, text) = match buffer {
             InputBuffer::Draft(id) => {
                 let draft = app.sessions().get(id.index())?;
@@ -687,11 +696,7 @@ mod tests {
     #[test]
     fn control_chord_sequences_work_from_normal_draft_and_leave_insert_ctrl_w_intact() {
         let mut editor = Editor::new();
-        editor
-            .app
-            .keymap
-            .set("<C-w>v", Some("projects.pick"))
-            .unwrap();
+        editor.app.keymap.set("<C-w>v", Some("quit")).unwrap();
         let dispatch = |editor: &mut Editor, event: Event| {
             editor.vim.sync(&editor.app.current().unwrap().draft);
             if editor.pending.prefix().is_empty()
@@ -723,7 +728,7 @@ mod tests {
         assert_eq!(dispatch(&mut editor, cw.clone()), None);
         assert_eq!(
             dispatch(&mut editor, Event::Key(KeyEvent::from(KeyCode::Char('v')))),
-            Some(Command::Pick)
+            Some(Command::Quit)
         );
         assert_eq!(editor.text(), "one ");
 
@@ -732,7 +737,7 @@ mod tests {
         assert_eq!(dispatch(&mut editor, cw), None);
         assert_eq!(
             dispatch(&mut editor, Event::Key(KeyEvent::from(KeyCode::Char('v')))),
-            Some(Command::Pick)
+            Some(Command::Quit)
         );
     }
 }

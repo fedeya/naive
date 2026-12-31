@@ -193,8 +193,8 @@ async fn exercise() {
         .find(|tool| tool["name"] == "custom_plugin_tool")
         .unwrap();
     assert_eq!(custom["annotations"]["readOnlyHint"], json!(true));
-    assert_eq!(app.sessions()[0].links[url], "linked");
-    assert!(app.current().unwrap().links.is_empty());
+    assert_eq!(app.sessions()[0].meta.links[url], "linked");
+    assert!(app.current().unwrap().meta.links.is_empty());
     assert_eq!(app.current().unwrap().id, other);
     drop(input);
     assert!(child.wait().await.unwrap().success());

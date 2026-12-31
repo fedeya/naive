@@ -95,7 +95,7 @@ fn history(runtime: &mut Runtime, app: &mut App, n: usize, prompt: &str, reply: 
             outcome: Outcome::Completed,
         }]),
     };
-    runtime.update(app, Msg::Agent(event)).effect
+    runtime.update(app, Msg::Agent(event)).single()
 }
 
 fn preview(runtime: &mut Runtime, app: &mut App) -> String {
@@ -179,7 +179,7 @@ fn a_failed_load_shows_the_reason_and_does_not_retry_by_itself() {
         result: Err("thread missing".into()),
     };
     assert_eq!(
-        runtime.update(&mut app, Msg::Agent(failed)).effect,
+        runtime.update(&mut app, Msg::Agent(failed)).single(),
         Effect::None
     );
     assert_eq!(preview(&mut runtime, &mut app), "thread missing");
@@ -431,7 +431,7 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     let (mut runtime, mut app, [settle, _, next]) = organized();
     let update = runtime.update(&mut app, Msg::Command(settle.clone()));
     assert!(update.persist);
-    assert_eq!(loading(update.effect), 1);
+    assert_eq!(loading(update.single()), 1);
     assert_eq!(notification(&runtime).as_deref(), Some("Settled · task 2"));
     assert_eq!(active(&app), 1);
     let rows = sidebar(&mut runtime, &mut app);
@@ -483,7 +483,10 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
         run(&mut runtime, &mut app, draft);
         assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0, 2]);
         let update = runtime.update(&mut app, Msg::Command(submit.clone()));
-        let sent = matches!(update.effect, Effect::Agent(Action::Submit(_)));
+        let sent = matches!(
+            update.effects.as_slice(),
+            [Effect::Agent(Action::Submit(_))]
+        );
         assert_eq!((sent, update.persist), (text != " ", text != " "));
         assert_eq!(ids(&mut runtime, &mut app), order);
     }
@@ -502,11 +505,11 @@ fn deleting_asks_first_and_keeps_the_other_ids() {
     let enter = Command::Float(id, FloatAction::Key("<CR>".into()));
     let update = runtime.update(&mut app, Msg::Command(enter));
     assert!(update.persist);
-    assert_eq!(loading(update.effect), 1);
+    assert_eq!(loading(update.single()), 1);
     assert_eq!(notification(&runtime).as_deref(), Some("Deleted · task 2"));
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1]);
     assert!(app.saved_state().sessions[1].deleted);
-    assert_eq!(app.sessions()[1].title, None);
+    assert_eq!(app.sessions()[1].meta.title, None);
     history(&mut runtime, &mut app, 1, "hello", "hi");
     run(&mut runtime, &mut app, Command::Alternate);
     assert_eq!(active(&app), 4);
@@ -604,7 +607,7 @@ fn previews_evict_old_history_but_keep_the_active_session() {
     assert_eq!(
         app.sessions()
             .iter()
-            .filter(|s| s.history == History::Ready)
+            .filter(|s| s.pagination.history == History::Ready)
             .count(),
         8
     );
@@ -836,7 +839,10 @@ fn switching_agents_preserves_the_session_and_quotes_chat_once() {
     assert_eq!(app.saved_state().sessions[0].draft, "continue");
     let failed = Change::Finished(Outcome::Failed("offline".into()));
     rt.update(&mut app, Msg::Agent(AgentEvent::turn(first.run, failed)));
-    assert_eq!(app.current().unwrap().conversation, Some(conversation(1)));
+    assert_eq!(
+        app.current().unwrap().meta.conversation,
+        Some(conversation(1))
+    );
     let Effect::Agent(Action::Submit(retry)) = composer(&mut rt, &mut app, "continue") else {
         panic!()
     };
@@ -853,7 +859,7 @@ fn switching_agents_preserves_the_session_and_quotes_chat_once() {
     }
     let s = app.current().unwrap();
     assert_eq!(s.uuid, original);
-    assert_eq!(s.title.as_deref(), Some("task 1"));
+    assert_eq!(s.meta.title.as_deref(), Some("task 1"));
     assert_eq!(s.previous_conversations[0].conversation, conversation(1));
     let Effect::Agent(Action::Submit(follow)) = composer(&mut rt, &mut app, "more") else {
         panic!()
@@ -904,13 +910,13 @@ fn attaching_by_directory_reports_each_result_and_chains_from_its_callback() {
         app.current().unwrap().directory,
         std::path::PathBuf::from("/work")
     );
-    let Effect::Open(token, path) = update.effect else {
+    let Effect::Open(token, path) = update.single() else {
         panic!()
     };
     let update = rt.update(&mut app, Msg::Resolved(token, Ok(path)));
-    assert_eq!(loading(update.effect), 3);
+    assert_eq!(loading(update.single()), 3);
     let current = app.current().unwrap();
-    assert_eq!(current.title.as_deref(), Some("Imported b"));
+    assert_eq!(current.meta.title.as_deref(), Some("Imported b"));
     assert_eq!(app.backend(current.id), "claude");
     let results: Vec<String> = rt.lua.globals().get("results").unwrap();
     assert_eq!(
@@ -991,7 +997,7 @@ fn finish_lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &st
     finish_lookup_with(runtime, app, output, &[], branch)
 }
 
-fn git_reply(runtime: &mut Runtime, app: &mut App, stdout: &str) -> naive_client::Update {
+fn git_reply(runtime: &mut Runtime, app: &mut App, stdout: &str) -> crate::Update {
     let mut requests = runtime.process_requests();
     if requests.is_empty() {
         tick(runtime, app);
@@ -1123,7 +1129,7 @@ fn idle_open_pr_settles_before_the_next_worktree_scan() {
     );
     let merged = open.replace("OPEN", "MERGED");
     assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
-    assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
+    assert_eq!(app.sessions()[0].meta.stage.as_deref(), Some("settled"));
     assert!(runtime.process_requests().is_empty());
     assert!(runtime.keep_alive());
     tick(&mut runtime, &mut app);
@@ -1139,18 +1145,18 @@ fn worktree_pr_links_follow_merges_across_restarts_without_resettling() {
     assert!(!runtime.keep_alive());
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(runtime.keep_alive());
-    assert_eq!(app.sessions()[0].links[PR], "open");
+    assert_eq!(app.sessions()[0].meta.links[PR], "open");
     assert!(sidebar(&mut runtime, &mut app)[0].1.contains("#42"));
     let (mut app, first) = App::restore(app.saved_state());
     let mut runtime = parse("").unwrap().runtime;
     run(&mut runtime, &mut app, first);
     assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
     assert!(!runtime.keep_alive());
-    assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
-    assert_eq!(app.sessions()[0].links[PR], "merged");
+    assert_eq!(app.sessions()[0].meta.stage.as_deref(), Some("settled"));
+    assert_eq!(app.sessions()[0].meta.links[PR], "merged");
     app.set_stage(app.sessions()[0].id, None);
     assert!(!lookup(&mut runtime, &mut app, &merged, "feature"));
-    assert!(app.sessions()[0].stage.is_none());
+    assert!(app.sessions()[0].meta.stage.is_none());
 }
 
 #[test]
@@ -1166,9 +1172,9 @@ fn a_prompt_that_waits_for_the_merge_keeps_its_session_open() {
     let merged = open.replace("OPEN", "MERGED");
     assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
     let session = &app.sessions()[0];
-    assert_eq!(session.links[PR], "merged");
-    assert!(session.stage.is_none());
-    assert!(session.links["naive:schedule:1"].contains("was merged."));
+    assert_eq!(session.meta.links[PR], "merged");
+    assert!(session.meta.stage.is_none());
+    assert!(session.meta.links["naive:schedule:1"].contains("was merged."));
     assert!(runtime.process_requests().is_empty());
 }
 
@@ -1197,7 +1203,7 @@ fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
         &(merged + &other),
         "feature"
     ));
-    assert!(app.sessions()[0].stage.is_none());
+    assert!(app.sessions()[0].meta.stage.is_none());
     assert!(runtime.keep_alive());
     assert!(lookup(
         &mut runtime,
@@ -1205,7 +1211,7 @@ fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
         &other.replace("OPEN", "CLOSED"),
         "feature"
     ));
-    assert!(app.sessions()[0].stage.is_none());
+    assert!(app.sessions()[0].meta.stage.is_none());
     assert!(!runtime.keep_alive());
 }
 
@@ -1245,7 +1251,7 @@ fn detached_turn_completion_checks_its_worktree_and_protects_drafts() {
         "feature"
     ));
     assert_eq!(app.sessions()[0].draft, "unfinished");
-    assert!(app.sessions()[0].stage.is_none());
+    assert!(app.sessions()[0].meta.stage.is_none());
 }
 
 #[test]
@@ -1261,8 +1267,8 @@ fn side_chats_do_not_discover_the_parent_worktree_pr() {
     let mut runtime = parse("").unwrap().runtime;
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
-    assert_eq!(app.sessions()[0].links[PR], "open");
-    assert!(app.sessions()[1].links.is_empty());
+    assert_eq!(app.sessions()[0].meta.links[PR], "open");
+    assert!(app.sessions()[1].meta.links.is_empty());
     assert!(runtime.process_requests().is_empty());
 }
 
@@ -1289,14 +1295,14 @@ fn shared_checkout_requires_an_explicit_pr_command() {
         &unchanged,
         "feature"
     ));
-    assert_eq!(app.sessions()[0].links.len(), 1);
+    assert_eq!(app.sessions()[0].meta.links.len(), 1);
     assert!(lookup(
         &mut runtime,
         &mut app,
         &open.replace("OPEN", "MERGED"),
         "feature"
     ));
-    assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
+    assert_eq!(app.sessions()[0].meta.stage.as_deref(), Some("settled"));
 }
 
 #[test]
@@ -1314,8 +1320,8 @@ fn linked_prs_from_other_branches_and_repositories_follow_their_state() {
         tick(&mut runtime, &mut app);
         finish_lookup_with(&mut runtime, &mut app, output, others, "feature");
         let session = &app.sessions()[0];
-        let states = [PR, FIX, OTHER].map(|url| session.links[url].clone());
-        (states.join(" "), session.stage.is_some())
+        let states = [PR, FIX, OTHER].map(|url| session.meta.links[url].clone());
+        (states.join(" "), session.meta.stage.is_some())
     };
     let seen = check(&open, &[(FIX, Some("OPEN\n")), (OTHER, Some("OPEN\n"))]);
     assert_eq!(seen, ("open open open".into(), false));
@@ -1338,7 +1344,7 @@ fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
         let others = [(OTHER, Some(other))];
         finish_lookup_with(&mut runtime, &mut app, output, &others, "feature");
         let row = sidebar(&mut runtime, &mut app)[0].1.clone();
-        assert_eq!(runtime.update(&mut app, Msg::Timer).effect, Effect::None);
+        assert_eq!(runtime.update(&mut app, Msg::Timer).single(), Effect::None);
         row
     };
     let row = check(&open, "OPEN\tMERGEABLE\n");
@@ -1349,7 +1355,7 @@ fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
     let clean = open.replace("CONFLICTING", "MERGEABLE");
     let row = check(&clean, "MERGED\tUNKNOWN\n");
     assert!(row.ends_with("#42"), "{row}");
-    assert_eq!(app.sessions()[0].links[PR], "open");
+    assert_eq!(app.sessions()[0].meta.links[PR], "open");
 }
 
 #[test]
@@ -1366,8 +1372,8 @@ fn clearing_the_merge_listener_preserves_github_tracking() {
         &open.replace("OPEN", "MERGED"),
         "feature"
     ));
-    assert_eq!(app.sessions()[0].links[PR], "merged");
-    assert!(app.sessions()[0].stage.is_none());
+    assert_eq!(app.sessions()[0].meta.links[PR], "merged");
+    assert!(app.sessions()[0].meta.stage.is_none());
     runtime
         .lua
         .load("naive.scope('github', { clear = true }):close()")
@@ -1405,7 +1411,7 @@ fn github_settings_and_failed_lookups_leave_sessions_active() {
         runtime.update(&mut app, Msg::Process(*id, failure));
         tick(&mut runtime, &mut app);
         assert_eq!(runtime.keep_alive(), attempt < 3);
-        assert_eq!(app.sessions()[0].links[PR], "open");
+        assert_eq!(app.sessions()[0].meta.links[PR], "open");
     }
     assert!(lookup(
         &mut runtime,
@@ -1413,8 +1419,8 @@ fn github_settings_and_failed_lookups_leave_sessions_active() {
         &open.replace("OPEN", "MERGED"),
         "feature"
     ));
-    assert_eq!(app.sessions()[0].links[PR], "merged");
-    assert!(app.sessions()[0].stage.is_none());
+    assert_eq!(app.sessions()[0].meta.links[PR], "merged");
+    assert!(app.sessions()[0].meta.stage.is_none());
 }
 
 #[test]
@@ -1435,9 +1441,9 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     runtime
         .call_tool(&mut app, session, "link_pull_request", args.clone())
         .unwrap();
-    assert_eq!(app.sessions()[0].links[PR], "linked");
+    assert_eq!(app.sessions()[0].meta.links[PR], "linked");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
-    assert_eq!(app.sessions()[0].links[PR], "open");
+    assert_eq!(app.sessions()[0].meta.links[PR], "open");
     runtime
         .call_tool(&mut app, session, "unlink_pull_request", args)
         .unwrap();
@@ -1453,7 +1459,10 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
         reply.unwrap(),
         crate::ToolReply::Value(serde_json::json!({"title":"Parser rewrite"}))
     );
-    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
+    assert_eq!(
+        app.sessions()[0].meta.title.as_deref(),
+        Some("Parser rewrite")
+    );
     for bad in [
         serde_json::json!({}),
         serde_json::json!({"title":"Two\nlines"}),
@@ -1462,7 +1471,10 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     ] {
         assert!(rename(&mut runtime, &mut app, bad).is_err());
     }
-    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
+    assert_eq!(
+        app.sessions()[0].meta.title.as_deref(),
+        Some("Parser rewrite")
+    );
     runtime.update(&mut app, turn(Change::Finished(Outcome::Completed)));
     assert!(!lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(!runtime.keep_alive());
@@ -1473,7 +1485,7 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
         &open.replace("OPEN", "MERGED"),
         "feature"
     ));
-    assert!(app.sessions()[0].stage.is_none());
+    assert!(app.sessions()[0].meta.stage.is_none());
 }
 
 #[test]
@@ -1491,8 +1503,8 @@ fn update_follows_up_only_on_interrupted_threads_without_touching_drafts_or_focu
     );
     runtime.restarted(ids).unwrap();
     runtime.update(&mut app, Msg::Timer);
-    assert_eq!(loading(runtime.update(&mut app, Msg::Timer).effect), 1);
-    assert_eq!(loading(runtime.update(&mut app, Msg::Timer).effect), 2);
+    assert_eq!(loading(runtime.update(&mut app, Msg::Timer).single()), 1);
+    assert_eq!(loading(runtime.update(&mut app, Msg::Timer).single()), 2);
     assert_eq!(
         history(&mut runtime, &mut app, 2, "finished", "done"),
         Effect::None
@@ -1511,7 +1523,7 @@ fn update_follows_up_only_on_interrupted_threads_without_touching_drafts_or_focu
         }]),
     };
     let Effect::Agent(Action::Submit(submission)) =
-        runtime.update(&mut app, Msg::Agent(event)).effect
+        runtime.update(&mut app, Msg::Agent(event)).single()
     else {
         panic!("expected follow-up: {:?}", app.notice());
     };
@@ -1561,7 +1573,7 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
             run(&mut rt, &mut app, switch),
             Effect::Connect("claude".into(), None)
         );
-        assert!(!app.current().unwrap().loading_older);
+        assert!(!app.current().unwrap().pagination.loading_older);
         let effect = composer(&mut rt, &mut app, "continue");
         assert!(
             matches!(effect, Effect::Agent(Action::LoadHistory { conversation: thread, cursor: Some(c), .. }) if thread == conversation(1) && c == "page")
@@ -1632,7 +1644,7 @@ fn a_failed_resume_keeps_the_draft_and_the_next_send_can_start_fresh() {
             Change::Finished(Outcome::Failed("thread not found".into())),
         )),
     );
-    assert_eq!(update.effect, Effect::None);
+    assert_eq!(update.single(), Effect::None);
     assert_eq!(app.current().unwrap().draft, "next");
     let Effect::Agent(Action::Submit(fresh)) = composer(&mut rt, &mut app, "next") else {
         panic!()
@@ -1665,10 +1677,10 @@ fn submit_listeners_can_wait_for_history_and_a_timer_without_following_focus() {
     app.open("/one".into());
     let first = app.current().unwrap().id;
     rt.compose(&mut app, 100, 24);
-    assert_eq!(rt.update(&mut app, Msg::Timer).effect, Effect::None);
+    assert_eq!(rt.update(&mut app, Msg::Timer).single(), Effect::None);
     assert_eq!(composer(&mut rt, &mut app, "original"), Effect::None);
     app.open("/two".into());
-    let Effect::Agent(Action::Submit(submit)) = rt.update(&mut app, Msg::Timer).effect else {
+    let Effect::Agent(Action::Submit(submit)) = rt.update(&mut app, Msg::Timer).single() else {
         panic!("{:?}", app.notice())
     };
     assert_ne!(app.current().unwrap().id, first);
@@ -1702,9 +1714,9 @@ fn a_cancelled_or_failed_listener_never_sends_and_restores_the_original_draft() 
         let mut app = App::default();
         app.open("/project".into());
         rt.compose(&mut app, 100, 24);
-        assert_eq!(rt.update(&mut app, Msg::Timer).effect, Effect::None);
+        assert_eq!(rt.update(&mut app, Msg::Timer).single(), Effect::None);
         assert_eq!(composer(&mut rt, &mut app, "draft"), Effect::None);
-        assert_eq!(rt.update(&mut app, Msg::Timer).effect, Effect::None);
+        assert_eq!(rt.update(&mut app, Msg::Timer).single(), Effect::None);
         assert!(rt.process_requests().is_empty());
         let session = app.current().unwrap();
         assert!(session.active_turn().is_none());
@@ -1732,7 +1744,7 @@ fn a_tool_can_read_cold_and_older_history_without_focusing_the_target() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
-    assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
+    assert_eq!(loading(rt.update(&mut app, Msg::Wake).single()), 1);
     let next = rt.update(
         &mut app,
         Msg::Agent(AgentEvent::History {
@@ -1750,7 +1762,7 @@ fn a_tool_can_read_cold_and_older_history_without_focusing_the_target() {
         }),
     );
     assert!(
-        matches!(next.effect,Effect::Agent(Action::LoadHistory {cursor:Some(c), ..}) if c == "page")
+        matches!(next.single(),Effect::Agent(Action::LoadHistory {cursor:Some(c), ..}) if c == "page")
     );
     history(&mut rt, &mut app, 1, "old", "answer");
     let reply = rx.try_recv().unwrap().unwrap();
@@ -1779,14 +1791,14 @@ fn pending_history_tools_expire_with_their_callers_turn() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
-    let Effect::Search(token, query) = rt.update(&mut app, Msg::Wake).effect else {
+    let Effect::Search(token, query) = rt.update(&mut app, Msg::Wake).single() else {
         panic!("expected index search")
     };
     assert_eq!(query.sessions, Some(vec![app.sessions()[0].uuid]));
     assert_eq!(
         loading(
             rt.update(&mut app, Msg::Searched(token, Err("unavailable".into())))
-                .effect
+                .single()
         ),
         1
     );
@@ -1832,7 +1844,7 @@ pub(super) fn settle_relations(
                 Ok(vec![reply])
             }
         };
-        queue.push_back(rt.update(app, Msg::Related(token, result)).effect);
+        queue.extend(rt.update(app, Msg::Related(token, result)).effects);
         queue.extend(settle(rt, app));
         queue.retain(|effect| *effect != Effect::None);
     }
@@ -1846,10 +1858,7 @@ pub(super) fn settle(rt: &mut Runtime, app: &mut App) -> Vec<Effect> {
         .next_timer()
         .is_some_and(|due| due <= std::time::Instant::now())
     {
-        let effect = rt.update(app, Msg::Timer).effect;
-        if effect != Effect::None {
-            effects.push(effect);
-        }
+        effects.extend(rt.update(app, Msg::Timer).effects);
     }
     effects
 }
@@ -1931,7 +1940,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     rt.finish_tool(&mut app, child, move |reply| tx.send(reply).unwrap());
-    let Effect::Agent(Action::Submit(task)) = rt.update(&mut app, Msg::Wake).effect else {
+    let Effect::Agent(Action::Submit(task)) = rt.update(&mut app, Msg::Wake).single() else {
         panic!("expected the child's first prompt")
     };
     let reply = rx.try_recv().unwrap().unwrap();
@@ -2184,7 +2193,7 @@ fn daemon_backfill_dispatches_only_one_page_at_a_time() {
     fn next(rt: &mut Runtime, app: &mut App) -> Effect {
         for _ in 0..10 {
             rt.expire_next_timer();
-            let effect = rt.update(app, Msg::Timer).effect;
+            let effect = rt.update(app, Msg::Timer).single();
             if effect != Effect::None {
                 return effect;
             }
@@ -2201,12 +2210,12 @@ fn daemon_backfill_dispatches_only_one_page_at_a_time() {
         (sessions[1].uuid, "claude".into()),
     ];
     assert_eq!(
-        rt.update(&mut app, Msg::Incomplete(Ok(rows))).effect,
+        rt.update(&mut app, Msg::Incomplete(Ok(rows))).single(),
         Effect::Backfill(Some(second))
     );
     assert_eq!(
         rt.update(&mut app, Msg::Backfilled(Err("missing".into())))
-            .effect,
+            .single(),
         Effect::None
     );
     assert_eq!(next(&mut rt, &mut app), Effect::Backfill(Some(first)));
@@ -2231,7 +2240,7 @@ fn complete_literal_search_replies_without_loading_the_transcript() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
-    let Effect::Search(token, query) = rt.update(&mut app, Msg::Wake).effect else {
+    let Effect::Search(token, query) = rt.update(&mut app, Msg::Wake).single() else {
         panic!("expected search")
     };
     assert_eq!(query.sessions, Some(vec![target]));
@@ -2248,7 +2257,7 @@ fn complete_literal_search_replies_without_loading_the_transcript() {
         has_more: false,
     };
     assert_eq!(
-        rt.update(&mut app, Msg::Searched(token, Ok(page))).effect,
+        rt.update(&mut app, Msg::Searched(token, Ok(page))).single(),
         Effect::None
     );
     let result = rx.try_recv().unwrap().unwrap();
@@ -2435,7 +2444,7 @@ fn tools_can_read_turn_relations_but_not_write_them() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
-    let Effect::Relations(token, _) = rt.update(&mut app, Msg::Wake).effect else {
+    let Effect::Relations(token, _) = rt.update(&mut app, Msg::Wake).single() else {
         panic!("expected a query")
     };
     rt.update(&mut app, Msg::Related(token, Ok(vec![])));

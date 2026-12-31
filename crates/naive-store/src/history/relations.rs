@@ -1,4 +1,4 @@
-use super::{SearchReader, Store, decode, encode, now};
+use super::{SearchReader, Store, decode, encode, now_millis};
 use naive_core::{NewRelation, RelationDirection, RelationQuery, TurnRelation, Uuid};
 use sqlx::{Error, Result};
 
@@ -96,7 +96,7 @@ impl Store {
         .bind(relation.to)
         .bind(relation.kind)
         .bind(data)
-        .bind(now())
+        .bind(now_millis())
         .fetch_optional(&mut self.connection)
         .await?;
         let Some(id) = id else {

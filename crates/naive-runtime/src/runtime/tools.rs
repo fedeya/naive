@@ -1,7 +1,7 @@
 use super::Runtime;
 use crate::agent::ToolStep;
 use mlua::{Function, Table};
-use naive_client::{App, Effect, History, SessionId};
+use naive_client::{App, History, SessionId};
 use std::time::{Duration, Instant};
 
 /// Shorter than the timeout of the MCP server, so that the agent gets a reason.
@@ -63,8 +63,7 @@ impl Runtime {
                 done,
             } => {
                 let load = (session, done, older);
-                let effect = self.queue_history(app, load, Some(tool), Effect::None);
-                self.deferred.push_back(effect);
+                self.queue_history(app, load, Some(tool));
             }
             ToolStep::Wait { ms, done } => {
                 let due = Instant::now() + Duration::from_millis(ms);
@@ -74,11 +73,8 @@ impl Runtime {
         }
     }
 
-    /// One finished request at a time, because each can stage an effect.
-    pub(super) fn tool_ready(&mut self, app: &mut App) -> Option<mlua::Result<Effect>> {
-        self.loaded(app)
-            .or_else(|| self.tool_child(app))
-            .or_else(|| self.tool_wait(app))
+    pub(super) fn drain_tools(&mut self, app: &mut App) {
+        while self.loaded(app) || self.tool_child(app) || self.tool_wait(app) {}
     }
 
     /// Continue with what a read-only callback staged or returned.
@@ -102,12 +98,15 @@ impl Runtime {
         self.waits.iter().any(|wait| wait.due <= now)
     }
 
-    fn tool_wait(&mut self, app: &mut App) -> Option<mlua::Result<Effect>> {
+    fn tool_wait(&mut self, app: &mut App) -> bool {
         let now = Instant::now();
-        let index = self
+        let Some(index) = self
             .waits
             .iter()
-            .position(|wait| wait.due <= now || wait.tool.expired(app))?;
+            .position(|wait| wait.due <= now || wait.tool.expired(app))
+        else {
+            return false;
+        };
         let wait = self.waits.remove(index);
         if wait.tool.expired(app) {
             (wait.tool.reply)(Err("The calling turn has ended".into()));
@@ -115,50 +114,47 @@ impl Runtime {
             let pending = self.invoke(app, wait.done, true, ());
             self.continue_tool(app, pending, wait.tool);
         }
-        Some(Ok(Effect::None))
+        true
     }
 
     /// Create the child inside an update, so that it runs the same events and
     /// saves as one created from the keyboard.
-    fn tool_child(&mut self, app: &mut App) -> Option<mlua::Result<Effect>> {
-        let (open, tool) = self.children.pop_front()?;
+    fn tool_child(&mut self, app: &mut App) -> bool {
+        let Some((open, tool)) = self.children.pop_front() else {
+            return false;
+        };
         if tool.expired(app) {
             (tool.reply)(Err("The calling turn has ended".into()));
-            return Some(Ok(Effect::None));
+            return true;
         }
         let result = self.create_child(app, &open).and_then(|(result, effect)| {
-            self.deferred.push_back(effect);
+            self.emit(effect);
             let pending = self.invoke(app, open.get("done")?, true, result)?;
             self.tool_value(pending)
         });
         (tool.reply)(result.map_err(|error| error.to_string()));
-        Some(Ok(Effect::None))
+        true
     }
     pub(super) fn queue_history(
         &mut self,
         app: &mut App,
         (session, done, older): (SessionId, Function, Option<usize>),
         tool: Option<ToolReader>,
-        effect: Effect,
-    ) -> Effect {
+    ) {
         self.loads.push(HistoryLoad {
             session,
             done,
             tool,
             older_revision: older.map(|_| app.sessions()[session.index()].history_revision),
         });
-        if effect != Effect::None {
-            return effect;
-        }
-        match older {
+        self.emit(match older {
             Some(limit) => app.load_older(session, limit),
             None => app.load_history(session),
-        }
+        });
     }
 
-    /// Resume one history reader at a time. Each callback can request another page.
-    fn loaded(&mut self, app: &mut App) -> Option<mlua::Result<Effect>> {
-        let index = self.loads.iter().position(|load| {
+    fn loaded(&mut self, app: &mut App) -> bool {
+        let Some(index) = self.loads.iter().position(|load| {
             let session = &app.sessions()[load.session.index()];
             if load
                 .tool
@@ -168,16 +164,18 @@ impl Runtime {
                 return true;
             }
             if load.older_revision.is_some() {
-                !session.loading_older
+                !session.pagination.loading_older
             } else {
-                session.history != History::Loading
+                session.pagination.history != History::Loading
             }
-        })?;
+        }) else {
+            return false;
+        };
         let mut load = self.loads.remove(index);
         let session = &app.sessions()[load.session.index()];
         let args = load.older_revision.map(|before| {
             (
-                session.history_revision != before && !session.older_failed,
+                session.history_revision != before && !session.pagination.older_failed,
                 session.has_older(),
             )
         });
@@ -186,16 +184,20 @@ impl Runtime {
             .take_if(|tool| session.deleted || tool.expired(app))
         {
             (tool.reply)(Err("Session history request expired".into()));
-            return Some(Ok(Effect::None));
+            return true;
         }
         let pending = match args {
             Some(args) => self.invoke(app, load.done, load.tool.is_some(), args),
             None => self.invoke(app, load.done, load.tool.is_some(), ()),
         };
         let Some(tool) = load.tool else {
-            return Some(pending.and_then(|pending| self.apply(app, pending)));
+            if let Err(error) = pending.and_then(|pending| self.apply(app, pending)) {
+                app.notify(format!("Lua · {error}"));
+                self.scene.refresh();
+            }
+            return true;
         };
         self.continue_tool(app, pending, tool);
-        Some(Ok(Effect::None))
+        true
     }
 }

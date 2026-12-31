@@ -4,7 +4,7 @@
 ---@alias Naive.Status "preparing"|"new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
 ---@alias Naive.Split "right"|"down"
 ---@alias Naive.SessionId integer One-based UI session ID.
----@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"panels.left"|"panels.down"|"panels.up"|"panels.right"
+---@alias Naive.Command "terminal.toggle"|"normal"|"sessions.alternate"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"panels.left"|"panels.down"|"panels.up"|"panels.right"
 ---@alias Naive.Mapping function|string
 ---Chooses the action for a key before the program receives it. Return nil to pass the key through.
 ---@alias Naive.KeyExpression fun(): Naive.Mapping?
@@ -235,6 +235,8 @@
 ---@class Naive.Sessions
 ---@field events Naive.SessionEvents
 ---@field before_submit Naive.Hook<Naive.SubmitEvent>
+---@field set_checkout fun(provider: {prepare: fun(id: Naive.SessionId, path: string), created?: fun(id: Naive.SessionId, terminal: boolean), on_submit?: fun(id: Naive.SessionId)}): fun()
+---@field set_pickers fun(provider: {projects: fun(), new_session: fun()}): fun()
 ---@field before_prepare Naive.Hook<Naive.PrepareEvent>
 ---@field before_backend_change Naive.Hook<Naive.BackendChange>
 ---@field before_enter Naive.Hook<Naive.SessionEnterEvent>

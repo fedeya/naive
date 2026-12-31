@@ -187,7 +187,10 @@ impl Workspace for Runtime {
 
     fn fill_history(&self, app: &App) -> Option<naive_client::Command> {
         let session = app.current()?;
-        if !session.has_older() || session.loading_older || session.older_failed {
+        if !session.has_older()
+            || session.pagination.loading_older
+            || session.pagination.older_failed
+        {
             return None;
         }
         let limit = self
@@ -250,7 +253,9 @@ impl Workspace for Runtime {
             scene.cursor = cursor;
         }
         let elapsed = app.current().and_then(|s| match &s.setup {
-            Some(Setup::Running { since, .. }) => Some(since.elapsed().as_secs()),
+            Some(Setup::Running { since, .. }) => {
+                Some(since.elapsed().unwrap_or_default().as_secs())
+            }
             _ => None,
         });
         if scene.setup_seconds != elapsed {

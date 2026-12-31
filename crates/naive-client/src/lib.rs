@@ -8,14 +8,16 @@ mod net;
 mod panels;
 mod process;
 mod state;
+pub use state::{Edits, SaveTracker};
 mod terminals;
 mod windows;
-pub use commands::WorkspaceCommand;
-pub use float::{
-    Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
+pub use float::{Float, FloatAction, FloatId, KeyMatch, Pointer, project_name};
+pub use keymap::{
+    Binding, DEFAULT_LEADER, Expressions, InsertAction, Key, Keymap, PendingKeys, key_name,
+    parse_keys,
 };
-pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Key, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
+pub use naive_core::WorkspaceCommand;
 pub use net::{HttpHead, HttpResult, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec, UdpSpec};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, PanelKey, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
@@ -25,7 +27,8 @@ pub use terminals::{
 };
 use windows::Windows;
 pub use windows::{
-    Bounds, Divider, LayoutOverlay, LayoutSlot, SplitSize, ViewState, WindowAction, WindowLeaf,
+    Bounds, Divider, LayoutOverlay, LayoutSlot, ResourceError, SplitSize, ViewState, WindowAction,
+    WindowLeaf,
 };
 
 #[cfg(test)]
@@ -59,7 +62,9 @@ pub use events::{
     Mode, Msg, SplitHandler, Startup, UiEvent, Update,
 };
 pub use projects::{OpenIntent, ProjectLabels};
-pub use sessions::{ChildOptions, Move, MoveProject, NewSession, SessionStart, SetupEvent};
+pub use sessions::{
+    ChildOptions, Move, MoveProject, NewSession, SessionError, SessionStart, SetupEvent,
+};
 
 use drafts::DraftEdits;
 
@@ -121,7 +126,7 @@ struct ClientView {
 #[derive(Default)]
 pub struct App {
     projection: WorkspaceProjection,
-    commands: Option<Vec<WorkspaceCommand>>,
+    role: commands::Role,
     view: ClientView,
     pub keymap: Keymap,
     /// Whether an agent may replace the title taken from the first prompt.

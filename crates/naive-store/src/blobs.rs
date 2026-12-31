@@ -5,6 +5,7 @@ use std::{
 };
 
 const INLINE: usize = 64 << 10;
+pub const MAX_DATA: usize = 64 << 20;
 pub const MAX: usize = 4 << 20;
 
 pub fn spill(dir: &Path, text: &str) -> io::Result<Option<String>> {

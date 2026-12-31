@@ -94,80 +94,10 @@ impl Float {
     }
 }
 
-const NAMED: &[&str] = &[
-    "CR", "Esc", "Tab", "BS", "Del", "Up", "Down", "Left", "Right", "Home", "End", "PageUp",
-    "PageDown",
-];
-
-/// Split a mapping such as `gg` or `<C-n>` into keys with one canonical spelling.
-pub fn parse_keys(text: &str) -> Result<Vec<String>, String> {
-    let mut keys = Vec::new();
-    let mut rest = text;
-    while let Some(ch) = rest.chars().next() {
-        let Some(end) = rest.find('>').filter(|&end| ch == '<' && end > 1) else {
-            if ch.is_control() {
-                return Err("Key sequences must contain printable characters".into());
-            }
-            keys.push(ch.to_string());
-            rest = &rest[ch.len_utf8()..];
-            continue;
-        };
-        keys.push(special(&rest[1..end]).ok_or_else(|| format!("Unknown key · {text}"))?);
-        rest = &rest[end + 1..];
-    }
-    if keys.is_empty() {
-        return Err("Expected a key".into());
-    }
-    Ok(keys)
-}
-
-fn special(name: &str) -> Option<String> {
-    let mut parts: Vec<_> = name.split('-').collect();
-    let base = parts.pop()?;
-    let has = |flag: &str| parts.iter().any(|part| part.eq_ignore_ascii_case(flag));
-    let (ctrl, alt, shift) = (has("C"), has("A") || has("M"), has("S"));
-    if parts.len() != usize::from(ctrl) + usize::from(alt) + usize::from(shift) {
-        return None;
-    }
-    let base = match base.to_ascii_lowercase().as_str() {
-        "enter" | "return" => "CR",
-        "space" => " ",
-        "lt" => "<",
-        lower => match NAMED.iter().find(|name| name.eq_ignore_ascii_case(lower)) {
-            Some(name) => name,
-            None => base,
-        },
-    };
-    key_name(base, ctrl, alt, shift)
-}
-
-/// The canonical name of one key press. Shift is part of a printable character.
-pub fn key_name(base: &str, ctrl: bool, alt: bool, shift: bool) -> Option<String> {
-    let named = NAMED.contains(&base);
-    if !named && base.chars().count() != 1 {
-        return None;
-    }
-    if !named && !ctrl && !alt {
-        return Some(base.into());
-    }
-    let mut name = String::from("<");
-    for (flag, on) in [("C-", ctrl), ("A-", alt), ("S-", shift && named)] {
-        if on {
-            name.push_str(flag);
-        }
-    }
-    name.push_str(&if ctrl && !named {
-        base.to_lowercase()
-    } else {
-        base.into()
-    });
-    name.push('>');
-    Some(name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parse_keys;
 
     #[test]
     fn mappings_have_one_spelling_and_partial_sequences_wait() {

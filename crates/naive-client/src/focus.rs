@@ -14,7 +14,7 @@ impl App {
     }
 
     pub fn focused_list(&self) -> Option<&ListState> {
-        self.panels.get(self.panel())?.list.as_ref()
+        self.panels.get(self.panel())?.list()
     }
 
     pub fn panel(&self) -> PanelId {
@@ -36,7 +36,7 @@ impl App {
 
     pub(super) fn sync_focus(&mut self, panel: PanelId) {
         let owner = self.panels.owner(panel);
-        let target = match self.panels.get(panel).and_then(|p| p.input.as_ref()) {
+        let target = match self.panels.get(panel).and_then(|p| p.input()) {
             Some(InputBuffer::Draft(session)) => Some(*session),
             _ => self
                 .panels
@@ -49,7 +49,7 @@ impl App {
             && self.projection.workspace.get(id).is_some()
         {
             let closing =
-                self.commands.is_some() && self.view.active.is_some() && self.current().is_none();
+                self.is_client() && self.view.active.is_some() && self.current().is_none();
             self.view.active = Some(id);
             self.panels.select_draft(id);
             self.touch_history(id);
@@ -101,7 +101,7 @@ impl App {
                 .filter(|&id| self.panels.owner(id) == owner && self.panels.focusable(id))
                 .min_by_key(|&id| {
                     let passive = self.panels.get(id).is_none_or(|panel| {
-                        panel.input.is_none() && panel.list.is_none() && !panel.scrollable
+                        panel.input().is_none() && panel.list().is_none() && !panel.scrollable
                     });
                     (Some(id) != saved, passive)
                 })
@@ -133,7 +133,7 @@ impl App {
     pub fn field_focused(&self) -> bool {
         self.panels
             .get(self.panel())
-            .is_some_and(|p| p.input.is_some())
+            .is_some_and(|p| p.input().is_some())
     }
 
     pub fn float(&self) -> Option<&Float> {

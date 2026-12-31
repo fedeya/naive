@@ -85,12 +85,15 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     if !naive_protocol::compatible(version) {
         return Err(crate::daemon::incompatible());
     }
-    if remote != capabilities.iter().any(|s| s == "remote") {
+    if remote != capabilities.remote {
         return Err(other("Wrong workspace connection scope"));
     }
     if !remote
-        && let Ok(inside) = std::env::var("NAIVE_SOCKET")
-        && capabilities.contains(&format!("control:{inside}"))
+        && let Some(inside) = std::env::var_os("NAIVE_SOCKET")
+        && capabilities
+            .control
+            .as_ref()
+            .is_some_and(|path| path.0.as_os_str() == inside)
     {
         return Err(other("This terminal is already inside Naive"));
     }
@@ -153,36 +156,36 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 &mut sockets,
                 &mut terminal,
             );
-            pool.sync(&mut app, &update.effect, Tui::terminal_colors(&runtime))?;
-            match update.effect {
-                Effect::Search(token, _) if !capabilities.iter().any(|c| c == "search_turns") => {
-                    queued.push_back(Msg::Searched(
-                        token,
-                        Err("This workspace does not support local history search".into()),
-                    ));
+            pool.sync(&mut app, &update.effects, Tui::terminal_colors(&runtime))?;
+            for effect in update.effects {
+                match effect {
+                    Effect::Search(token, _) if !capabilities.search_turns => {
+                        queued.push_back(Msg::Searched(
+                            token,
+                            Err("This workspace does not support local history search".into()),
+                        ));
+                    }
+                    Effect::Relations(token, _) if !capabilities.turn_relations => {
+                        queued.push_back(Msg::Related(
+                            token,
+                            Err("This workspace does not support turn relations".into()),
+                        ));
+                    }
+                    Effect::Sync(id) if !capabilities.sync_history => {
+                        queued.push_back(Msg::HistorySynced(
+                            id,
+                            Err("This workspace does not support local history sync".into()),
+                        ));
+                    }
+                    Effect::Restart { .. } if remote => {
+                        app.notify("Restart is only available on the local computer".into());
+                        frames.request(Instant::now(), true);
+                    }
+                    Effect::Restart { force: false, data } if processes.len() > 0 => {
+                        restart = Some((Instant::now() + crate::PATIENCE, data))
+                    }
+                    effect => pool.effect(&mut app, terminal.tui_mut(), effect, &mut queued)?,
                 }
-                Effect::Relations(token, _)
-                    if !capabilities.iter().any(|c| c == "turn_relations") =>
-                {
-                    queued.push_back(Msg::Related(
-                        token,
-                        Err("This workspace does not support turn relations".into()),
-                    ));
-                }
-                Effect::Sync(id) if !capabilities.iter().any(|c| c == "sync_history") => {
-                    queued.push_back(Msg::HistorySynced(
-                        id,
-                        Err("This workspace does not support local history sync".into()),
-                    ));
-                }
-                Effect::Restart { .. } if remote => {
-                    app.notify("Restart is only available on the local computer".into());
-                    frames.request(Instant::now(), true);
-                }
-                Effect::Restart { force: false, data } if processes.len() > 0 => {
-                    restart = Some((Instant::now() + crate::PATIENCE, data))
-                }
-                effect => pool.effect(&mut app, terminal.tui_mut(), effect, &mut queued)?,
             }
             for message in runtime.drain_plugins() {
                 if let Some(client) = pool.get(message.host.as_deref()) {
@@ -228,6 +231,7 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let pause_input = terminal.tui().awaiting_terminal(&app);
                 tokio::select! {
                     _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |p| p.0)), if restart.is_some() => {}
+                    message = runtime.worker_ready() => break message,
                     _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
                     _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                     (id, event) = processes.next() => break Msg::Process(id, event),
@@ -457,81 +461,13 @@ impl Client {
     }
 
     fn command(&mut self, command: WorkspaceCommand) -> io::Result<()> {
-        use WorkspaceCommand as W;
-        let request = match command {
-            W::CreateSession {
-                host: _,
-                uuid,
-                cwd,
-                parent_uuid,
-                meta,
-                prepare,
-            } => C::CreateSession {
-                uuid: Some(uuid),
-                cwd: HostPath(cwd),
-                parent_uuid,
-                meta,
-                prepare,
-            },
-            W::PrepareCheckout { session } => C::PrepareCheckout(session),
-            W::DeleteSession { session } => C::DeleteSession(session),
-            W::SetTitle { session, title } => C::SetTitle { session, title },
-            W::PromoteSession { session } => C::PromoteSession { session },
-            W::SetStage { session, stage } => C::SetStage { session, stage },
-            W::SetBackend {
-                session,
-                backend,
-                options,
-                remember,
-            } => C::SetBackend {
-                session,
-                backend,
-                options,
-                remember,
-            },
-            W::MoveSession {
-                session,
-                cwd,
-                project,
-            } => C::MoveSession {
-                session,
-                cwd: HostPath(cwd),
-                project: project.map(HostPath),
-            },
-            W::SetLink {
-                session,
-                key,
-                value,
-            } => C::SetLink {
-                session,
-                key,
-                value,
-            },
-            W::MarkRead {
-                session,
-                completed_at,
-            } => C::MarkRead {
-                session,
-                through: completed_at,
-            },
-            W::Submit {
-                session,
-                run,
-                text,
-                origin,
-            } => {
-                self.runs.remove(&session);
-                return self.request(
-                    C::Submit {
-                        session,
-                        text,
-                        origin,
-                    },
-                    Some(Pending::Submit(run)),
-                );
-            }
+        let pending = if let WorkspaceCommand::Submit { session, run, .. } = &command {
+            self.runs.remove(session);
+            run.map(Pending::Submit)
+        } else {
+            None
         };
-        self.request(request, None)
+        self.request(C::Session(command), pending)
     }
 
     #[cfg(test)]
@@ -540,9 +476,9 @@ impl Client {
         for command in app.take_workspace_commands() {
             self.command(command)?;
         }
-        self.sync_view(app, effect)
+        self.sync_view(app, std::slice::from_ref(effect))
     }
-    fn sync_view(&mut self, app: &mut App, effect: &Effect) -> io::Result<()> {
+    fn sync_view(&mut self, app: &mut App, effects: &[Effect]) -> io::Result<()> {
         let focus = app
             .current()
             .filter(|s| s.host == self.host)
@@ -551,10 +487,10 @@ impl Client {
             self.focus = focus;
             self.request(C::SetFocus { session: focus }, None)?;
         }
-        self.sync_subscriptions(app, effect)
+        self.sync_subscriptions(app, effects)
     }
 
-    fn sync_subscriptions(&mut self, app: &mut App, effect: &Effect) -> io::Result<()> {
+    fn sync_subscriptions(&mut self, app: &mut App, effects: &[Effect]) -> io::Result<()> {
         let visible: HashSet<_> = app
             .visible_sessions()
             .filter(|id| app.sessions()[id.index()].host == self.host)
@@ -595,7 +531,7 @@ impl Client {
             self.request(C::UnsubscribeSession(uuid), None)?;
         }
         for &uuid in visible.difference(&old) {
-            if matches!(effect, Effect::Agent(Action::LoadHistory { session, cursor: None, .. }) if app.sessions()[session.index()].uuid == uuid)
+            if effects.iter().any(|effect| matches!(effect, Effect::Agent(Action::LoadHistory { session, cursor: None, .. }) if app.sessions()[session.index()].uuid == uuid))
                 || self.loading(uuid)
             {
                 continue;
@@ -679,7 +615,7 @@ impl Client {
                     .unwrap_or_else(|| action.run().map_or(0, |r| r.index));
                 let request = match action {
                     Action::LoadHistory { follow, .. } => {
-                        if app.sessions()[id.index()].loading_older {
+                        if app.sessions()[id.index()].pagination.loading_older {
                             C::LoadOlder(session)
                         } else if !follow && self.loading(session) {
                             return Ok(());
@@ -864,7 +800,7 @@ impl Client {
                         if self.subscriptions.contains(&uuid)
                             && let Some(session) = app.session_by_uuid(uuid)
                             && let Some(conversation) =
-                                app.sessions()[session.index()].conversation.clone()
+                                app.sessions()[session.index()].meta.conversation.clone()
                         {
                             reply = Some(Msg::Agent(AgentEvent::History {
                                 session,
@@ -921,7 +857,7 @@ impl Client {
                         _,
                     ) => {
                         if let Some(id) = app.session_by_uuid(session)
-                            && app.sessions()[id.index()].loading_older
+                            && app.sessions()[id.index()].pagination.loading_older
                         {
                             return Ok(Msg::Stored(naive_client::StoredPage {
                                 session: id,
@@ -951,7 +887,7 @@ impl Client {
                 let new = app.session_by_uuid(summary.uuid).is_none();
                 let id = self.summary(app, *summary);
                 if app.awaiting_terminal(id) {
-                    runtime.enqueue(app.start_terminal(id));
+                    runtime.emit(app.start_terminal(id));
                 }
                 if new {
                     runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);

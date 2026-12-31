@@ -33,7 +33,7 @@ pub(super) async fn mount(
     if !naive_protocol::compatible(*version) {
         return Err(crate::daemon::incompatible());
     }
-    if !capabilities.iter().any(|s| s == "remote") {
+    if !capabilities.remote {
         return Err(other("Wrong workspace connection scope"));
     }
     incoming

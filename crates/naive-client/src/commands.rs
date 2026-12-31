@@ -1,75 +1,30 @@
 use super::*;
 
-/// Ordered client intents. Session slots are local, only UUIDs address daemon state.
-#[derive(Debug, PartialEq, Eq)]
-pub enum WorkspaceCommand {
-    CreateSession {
-        host: Option<String>,
-        uuid: Uuid,
-        cwd: PathBuf,
-        parent_uuid: Option<Uuid>,
-        meta: SessionMeta,
-        prepare: bool,
-    },
-    PrepareCheckout {
-        session: Uuid,
-    },
-    DeleteSession {
-        session: Uuid,
-    },
-    SetTitle {
-        session: Uuid,
-        title: Option<String>,
-    },
-    PromoteSession {
-        session: Uuid,
-    },
-    SetStage {
-        session: Uuid,
-        stage: Option<String>,
-    },
-    SetBackend {
-        session: Uuid,
-        backend: String,
-        options: Settings,
-        remember: bool,
-    },
-    MoveSession {
-        session: Uuid,
-        cwd: PathBuf,
-        project: Option<PathBuf>,
-    },
-    SetLink {
-        session: Uuid,
-        key: String,
-        value: Option<String>,
-    },
-    MarkRead {
-        session: Uuid,
-        completed_at: i64,
-    },
-    Submit {
-        session: Uuid,
-        run: RunId,
-        text: String,
-        origin: Option<Origin>,
-    },
+#[derive(Default)]
+pub(super) enum Role {
+    #[default]
+    Local,
+    Client(Vec<WorkspaceCommand>),
 }
 
 impl App {
     pub fn record_workspace_commands(&mut self, enabled: bool) {
-        if enabled {
-            self.commands.get_or_insert_default();
-        } else {
-            self.commands = None;
+        if !enabled {
+            self.role = Role::Local;
+        } else if !self.is_client() {
+            self.role = Role::Client(Vec::new());
         }
     }
 
+    pub(super) fn is_client(&self) -> bool {
+        matches!(self.role, Role::Client(_))
+    }
+
     pub fn take_workspace_commands(&mut self) -> Vec<WorkspaceCommand> {
-        self.commands
-            .as_mut()
-            .map(std::mem::take)
-            .unwrap_or_default()
+        match &mut self.role {
+            Role::Local => vec![],
+            Role::Client(out) => std::mem::take(out),
+        }
     }
 
     pub(super) fn record(
@@ -77,7 +32,7 @@ impl App {
         id: SessionId,
         command: impl FnOnce(&Session) -> WorkspaceCommand,
     ) {
-        if let Some(commands) = &mut self.commands
+        if let Role::Client(commands) = &mut self.role
             && let Some(s) = self.projection.workspace.get(id)
         {
             commands.push(command(s));
@@ -85,7 +40,7 @@ impl App {
     }
 
     pub(super) fn record_creation(&mut self, id: SessionId) {
-        let Some(commands) = &mut self.commands else {
+        let Role::Client(commands) = &mut self.role else {
             return;
         };
         let sessions = self.projection.workspace.sessions();
@@ -100,20 +55,23 @@ impl App {
                 .parent
                 .and_then(|parent| sessions.get(parent.index()))
                 .map(|parent| parent.uuid),
-            meta: s.meta(),
+            meta: Box::new(s.meta.clone()),
             prepare: s.setup.is_some(),
         });
     }
 
     pub(super) fn record_backend(&mut self, id: SessionId, remember: bool) {
+        if !self.is_client() {
+            return;
+        }
         let backend = self.backend(id).to_owned();
-        if let Some(commands) = &mut self.commands
+        if let Role::Client(commands) = &mut self.role
             && let Some(s) = self.projection.workspace.get(id)
         {
             commands.push(WorkspaceCommand::SetBackend {
                 session: s.uuid,
                 backend,
-                options: s.options.clone(),
+                options: s.meta.options.clone(),
                 remember,
             });
         }
@@ -123,7 +81,7 @@ impl App {
         let Some(s) = self.sessions().get(id.index()) else {
             return false;
         };
-        if self.commands.is_none() || s.setup.is_none() {
+        if !self.is_client() || s.setup.is_none() {
             return true;
         }
         if s.queued() || !s.draft.trim().is_empty() || matches!(s.setup, Some(Setup::Failed(_))) {
@@ -138,7 +96,7 @@ impl App {
     }
 
     pub(super) fn queue_prompt(&mut self, id: SessionId, origin: Option<Origin>) -> bool {
-        let first = self.commands.is_some()
+        let first = self.is_client()
             && self
                 .sessions()
                 .get(id.index())
@@ -149,7 +107,7 @@ impl App {
             let text = turn.prompt.clone();
             self.record(id, |s| WorkspaceCommand::Submit {
                 session: s.uuid,
-                run,
+                run: Some(run),
                 text,
                 origin,
             });
@@ -166,7 +124,7 @@ impl App {
     pub(super) fn submission(&mut self, submission: Submission) -> Effect {
         self.record(submission.run.session, |s| WorkspaceCommand::Submit {
             session: s.uuid,
-            run: submission.run,
+            run: Some(submission.run),
             text: submission.text.clone(),
             origin: submission.origin.clone(),
         });

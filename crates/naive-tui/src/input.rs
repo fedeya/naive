@@ -327,7 +327,7 @@ pub fn command(
                 .target_at(Position::new(mouse.column, mouse.row))
                 .map(|(rect, command)| match command {
                     Command::Activate(panel, Some(key))
-                        if app.panels.get(*panel).is_some_and(|p| p.list.is_some()) =>
+                        if app.panels.get(*panel).is_some_and(|p| p.list().is_some()) =>
                     {
                         Command::ClickItem(*panel, key.clone(), mouse.column - rect.x)
                     }
@@ -358,6 +358,32 @@ pub(crate) fn control_char(key: KeyEvent) -> Option<char> {
         return None;
     }
     naive_client::Keymap::control_char(ch, key.modifiers.contains(KeyModifiers::SHIFT))
+}
+
+pub(crate) fn mapping_name(key: &KeyEvent) -> Option<String> {
+    if key.modifiers.contains(KeyModifiers::SUPER)
+        || (key
+            .modifiers
+            .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+            && matches!(key.code, KeyCode::Char(_))
+            && control_char(*key) != Some('^'))
+    {
+        return None;
+    }
+    crate::float::canonical(key)
+}
+
+pub(crate) fn named_key(key: &KeyEvent) -> Option<naive_client::Key> {
+    if matches!(key.code, KeyCode::Esc | KeyCode::Enter)
+        || (matches!(key.code, KeyCode::Char(_))
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT))
+    {
+        return None;
+    }
+    let key = naive_client::Key::canonical(mapping_name(key)?);
+    matches!(key, naive_client::Key::Named(_)).then_some(key)
 }
 
 fn key_command(
@@ -411,6 +437,16 @@ fn key_command(
             return pending.push_control(&app.keymap, 'i').and_then(binding);
         }
         return None;
+    }
+    if app.mode() == Mode::Normal
+        && let Some(named) = named_key(&key)
+    {
+        if let Some(action) = pending.push_key(&app.keymap, named) {
+            return binding(action);
+        }
+        if pending.busy() {
+            return None;
+        }
     }
     if pending.busy() && matches!(key.code, Esc | Enter) {
         pending.clear();
@@ -477,10 +513,8 @@ pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Comman
             .map(|(_, _, cmd)| cmd.clone()),
         Binding::Callback(id) => Some(Command::Callback(id)),
         Binding::Expression(_) => None,
-        Binding::Pick => Some(Command::Pick),
-        Binding::NewSession => Some(Command::NewSession),
-        Binding::Previous => Some(Command::Focus(app.adjacent_session(-1)?)),
-        Binding::Next => Some(Command::Focus(app.adjacent_session(1)?)),
+        Binding::Normal => Some(Command::Normal),
+        Binding::ToggleTerminal => Some(Command::ToggleTerminal),
         Binding::Alternate => Some(Command::Alternate),
         Binding::Insert if app.window_terminal(app.panel()).is_some() => {
             Some(Command::EnterTerminal(app.panel()))
@@ -513,15 +547,16 @@ mod tests {
     #[test]
     fn prefix_alone_does_not_dispatch_or_change_mode() {
         let mut app = App::default();
-        app.keymap.set("<leader>p", Some("projects.pick")).unwrap();
-        app.keymap.set("<leader>n", Some("sessions.new")).unwrap();
+        app.keymap.set("i", Some("prompt.insert")).unwrap();
+        app.keymap.set("<leader>p", Some("quit")).unwrap();
+        app.keymap.set("<leader>n", Some("normal")).unwrap();
         app.keymap
             .set("<leader><leader>", Some("sessions.alternate"))
             .unwrap();
         let mut pending = PendingKeys::default();
         for (next, expected) in [
-            ('p', Some(Command::Pick)),
-            ('n', Some(Command::NewSession)),
+            ('p', Some(Command::Quit)),
+            ('n', Some(Command::Normal)),
             (' ', Some(Command::Alternate)),
             ('q', None),
         ] {
@@ -542,8 +577,8 @@ mod tests {
             press(&app, &mut PendingKeys::default(), KeyCode::Char('x')),
             None
         );
-        app.keymap.set("<C-w>v", Some("projects.pick")).unwrap();
-        app.keymap.set("<C-w><C-w>", Some("sessions.new")).unwrap();
+        app.keymap.set("<C-w>v", Some("quit")).unwrap();
+        app.keymap.set("<C-w><C-w>", Some("normal")).unwrap();
         app.keymap.set("<C-^>", Some("sessions.alternate")).unwrap();
         let mut pending = PendingKeys::default();
         let ctrl = |code, mods| Event::Key(KeyEvent::new(code, KeyModifiers::CONTROL | mods));
@@ -559,7 +594,7 @@ mod tests {
         assert_eq!(pending.prefix(), "<C-w>");
         assert_eq!(
             press(&app, &mut pending, KeyCode::Char('v')),
-            Some(Command::Pick)
+            Some(Command::Quit)
         );
         assert!(pending.prefix().is_empty());
         assert_eq!(
@@ -578,7 +613,7 @@ mod tests {
                 &mut pending,
                 &ctrl(KeyCode::Char('w'), KeyModifiers::NONE)
             ),
-            Some(Command::NewSession)
+            Some(Command::Normal)
         );
         assert_eq!(
             command(
@@ -630,40 +665,36 @@ mod tests {
         );
         assert_eq!(press(&app, &mut pending, KeyCode::Enter), None);
         assert!(pending.prefix().is_empty());
-        assert!(
-            app.keymap
-                .set("<leader><C-w>", Some("projects.pick"))
-                .is_err()
-        );
+        assert!(app.keymap.set("<leader><C-w>", Some("quit")).is_err());
     }
 
     #[test]
     fn tab_completes_a_normal_mapping_before_ctrl_i_fallback() {
         let mut app = App::default();
-        app.keymap.set("<C-i>", Some("sessions.new")).unwrap();
-        app.keymap.set("z<Tab>", Some("projects.pick")).unwrap();
+        app.keymap.set("<C-i>", Some("normal")).unwrap();
+        app.keymap.set("z<Tab>", Some("quit")).unwrap();
         let mut pending = PendingKeys::default();
         assert_eq!(press(&app, &mut pending, KeyCode::Char('z')), None);
-        assert_eq!(press(&app, &mut pending, KeyCode::Tab), Some(Command::Pick));
+        assert_eq!(press(&app, &mut pending, KeyCode::Tab), Some(Command::Quit));
         assert_eq!(
             press(&app, &mut pending, KeyCode::Tab),
-            Some(Command::NewSession)
+            Some(Command::Normal)
         );
     }
 
     #[test]
     fn ctrl_i_and_unclaimed_tab_dispatch_ctrl_i_mapping() {
         let mut app = App::default();
-        app.keymap.set("<C-i>", Some("sessions.next")).unwrap();
+        app.keymap.set("<C-i>", Some("sessions.alternate")).unwrap();
         let mut pending = PendingKeys::default();
         let ctrl_i = Event::Key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::CONTROL));
         assert_eq!(
             command(&app, &Hits::default(), &mut pending, &ctrl_i),
-            app.adjacent_session(1).map(Command::Focus)
+            Some(Command::Alternate)
         );
         app.open("/a".into());
         app.open("/b".into());
-        let target = app.adjacent_session(1).map(Command::Focus);
+        let target = Some(Command::Alternate);
         assert!(target.is_some());
         assert_eq!(
             command(&app, &Hits::default(), &mut pending, &ctrl_i),
@@ -676,8 +707,8 @@ mod tests {
     #[test]
     fn escape_and_click_clear_an_incomplete_mapping() {
         let mut app = App::default();
-        app.keymap.set("<leader>p", Some("projects.pick")).unwrap();
-        app.keymap.set("<leader>n", Some("sessions.new")).unwrap();
+        app.keymap.set("<leader>p", Some("quit")).unwrap();
+        app.keymap.set("<leader>n", Some("normal")).unwrap();
         let mut pending = PendingKeys::default();
         press(&app, &mut pending, KeyCode::Char(' '));
         assert_eq!(press(&app, &mut pending, KeyCode::Esc), None);

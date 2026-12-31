@@ -8,6 +8,7 @@ use naive_client::{
     Action, AgentEvent, App, Command, Effect, History, Msg, NewSession, OptionSpec, Response,
     RunId, SessionId, Settings, Uuid,
 };
+use naive_core::WorkspaceCommand as W;
 use naive_protocol::{
     ClientFrame, ClientRequest as C, DaemonEvent as E, DaemonReply as R, HostPath, Provider,
     SessionSnapshot, SessionSummary,
@@ -139,7 +140,7 @@ impl PendingHistory {
         if !app.sessions()[id.index()].syncing
             && let Some(load) = self.load.take()
         {
-            runtime.enqueue(match load {
+            runtime.emit(match load {
                 HistoryLoad::Recent => app.load_history(id),
                 HistoryLoad::Follow if app.history_unsupported(app.backend(id)) => {
                     app.load_history(id)
@@ -614,29 +615,30 @@ impl Hub {
             };
             request.start(app, runtime, sid);
             let s = &app.sessions()[sid.index()];
-            if s.syncing || s.history == History::Loading || s.loading_older {
+            if s.syncing || s.pagination.history == History::Loading || s.pagination.loading_older {
                 return true;
             }
             let notice = if request.follow {
                 app.history_available(app.backend(sid)).err()
-            } else if !older && s.older_failed && s.turns.is_empty() {
-                s.conversation
+            } else if !older && s.pagination.older_failed && s.turns.is_empty() {
+                s.meta
+                    .conversation
                     .as_ref()
                     .and_then(|c| app.history_available(&c.provider).err())
             } else {
                 None
             };
-            if s.history != History::Ready
+            if s.pagination.history != History::Ready
                 && let Some(reason) = notice
             {
                 p.reply(id, Err(reason));
                 return false;
             }
-            if let History::Failed(reason) = &s.history {
+            if let History::Failed(reason) = &s.pagination.history {
                 p.reply(id, Err(reason.clone()));
                 return false;
             }
-            if older && s.older_failed && s.completed().count() <= *count {
+            if older && s.pagination.older_failed && s.completed().count() <= *count {
                 p.reply(id, Err("Failed to load earlier history".into()));
                 return false;
             }
@@ -733,17 +735,16 @@ impl Hub {
                             default_backend: Some(app.default_backend.clone()),
                             backends: runtime.backend_names().unwrap_or_default(),
                             host_label: if remote { "remote" } else { "local" }.into(),
-                            capabilities: if remote {
-                                vec!["remote".into()]
-                            } else {
-                                control
-                                    .map(|p| format!("control:{}", p.display()))
-                                    .into_iter()
-                                    .chain(
-                                        ["sync_history", "search_turns", "turn_relations"]
-                                            .map(String::from),
-                                    )
-                                    .collect()
+                            capabilities: naive_protocol::WorkspaceCapabilities {
+                                remote,
+                                control: if remote {
+                                    None
+                                } else {
+                                    control.map(naive_protocol::HostPath)
+                                },
+                                sync_history: !remote,
+                                search_turns: !remote,
+                                turn_relations: !remote,
                             },
                             providers: app
                                 .providers()
@@ -837,12 +838,12 @@ impl Hub {
                     C::SearchTurns(query) => {
                         let token = Uuid::now_v7();
                         self.history.lookups.insert(token, (peer, id));
-                        runtime.enqueue(Effect::Search(token, query));
+                        runtime.emit(Effect::Search(token, query));
                     }
                     C::TurnRelations(request) => {
                         let token = Uuid::now_v7();
                         self.history.lookups.insert(token, (peer, id));
-                        runtime.enqueue(Effect::Relations(token, request));
+                        runtime.emit(Effect::Relations(token, request));
                     }
                     C::SyncHistory(uuid) => {
                         let result =
@@ -855,7 +856,7 @@ impl Hub {
                                         return Err("Session is busy");
                                     }
                                     self.history.syncing.insert(sid, (peer, id));
-                                    runtime.enqueue(Effect::Sync(sid));
+                                    runtime.emit(Effect::Sync(sid));
                                     Ok(())
                                 });
                         if let Err(reason) = result
@@ -879,7 +880,7 @@ impl Hub {
                         let s = &app.sessions()[sid.index()];
                         let load = if matches!(request, C::SubscribeSession { follow: true, .. }) {
                             Some(HistoryLoad::Follow)
-                        } else if !older || s.history == History::Unloaded {
+                        } else if !older || s.pagination.history == History::Unloaded {
                             Some(HistoryLoad::Recent)
                         } else if s.turns.len() <= *count + usize::from(s.active_turn().is_some()) {
                             Some(HistoryLoad::Older)
@@ -911,11 +912,11 @@ impl Hub {
                     }
                     _ => {
                         let edited = match &request {
-                            C::SetBackend { session, .. }
-                            | C::SetTitle { session, .. }
-                            | C::PromoteSession { session }
-                            | C::SetStage { session, .. }
-                            | C::SetLink { session, .. } => Some(*session),
+                            C::Session(W::SetBackend { session, .. })
+                            | C::Session(W::SetTitle { session, .. })
+                            | C::Session(W::PromoteSession { session })
+                            | C::Session(W::SetStage { session, .. })
+                            | C::Session(W::SetLink { session, .. }) => Some(*session),
                             _ => None,
                         };
                         let result = self.request(peer, request, app, runtime, agents).map(
@@ -993,14 +994,15 @@ impl Hub {
                 agents.connect(&name);
                 return Ok((R::Ok, InputOutcome::Unchanged));
             }
-            C::CreateSession {
+            C::Session(W::CreateSession {
                 uuid,
                 cwd,
                 parent_uuid,
                 meta,
                 prepare,
-            } => {
-                if uuid.is_some_and(|u| app.sessions().iter().any(|s| s.uuid == u)) {
+                ..
+            }) => {
+                if app.sessions().iter().any(|s| s.uuid == uuid) {
                     return Err("Duplicate session".into());
                 }
                 let new = NewSession {
@@ -1017,8 +1019,8 @@ impl Hub {
                     background: true,
                     prompt: None,
                 };
-                let (id, effect) = app.create_shared(cwd.0, new, uuid)?;
-                runtime.enqueue(effect);
+                let (id, effect) = app.create_shared(cwd, new, Some(uuid))?;
+                runtime.emit(effect);
                 runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);
                 return Ok((
                     R::SessionCreated(app.sessions()[id.index()].uuid),
@@ -1031,10 +1033,10 @@ impl Hub {
                 }
                 return Ok((R::Ok, InputOutcome::Unchanged));
             }
-            C::MarkRead {
+            C::Session(W::MarkRead {
                 session: uuid,
-                through,
-            } => {
+                completed_at: through,
+            }) => {
                 let id = session(uuid)?;
                 let through = through.min(app.sessions()[id.index()].summary.completed_at);
                 if through <= app.sessions()[id.index()].summary.read_at {
@@ -1043,11 +1045,12 @@ impl Hub {
                 app.workspace_mut().mark_read(id, through);
                 Effect::None
             }
-            C::Submit {
+            C::Session(W::Submit {
                 session: uuid,
                 text,
                 origin,
-            } => {
+                ..
+            }) => {
                 let id = session(uuid)?;
                 if app.sessions()[id.index()].queued() {
                     return Err("A prompt is already queued".into());
@@ -1083,7 +1086,7 @@ impl Hub {
                 e
             }
             C::Interrupt { session: uuid, run } => {
-                runtime.enqueue(Effect::Agent(Action::Interrupt(active(uuid, run)?)));
+                runtime.emit(Effect::Agent(Action::Interrupt(active(uuid, run)?)));
                 return Ok((R::Ok, InputOutcome::Unchanged));
             }
             C::RespondRequest {
@@ -1105,18 +1108,18 @@ impl Hub {
                         .ok_or("Request or action is no longer available")?,
                 )
             }
-            C::SetBackend {
+            C::Session(W::SetBackend {
                 session: uuid,
                 backend,
                 remember,
                 options,
-            } => app
+            }) => app
                 .change_backend(session(uuid)?, backend, remember, options)
                 .ok_or("Cannot change backend")?,
-            C::SetTitle {
+            C::Session(W::SetTitle {
                 session: uuid,
                 title,
-            } => {
+            }) => {
                 let id = session(uuid)?;
                 let changed = match title {
                     Some(title) => app.set_title(id, title),
@@ -1127,59 +1130,60 @@ impl Hub {
                 }
                 Effect::None
             }
-            C::PromoteSession { session: uuid } => {
+            C::Session(W::PromoteSession { session: uuid }) => {
                 if !app.promote(session(uuid)?) {
                     return Err("Cannot promote session".into());
                 }
                 Effect::None
             }
-            C::SetStage {
+            C::Session(W::SetStage {
                 session: uuid,
                 stage,
-            } => {
+            }) => {
                 if !app.set_stage(session(uuid)?, stage) {
                     return Err("Cannot change stage".into());
                 }
                 Effect::None
             }
-            C::SetLink {
+            C::Session(W::SetLink {
                 session: uuid,
                 key,
                 value,
-            } => {
+            }) => {
                 if !app.set_link(session(uuid)?, key, value) {
                     return Err("Cannot change link".into());
                 }
                 Effect::None
             }
-            C::DeleteSession(uuid) => {
+            C::Session(W::DeleteSession { session: uuid }) => {
                 if !app.delete(session(uuid)?) {
                     return Err("Cannot delete session".into());
                 }
                 Effect::None
             }
-            C::MoveSession {
+            C::Session(W::MoveSession {
                 session: uuid,
                 cwd,
                 project,
-            } => {
+            }) => {
                 let project = match project {
-                    Some(path) if path.0 == cwd.0 => naive_client::MoveProject::Directory,
-                    Some(path) => naive_client::MoveProject::Path(path.0),
+                    Some(path) if path == cwd => naive_client::MoveProject::Directory,
+                    Some(path) => naive_client::MoveProject::Path(path),
                     None => naive_client::MoveProject::Keep,
                 };
-                app.relocate(session(uuid)?, cwd.0, project, false)?.1
+                app.relocate(session(uuid)?, cwd, project, false)?.1
             }
-            C::PrepareCheckout(uuid) => {
+            C::Session(W::PrepareCheckout { session: uuid }) => {
                 let id = session(uuid)?;
                 if !app.begin_setup(id) {
                     return Err("Checkout is not pending".into());
                 }
-                runtime.prepare(app, id).map_err(err)?
+                runtime.prepare(app, id).map_err(err)?;
+                Effect::None
             }
             _ => return Err("Invalid workspace request".into()),
         };
-        runtime.enqueue(effect);
+        runtime.emit(effect);
         Ok((R::Ok, InputOutcome::Dirty))
     }
 }
@@ -1223,30 +1227,30 @@ mod tests {
         app.set_read_only(id, true);
         let session = app.sessions()[id.index()].uuid;
         for request in [
-            C::SetBackend {
+            C::Session(W::SetBackend {
                 session,
                 backend: "other".into(),
                 remember: true,
                 options: Default::default(),
-            },
-            C::PromoteSession { session },
-            C::SetStage {
+            }),
+            C::Session(W::PromoteSession { session }),
+            C::Session(W::SetStage {
                 session,
                 stage: Some("new".into()),
-            },
-            C::SetTitle {
+            }),
+            C::Session(W::SetTitle {
                 session,
                 title: Some("new".into()),
-            },
-            C::SetTitle {
+            }),
+            C::Session(W::SetTitle {
                 session,
                 title: None,
-            },
-            C::SetLink {
+            }),
+            C::Session(W::SetLink {
                 session,
                 key: "key".into(),
                 value: Some("value".into()),
-            },
+            }),
         ] {
             assert!(
                 hub.request(1, request, &mut app, &mut config.runtime, &mut agents)
@@ -1325,11 +1329,12 @@ mod tests {
         let sid = app.workspace_mut().restore(dir.path().into(), record);
         let session = app.sessions()[sid.index()].uuid;
         for (id, expected) in [(2, InputOutcome::Dirty), (3, InputOutcome::Unchanged)] {
-            let request = C::Submit {
+            let request = C::Session(W::Submit {
                 session,
                 text: "after checkout".into(),
+                run: None,
                 origin: None,
-            };
+            });
             let input = Input::Frame(1, ClientFrame::Request { id, request }, vec![]);
             assert_eq!(
                 hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
@@ -1381,9 +1386,15 @@ mod tests {
         }
         assert!(matches!(reply(&hub, 2, 7), Some(Err(_))));
         assert!(reply(&hub, 1, 7).is_none());
-        let Effect::Relations(token, _) = runtime.update(&mut app, Msg::Wake).effect else {
-            panic!("expected a query")
+        let [Effect::Relations(token, _), Effect::Relations(second, _)]: [Effect; 2] = runtime
+            .update(&mut app, Msg::Wake)
+            .effects
+            .try_into()
+            .unwrap()
+        else {
+            panic!("expected both local queries")
         };
+        assert_ne!(token, second);
         hub.before(&app, &mut Msg::Related(token, Ok(vec![])));
         assert!(matches!(
             reply(&hub, 1, 7),
@@ -1394,6 +1405,13 @@ mod tests {
         hub.before(&app, &mut failed);
         runtime.update(&mut app, failed);
         assert!(hub.history.lookups.is_empty());
+        assert!(
+            hub.peers[&1]
+                .out
+                .events()
+                .iter()
+                .any(|event| matches!(event, E::StorageFailed))
+        );
         let input = Input::Frame(1, ask(9), vec![]);
         hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
             .await;
@@ -1501,14 +1519,14 @@ mod tests {
                 let update = runtime.update(&mut app, msg);
                 hub.publish(&mut app, &mut runtime);
                 waiting(&hub);
-                let effect = if update.effect == Effect::None {
-                    runtime.update(&mut app, Msg::Wake).effect
+                let effects = if update.effects.is_empty() {
+                    runtime.update(&mut app, Msg::Wake).effects
                 } else {
-                    update.effect
+                    update.effects
                 };
                 assert!(
-                    matches!(effect, Effect::Agent(Action::LoadHistory { session: target, cursor, .. })
-                        if target == id && cursor.is_some() == older)
+                    matches!(effects.as_slice(), [Effect::Agent(Action::LoadHistory { session: target, cursor, .. })]
+                        if *target == id && cursor.is_some() == older)
                 );
                 let turns = if older {
                     vec![turn("earlier")]
@@ -1598,7 +1616,10 @@ mod tests {
             },
         ));
         let session = app.sessions()[id.index()].uuid;
-        assert_eq!(app.sessions()[id.index()].history, History::Unloaded);
+        assert_eq!(
+            app.sessions()[id.index()].pagination.history,
+            History::Unloaded
+        );
         let (out, _wake) = Outbox::new();
         let request = C::SubscribeSession {
             session,
@@ -1612,10 +1633,13 @@ mod tests {
                 .await;
         }
         hub.publish(&mut app, &mut runtime);
-        assert_eq!(app.sessions()[id.index()].history, History::Loading);
+        assert_eq!(
+            app.sessions()[id.index()].pagination.history,
+            History::Loading
+        );
         assert!(matches!(
-            runtime.update(&mut app, Msg::Wake).effect,
-            Effect::Agent(Action::LoadHistory { session: target, follow: false, .. }) if target == id
+            runtime.update(&mut app, Msg::Wake).effects.as_slice(),
+            [Effect::Agent(Action::LoadHistory { session: target, follow: false, .. })] if *target == id
         ));
         let turn = naive_client::HistoricalTurn {
             prompt: "saved".into(),
@@ -1733,8 +1757,8 @@ mod tests {
                 result: Err("offline".into()),
             });
         let s = app.workspace().get(id).unwrap();
-        assert_eq!(s.history, History::Ready);
-        assert!(s.older_failed);
+        assert_eq!(s.pagination.history, History::Ready);
+        assert!(s.pagination.older_failed);
 
         hub.publish(&mut app, &mut config.runtime);
 
@@ -1843,7 +1867,7 @@ mod tests {
                 .out
                 .events()
                 .iter()
-                .any(|e| matches!(e, E::SessionUpdated(s) if s.uuid == uuid && s.needs_input))
+                .any(|e| matches!(e, E::SessionUpdated(s) if s.uuid == uuid && s.active_turn == Some(naive_core::AdvertisedTurn::NeedsInput)))
         );
 
         app.workspace_mut().apply(AgentEvent::turn(

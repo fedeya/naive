@@ -117,6 +117,13 @@ return function(ctx)
       pickers.new_session()
     end
   end
+  local divider
+  if ctx.height >= 8 then
+    divider = ui.text(function(width)
+      local line = ui.span(" " .. string.rep("─", width - 2), "line")
+      return { { line, background = "panel" } }
+    end, { height = 1, dim_with = reader })
+  end
   return ui.column {
     ui.row {
       ui.text(function()
@@ -132,6 +139,7 @@ return function(ctx)
       ui.text({ { button, background = "panel" } }, { width = 3, dim_with = reader }),
       height = 1,
     },
+    divider,
     document,
   }
 end

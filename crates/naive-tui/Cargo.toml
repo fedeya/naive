@@ -19,6 +19,7 @@ ghostty-vt = { workspace = true, features = ["png"] }
 tokio.workspace = true
 
 [dev-dependencies]
+naive-client = { workspace = true, features = ["test-support"] }
 naive-runtime.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

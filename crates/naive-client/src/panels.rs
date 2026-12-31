@@ -93,21 +93,89 @@ impl std::fmt::Display for PanelKey {
     }
 }
 
+enum PanelBody {
+    Native,
+    Input(InputBuffer),
+    Window(ViewState, Option<ListState>),
+    Text(Vec<String>),
+    Document(ListState),
+}
+
+impl PanelBody {
+    fn accepts(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Input(InputBuffer::Draft(a)), Self::Input(InputBuffer::Draft(b))) => a == b,
+            (Self::Input(InputBuffer::Local(_)), Self::Input(InputBuffer::Local(_)))
+            | (Self::Text(_), Self::Text(_))
+            | (Self::Window(_, Some(_)) | Self::Document(_), Self::Document(_)) => true,
+            _ => false,
+        }
+    }
+}
+
 pub struct Panel {
     pub title: String,
     pub key: Option<PanelKey>,
-    pub input: Option<InputBuffer>,
-    pub view: Option<ViewState>,
+    body: PanelBody,
     /// A plugin window may contain several independently focusable widgets.
     pub owner: Option<WindowId>,
     pub passive: bool,
     pub scrollable: bool,
-    pub lines: Option<Vec<String>>,
     pub offset: usize,
-    pub list: Option<ListState>,
 }
 
 impl Panel {
+    fn new(title: String, body: PanelBody) -> Self {
+        Self {
+            title,
+            body,
+            key: None,
+            owner: None,
+            passive: false,
+            scrollable: false,
+            offset: 0,
+        }
+    }
+
+    pub fn input(&self) -> Option<&InputBuffer> {
+        if let PanelBody::Input(b) = &self.body {
+            Some(b)
+        } else {
+            None
+        }
+    }
+
+    pub fn view(&self) -> Option<&ViewState> {
+        if let PanelBody::Window(v, _) = &self.body {
+            Some(v)
+        } else {
+            None
+        }
+    }
+
+    fn view_mut(&mut self) -> Option<&mut ViewState> {
+        if let PanelBody::Window(v, _) = &mut self.body {
+            Some(v)
+        } else {
+            None
+        }
+    }
+
+    pub fn lines(&self) -> Option<&[String]> {
+        if let PanelBody::Text(v) = &self.body {
+            Some(v)
+        } else {
+            None
+        }
+    }
+
+    pub fn list(&self) -> Option<&ListState> {
+        match &self.body {
+            PanelBody::Document(l) | PanelBody::Window(_, Some(l)) => Some(l),
+            _ => None,
+        }
+    }
+
     pub fn local_key(&self) -> Option<&str> {
         self.key.as_ref().map(PanelKey::local)
     }
@@ -135,24 +203,14 @@ struct Registry {
 }
 
 impl Registry {
-    fn insert(&mut self, title: String, lines: Option<Vec<String>>) -> PanelId {
+    fn next_id(&mut self) -> PanelId {
         self.next = self.next.checked_add(1).expect("panel ID space exhausted");
-        let id = WindowId(self.next);
-        self.entries.insert(
-            id,
-            Panel {
-                title,
-                key: None,
-                input: None,
-                view: None,
-                owner: None,
-                passive: false,
-                scrollable: lines.is_some(),
-                lines,
-                offset: 0,
-                list: None,
-            },
-        );
+        WindowId(self.next)
+    }
+
+    fn insert(&mut self, title: String, body: PanelBody) -> PanelId {
+        let id = self.next_id();
+        self.entries.insert(id, Panel::new(title, body));
         id
     }
 }
@@ -171,8 +229,8 @@ pub struct Panels {
 impl Default for Panels {
     fn default() -> Self {
         let mut registry = Registry::default();
-        let transcript = registry.insert("Transcript".into(), None);
-        let prompt = registry.insert("Prompt".into(), None);
+        let transcript = registry.insert("Transcript".into(), PanelBody::Native);
+        let prompt = registry.insert("Prompt".into(), PanelBody::Native);
         Self {
             registry,
             transcript,
@@ -245,32 +303,28 @@ impl Panels {
     }
 
     pub fn window(&self, id: WindowId) -> Option<&ViewState> {
-        self.get(id)?.view.as_ref()
+        self.get(id)?.view()
     }
 
     pub(crate) fn views_mut(&mut self) -> impl Iterator<Item = &mut ViewState> {
         self.registry
             .entries
             .values_mut()
-            .filter_map(|p| p.view.as_mut())
+            .filter_map(|p| p.view_mut())
     }
 
     pub(crate) fn window_mut(&mut self, id: WindowId) -> Option<&mut ViewState> {
-        self.registry.entries.get_mut(&id)?.view.as_mut()
+        self.registry.entries.get_mut(&id)?.view_mut()
     }
 
     pub(crate) fn add_window(&mut self, title: String, state: ViewState) -> WindowId {
-        let id = self.register(title);
-        if let Some(panel) = self.registry.entries.get_mut(&id) {
-            panel.view = Some(state);
-        }
-        id
+        self.registry.insert(title, PanelBody::Window(state, None))
     }
 
     pub(crate) fn show_window(&mut self, id: WindowId, title: &str, floating: bool) {
         if let Some(panel) = self.registry.entries.get_mut(&id) {
             title.clone_into(&mut panel.title);
-            if let Some(view) = panel.view.as_mut() {
+            if let Some(view) = panel.view_mut() {
                 view.floating = floating;
             }
         }
@@ -281,21 +335,20 @@ impl Panels {
     }
 
     pub fn register(&mut self, title: impl Into<String>) -> PanelId {
-        self.registry.insert(title.into(), None)
+        self.registry.insert(title.into(), PanelBody::Native)
     }
 
-    fn view(
-        &mut self,
-        key: PanelKey,
-        title: String,
-        matches: impl Fn(&Panel) -> bool,
-    ) -> (PanelId, &mut Panel) {
+    fn view(&mut self, key: PanelKey, title: String, body: PanelBody) -> (PanelId, &mut Panel) {
         let existing = self
             .iter()
-            .find(|(_, p)| p.key.as_ref() == Some(&key) && matches(p))
+            .find(|(_, p)| p.key.as_ref() == Some(&key) && p.body.accepts(&body))
             .map(|(id, _)| id);
-        let id = existing.unwrap_or_else(|| self.register(String::new()));
-        let panel = self.registry.entries.get_mut(&id).unwrap();
+        let id = existing.unwrap_or_else(|| self.registry.next_id());
+        let panel = self
+            .registry
+            .entries
+            .entry(id)
+            .or_insert_with(|| Panel::new(String::new(), body));
         panel.key = Some(key);
         panel.title = title;
         (id, panel)
@@ -308,7 +361,7 @@ impl Panels {
         text: Option<&str>,
         scrollable: bool,
     ) -> PanelId {
-        let (id, panel) = self.view(key.into(), title, |p| p.lines.is_some());
+        let (id, panel) = self.view(key.into(), title, PanelBody::Text(Vec::new()));
         panel.passive = text.is_none();
         let lines = text.map(text_lines).unwrap_or_default();
         panel.offset = if scrollable {
@@ -317,16 +370,17 @@ impl Panels {
             0
         };
         panel.scrollable = scrollable;
-        panel.lines = Some(lines);
+        panel.body = PanelBody::Text(lines);
         id
     }
 
     pub fn input(&mut self, key: impl Into<PanelKey>, title: String, initial: String) -> PanelId {
-        let (id, panel) = self.view(key.into(), title, |p| {
-            matches!(p.input, Some(InputBuffer::Local(_)))
-        });
-        panel.input.get_or_insert(InputBuffer::Local(initial));
-        id
+        self.view(
+            key.into(),
+            title,
+            PanelBody::Input(InputBuffer::Local(initial)),
+        )
+        .0
     }
 
     pub fn draft(
@@ -338,19 +392,15 @@ impl Panels {
         let (id, panel) = self.view(
             key.into(),
             title,
-            |p| matches!(p.input, Some(InputBuffer::Draft(bound)) if bound == session),
+            PanelBody::Input(InputBuffer::Draft(session)),
         );
         panel.owner = None;
-        panel.input = Some(InputBuffer::Draft(session));
         id
     }
 
     pub(crate) fn edit(&mut self, id: PanelId, text: String) {
-        if let Some(InputBuffer::Local(value)) = self
-            .registry
-            .entries
-            .get_mut(&id)
-            .and_then(|p| p.input.as_mut())
+        if let Some(panel) = self.registry.entries.get_mut(&id)
+            && let PanelBody::Input(InputBuffer::Local(value)) = &mut panel.body
         {
             *value = text;
         }
@@ -359,24 +409,23 @@ impl Panels {
     /// Let a primary document share the lifetime and focus identity of its window.
     pub fn window_document(&mut self, id: WindowId, key: Option<PanelKey>) {
         if let Some(p) = self.registry.entries.get_mut(&id)
-            && p.view.is_some()
+            && let PanelBody::Window(_, list) = &mut p.body
             && p.key != key
         {
-            p.list = key.as_ref().map(|_| ListState::default());
+            *list = key.as_ref().map(|_| ListState::default());
             p.key = key;
         }
     }
 
     pub fn list_id(&self, key: &PanelKey) -> Option<PanelId> {
         self.iter()
-            .find(|(_, p)| p.list.is_some() && p.key.as_ref() == Some(key))
+            .find(|(_, p)| p.list().is_some() && p.key.as_ref() == Some(key))
             .map(|(id, _)| id)
     }
 
     pub fn document_panel(&mut self, key: impl Into<PanelKey>, title: String) -> PanelId {
-        let (id, panel) = self.view(key.into(), title, |p| p.list.is_some());
-        panel.list.get_or_insert_default();
-        id
+        self.view(key.into(), title, PanelBody::Document(ListState::default()))
+            .0
     }
 
     pub fn document(
@@ -399,7 +448,7 @@ impl Panels {
     pub fn select_draft(&mut self, session: SessionId) {
         let was_prompt = self.focused == self.prompt();
         let draft = self.iter().find_map(|(id, p)| {
-            matches!(p.input, Some(InputBuffer::Draft(bound)) if session == bound).then_some(id)
+            matches!(p.input(), Some(InputBuffer::Draft(bound)) if session == *bound).then_some(id)
         });
         self.draft_view = draft;
         if was_prompt {
@@ -412,15 +461,15 @@ impl Panels {
         let mounted: std::collections::HashSet<_> = self
             .iter()
             .filter(|(id, _)| keep(*id))
-            .filter_map(|(id, p)| p.owner.or_else(|| p.view.as_ref().map(|_| id)))
+            .filter_map(|(id, p)| p.owner.or_else(|| p.view().map(|_| id)))
             .collect();
         let removed: Vec<_> = self
             .iter()
             .filter(|(id, p)| {
                 p.key.is_some()
-                    && p.view.is_none()
+                    && p.view().is_none()
                     && !keep(*id)
-                    && (matches!(p.input, Some(InputBuffer::Draft(_)))
+                    && (matches!(p.input(), Some(InputBuffer::Draft(_)))
                         || p.owner.is_none_or(|id| mounted.contains(&id)))
             })
             .map(|(id, _)| id)
@@ -439,7 +488,10 @@ impl Panels {
     }
 
     pub(crate) fn list_mut(&mut self, id: PanelId) -> Option<&mut ListState> {
-        self.registry.entries.get_mut(&id)?.list.as_mut()
+        match &mut self.registry.entries.get_mut(&id)?.body {
+            PanelBody::Document(l) | PanelBody::Window(_, Some(l)) => Some(l),
+            _ => None,
+        }
     }
 
     pub fn select(&mut self, id: PanelId, key: Option<ItemId>) {
@@ -469,9 +521,13 @@ impl Panels {
         }
     }
 
-    pub fn add_text(&mut self, title: impl Into<String>, text: impl AsRef<str>) -> PanelId {
-        let lines = text_lines(text.as_ref());
-        self.registry.insert(title.into(), Some(lines))
+    #[cfg(feature = "test-support")]
+    pub fn add_text(&mut self, title: impl Into<String>, text: &str) -> PanelId {
+        let id = self.registry.next_id();
+        let mut panel = Panel::new(title.into(), PanelBody::Text(text_lines(text)));
+        panel.scrollable = true;
+        self.registry.entries.insert(id, panel);
+        id
     }
 
     pub fn remove(&mut self, id: PanelId) -> bool {
@@ -498,7 +554,7 @@ impl Panels {
         let Some(panel) = self.registry.entries.remove(&id) else {
             return false;
         };
-        if panel.view.is_some() {
+        if panel.view().is_some() {
             self.retire_children(id);
         }
         if self.current_view == Some(id) {
@@ -523,7 +579,7 @@ impl Panels {
 
     pub(crate) fn scroll(&mut self, id: PanelId, step: isize, height: usize) {
         if let Some(panel) = self.registry.entries.get_mut(&id)
-            && let Some(lines) = &panel.lines
+            && let Some(lines) = panel.lines()
         {
             let last = lines.len().saturating_sub(height);
             panel.offset = panel.offset.min(last).saturating_add_signed(step).min(last);

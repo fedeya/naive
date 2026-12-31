@@ -791,7 +791,7 @@ impl WorkspaceHost {
         msg: Msg,
         base: &Path,
         hub: Option<&mut workspace::Hub>,
-    ) -> naive_client::Update {
+    ) -> naive_runtime::Update {
         let mut msg = self.route_message(msg);
         let boundaries = storage::boundaries(&self.app, &msg);
         let settled = settled_run(&msg);
@@ -817,6 +817,7 @@ impl WorkspaceHost {
         let timer = self.runtime.next_timer().map(Instant::from_std);
         let mut redraw = false;
         let message = tokio::select! {
+            message = self.runtime.worker_ready() => Some(message),
             _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => Some(Msg::Timer),
             _ = restart.deadline() => None,
             event = self.imports.next() => self.imports.handle(&mut self.app, &self.saves, &self.loads, event),
@@ -897,60 +898,66 @@ async fn standalone_loop(
     let mut quit_armed = None;
     let mut restart = RestartWait::default();
     let mut frames = Frames::default();
+    let mut queued = std::collections::VecDeque::new();
     let mut msg = Msg::Command(first);
     loop {
         let immediate = !matches!(
             msg,
-            Msg::Agent(_) | Msg::Process(..) | Msg::Net(..) | Msg::Timer
+            Msg::Agent(_) | Msg::Process(..) | Msg::Net(..) | Msg::Worker(_) | Msg::Timer
         );
         let command = matches!(msg, Msg::Command(_));
         let update = host.step(msg, terminal.directory(), None);
-        if command && host.app.float().is_none() && !matches!(update.effect, Effect::Quit) {
+        if command && host.app.float().is_none() && !update.effects.contains(&Effect::Quit) {
             quit_armed = None;
         }
         if update.redraw {
             frames.request(Instant::now(), immediate);
         }
         apply_clipboard(&mut host.app, &mut host.runtime, terminal);
-        match update.effect {
-            Effect::Restart { force, data } => {
-                if !cfg!(unix) || !host.executable.is_file() {
-                    host.app.notify("Cannot restart this executable".into());
-                } else if host.app.storage_failed() || !terminal.is_attached() {
-                } else if force {
-                    host.app.notify("Restarting Naive…".into());
-                    terminal.draw(&mut host.app, &mut host.runtime)?;
-                    host.force_restart().await;
-                    return Ok(StandaloneEnding::Restart(data));
-                } else {
-                    restart.start(data);
+        for effect in update.effects {
+            match effect {
+                Effect::Restart { force, data } => {
+                    if !cfg!(unix) || !host.executable.is_file() {
+                        host.app.notify("Cannot restart this executable".into());
+                    } else if host.app.storage_failed() || !terminal.is_attached() {
+                    } else if force {
+                        host.app.notify("Restarting Naive…".into());
+                        terminal.draw(&mut host.app, &mut host.runtime)?;
+                        host.force_restart().await;
+                        return Ok(StandaloneEnding::Restart(data));
+                    } else {
+                        restart.start(data);
+                    }
+                }
+                Effect::Quit if !host.app.terminals().is_empty() => {
+                    let now = Instant::now();
+                    if quit_armed.is_some_and(|deadline| deadline > now) {
+                        return Ok(StandaloneEnding::Stop);
+                    }
+                    quit_armed = Some(now + Duration::from_secs(3));
+                    host.app
+                        .notify("Live terminals · quit again within 3s to stop them".into());
+                    frames.request(now, true);
+                }
+                Effect::Quit => return Ok(StandaloneEnding::Stop),
+                Effect::CloseTerminal(id) => terminal.tui().close_terminal(id),
+                Effect::Terminal(spec, placement) => terminal.tui_mut().open_terminal(
+                    &mut host.app,
+                    spec,
+                    placement,
+                    host.control.path.as_deref(),
+                    terminal_tx.clone(),
+                ),
+                effect => {
+                    if let Some(next) = host.handle_effect(effect, terminal.directory()) {
+                        queued.push_back(next);
+                    }
                 }
             }
-            Effect::Quit if !host.app.terminals().is_empty() => {
-                let now = Instant::now();
-                if quit_armed.is_some_and(|deadline| deadline > now) {
-                    return Ok(StandaloneEnding::Stop);
-                }
-                quit_armed = Some(now + Duration::from_secs(3));
-                host.app
-                    .notify("Live terminals · quit again within 3s to stop them".into());
-                frames.request(now, true);
-            }
-            Effect::Quit => return Ok(StandaloneEnding::Stop),
-            Effect::CloseTerminal(id) => terminal.tui().close_terminal(id),
-            Effect::Terminal(spec, placement) => terminal.tui_mut().open_terminal(
-                &mut host.app,
-                spec,
-                placement,
-                host.control.path.as_deref(),
-                terminal_tx.clone(),
-            ),
-            effect => {
-                if let Some(next) = host.handle_effect(effect, terminal.directory()) {
-                    msg = next;
-                    continue;
-                }
-            }
+        }
+        if let Some(next) = queued.pop_front() {
+            msg = next;
+            continue;
         }
         if let Some(event) = host.runtime.next_local_completion() {
             msg = Msg::Agent(event);
@@ -1070,42 +1077,45 @@ async fn daemon_loop(
 ) -> io::Result<DaemonEnding> {
     let mut restart = RestartWait::default();
     let mut ownership: Option<tokio::time::Interval> = None;
+    let mut queued = std::collections::VecDeque::new();
     let mut msg = Msg::Timer;
     loop {
         let update = host.step(msg, Path::new("."), Some(&mut server.hub));
-        let effect = server
+        let restart_request = server
             .hub
             .restart
             .take()
-            .map_or(update.effect, |(force, data)| Effect::Restart {
-                force,
-                data,
-            });
-        match effect {
-            Effect::Restart { force, data } => {
-                if !host.executable.is_file() {
-                    host.app.notify("Cannot restart this executable".into());
-                } else if host.app.storage_failed() || !server.hub.attached() {
-                } else if force {
-                    host.force_restart().await;
-                    server.hub.broadcast(&naive_protocol::DaemonEvent::Restart(
-                        naive_protocol::HostPath(host.executable.clone()),
-                        data,
-                    ));
-                    return Ok(DaemonEnding::Restart);
-                } else {
-                    restart.start(data);
+            .map(|(force, data)| Effect::Restart { force, data });
+        for effect in update.effects.into_iter().chain(restart_request) {
+            match effect {
+                Effect::Restart { force, data } => {
+                    if !host.executable.is_file() {
+                        host.app.notify("Cannot restart this executable".into());
+                    } else if host.app.storage_failed() || !server.hub.attached() {
+                    } else if force {
+                        host.force_restart().await;
+                        server.hub.broadcast(&naive_protocol::DaemonEvent::Restart(
+                            naive_protocol::HostPath(host.executable.clone()),
+                            data,
+                        ));
+                        return Ok(DaemonEnding::Restart);
+                    } else {
+                        restart.start(data);
+                    }
+                }
+                effect => {
+                    if matches!(effect, Effect::Agent(naive_client::Action::Submit(_))) {
+                        server.hub.publish(&mut host.app, &mut host.runtime);
+                    }
+                    if let Some(next) = host.handle_effect(effect, Path::new(".")) {
+                        queued.push_back(next);
+                    }
                 }
             }
-            effect => {
-                if matches!(effect, Effect::Agent(naive_client::Action::Submit(_))) {
-                    server.hub.publish(&mut host.app, &mut host.runtime);
-                }
-                if let Some(next) = host.handle_effect(effect, Path::new(".")) {
-                    msg = next;
-                    continue;
-                }
-            }
+        }
+        if let Some(next) = queued.pop_front() {
+            msg = next;
+            continue;
         }
         if server.hub.publish(&mut host.app, &mut host.runtime) {
             msg = Msg::Timer;

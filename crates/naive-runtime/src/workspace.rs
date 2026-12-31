@@ -29,3 +29,5 @@ pub(super) use rows::{html_lines, project_rows, styled_rows};
 pub(crate) use rows::{parse_thumbnail, thumbnail_graphic};
 pub(crate) use scene::Scene;
 pub(super) use snapshot::{RequestTarget, option_list, session_item, terminal_item, terminal_list};
+
+pub(crate) use scene::resource_error;

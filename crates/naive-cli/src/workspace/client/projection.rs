@@ -1,6 +1,5 @@
 use super::*;
-use naive_client::{AdvertisedTurn, LastResult, Setup, Summary};
-use naive_protocol::SessionStatus as S;
+use naive_client::Setup;
 
 impl Client {
     fn submitting(&self, id: SessionId) -> bool {
@@ -10,24 +9,13 @@ impl Client {
     }
 
     pub(super) fn summary(&mut self, app: &mut App, s: SessionSummary) -> SessionId {
-        let summary = Summary {
-            completed_at: s.completed_at,
-            read_at: if s.unread { 0 } else { s.completed_at },
-            result: match s.status {
-                S::Completed => Some(LastResult::Completed),
-                S::Interrupted => Some(LastResult::Interrupted),
-                S::Failed => Some(LastResult::Failed),
-                _ => None,
-            },
-        };
         let record = naive_core::Record {
             draft: self.drafts.remove(&s.uuid).unwrap_or_default(),
             uuid: Some(s.uuid),
             meta: s.meta,
-            pending: matches!(s.status, S::Pending | S::Preparing | S::Queued)
-                || s.setup_error.is_some(),
+            pending: s.setup.is_some(),
             activity: s.activity,
-            summary,
+            summary: s.summary,
             updated_at: s.updated_at,
             parent: s
                 .parent_uuid
@@ -43,13 +31,7 @@ impl Client {
             app.workspace_mut()
                 .restore_on_host(self.host.clone(), s.cwd.0, record)
         };
-        let advertised = match s.status {
-            S::Queued => Some(AdvertisedTurn::Queued),
-            S::Sending => Some(AdvertisedTurn::Sending),
-            S::Running if s.needs_input => Some(AdvertisedTurn::NeedsInput),
-            S::Running => Some(AdvertisedTurn::Running),
-            _ => None,
-        };
+        let advertised = s.active_turn;
         if advertised.is_none()
             && !self.subscriptions.contains(&s.uuid)
             && app.sessions()[id.index()].active_turn().is_some()
@@ -59,20 +41,11 @@ impl Client {
             self.runs.remove(&s.uuid);
             app.workspace_mut().discard_active_turn(id);
         }
-        if s.setup_error.is_some() && app.sessions()[id.index()].queued() {
+        if matches!(s.setup, Some(Setup::Failed(_))) && app.sessions()[id.index()].queued() {
             app.workspace_mut().restore_queued(id);
         }
-        let setup = match s.setup_error {
-            Some(reason) => Some(Setup::Failed(reason)),
-            None if matches!(s.status, S::Preparing | S::Queued) => Some(Setup::Running {
-                since: std::time::Instant::now(),
-                step: None,
-            }),
-            None if matches!(s.status, S::Pending) => Some(Setup::Deferred),
-            _ => None,
-        };
         app.workspace_mut()
-            .advertise(id, advertised, setup, s.background);
+            .advertise(id, advertised, s.setup, s.background);
         id
     }
 

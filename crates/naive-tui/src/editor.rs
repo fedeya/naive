@@ -14,7 +14,7 @@ pub(super) enum Target {
 
 impl Target {
     pub fn for_panel(app: &App, id: PanelId) -> Option<Self> {
-        match app.panels.get(id)?.input.as_ref() {
+        match app.panels.get(id)?.input() {
             Some(InputBuffer::Draft(session)) => Some(Self::Draft(*session)),
             Some(InputBuffer::Local(_)) => Some(Self::Local(id)),
             None if id == app.panels.native_prompt() => Some(Self::Draft(app.current()?.id)),
@@ -39,7 +39,7 @@ impl Editors {
         let editor = self.buffers.entry(target).or_default();
         match target {
             Target::Local(id) => {
-                let InputBuffer::Local(text) = app.panels.get(id)?.input.as_ref()? else {
+                let InputBuffer::Local(text) = app.panels.get(id)?.input()? else {
                     return None;
                 };
                 editor.sync(text);
@@ -111,7 +111,7 @@ impl Editors {
         let text = editor.text();
         let command = match target {
             Target::Local(id) => {
-                let InputBuffer::Local(value) = app.panels.get(id)?.input.as_ref()? else {
+                let InputBuffer::Local(value) = app.panels.get(id)?.input()? else {
                     return None;
                 };
                 if value == text {

@@ -98,7 +98,7 @@ impl App {
             .live_sessions()
             .filter(|s| s.host.as_deref() == host)
             .any(|s| {
-                s.conversation.as_ref() == Some(reference)
+                s.meta.conversation.as_ref() == Some(reference)
                     || s.previous_conversations
                         .iter()
                         .any(|old| &old.conversation == reference)
@@ -233,14 +233,14 @@ impl App {
         &mut self,
         parent: SessionId,
         opts: ChildOptions,
-    ) -> Result<(SessionId, Effect), String> {
+    ) -> Result<(SessionId, Effect), SessionError> {
         let source = self
             .projection
             .workspace
             .get(parent)
             .ok_or("Unknown session")?;
         if source.setup.is_some() {
-            return Err("Prepare the working directory first or use :here".into());
+            return Err(SessionError::PendingCheckout);
         }
         let backend = opts
             .backend
@@ -260,10 +260,10 @@ impl App {
         if !draft.trim().is_empty()
             && let Some(reason) = self.catalog_for(parent).offline.get(backend)
         {
-            return Err(reason.clone());
+            return Err(reason.clone().into());
         }
         let mut options = if backend == self.backend(parent) {
-            source.options.clone()
+            source.meta.options.clone()
         } else {
             Settings::default()
         };
@@ -279,7 +279,7 @@ impl App {
         let (directory, project) = if opts.prepare {
             (source.project().to_owned(), None)
         } else {
-            (source.directory.clone(), source.project.clone())
+            (source.directory.clone(), source.meta.project.clone())
         };
         let host = source.host.clone();
         let existing_thread = conversation.is_some();
@@ -303,7 +303,7 @@ impl App {
                 return Err("Session changed · draft preserved".into());
             }
             if !self.claim(parent) {
-                return Err(self.view.notice.clone().unwrap_or_default());
+                return Err(self.view.notice.clone().unwrap_or_default().into());
             }
             self.projection.workspace.set_draft(parent, String::new());
         }
@@ -396,7 +396,7 @@ impl App {
         self.projection.workspace.set_stage(id, stage);
         self.record(id, |s| WorkspaceCommand::SetStage {
             session: s.uuid,
-            stage: s.stage.clone(),
+            stage: s.meta.stage.clone(),
         });
         self.projection.organized += 1;
         true
@@ -410,7 +410,7 @@ impl App {
         self.projection.workspace.set_title(id, title);
         self.record(id, |s| WorkspaceCommand::SetTitle {
             session: s.uuid,
-            title: s.title.clone(),
+            title: s.meta.title.clone(),
         });
         self.projection.organized += 1;
         true
@@ -489,10 +489,14 @@ impl App {
     }
 
     /// Give a session the directory it waits for. Late results change nothing.
-    pub fn place(&mut self, id: SessionId, path: PathBuf, project: Option<PathBuf>) -> Effect {
-        if self.commands.is_some() {
-            self.notify("naive.sessions.place is only available in the daemon (current role: client); wrap in naive.on_daemon(...)".into());
-            return Effect::None;
+    pub fn place(
+        &mut self,
+        id: SessionId,
+        path: PathBuf,
+        project: Option<PathBuf>,
+    ) -> Result<Effect, SessionError> {
+        if self.is_client() {
+            return Err(SessionError::DaemonRequired);
         }
         if self
             .projection
@@ -500,11 +504,11 @@ impl App {
             .get(id)
             .is_none_or(|s| s.setup.is_none())
         {
-            return Effect::None;
+            return Ok(Effect::None);
         }
         self.serial += 1;
         self.placing.insert(self.serial, (id, project));
-        Effect::Open(self.serial, path)
+        Ok(Effect::Open(self.serial, path))
     }
 
     /// Move a session that is already working somewhere. A running turn keeps
@@ -584,5 +588,22 @@ impl App {
             return Effect::Connect(self.backend(id).to_owned(), session.host.clone());
         }
         Effect::None
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionError {
+    PendingCheckout,
+    DaemonRequired,
+    Other(String),
+}
+impl From<String> for SessionError {
+    fn from(s: String) -> Self {
+        Self::Other(s)
+    }
+}
+impl From<&str> for SessionError {
+    fn from(s: &str) -> Self {
+        Self::Other(s.into())
     }
 }

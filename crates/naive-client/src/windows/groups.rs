@@ -1,6 +1,14 @@
 //! Tabpage keys are client-wide. Lua chooses which windows to mount.
 use super::*;
 use crate::Event;
+#[derive(Debug, PartialEq, Eq)]
+pub enum ResourceError {
+    Draft,
+    TerminalExited,
+    Unavailable,
+    AlreadyVisible,
+    Closed,
+}
 
 impl Windows {
     pub(crate) fn group_session(&self, id: WindowId) -> Option<SessionId> {
@@ -40,7 +48,11 @@ impl App {
             .map(|(key, tab)| (key.as_str(), tab.root))
     }
 
-    pub fn reveal_resource(&mut self, key: &str, resource: ResourceId) -> Result<(), &'static str> {
+    pub fn reveal_resource(
+        &mut self,
+        key: &str,
+        resource: ResourceId,
+    ) -> Result<(), ResourceError> {
         if let Some(tab) = self.view.windows.tabs.get(key) {
             self.set_window_resource(tab.id.get(), resource)?;
         }
@@ -115,7 +127,7 @@ impl App {
         follow: Option<bool>,
         area: Bounds,
         slot: LayoutSlot,
-    ) -> Result<WindowId, &'static str> {
+    ) -> Result<WindowId, ResourceError> {
         self.validate_resource(resource)?;
         let id = if let Some(tab) = self.view.windows.tabs.get_mut(&key) {
             tab.area = area;
@@ -198,6 +210,7 @@ impl App {
         });
     }
 
+    #[cfg(feature = "test-support")]
     pub fn terminal_layout(&self) -> bool {
         !self.view.windows.visible.is_empty()
             && self.view.windows.visible.iter().all(|&id| {
@@ -298,7 +311,7 @@ impl App {
                 .find(|&id| {
                     self.panels.owner(id) == selected
                         && matches!(
-                            self.panels.get(id).and_then(|p| p.input.as_ref()),
+                            self.panels.get(id).and_then(|p| p.input()),
                             Some(crate::InputBuffer::Draft(_))
                         )
                 })
@@ -315,17 +328,17 @@ impl App {
 }
 
 impl App {
-    fn validate_resource(&self, resource: ResourceId) -> Result<(), &'static str> {
+    fn validate_resource(&self, resource: ResourceId) -> Result<(), ResourceError> {
         match resource {
             ResourceId::Conversation(session) | ResourceId::Plugin(_, Some(session))
                 if self.projection.workspace.get(session).is_none() =>
             {
-                Err("Session is unavailable")
+                Err(ResourceError::Unavailable)
             }
             ResourceId::Terminal(_) if !self.terminals.iter().any(|t| t.resource == resource) => {
-                Err("Terminal has exited")
+                Err(ResourceError::TerminalExited)
             }
-            ResourceId::Draft(_) => Err("Use ui.input for a draft"),
+            ResourceId::Draft(_) => Err(ResourceError::Draft),
             _ => Ok(()),
         }
     }
@@ -335,22 +348,24 @@ impl App {
         &mut self,
         window: u64,
         resource: ResourceId,
-    ) -> Result<WindowId, &'static str> {
+    ) -> Result<WindowId, ResourceError> {
         self.validate_resource(resource)?;
-        let id = self.resolve_window(window)?;
-        let view = self.panels.window(id).ok_or("Window closed")?;
+        let id = self
+            .resolve_window(window)
+            .map_err(|_| ResourceError::Closed)?;
+        let view = self.panels.window(id).ok_or(ResourceError::Closed)?;
         if view.resource == resource {
             return Ok(id);
         }
         if matches!(resource, ResourceId::Terminal(_)) && self.terminal_visible(resource) {
-            return Err("Terminal already visible");
+            return Err(ResourceError::AlreadyVisible);
         }
         let focused = self.panels.owner(self.panel()) == id;
         let mut next = ViewState::new(resource, None);
         next.floating = view.floating;
         self.panels.retire_children(id);
-        *self.panels.window_mut(id).ok_or("Window closed")? = next;
-        let tab = self.view.windows.tab_mut(id).ok_or("Window closed")?;
+        *self.panels.window_mut(id).ok_or(ResourceError::Closed)? = next;
+        let tab = self.view.windows.tab_mut(id).ok_or(ResourceError::Closed)?;
         tab.resume = None;
         tab.root = resource;
         self.view.windows.last.retain(|_, last| *last != id);

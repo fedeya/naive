@@ -1,15 +1,9 @@
 //! Coalesce metadata edits between ordered history operations on one connection.
-use std::{
-    collections::HashMap,
-    io,
-    path::Path,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::HashMap, io, path::Path, sync::Mutex, time::Duration};
 
 use naive_client::{
-    Action, AgentEvent, App, Change, Command, ConversationRef, HistoricalTurn, History,
-    HistoryCursor, Msg, NewRelation, RunId, SavedState, SessionId, Status, StoredPage, Turn,
+    Action, AgentEvent, App, Change, Command, ConversationRef, Edits, HistoricalTurn, History,
+    HistoryCursor, Msg, NewRelation, RunId, SaveTracker, SessionId, Status, StoredPage, Turn,
     TurnRelation, Uuid,
 };
 use naive_core::PageFailure;
@@ -19,12 +13,14 @@ use tokio::{
     task::JoinHandle,
 };
 
+#[cfg(test)]
+use naive_core::SavedState;
 mod imports;
 pub use imports::Imports;
 
 struct Snapshot {
     revision: u64,
-    state: Arc<SavedState>,
+    edits: Edits,
     changes: Vec<Boundary>,
 }
 
@@ -69,6 +65,7 @@ pub enum ReadRoute {
 
 pub struct Saves {
     jobs: watch::Sender<Queue>,
+    tracker: std::cell::RefCell<SaveTracker>,
     revision: std::cell::Cell<u64>,
 }
 
@@ -76,10 +73,14 @@ impl Saves {
     fn push(&self, job: Job) {
         self.jobs.send_modify(|queue| {
             let jobs = queue.get_mut().unwrap_or_else(|e| e.into_inner());
-            if matches!(jobs.last(), Some(Job::Save(s)) if s.changes.is_empty())
-                && matches!(job, Job::Save(_))
+            if let Some(Job::Save(last)) = jobs.last_mut()
+                && last.changes.is_empty()
+                && let Job::Save(next) = job
             {
-                jobs.pop();
+                last.revision = next.revision;
+                last.edits.merge(next.edits);
+                last.changes = next.changes;
+                return;
             }
             jobs.push(job);
         });
@@ -94,7 +95,7 @@ impl Saves {
         self.revision.set(revision);
         self.push(Job::Save(Snapshot {
             revision,
-            state: Arc::new(app.saved_state()),
+            edits: self.tracker.borrow_mut().changes(app),
             changes,
         }));
         revision
@@ -162,7 +163,7 @@ impl Saves {
             uuid: s.uuid,
             session: *session,
             before: s.stored_before().unwrap_or(i64::MAX),
-            recover: !s.loading_older && s.active_turn().is_none(),
+            recover: !s.pagination.loading_older && s.active_turn().is_none(),
             recovered: None,
             limit,
             follow: *follow,
@@ -260,13 +261,13 @@ impl Loads {
         let Some(s) = app
             .workspace()
             .get(id)
-            .filter(|s| s.loading_older || s.history == History::Loading)
+            .filter(|s| s.pagination.loading_older || s.pagination.history == History::Loading)
         else {
             return Route::Message(Msg::Wake);
         };
         if load.aligned.is_none()
             && let Some(preview) = self.previews.remove(&id)
-            && s.loading_older
+            && s.pagination.loading_older
             && load.read.before == preview.next + 1
         {
             load.transient = true;
@@ -314,7 +315,7 @@ impl Loads {
                 follow: false,
             });
         } else if load.read.follow
-            && let Some(conversation) = &s.conversation
+            && let Some(conversation) = &s.meta.conversation
         {
             action = Some(Action::LoadHistory {
                 session: id,
@@ -561,7 +562,13 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
     app.workspace_mut()
         .remember_committed(&store.committed().await.map_err(io::Error::other)?);
     app.locks = Some(Box::new(store.locks()));
-    let state = Arc::new(app.saved_state());
+    let tracker = SaveTracker::new(&app);
+    let state = app
+        .saved_state()
+        .sessions
+        .into_iter()
+        .map(|s| (s.uuid, s))
+        .collect();
     let (jobs, rx) = watch::channel(Mutex::new(Vec::new()));
     let (tx, synced) = mpsc::unbounded_channel();
     let search = store.search_reader();
@@ -571,6 +578,7 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
         app,
         first,
         saves: Saves {
+            tracker: tracker.into(),
             jobs,
             revision: Default::default(),
         },
@@ -581,7 +589,7 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
 
 async fn write(
     mut store: Store,
-    mut previous: Arc<SavedState>,
+    mut previous: HashMap<Uuid, naive_core::SavedSession>,
     mut rx: watch::Receiver<Queue>,
     tx: mpsc::UnboundedSender<SyncEvent>,
 ) -> io::Result<()> {
@@ -607,16 +615,18 @@ async fn write(
                 }
                 Job::Save(Snapshot {
                     revision,
-                    state,
+                    edits,
                     changes,
                 }) => {
-                    if previous != state || !changes.is_empty() {
-                        store
-                            .save_history(&previous, &state, changes)
-                            .await
-                            .map_err(io::Error::other)?;
-                        previous = state;
-                    }
+                    store
+                        .save_edits(
+                            &mut previous,
+                            edits.sessions.into_values().collect(),
+                            edits.navigation,
+                            changes,
+                        )
+                        .await
+                        .map_err(io::Error::other)?;
                     let _ = tx.send(SyncEvent::Committed(revision));
                 }
                 Job::Backfill {

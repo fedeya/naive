@@ -58,7 +58,7 @@ async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
         restored.restore(
             old.directory.clone(),
             Record {
-                meta: old.meta(),
+                meta: old.meta.clone(),
                 pending: false,
                 draft: old.draft.clone(),
                 previous_conversations: old.previous_conversations.clone(),
@@ -89,7 +89,7 @@ async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
     }
     assert_reply(&workspace, a, "ORCHID");
     assert_reply(&workspace, b, "MAPLE");
-    let reference = workspace.get(a).unwrap().conversation.clone();
+    let reference = workspace.get(a).unwrap().meta.conversation.clone();
     submit(
         &mut workspace,
         &mut host,
@@ -99,7 +99,7 @@ async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
     );
     drain(&mut workspace, &mut stream).await;
     assert_reply(&workspace, a, "ORCHID");
-    assert_eq!(workspace.get(a).unwrap().conversation, reference);
+    assert_eq!(workspace.get(a).unwrap().meta.conversation, reference);
     assert_eq!(workspace.get(a).unwrap().turns.len(), 2);
     assert_eq!(workspace.get(b).unwrap().turns.len(), 1);
     drop(stream);
@@ -152,7 +152,7 @@ fn start() -> (Host, mpsc::Receiver<Event>) {
     let lua = mlua::Lua::new();
     lua.load("naive = { g = {} }").exec().unwrap();
     Registry::install(&lua).unwrap();
-    Host::new(Registry::finish(&lua).unwrap())
+    Host::new(Registry::finish(&lua, true).unwrap())
 }
 
 async fn agent(stream: &mut mpsc::Receiver<Event>) -> AgentEvent {

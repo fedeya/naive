@@ -12,10 +12,10 @@
 pub mod frame;
 
 use naive_core::{
-    AgentEvent, Capabilities, ContextWindow, LastResult, OptionSpec, Origin, Session, SessionMeta,
-    Settings, Setup, SharedHistoryTurn, Status, Workspace,
+    AdvertisedTurn, AgentEvent, Capabilities, ContextWindow, OptionSpec, Origin, Session,
+    SessionMeta, Setup, SharedHistoryTurn, Status, Summary, Workspace,
 };
-pub use naive_core::{ImageHeader, SharedLiveTurn, Uuid};
+pub use naive_core::{ImageHeader, SharedLiveTurn, Uuid, WorkspaceCommand};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -23,7 +23,7 @@ use std::{
     path::PathBuf,
 };
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 pub const fn compatible(version: u32) -> bool {
     version == VERSION
@@ -41,17 +41,13 @@ pub struct Provider {
     pub options: Vec<OptionSpec>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum SessionStatus {
-    Idle,
-    Pending,
-    Preparing,
-    Queued,
-    Sending,
-    Running,
-    Completed,
-    Interrupted,
-    Failed,
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceCapabilities {
+    pub control: Option<HostPath>,
+    pub remote: bool,
+    pub sync_history: bool,
+    pub search_turns: bool,
+    pub turn_relations: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,13 +57,11 @@ pub struct SessionSummary {
     pub cwd: HostPath,
     #[serde(flatten)]
     pub meta: SessionMeta,
-    pub status: SessionStatus,
-    pub needs_input: bool,
-    pub unread: bool,
-    pub completed_at: i64,
+    pub setup: Option<Setup>,
+    pub active_turn: Option<AdvertisedTurn>,
+    pub summary: Summary,
     pub background: usize,
     pub context: Option<ContextWindow>,
-    pub setup_error: Option<String>,
     pub activity: usize,
     pub updated_at: i64,
     pub parent_uuid: Option<Uuid>,
@@ -90,46 +84,31 @@ impl DerefMut for SessionSummary {
 impl SessionSummary {
     /// Acknowledge the completion in this snapshot, even if a later turn has finished.
     pub fn mark_read(&self) -> ClientRequest {
-        ClientRequest::MarkRead {
+        ClientRequest::Session(WorkspaceCommand::MarkRead {
             session: self.uuid,
-            through: self.completed_at,
-        }
+            completed_at: self.summary.completed_at,
+        })
     }
 
     /// Build without loading history or copying any items, draft or view state.
     pub fn from_session(workspace: &Workspace, session: &Session) -> Self {
-        let latest = session.latest();
-        let status = match (&session.setup, latest.map(|turn| &turn.status)) {
-            (_, Some(Status::Queued)) => SessionStatus::Queued,
-            (Some(Setup::Deferred), _) => SessionStatus::Pending,
-            (Some(Setup::Running { .. }), _) => SessionStatus::Preparing,
-            (Some(Setup::Failed(_)), _) => SessionStatus::Failed,
-            (_, Some(Status::Sending)) => SessionStatus::Sending,
-            (_, Some(Status::Running)) => SessionStatus::Running,
-            _ => match session.summary.result {
-                Some(LastResult::Completed) => SessionStatus::Completed,
-                Some(LastResult::Interrupted) => SessionStatus::Interrupted,
-                Some(LastResult::Failed) => SessionStatus::Failed,
-                None => SessionStatus::Idle,
-            },
-        };
+        let active_turn = session.latest().and_then(|turn| match turn.status {
+            Status::Queued => Some(AdvertisedTurn::Queued),
+            Status::Sending => Some(AdvertisedTurn::Sending),
+            Status::Running if !turn.requests.is_empty() => Some(AdvertisedTurn::NeedsInput),
+            Status::Running => Some(AdvertisedTurn::Running),
+            Status::Finished(_) => None,
+        });
         Self {
             uuid: session.uuid,
             host: session.host.clone(),
             cwd: HostPath(session.directory.clone()),
-            meta: session.meta(),
-            status,
-            needs_input: session
-                .active_turn()
-                .is_some_and(|turn| !turn.requests.is_empty()),
-            unread: session.summary.unread(),
-            completed_at: session.summary.completed_at,
+            meta: session.meta.clone(),
+            setup: session.setup.clone(),
+            active_turn,
+            summary: session.summary,
             background: session.background(),
             context: session.context,
-            setup_error: match &session.setup {
-                Some(Setup::Failed(reason)) => Some(reason.clone()),
-                _ => None,
-            },
             activity: session.activity,
             updated_at: session.updated_at,
             parent_uuid: session
@@ -297,25 +276,7 @@ pub enum ClientRequest {
     SyncHistory(Uuid),
     SearchTurns(naive_core::TurnSearch),
     TurnRelations(naive_core::RelationRequest),
-    /// Acknowledge only the completed_at value the reader has seen.
-    MarkRead {
-        session: Uuid,
-        through: i64,
-    },
-    CreateSession {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        uuid: Option<Uuid>,
-        cwd: HostPath,
-        parent_uuid: Option<Uuid>,
-        #[serde(flatten)]
-        meta: SessionMeta,
-        prepare: bool,
-    },
-    Submit {
-        session: Uuid,
-        text: String,
-        origin: Option<Origin>,
-    },
+    Session(WorkspaceCommand),
     /// Run indices refer to the live turn advertised by the daemon.
     Steer {
         session: Uuid,
@@ -334,37 +295,6 @@ pub enum ClientRequest {
         action: String,
         text: Option<String>,
     },
-    SetBackend {
-        session: Uuid,
-        remember: bool,
-        backend: String,
-        options: Settings,
-    },
-    SetTitle {
-        session: Uuid,
-        title: Option<String>,
-    },
-    PromoteSession {
-        session: Uuid,
-    },
-    SetStage {
-        session: Uuid,
-        stage: Option<String>,
-    },
-    SetLink {
-        session: Uuid,
-        key: String,
-        value: Option<String>,
-    },
-    MoveSession {
-        session: Uuid,
-        cwd: HostPath,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        project: Option<HostPath>,
-    },
-    DeleteSession(Uuid),
-    PrepareCheckout(Uuid),
-
     ListProjects,
     ResolvePath(HostPath),
 
@@ -401,7 +331,7 @@ pub enum DaemonReply {
         default_backend: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         backends: Vec<String>,
-        capabilities: Vec<String>,
+        capabilities: WorkspaceCapabilities,
         providers: Vec<Provider>,
         sessions: Vec<SessionSummary>,
         terminals: Vec<Terminal>,

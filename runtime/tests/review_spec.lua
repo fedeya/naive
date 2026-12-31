@@ -542,8 +542,10 @@ t.it("fetches and decodes GitHub SVG assets in pull requests", function(app)
   run_action = function() gallery.load(item) end
   app:feed("W")
   local deadline = os.clock() + 5
+  app:workers()
   while #run_timers > 0 and os.clock() < deadline do
     app:feed("Y")
+    app:workers()
   end
   naive.defer = prev_defer
   local inserted = gallery.insert({ item }, 54)

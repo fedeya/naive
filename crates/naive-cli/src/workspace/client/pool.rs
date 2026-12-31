@@ -307,7 +307,7 @@ impl Pool {
             self.drafts.insert(name.clone(), drafts);
         }
         if focused {
-            runtime.enqueue(app.focus_recent());
+            runtime.emit(app.focus_recent());
         }
         runtime.projection_changed();
         runtime
@@ -384,7 +384,7 @@ impl Pool {
     pub(super) fn sync(
         &mut self,
         app: &mut App,
-        effect: &Effect,
+        effects: &[Effect],
         colors: [Option<[u8; 3]>; 2],
     ) -> io::Result<()> {
         app.mark_focused_read();
@@ -433,7 +433,7 @@ impl Pool {
                 client.colors = Some(colors);
                 client.request(C::TerminalColors(colors), None)?;
             }
-            client.sync_view(app, effect)?;
+            client.sync_view(app, effects)?;
         }
         Ok(())
     }
@@ -587,7 +587,7 @@ mod tests {
                 ready: true,
             },
         );
-        pool.sync(&mut app, &Effect::None, [None; 2]).unwrap();
+        pool.sync(&mut app, &[], [None; 2]).unwrap();
         assert_eq!(pool.primary().focus, Some(local));
         let mut daemon = App::default();
         daemon.open("/there".into());
@@ -604,7 +604,7 @@ mod tests {
         .unwrap();
         let id = app.session_by_uuid(far).unwrap();
         app.dispatch(Command::Focus(id));
-        pool.sync(&mut app, &Effect::None, [None; 2]).unwrap();
+        pool.sync(&mut app, &[], [None; 2]).unwrap();
         assert_eq!(pool.primary().focus, None);
         assert_eq!(pool.remotes[&1].client.focus, Some(far));
         assert!(!pool.primary().subscriptions.contains(&far));
@@ -720,7 +720,10 @@ mod tests {
                 storage_failed: false,
                 version: naive_protocol::VERSION,
                 daemon_id: Uuid::now_v7(),
-                capabilities: vec!["remote".into()],
+                capabilities: naive_protocol::WorkspaceCapabilities {
+                    remote: true,
+                    ..Default::default()
+                },
             };
             pool.mount(id, welcome, &mut app, &mut runtime, &mut tui)
                 .unwrap();
@@ -729,7 +732,7 @@ mod tests {
             if id == 1 {
                 app.edit_draft(a, "private".into());
                 let effect = app.submit_shared(b, "pending".into(), None);
-                pool.sync(&mut app, &effect, [None; 2]).unwrap();
+                pool.sync(&mut app, &[effect], [None; 2]).unwrap();
                 assert!(
                     pool.remotes[&id]
                         .client

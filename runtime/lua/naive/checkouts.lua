@@ -357,7 +357,11 @@ function M.prepare(id, path)
   end, function(step) naive.sessions.report(id, step) end, session)
 end
 
-if naive.role == "client" then M.on_submit, M.created, M.prepare = nil, nil, nil end
+if naive.role == "client" then
+  M.on_submit, M.created, M.prepare = nil, nil, nil
+else
+  scope:defer(naive.sessions.set_checkout(M))
+end
 
 ---Stop waiting and use the project itself for the active session.
 function M.here()

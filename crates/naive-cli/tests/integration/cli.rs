@@ -1034,7 +1034,13 @@ exec /bin/sh -c "$4"
                                 let R::Welcome { capabilities, .. } = result.unwrap() else {
                                     panic!()
                                 };
-                                assert_eq!(capabilities, ["remote"]);
+                                assert_eq!(
+                                    capabilities,
+                                    naive_protocol::WorkspaceCapabilities {
+                                        remote: true,
+                                        ..Default::default()
+                                    }
+                                );
                             } else {
                                 assert!(result.unwrap_err().contains("Local workspace control"));
                             }
