@@ -74,6 +74,24 @@ impl Screen {
                 &mut Default::default(),
                 &Default::default(),
             );
+            let area = frame.area();
+            let (views, delay) =
+                self.runtime
+                    .passive_floats(&mut self.app, area.width, area.height, None);
+            if let Some(delay) = delay {
+                hits.redraw_after(delay);
+            }
+            let palette = Palette(self.runtime.theme());
+            for view in views {
+                let layer = crate::float::draw(
+                    frame,
+                    crate::float::Layer::Passive(&mut hits.passive),
+                    &view,
+                    editors,
+                    &palette,
+                );
+                hits.passive_views.push(layer);
+            }
         })
         .unwrap();
         let lines = term
@@ -1053,7 +1071,7 @@ fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
                     modifiers: KeyModifiers::NONE,
                 }),
             );
-            let text = super::tests::passive_text(&screen.runtime, &mut screen.app);
+            let text = super::tests::passive_text(&mut screen.runtime, &mut screen.app);
             assert!(text.contains(&format!("{notice} {width}")), "{x}: {text}");
         }
     }
@@ -2211,7 +2229,12 @@ async fn slash_menu_completes_the_draft_before_running_a_command() {
             assert_eq!(update.effect, Effect::None);
         }
         tui.draw(app, &mut runtime);
-        tui.hits.completion.is_some()
+        !tui.hits.passive_views.is_empty()
+            && tui
+                .hits
+                .passive_views
+                .iter()
+                .any(|v| v.click_at(Position::new(v.area.x, v.area.y)).is_some())
     };
     let key = |code| Event::Key(KeyEvent::from(code));
     let ctrl = |ch| Event::Key(KeyEvent::new(Char(ch), KeyModifiers::CONTROL));
@@ -2268,7 +2291,11 @@ fn empty_completion_hint_uses_the_margin_without_capturing_input() {
         "{}",
         lines.join("\n")
     );
-    assert!(hits.completion.is_none());
+    assert!(
+        hits.passive_views
+            .iter()
+            .all(|v| v.click_at(Position::new(v.area.x, v.area.y)).is_none())
+    );
     screen.app.dispatch(Command::Normal);
     assert!(!screen.render(90).1.join("").contains("Searching"));
 }
@@ -2294,16 +2321,15 @@ fn slash_menu_renders_clickable_rows_above_the_prompt() {
         .unwrap();
     assert!(lines[row].contains("/side"));
     assert!(row < hits.panels.iter().find(|(id, _)| *id == panel).unwrap().1.y as usize);
-    let mouse = Event::Mouse(MouseEvent {
+    let mouse = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 34,
         row: row as u16,
         modifiers: KeyModifiers::NONE,
-    });
-    assert!(matches!(
-        hits.completion.unwrap().action(&mouse, "/si"),
-        Some(crate::completion::Action::Accept("/side "))
-    ));
+    };
+    let cmd = hits.passive_mouse(mouse).expect("clickable menu row");
+    screen.runtime.update(&mut screen.app, Msg::Command(cmd));
+    assert_eq!(screen.app.current().unwrap().draft, "/side ");
 }
 
 #[tokio::test]

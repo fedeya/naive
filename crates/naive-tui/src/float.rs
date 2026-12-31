@@ -30,6 +30,30 @@ pub struct Dialog {
     pub(crate) texts: Vec<Rect>,
 }
 
+impl Dialog {
+    pub(crate) fn click_at(&self, point: Position) -> Option<FloatAction> {
+        let &(area, view) = self.clicks.iter().find(|(area, _)| area.contains(point))?;
+        Some(FloatAction::Click {
+            view,
+            row: usize::from(point.y - area.y),
+        })
+    }
+
+    pub(crate) fn scroll_at(&self, point: Position, step: isize) -> Option<FloatAction> {
+        let &(area, view) = self.scrolls.iter().find(|(area, _)| area.contains(point))?;
+        Some(FloatAction::Scroll {
+            view,
+            step,
+            at: Pointer {
+                column: point.x - area.x,
+                row: point.y - area.y,
+                width: area.width,
+                height: area.height,
+            },
+        })
+    }
+}
+
 pub enum Layer<'a> {
     Active(&'a Float),
     Passive(&'a mut Vec<Buffer>),

@@ -69,9 +69,6 @@ pub fn render(
             &app.panels,
             appearance.inactive_dim,
         );
-        if let Some(menu) = &hits.completion {
-            menu.draw(frame, palette);
-        }
     }
     hits
 }
@@ -355,11 +352,7 @@ fn workspace(
             .is_some_and(|p| matches!(p.input, Some(naive_client::InputBuffer::Draft(_)))))
         && let Some(editor) = editors.vim_for(app, panel)
     {
-        let cursor = if prompt {
-            editor.draft_cursor(Some(app.mode()))
-        } else {
-            naive_ui::DraftCursor::Inactive
-        };
+        let cursor = editor.draft_cursor(Some(app.mode()));
         (cursor, editor.effective_mode(mode))
     } else {
         (naive_ui::DraftCursor::Inactive, mode)
@@ -520,18 +513,6 @@ fn draw_layer<'a>(
                 hits.interrupt = app.interrupt_target().map(Command::Interrupt);
             }
             crate::document::draw(frame, id, doc, area, hits, palette);
-        } else if app.panels.window(id).is_some()
-            && let Some(session) = app.window_session(id)
-            && let Some(setup) = &session.setup
-        {
-            if matches!(setup, Setup::Failed(_)) {
-                hits.enter.push((id, Command::SubmitDraft(session.id)));
-            }
-            frame.render_widget(
-                Paragraph::new(setup_lines(palette, setup))
-                    .wrap(ratatui::widgets::Wrap { trim: false }),
-                area.inner(Margin::new(2, 0)),
-            );
         } else if id == app.panels.native_transcript() {
             hits.interrupt = app.interrupt_target().map(Command::Interrupt);
             emergency_history(frame, palette, app, hits, area);
@@ -565,6 +546,20 @@ fn draw_layer<'a>(
 
 fn emergency_history(frame: &mut Frame, palette: &Palette, app: &App, hits: &mut Hits, area: Rect) {
     let Some(session) = app.current() else { return };
+    if let Some(setup) = &session.setup
+        && session.turns.is_empty()
+    {
+        let text = match setup {
+            Setup::Deferred => "No working directory".into(),
+            Setup::Running { .. } => "Preparing…".into(),
+            Setup::Failed(reason) => format!("Setup failed: {reason}"),
+        };
+        frame.render_widget(
+            Paragraph::new(text.fg(palette.fg("muted"))),
+            area.inner(Margin::new(2, 0)),
+        );
+        return;
+    }
     let mut rows = area.rows().rev();
     if let Some(turn) = session.active_turn()
         && let Some(row) = rows.next()
@@ -630,19 +625,6 @@ fn widget(
                     hits.vim = Some(id);
                 }
                 if let Some(editor) = editors.vim_for(app, id) {
-                    if editing(app, id)
-                        && let Some(index) = editor.completion_index()
-                    {
-                        if view.margin_top > 0
-                            && area.height > 0
-                            && inner.width > 0
-                            && !view.completion_hint.is_empty()
-                        {
-                            let row = Rect::new(inner.x, area.y, inner.width, 1);
-                            frame.render_widget(palette.line(&view.completion_hint), row);
-                        }
-                        hits.completion = crate::completion::Menu::new(view, area, index);
-                    }
                     cursor = editor.draw(
                         frame,
                         inner,
@@ -663,7 +645,7 @@ fn widget(
                 );
             }
             hits.controls
-                .extend(view.controls.iter().map(|&ch| (id, ch)));
+                .extend(view.controls.iter().map(|&action| (id, action)));
             hits.targets.push((area, Command::EditField(id)));
             hits.enter.push((id, Command::EditField(id)));
         } else {
@@ -783,35 +765,6 @@ fn input_footer(
     frame.render_widget(line.right_aligned(), right);
 }
 
-/// Takes the place of the conversation until the session has a directory.
-fn setup_lines<'a>(palette: &Palette, setup: &'a Setup) -> Vec<Line<'a>> {
-    let (title, color, detail, hint) = match setup {
-        Setup::Deferred => (
-            "This session has no working directory yet.".into(),
-            palette.fg("muted"),
-            None,
-            "Run :here to work in the project directory instead.",
-        ),
-        Setup::Running { since, step } => (
-            format!("◌ Preparing this session · {}s", since.elapsed().as_secs()),
-            palette.fg("info"),
-            step.as_deref(),
-            "You can write your message meanwhile.",
-        ),
-        Setup::Failed(reason) => (
-            "! Could not prepare this session".into(),
-            palette.fg("warning"),
-            Some(reason.as_str()),
-            "Press Enter to try again, or run :here to work in the project directory.",
-        ),
-    };
-    let mut lines = vec![Line::from(title).fg(color)];
-    let detail = detail.map(|text| text.replace(char::is_control, " "));
-    lines.extend(detail.map(|text| Line::from(format!("  {text}")).fg(palette.fg("text"))));
-    lines.extend([Line::default(), Line::from(hint).fg(palette.fg("muted"))]);
-    lines
-}
-
 fn field(
     palette: &Palette,
     frame: &mut Frame,
@@ -878,7 +831,7 @@ pub(super) mod tests {
         )
     }
 
-    pub(super) fn passive_text(runtime: &Runtime, app: &mut App) -> String {
+    pub(super) fn passive_text(runtime: &mut Runtime, app: &mut App) -> String {
         let (views, _) = runtime.passive_floats(app, 90, 24, None);
         let mut text = String::new();
         for (_, node) in views.into_iter().flat_map(|v| v.views) {
@@ -1877,7 +1830,7 @@ pub(super) mod tests {
             &hits,
             click,
         );
-        assert!(passive_text(&runtime, &mut app).contains("chose Item 40"));
+        assert!(passive_text(&mut runtime, &mut app).contains("chose Item 40"));
         assert!(app.float().is_none());
     }
 
@@ -1918,7 +1871,7 @@ pub(super) mod tests {
         send(&mut app, "ddp");
         assert_eq!(app.float().unwrap().text, "🍊test🍊test");
         send(&mut app, "ddggjj\r");
-        assert!(passive_text(&runtime, &mut app).contains("chose Item 3"));
+        assert!(passive_text(&mut runtime, &mut app).contains("chose Item 3"));
     }
 
     #[test]
@@ -1963,10 +1916,6 @@ pub(super) mod tests {
             bottom: 1,
             padding: 1,
             border: true,
-            completion_hint: vec![naive_ui::Span {
-                text: "HINT".into(),
-                ..Default::default()
-            }],
             footer: Some(naive_ui::Footer {
                 left: vec![naive_ui::Span {
                     text: "CLICK".into(),

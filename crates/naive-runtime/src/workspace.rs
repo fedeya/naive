@@ -4,12 +4,12 @@ use std::collections::{HashMap, HashSet};
 use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserData, Value};
 
 use naive_client::{
-    AgentEvent, App, Change, Command, History, InputAction, Item, ItemId, ItemStatus, LayoutSlot,
-    LiveTerminal, Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, SplitSize,
-    Status, Turn,
+    AdvertisedTurn, AgentEvent, App, Change, Command, History, InputAction, Item, ItemId,
+    ItemStatus, LastResult, LayoutSlot, LiveTerminal, Msg, OptionSpec, Outcome, PanelId,
+    ResourceId, RunId, Session, Setup, SplitSize, Status, Turn,
 };
 use naive_ui::{
-    Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, View, Workspace,
+    Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, View, Workspace,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -160,12 +160,14 @@ impl Scene {
                     && app.field_focused()
                     && app.current().is_some() =>
             {
-                if self.panes.iter().any(|p| {
-                    p.id == app.panel()
-                        && p.input
-                            .as_ref()
-                            .is_some_and(|input| !input.conceal.is_empty())
-                }) {
+                if app.current().is_some_and(|s| !s.draft.is_empty())
+                    || self.panes.iter().any(|p| {
+                        p.id == app.panel()
+                            && p.input
+                                .as_ref()
+                                .is_some_and(|input| !input.conceal.is_empty())
+                    })
+                {
                     self.size = None;
                 }
             }
@@ -244,7 +246,7 @@ impl Scene {
         let handlers = self.sources.iter().find(|s| s.id == id)?.actions.as_ref()?;
         match action {
             InputAction::Submit => Some(handlers.submit.clone()),
-            InputAction::Control(ch) => handlers.controls.get(&ch).cloned(),
+            other => handlers.controls.get(&other).cloned(),
         }
     }
 
@@ -604,11 +606,6 @@ impl Scene {
                     (app.panels.text(&key, title, plain.as_deref(), scroll), None)
                 }
                 Leaf::Input(mut spec) => {
-                    if let Some(current) = app.current()
-                        && spec.draft == Some(current.id)
-                    {
-                        spec.complete(&current.draft)?;
-                    }
                     spec.layout(bounds)?;
                     let id = if let Some(session) = spec.draft {
                         if !drafts.insert(session)
@@ -1002,12 +999,13 @@ impl Workspace for Runtime {
     }
 
     fn passive_floats(
-        &self,
+        &mut self,
         app: &mut App,
         width: u16,
         height: u16,
         prefix: Option<naive_ui::KeyPreview>,
     ) -> (Vec<FloatView>, Option<std::time::Duration>) {
+        self.passive_targets.clear();
         if self
             .lent
             .raw_get::<Option<Table>>("passive")
@@ -1018,9 +1016,11 @@ impl Workspace for Runtime {
             return (Vec::new(), None);
         }
         let mut views = Vec::new();
+        let mut targets = Vec::new();
         let mut delay: Option<u32> = None;
         let mut failure = None;
         let result = lend(&self.lua, &self.lent, app, || {
+            FrameState::sync(&self.lua, app, None);
             let ctx = self.lua.create_table()?;
             ctx.set("width", width)?;
             ctx.set("height", height)?;
@@ -1038,7 +1038,10 @@ impl Workspace for Runtime {
                     crate::float::passive(render, &ctx, width, height)
                 }) {
                     Ok((view, ms)) => {
-                        views.extend(view);
+                        if let Some((view, view_targets)) = view {
+                            views.push(view);
+                            targets.push(view_targets);
+                        }
                         if let Some(ms) = ms {
                             delay = Some(delay.map_or(ms, |old| old.min(ms)));
                         }
@@ -1048,6 +1051,7 @@ impl Workspace for Runtime {
             }
             Ok(())
         });
+        self.passive_targets = targets;
         if let Some(error) = result.err().or(failure) {
             app.notify(format!("Lua · {error}"));
         }
@@ -1068,21 +1072,24 @@ impl Workspace for Runtime {
     ) -> &[Pane] {
         self.bind_hooks(app);
         FrameState::sync(&self.lua, app, Some(mode));
+        FrameState::sync_cursor(&self.lua, cursor);
         let size = Some((width, height));
         let scene = &mut self.scene;
         scene.covered = None;
         scene.span_actions.clear();
         if scene.cursor != cursor {
-            if scene
-                .panes
-                .iter()
-                .filter_map(|p| p.input.as_ref())
-                .any(|input| {
-                    input
-                        .conceal
-                        .iter()
-                        .any(|span| scene.cursor.reveals(span) != cursor.reveals(span))
-                })
+            if (mode == naive_ui::EffectiveMode::Insert
+                && app.current().is_some_and(|s| !s.draft.is_empty()))
+                || scene
+                    .panes
+                    .iter()
+                    .filter_map(|p| p.input.as_ref())
+                    .any(|input| {
+                        input
+                            .conceal
+                            .iter()
+                            .any(|span| scene.cursor.reveals(span) != cursor.reveals(span))
+                    })
             {
                 scene.size = None;
             }
@@ -1292,6 +1299,7 @@ impl Workspace for Runtime {
             .filter_map(|id| Some(app.window_session(id)?.latest()?.id))
             .collect();
         scene.visible_runs.retain(|run, _| shown.contains(run));
+        FrameState::sync_panes(&self.lua, app, &scene.panes);
         &scene.panes
     }
 }
@@ -2185,15 +2193,80 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     item.raw_set("has_older", s.has_older())?;
     item.raw_set("older_failed", s.older_failed)?;
     item.raw_set("unseen_turns", s.unseen_turns())?;
-    item.raw_set("status", Activity::of(s).name())?;
     item.raw_set("ready", s.setup.is_none())?;
     item.raw_set("queued", s.queued())?;
-    if let Some(Setup::Running { since, step }) = &s.setup {
-        item.raw_set("setup_seconds", since.elapsed().as_secs())?;
-        if let Some(step) = step.as_deref() {
-            item.raw_set("setup_step", step)?;
+    if let Some(setup) = &s.setup {
+        let info = lua.create_table_with_capacity(0, 3)?;
+        match setup {
+            Setup::Deferred => info.raw_set("state", "deferred")?,
+            Setup::Running { since, step } => {
+                let seconds = since.elapsed().as_secs();
+                info.raw_set("state", "running")?;
+                info.raw_set("seconds", seconds)?;
+                item.raw_set("setup_seconds", seconds)?;
+                if let Some(step) = step.as_deref() {
+                    info.raw_set("step", step)?;
+                    item.raw_set("setup_step", step)?;
+                }
+            }
+            Setup::Failed(reason) => {
+                info.raw_set("state", "failed")?;
+                info.raw_set("error", reason.as_str())?;
+            }
         }
+        item.raw_set("setup", info)?;
     }
+    item.raw_set(
+        "history",
+        match &s.history {
+            History::Unloaded => "unloaded",
+            History::Loading => "loading",
+            History::Ready => "ready",
+            History::Failed(_) => "failed",
+        },
+    )?;
+    if let Some(advertised) = s.advertised {
+        item.raw_set(
+            "advertised",
+            match advertised {
+                AdvertisedTurn::Queued => "queued",
+                AdvertisedTurn::Sending => "sending",
+                AdvertisedTurn::Running => "running",
+                AdvertisedTurn::NeedsInput => "needs_input",
+            },
+        )?;
+    }
+    if let Some(result) = s.summary.result {
+        item.raw_set(
+            "last_result",
+            match result {
+                LastResult::Completed => "completed",
+                LastResult::Interrupted => "interrupted",
+                LastResult::Failed => "failed",
+            },
+        )?;
+    }
+    item.raw_set("active_turn", s.active_turn().is_some())?;
+    if let Some(turn) = s.latest() {
+        let latest = lua.create_table_with_capacity(0, 2)?;
+        latest.raw_set(
+            "status",
+            match turn.status {
+                Status::Queued => "queued",
+                Status::Sending => "sending",
+                Status::Running => "running",
+                Status::Finished(Outcome::Completed) => "completed",
+                Status::Finished(Outcome::Interrupted) => "interrupted",
+                Status::Finished(Outcome::Failed(_)) => "failed",
+            },
+        )?;
+        latest.raw_set("requests", !turn.requests.is_empty())?;
+        item.raw_set("latest_turn", latest)?;
+    }
+    let status: String = lua
+        .named_registry_value::<Function>("naive.session_status")?
+        .call(&item)?;
+    item.raw_set("status", status)?;
     item.raw_set("unread", s.summary.unread())?;
     item.raw_set(
         "finished",
@@ -2285,6 +2358,7 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
             "draft",
             Resource::get(lua, app, ResourceId::Draft(session))?,
         )?;
+        ctx.set("draft_text", app.sessions()[session.index()].draft.as_str())?;
         ctx.set("following", app.anchor(session).is_none())?;
         surfaces.set("prompt", app.panels.native_prompt().get())?;
     }

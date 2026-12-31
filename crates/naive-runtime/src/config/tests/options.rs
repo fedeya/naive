@@ -462,14 +462,17 @@ fn slash_set_completes_and_applies_an_option_without_sending() {
         text: text.into(),
     };
     run(&mut rt, &mut app, set("/set model=s"));
-    let input = rt
-        .compose(&mut app, 100, 24)
-        .iter()
-        .find_map(|p| p.input.as_ref())
-        .unwrap();
-    let command = input.completions[0].text.clone();
-    assert_eq!(command, "/set model=small");
-    run(&mut rt, &mut app, set(&command));
+    rt.compose(&mut app, 100, 24);
+    let panel = app.panel();
+    assert_eq!(
+        run(
+            &mut rt,
+            &mut app,
+            Command::Input(panel, naive_client::InputAction::Control('\t')),
+        ),
+        Effect::None
+    );
+    assert_eq!(app.current().unwrap().draft, "/set model=small");
     assert_eq!(run(&mut rt, &mut app, Command::Submit), Effect::None);
     assert_eq!(selected_options(&app)[0], "small");
     assert!(app.current().unwrap().draft.is_empty());

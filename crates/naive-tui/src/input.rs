@@ -1,5 +1,5 @@
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Position, Rect};
 
@@ -28,6 +28,7 @@ pub struct Hits {
     pub prefix_visible: bool,
     /// Cells beneath passive floats, in paint order. Their bounds block clicks.
     pub passive: Vec<ratatui::buffer::Buffer>,
+    pub(crate) passive_views: Vec<crate::float::Dialog>,
     pub dialog: Option<crate::float::Dialog>,
     pub(crate) overlays: Vec<OverlayHits>,
     pub panels: Vec<(PanelId, Rect)>,
@@ -39,14 +40,47 @@ pub struct Hits {
     /// What Esc dismisses in a panel before it can leave it.
     pub(crate) escape: Vec<(PanelId, Command)>,
     pub bindings: Vec<(PanelId, Binding, Command)>,
-    pub controls: Vec<(PanelId, char)>,
+    pub controls: Vec<(PanelId, InputAction)>,
     pub vim: Option<PanelId>,
-    pub completion: Option<crate::completion::Menu>,
     pub interrupt: Option<Command>,
     pub lines: Vec<crate::selection::TextLine>,
 }
 
 impl Hits {
+    pub(crate) fn passive_click(&self, point: Position) -> Option<Command> {
+        for (index, view) in self.passive_views.iter().enumerate().rev() {
+            if view.area.contains(point) {
+                return view
+                    .click_at(point)
+                    .map(|action| Command::PassiveFloat(index, action));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn passive_mouse(&self, mouse: MouseEvent) -> Option<Command> {
+        let point = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.passive_click(point),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let step = if mouse.kind == MouseEventKind::ScrollUp {
+                    -1
+                } else {
+                    1
+                };
+                for (index, view) in self.passive_views.iter().enumerate().rev() {
+                    if view.area.contains(point) {
+                        return view
+                            .scroll_at(point, step)
+                            .map(|action| Command::PassiveFloat(index, action));
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// The areas that dim with a panel, including the headings of its view.
     pub(crate) fn dimming(&self, panels: &naive_client::Panels) -> Vec<(PanelId, Rect)> {
         let headings = self.captions.iter().filter_map(|(key, area)| {
@@ -335,7 +369,10 @@ fn key_command(
     let binding = |action| binding_command(app, hits, action);
     if let Some(ch) = control_char(key) {
         if app.mode() == Mode::Insert {
-            if hits.controls.contains(&(app.panel(), ch)) {
+            if hits
+                .controls
+                .contains(&(app.panel(), InputAction::Control(ch)))
+            {
                 return Some(Command::Input(app.panel(), InputAction::Control(ch)));
             }
             if let Some(action) = app.keymap.control(ch)

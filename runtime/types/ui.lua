@@ -192,9 +192,26 @@
 ---@field badge? Naive.Span
 ---@field hint? string
 ---@field insert_keys? table<string, fun(text: string)>
----@field complete? fun(text: string): Naive.Completion[]?, Naive.Line? Optional hint in the top margin for an empty list.
 ---@field conceal? fun(text: string): {start: integer, finish: integer, text?: string}[]? Display replacements with zero-based, end-exclusive byte offsets.
 ---@field on_submit fun(text: string): "consume"? Return "consume" to clear a handled draft.
+
+---@class Naive.PaneBounds
+---@field key? string
+---@field x integer
+---@field y integer
+---@field width integer
+---@field height integer
+---@field focused boolean
+---@field margin_top integer
+---@field inset integer
+
+---@class Naive.CompletionMenu
+---@field attach fun(self: Naive.CompletionMenu, spec: {key: string, text?: string, active?: boolean, complete: fun(text: string): Naive.Completion[]?, (string|Naive.Line)?, on_accept: fun(text: string), insert_keys?: table<string, fun(text: string)>, on_submit?: fun(text: string): any}): {insert_keys?: table<string, fun(text: string)>, on_submit?: fun(text: string): any}
+---@field move fun(self: Naive.CompletionMenu, step: integer)
+---@field accept fun(self: Naive.CompletionMenu, index?: integer): boolean
+---@field choices fun(self: Naive.CompletionMenu): Naive.Completion[]
+---@field selected_index fun(self: Naive.CompletionMenu): integer
+---@field close fun(self: Naive.CompletionMenu)
 
 ---@alias Naive.StatusZone "left"|"center"|"right"
 ---@alias Naive.StatusRenderer fun(ctx: Naive.StatusContext): Naive.Span[]|Naive.Span[][]|nil, number?
@@ -234,6 +251,7 @@
 ---@field sessions Naive.Session[]
 ---@field terminals Naive.Terminal[]
 ---@field draft? Naive.Draft
+---@field draft_text? string
 ---@field following? boolean
 ---@field panels Naive.Node[]
 ---@field conversation_window? Naive.Window Last focused conversation window in this session.
@@ -534,6 +552,10 @@
 ---@field document fun(spec: Naive.DocumentMount): Naive.Node
 ---@field document_state fun(key?: string|integer|Naive.ReaderId): {key: string, window?: integer, buffer: Naive.Document, focused: boolean, follow: boolean, explicit: boolean, top_index?: integer, cursor?: Naive.DocumentPosition, anchor?: Naive.DocumentPosition, top?: Naive.DocumentPosition, width: integer, height: integer, rows: integer}?
 ---@field document_row fun(reader: string|Naive.ReaderId, target: string|Naive.DocumentPosition): {x: integer, y: integer, width: integer}?
+---@field pane_bounds fun(key?: string): Naive.PaneBounds?
+---@field draft_cursor fun(): integer?
+---@field ansi fun(text: string, width?: integer): Naive.StyledLine[]
+---@field completion {new: fun(opts?: {max_rows?: integer}): Naive.CompletionMenu}
 ---@field document_action fun(reader: string|Naive.ReaderId, run: fun(ctx: Naive.DocumentAction)): boolean, "stale"? Act on a reader from outside its mappings. False if it is not on screen or, with "stale", if it changed since the last frame.
 ---@field parts fun(entries: table[]): Naive.Parts
 ---@field cells fun(value: Naive.Extent, available: integer): integer

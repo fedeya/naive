@@ -1,8 +1,8 @@
 //! The Lua handle identifies a session draft without copying its text into a view.
 use super::Resource;
 use mlua::{AnyUserData, Error, Function, Result, Table};
-use naive_client::{Keymap, ResourceId, SessionId};
-use naive_ui::{Bounds, Completion, Conceal, Footer, InputView, Span};
+use naive_client::{InputAction, Keymap, ResourceId, SessionId};
+use naive_ui::{Bounds, Conceal, Footer, InputView, Span};
 use std::collections::BTreeMap;
 
 pub(super) struct InputSpec {
@@ -14,12 +14,11 @@ pub(super) struct InputSpec {
     pub actions: InputActions,
     pub view: InputView,
     footer: Option<Function>,
-    complete: Option<Function>,
 }
 
 pub(super) struct InputActions {
     pub submit: Function,
-    pub controls: BTreeMap<char, Function>,
+    pub controls: BTreeMap<InputAction, Function>,
     /// Click actions by footer span, the left side first.
     pub footer: Vec<Option<Function>>,
 }
@@ -119,27 +118,25 @@ impl InputSpec {
         } else {
             None
         };
-        let complete = node.get::<Option<Function>>("complete")?;
-        if complete.is_some() && !vim {
-            return Err(Error::runtime("Completion requires a modal draft"));
-        }
         let mut controls = BTreeMap::new();
         if let Some(keys) = node.get::<Option<Table>>("insert_keys")? {
             for pair in keys.pairs::<String, Function>() {
                 let (key, callback) = pair?;
-                let ch = match key.as_str() {
-                    "<Tab>" => '\t',
-                    "<Esc>" => '\x1b',
+                let action = match key.as_str() {
+                    "<Tab>" => InputAction::Control('\t'),
+                    "<Esc>" => InputAction::Control('\x1b'),
+                    "<Up>" => InputAction::Up,
+                    "<Down>" => InputAction::Down,
                     _ => match Keymap::control_chord(&key) {
                         Some('c' | 'i' | 'm') | None => {
                             return Err(Error::runtime(
-                                "Use <Tab>, <Esc> or a control chord other than Ctrl-c, Ctrl-i or Ctrl-m",
+                                "Use <Tab>, <Esc>, <Up>, <Down> or a control chord other than Ctrl-c, Ctrl-i or Ctrl-m",
                             ));
                         }
-                        Some(ch) => ch,
+                        Some(ch) => InputAction::Control(ch),
                     },
                 };
-                if controls.insert(ch, callback).is_some() {
+                if controls.insert(action, callback).is_some() {
                     return Err(Error::runtime("Duplicate input shortcut"));
                 }
             }
@@ -149,8 +146,6 @@ impl InputSpec {
             view: InputView {
                 vim,
                 conceal: conceal(node, app, vim, draft)?,
-                completions: Default::default(),
-                completion_hint: Vec::new(),
                 controls: controls.keys().copied().collect(),
                 placeholder: text(node, "placeholder", &title)?,
                 border: node.get("border")?,
@@ -165,7 +160,6 @@ impl InputSpec {
                 hint: text(node, "hint", "")?,
             },
             footer,
-            complete,
             key,
             max_rows: node.get("max_rows")?,
             title,
@@ -177,35 +171,6 @@ impl InputSpec {
                 footer: Vec::new(),
             },
         })
-    }
-
-    pub fn complete(&mut self, draft: &str) -> Result<()> {
-        let Some(complete) = &self.complete else {
-            return Ok(());
-        };
-        let (items, hint): (Option<Table>, Option<mlua::Value>) = complete.call(draft)?;
-        let Some(items) = items else {
-            return Ok(());
-        };
-        let mut choices = Vec::new();
-        for item in items.sequence_values::<Table>() {
-            let item = item?;
-            let replacement = item
-                .get::<String>("text")?
-                .replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), " ");
-            choices.push(Completion {
-                label: text(&item, "label", &replacement)?,
-                detail: text(&item, "detail", "")?,
-                text: replacement,
-            });
-        }
-        if choices.is_empty()
-            && let Some(hint) = hint
-        {
-            self.view.completion_hint = super::line(hint)?;
-        }
-        self.view.completions = choices.into();
-        Ok(())
     }
 
     pub fn layout(&mut self, bounds: Bounds) -> Result<()> {

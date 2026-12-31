@@ -158,10 +158,12 @@ remote.origin.gh-resolved base]] })
     })
     app:open("/work")
     app:draft("Fix LIN-12")
-    for _, pane in ipairs(app:panes(100, 24)) do
-      if pane.prompt then return t.eq({ "Fix ticket/12" }, pane.completions) end
-    end
-    error("missing composer")
+    app:insert()
+    app:panes(100, 24)
+    local floats = app:passive_floats(100, 24)
+    assert(floats[1] and floats[1].rows[1]:find("12", 1, true))
+    app:input_key("<Tab>")
+    t.eq("Fix ticket/12", app:draft_text())
   end)
 end)
 
@@ -244,5 +246,150 @@ t.describe("Mention text", function()
       { start = #middle, finish = #draft, text = "@Diseño del menú" },
     }, source.conceal(draft))
     t.eq({}, source.conceal(first:sub(1, -2)))
+  end)
+end)
+
+t.describe("Lua completion popup", function()
+  t.it("renders above the composer, navigates by keys and wheel, accepts by click/Tab/Enter, and dismisses", function(app)
+    app:open("/work")
+    app:draft("/")
+    app:insert()
+    local panes = app:panes(100, 24)
+    local prompt
+    for _, pane in ipairs(panes) do
+      if pane.prompt then prompt = pane break end
+    end
+    assert(prompt)
+    local floats = app:passive_floats(100, 24)
+    t.eq(1, #floats)
+    local menu = floats[1]
+    t.eq(prompt.bounds.x, menu.x)
+    t.eq(prompt.bounds.width, menu.width)
+    assert(menu.y + menu.height - 1 == prompt.bounds.y)
+    assert(not table.concat(menu.rows, "\n"):find("▌", 1, true))
+    assert(menu.rows[#menu.rows]:find("1/", 1, true))
+    assert(menu.rows[#menu.rows]:find("Tab complete", 1, true))
+
+    app:input_key("<Down>")
+    app:panes(100, 24)
+    local down = app:passive_floats(100, 24)[1]
+    assert(down.rows[#down.rows]:find("2/", 1, true))
+
+    app:input_key("<C-n>")
+    app:panes(100, 24)
+    local ctrl_n = app:passive_floats(100, 24)[1]
+    assert(ctrl_n.rows[#ctrl_n.rows]:find("3/", 1, true))
+
+    app:input_key("<C-p>")
+    app:panes(100, 24)
+    local ctrl_p = app:passive_floats(100, 24)[1]
+    assert(ctrl_p.rows[#ctrl_p.rows]:find("2/", 1, true))
+
+    app:scroll_passive(1, 1, -1)
+    app:panes(100, 24)
+    local scrolled = app:passive_floats(100, 24)[1]
+    assert(scrolled.rows[#scrolled.rows]:find("1/", 1, true))
+
+    app:click_passive(1, 1, 1)
+    t.eq("/side ", app:draft_text())
+    app:panes(100, 24)
+    t.eq(0, #app:passive_floats(100, 24))
+
+    app:draft("/se")
+    app:panes(100, 24)
+    app:passive_floats(100, 24)
+    app:input_key("<Down>")
+    app:panes(100, 24)
+    app:passive_floats(100, 24)
+    app:input_key("<Up>")
+    app:panes(100, 24)
+    app:passive_floats(100, 24)
+    app:input_key("<CR>")
+    t.eq("/set ", app:draft_text())
+
+    app:draft("/si")
+    app:panes(100, 24)
+    t.eq(1, #app:passive_floats(100, 24))
+    app:normal()
+    t.eq(0, #app:passive_floats(100, 24))
+  end)
+
+  t.it("shows an empty-result hint in the margin and adapts hints to narrow widths", function(app)
+    table.insert(require("naive.defaults.completion").sources, {
+      name = "empty-hint", trigger = "!",
+      complete = function() return {}, "Searching…" end,
+    })
+    app:open("/work")
+    app:draft("Find !")
+    app:insert()
+    app:panes(90, 24)
+    local floats = app:passive_floats(90, 24)
+    t.eq(1, #floats)
+    t.eq(0, #floats[1].clickable)
+    t.eq({ "Searching…" }, floats[1].rows)
+    app:normal()
+    t.eq(0, #app:passive_floats(90, 24))
+
+    app:draft("/")
+    app:insert()
+    app:panes(40, 14)
+    local narrow = app:passive_floats(40, 14)[1]
+    assert(narrow and narrow.width <= 40)
+    assert(narrow.rows[#narrow.rows]:find("1/", 1, true))
+  end)
+
+  t.it("lets a custom input attach and close an independent completion menu", function(app)
+    local ui = require("naive.ui")
+    local menu = ui.completion.new({ max_rows = 3 })
+    local submitted
+    ui.root(function(ctx)
+      local key = "custom-input"
+      local attached = menu:attach {
+        key = key,
+        text = ctx.draft_text,
+        active = ctx.active ~= nil,
+        complete = function(text)
+          if text:sub(1, 1) == ":" and not text:find(" ", 1, true) then
+            return {
+              { text = ":alpha ", label = ":alpha", detail = "First" },
+              { text = ":beta ", label = ":beta", detail = "Second" },
+            }
+          end
+          return {}
+        end,
+        on_accept = function(text) naive.sessions.set_draft(ctx.active, text, { undo = true }) end,
+        on_submit = function(text) submitted = text end,
+      }
+      return ui.column {
+        ui.text("Body"),
+        ui.input {
+          key = key,
+          buffer = ctx.draft,
+          vim = true,
+          height = 4,
+          margin_top = 1,
+          insert_keys = attached.insert_keys,
+          on_submit = attached.on_submit,
+        },
+      }
+    end)
+    app:open("/work")
+    app:draft(":")
+    app:insert()
+    app:panes(60, 16)
+    local floats = app:passive_floats(60, 16)
+    t.eq(1, #floats)
+    assert(floats[1].rows[1]:find(":alpha", 1, true))
+    assert(floats[1].rows[2]:find(":beta", 1, true))
+    app:input_key("<Down>")
+    app:input_key("<Tab>")
+    t.eq(":beta ", app:draft_text())
+    app:panes(60, 16)
+    app:input_key("<CR>")
+    t.eq(":beta ", submitted)
+    menu:close()
+    app:draft(":")
+    app:panes(60, 16)
+    t.eq(0, #app:passive_floats(60, 16))
   end)
 end)
