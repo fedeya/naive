@@ -6,8 +6,8 @@ pub use search::SearchReader;
 mod sync;
 use super::{Store, blobs};
 use naive_core::{
-    ConversationRef, HistoricalTurn, HistoryCursor, ItemInfo, ItemSnapshot, ItemStatus, Origin,
-    Outcome, RunId, Session, SessionId, SessionLocks, Status, StoredPage, Turn, Uuid,
+    ConversationRef, HistoricalTurn, HistoryCursor, ItemInfo, ItemSnapshot, ItemStatus, LastResult,
+    Origin, Outcome, RunId, Session, SessionId, SessionLocks, Status, StoredPage, Turn, Uuid,
 };
 use sqlx::{Connection, Error, Result, SqliteConnection};
 use std::{
@@ -16,7 +16,7 @@ use std::{
 };
 pub use sync::*;
 
-fn now() -> i64 {
+fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -63,6 +63,7 @@ pub struct Boundary {
     uuid: Uuid,
     conversation: ConversationRef,
     turn: Turn,
+    /// Unix milliseconds, as stored in turns.started_at and turns.finished_at.
     at: Option<i64>,
 }
 
@@ -77,7 +78,7 @@ impl Boundary {
     }
 
     pub fn timestamp_micros(&self) -> i64 {
-        self.at.unwrap_or_else(now) * 1000
+        self.at.unwrap_or_else(now_millis) * 1000
     }
 
     pub fn capture(session: &Session) -> Option<Self> {
@@ -90,9 +91,9 @@ impl Boundary {
         }
         Some(Self {
             uuid: session.uuid,
-            conversation: session.conversation.clone()?,
+            conversation: session.meta.conversation.clone()?,
             turn: turn.clone(),
-            at: Some(now()),
+            at: Some(now_millis()),
         })
     }
 }
@@ -188,14 +189,7 @@ pub(crate) async fn prepare(
                             data_blob,
                             item_id: item.id,
                             kind: item.info.kind,
-                            status: match item.info.status {
-                                ItemStatus::Completed => "completed",
-                                ItemStatus::Running => "running",
-                                ItemStatus::Interrupted => "interrupted",
-                                ItemStatus::Failed => "failed",
-                                ItemStatus::Declined => "declined",
-                            }
-                            .into(),
+                            status: item.info.status.as_str().into(),
                             title: item.info.title,
                             data_json,
                             text_bytes: item.text.len() as i64,
@@ -311,10 +305,11 @@ impl Prepared {
         let Status::Finished(outcome) = turn.status else {
             return Ok(());
         };
-        let (status, error) = match outcome {
-            Outcome::Completed => ("completed", None),
-            Outcome::Interrupted => ("interrupted", None),
-            Outcome::Failed(e) => ("failed", Some(e)),
+        let status = LastResult::from(&outcome).as_str();
+        let error = if let Outcome::Failed(e) = outcome {
+            Some(e)
+        } else {
+            None
         };
         sqlx::query(
             "UPDATE turns SET status=?,error=?,native_turn_id=coalesce(?,native_turn_id),finished_at=?,duration_ms=? WHERE id=?",
@@ -346,7 +341,7 @@ impl Prepared {
             .bind(&hash)
             .bind(kind)
             .bind(bytes)
-            .bind(now())
+            .bind(now_millis())
             .execute(&mut *db)
             .await?;
             sqlx::query("INSERT INTO turn_blobs(turn_id,hash) VALUES(?,?) ON CONFLICT DO NOTHING")
@@ -399,16 +394,10 @@ struct Row {
 
 impl StoredItem {
     fn restore(self, dir: &Path) -> Result<ItemSnapshot> {
-        let status = match self.status.as_str() {
-            "completed" => ItemStatus::Completed,
-            "running" => ItemStatus::Running,
-            "interrupted" => ItemStatus::Interrupted,
-            "failed" => ItemStatus::Failed,
-            "declined" => ItemStatus::Declined,
-            _ => return Err(Error::Decode("Unknown item status".into())),
-        };
+        let status = ItemStatus::parse(&self.status)
+            .ok_or_else(|| Error::Decode("Unknown item status".into()))?;
         let data = if let Some(hash) = self.data_blob {
-            match blobs::payload(dir, &hash, 64 << 20) {
+            match blobs::payload(dir, &hash, blobs::MAX_DATA) {
                 Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
                     .map(Into::into)
                     .map_err(decode)?,
@@ -593,16 +582,16 @@ impl Store {
         let turns = tokio::task::spawn_blocking(move || {
             if let Some(media) = media {
                 for hash in graphics {
-                    if let Ok(bytes) = blobs::payload(&dir, &hash, 64 << 20) {
+                    if let Ok(bytes) = blobs::payload(&dir, &hash, blobs::MAX_DATA) {
                         let _ = (media.restore)(&bytes);
                     }
                 }
             }
             let mut turns = Vec::new();
             for (row, items) in data {
-                let outcome = match row.status.as_str() {
-                    "completed" => Outcome::Completed,
-                    "interrupted" => Outcome::Interrupted,
+                let outcome = match LastResult::parse(&row.status) {
+                    Some(LastResult::Completed) => Outcome::Completed,
+                    Some(LastResult::Interrupted) => Outcome::Interrupted,
                     _ => Outcome::Failed(row.error.unwrap_or_default()),
                 };
                 let origin = row
@@ -805,7 +794,7 @@ impl Orphan {
             uuid,
             conversation: self.conversation,
             turn: self.turn,
-            at: Some(now()),
+            at: Some(now_millis()),
         }
     }
 }

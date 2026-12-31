@@ -120,7 +120,7 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
         app.panels
             .get(one)
             .unwrap()
-            .list
+            .list()
             .as_ref()
             .unwrap()
             .cursor
@@ -128,14 +128,14 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
         Some(&key)
     );
     assert_eq!(
-        app.panels.get(two).unwrap().list.as_ref().unwrap().cursor,
+        app.panels.get(two).unwrap().list().unwrap().cursor,
         Some(first)
     );
     run(&mut runtime, &mut app, Command::Activate(one, Some(key)));
     assert_eq!(notification(&runtime).as_deref(), Some("one string"));
     assert_eq!(app.panel(), two);
     assert_eq!(
-        app.panels.get(two).unwrap().list.as_ref().unwrap().cursor,
+        app.panels.get(two).unwrap().list().unwrap().cursor,
         Some(second)
     );
 }
@@ -1698,7 +1698,7 @@ fn list_keys_are_local_and_can_move_the_cursor_by_id() {
         app.panels
             .get(panel)
             .unwrap()
-            .list
+            .list()
             .as_ref()
             .unwrap()
             .cursor
@@ -1835,7 +1835,7 @@ fn terminal_tab_exit(floating: bool, bundled: bool) {
     run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
     rt.compose(&mut app, 130, 25);
     let list = app.panel();
-    assert!(app.panels.get(list).unwrap().list.is_some());
+    assert!(app.panels.get(list).unwrap().list().is_some());
     let owner = app.panels.owner(list);
     if floating {
         run(&mut rt, &mut app, leader_callback(&config.keymap, 'F'));
@@ -2370,7 +2370,7 @@ fn check_report_restart(replace_home: bool) {
             .unwrap();
     }
     assert_eq!(app.notice(), None);
-    assert!(app.panels.get(app.panel()).unwrap().list.is_some());
+    assert!(app.panels.get(app.panel()).unwrap().list().is_some());
 }
 
 #[test]
@@ -3101,7 +3101,7 @@ fn a_later_strip_moves_to_the_last_one_when_its_image_shrinks() {
                 panes = runtime.compose(&mut app, 40, 8);
             }
         }
-        let cursor = app.panels.get(panel).unwrap().list.as_ref().unwrap();
+        let cursor = app.panels.get(panel).unwrap().list().unwrap();
         let cursor = cursor.cursor.clone().unwrap();
         let rows = &panes[0].document().unwrap().rows;
         let at = rows.iter().find(|r| r.key == cursor).unwrap();

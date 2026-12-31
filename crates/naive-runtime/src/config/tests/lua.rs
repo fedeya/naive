@@ -228,37 +228,28 @@ impl UserData for TestApp {
             } else {
                 keys.as_str()
             };
-            let expanded = rest.replace("<leader>", &this.app.keymap.leader().to_string());
-            let mut rem = expanded.as_str();
-            while let Some(ch) = rem.chars().next() {
+            let expanded = rest
+                .replace('\t', "<Tab>")
+                .replace("<leader>", &this.app.keymap.leader().to_string());
+            for token in naive_client::parse_keys(&expanded).map_err(Error::runtime)? {
                 if binding.is_some() {
                     return Err(Error::runtime("feed expects one mapping"));
                 }
                 let resolve = |action| match action {
                     Binding::Callback(id) => Some(Command::Callback(id)),
                     Binding::Alternate => Some(Command::Alternate),
-                    Binding::Pick => Some(Command::Pick),
-                    Binding::NewSession => Some(Command::NewSession),
                     Binding::Quit => Some(Command::Quit),
                     _ => None,
                 };
-                if !pending.is_global()
-                    && ch == '<'
-                    && let Some(end) = rem.find('>')
-                    && let Some(ctrl) = Keymap::control_chord(&rem[..=end])
-                {
-                    binding = pending
-                        .push_control(&this.app.keymap, ctrl)
-                        .and_then(resolve);
-                    rem = &rem[end + 1..];
-                } else {
-                    binding = if pending.is_global() {
-                        pending.push(&this.app.keymap, ch).and_then(resolve)
-                    } else {
+                binding = match naive_client::Key::canonical(token) {
+                    naive_client::Key::Char(ch) if !pending.is_global() => {
                         pending.push_for(&this.app, ch, resolve)
-                    };
-                    rem = &rem[ch.len_utf8()..];
-                }
+                    }
+                    naive_client::Key::Ctrl(ch) => {
+                        pending.push_control(&this.app.keymap, ch).and_then(resolve)
+                    }
+                    key => pending.push_key(&this.app.keymap, key).and_then(resolve),
+                };
                 if binding.is_none() && pending.prefix().is_empty() {
                     return Err(Error::runtime(format!("unknown mapping: {keys}")));
                 }
@@ -592,7 +583,7 @@ impl UserData for TestApp {
                     row.set("rows", shown)?;
                 }
                 if let Some(panel) = this.app.panels.get(pane.id) {
-                    row.set("lines", panel.lines.as_deref())?;
+                    row.set("lines", panel.lines())?;
                 }
                 if let Some(input) = pane.input() {
                     row.set("vim", input.vim)?;
@@ -628,7 +619,7 @@ impl UserData for TestApp {
                 .app
                 .panels
                 .iter()
-                .find(|(_, p)| p.local_key() == Some(&key) && p.list.is_some())
+                .find(|(_, p)| p.local_key() == Some(&key) && p.list().is_some())
                 .map(|(id, _)| id)
                 .ok_or_else(|| Error::runtime(format!("missing document: {key}")))?;
             this.dispatch(Command::FocusPanel(panel))?;

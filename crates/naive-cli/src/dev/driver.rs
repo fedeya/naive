@@ -386,7 +386,7 @@ impl Preview {
             .iter()
             .filter_map(|&(id, rect)| {
                 let panel = app.panels.get(id)?;
-                let resource = match &panel.input {
+                let resource = match &panel.input() {
                     Some(InputBuffer::Draft(session)) => Some(ResourceId::Draft(*session)),
                     _ => app.panels.window(app.panels.owner(id)).map(|v| v.resource),
                 };

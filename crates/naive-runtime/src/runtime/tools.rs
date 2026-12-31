@@ -168,16 +168,16 @@ impl Runtime {
                 return true;
             }
             if load.older_revision.is_some() {
-                !session.loading_older
+                !session.pagination.loading_older
             } else {
-                session.history != History::Loading
+                session.pagination.history != History::Loading
             }
         })?;
         let mut load = self.loads.remove(index);
         let session = &app.sessions()[load.session.index()];
         let args = load.older_revision.map(|before| {
             (
-                session.history_revision != before && !session.older_failed,
+                session.history_revision != before && !session.pagination.older_failed,
                 session.has_older(),
             )
         });

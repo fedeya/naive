@@ -84,7 +84,10 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
     .unwrap();
     assert_eq!(options[0].choices[0].id, "stub");
     let session = ws.get(id).unwrap();
-    assert_eq!(session.conversation.as_ref().unwrap().provider, "localtest");
+    assert_eq!(
+        session.meta.conversation.as_ref().unwrap().provider,
+        "localtest"
+    );
     let turn = session.latest().unwrap();
     assert_eq!(turn.status, Status::Finished(Outcome::Completed));
     assert_eq!(turn.items[0].text, "streamed");
@@ -125,7 +128,7 @@ async fn unknown_and_mismatched_providers_never_receive_saved_threads() {
         ));
         assert!(ws.apply(*event));
         assert!(matches!(
-            ws.get(session).unwrap().history,
+            ws.get(session).unwrap().pagination.history,
             History::Failed(_)
         ));
         assert_eq!(ws.get(session).unwrap().draft, "draft");

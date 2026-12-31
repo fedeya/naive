@@ -106,9 +106,9 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     assert_eq!(options.len(), 3);
 
     app.open("/b".into());
-    assert!(app.current().unwrap().options.is_empty());
+    assert!(app.current().unwrap().meta.options.is_empty());
     assert_eq!(selected_options(&app), ["large", "low", "workspace"]);
-    assert_eq!(app.sessions()[first.index()].options.len(), 2);
+    assert_eq!(app.sessions()[first.index()].meta.options.len(), 2);
     let mut unlisted = App::default();
     unlisted.default_backend = "codex".into();
     unlisted.option_defaults = config.backends.options;
@@ -133,7 +133,7 @@ fn one_callback_can_set_several_options() {
     let update = rt.update(&mut app, Msg::Command(window_key(&config.keymap, " ac")));
     assert!(update.persist);
     assert_eq!(app.notice(), None);
-    let chosen = &app.current().unwrap().options;
+    let chosen = &app.current().unwrap().meta.options;
     assert_eq!(chosen["model"], "small");
     assert_eq!(chosen["reasoning"], "high");
 }
@@ -290,7 +290,7 @@ fn command_line_completes_settings_and_applies_only_on_enter() {
     press(&mut rt, &mut app, "<Down>");
     press(&mut rt, &mut app, "<Tab>");
     assert_eq!(app.float().unwrap().text, "set model=small");
-    assert!(app.current().unwrap().options.is_empty());
+    assert!(app.current().unwrap().meta.options.is_empty());
     press(&mut rt, &mut app, "<CR>");
     assert!(app.float().is_none());
 
@@ -564,7 +564,7 @@ fn changed_catalog_rejects_the_whole_selection_before_switch_or_creation() {
         }
         assert_eq!(app.sessions().len(), 1);
         assert_eq!(app.backend(app.current().unwrap().id), "codex");
-        assert!(app.current().unwrap().options.is_empty());
+        assert!(app.current().unwrap().meta.options.is_empty());
         assert_eq!(app.notice(), Some("These options are no longer available"));
     }
 }

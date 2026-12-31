@@ -720,7 +720,10 @@ mod tests {
                 storage_failed: false,
                 version: naive_protocol::VERSION,
                 daemon_id: Uuid::now_v7(),
-                capabilities: vec!["remote".into()],
+                capabilities: naive_protocol::WorkspaceCapabilities {
+                    remote: true,
+                    ..Default::default()
+                },
             };
             pool.mount(id, welcome, &mut app, &mut runtime, &mut tui)
                 .unwrap();

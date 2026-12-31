@@ -1,5 +1,6 @@
 use super::*;
 use naive_client::{Bounds, Change, ItemStatus, LastResult, Outcome, TerminalSplit};
+use naive_core::WorkspaceCommand as W;
 use naive_runtime::Role;
 
 struct Viewer {
@@ -341,6 +342,7 @@ async fn switching_unsaved_backends_obeys_the_client_retention_decision() {
             daemon
                 .current()
                 .unwrap()
+                .meta
                 .options
                 .get("model")
                 .map(String::as_str),
@@ -626,11 +628,12 @@ fn a_snapshot_preserves_only_the_submitters_draft_on_checkout_failure() {
     let local = author.summary(&daemon);
     author.app.submit_shared(local, "pending".into(), None);
     author.sync();
-    let C::Submit {
+    let C::Session(W::Submit {
         session,
         text,
         origin,
-    } = author.request()
+        ..
+    }) = author.request()
     else {
         panic!()
     };
@@ -672,9 +675,9 @@ fn a_direct_submission_sends_one_request_even_with_the_agent_effect() {
         .unwrap();
     viewer.sync();
     let uuid = viewer.app.current().unwrap().uuid;
-    assert!(matches!(viewer.request(), C::CreateSession { uuid: Some(u), .. } if u == uuid));
+    assert!(matches!(viewer.request(), C::Session(W::CreateSession { uuid: u, .. }) if u == uuid));
     assert!(
-        matches!(viewer.request(), C::Submit { session, text, .. } if session == uuid && text == "send once")
+        matches!(viewer.request(), C::Session(W::Submit { session, text, .. }) if session == uuid && text == "send once")
     );
     assert!(matches!(viewer.request(), C::SetFocus { session: Some(u) } if u == uuid));
     assert!(matches!(viewer.request(), C::SubscribeSession { session, .. } if session == uuid));
@@ -701,14 +704,17 @@ fn a_focused_completion_acknowledges_the_daemon_timestamp_once() {
     viewer.sync();
     assert!(viewer.requests.is_empty());
     let mut summary = SessionSummary::from_session(daemon.workspace(), daemon.current().unwrap());
-    summary.status = naive_protocol::SessionStatus::Completed;
-    summary.completed_at = 123456;
-    summary.unread = true;
+    summary.active_turn = None;
+    summary.summary.result = Some(naive_core::LastResult::Completed);
+    summary.summary.completed_at = 123456;
+    summary.summary.read_at = 0;
     viewer.receive(E::SessionUpdated(Box::new(summary)));
     assert!(viewer.app.take_workspace_commands().is_empty());
     viewer.sync();
     viewer.sync();
-    assert!(matches!(viewer.request(), C::MarkRead {session:uuid,through:123456} if uuid==session));
+    assert!(
+        matches!(viewer.request(), C::Session(W::MarkRead {session:uuid,completed_at:123456}) if uuid==session)
+    );
     assert!(viewer.requests.is_empty());
 }
 
@@ -762,11 +768,11 @@ fn edits_and_terminal_batches_share_one_request_window() {
         match (id, request) {
             (
                 1..=200,
-                C::SetLink {
+                C::Session(W::SetLink {
                     session,
                     key,
                     value,
-                },
+                }),
             ) => {
                 assert_eq!(session, uuid);
                 assert_eq!(key, format!("link-{}", id - 1));
@@ -814,12 +820,14 @@ fn plugin_frames_follow_queued_edits_without_consuming_request_slots() {
     assert!(viewer.app.set_link(id, "last".into(), Some("open".into())));
     viewer.sync();
     for i in 0..REQUEST_WINDOW {
-        assert!(matches!(viewer.request(), C::SetLink { key, .. } if key == i.to_string()));
+        assert!(
+            matches!(viewer.request(), C::Session(W::SetLink { key, .. }) if key == i.to_string())
+        );
     }
     assert!(viewer.requests.is_empty());
     viewer.client.acknowledge(1).unwrap();
     assert!(
-        matches!(viewer.request(), C::SetLink { key, .. } if key == REQUEST_WINDOW.to_string())
+        matches!(viewer.request(), C::Session(W::SetLink { key, .. }) if key == REQUEST_WINDOW.to_string())
     );
     for expected in ["edited", "ready"] {
         let bytes = viewer.requests.try_recv().unwrap();
@@ -830,7 +838,7 @@ fn plugin_frames_follow_queued_edits_without_consuming_request_slots() {
     }
     assert!(viewer.requests.is_empty());
     viewer.client.acknowledge(2).unwrap();
-    assert!(matches!(viewer.request(), C::SetLink { key, .. } if key == "last"));
+    assert!(matches!(viewer.request(), C::Session(W::SetLink { key, .. }) if key == "last"));
 }
 
 #[test]
@@ -862,4 +870,79 @@ fn terminal_close_uses_wire_id_and_waits_for_exit() {
     });
     assert!(v.app.terminals().is_empty());
     assert_eq!(v.app.terminal_windows().count(), 0);
+}
+
+#[test]
+fn active_turn_and_setup_preserve_prior_result_and_read_watermark() {
+    let (daemon, _) = running();
+    let mut viewer = Viewer::new();
+    let mut summary = SessionSummary::from_session(daemon.workspace(), daemon.current().unwrap());
+    summary.summary = naive_core::Summary {
+        completed_at: 400,
+        read_at: 321,
+        result: Some(naive_core::LastResult::Interrupted),
+    };
+    let expected = summary.summary;
+    let id = viewer.client.summary(&mut viewer.app, summary.clone());
+    assert_eq!(viewer.app.sessions()[id.index()].summary, expected);
+    assert_eq!(
+        viewer.app.sessions()[id.index()].advertised,
+        Some(naive_core::AdvertisedTurn::Running)
+    );
+    let setup = Some(naive_core::Setup::Running {
+        since: std::time::UNIX_EPOCH,
+        step: Some("fetch".into()),
+    });
+    summary.active_turn = None;
+    summary.setup = setup.clone();
+    viewer.client.summary(&mut viewer.app, summary);
+    assert_eq!(viewer.app.sessions()[id.index()].setup, setup);
+    assert_eq!(viewer.app.sessions()[id.index()].summary, expected);
+}
+
+#[test]
+fn advertised_turn_takes_precedence_over_prior_result_in_lua() {
+    use naive_core::AdvertisedTurn;
+    let (daemon, _) = running();
+    let mut viewer = Viewer::new();
+    let mut summary = SessionSummary::from_session(daemon.workspace(), daemon.current().unwrap());
+    summary.summary = naive_core::Summary {
+        completed_at: 400,
+        read_at: 400,
+        result: Some(LastResult::Completed),
+    };
+    let mut observed = Vec::new();
+    for (turn, read_at) in [
+        (Some(AdvertisedTurn::NeedsInput), 400),
+        (Some(AdvertisedTurn::Running), 321),
+        (None, 321),
+    ] {
+        summary.active_turn = turn;
+        summary.summary.read_at = read_at;
+        let id = viewer.client.summary(&mut viewer.app, summary.clone());
+        assert!(viewer.app.sessions()[id.index()].active_turn().is_none());
+        viewer.runtime.projection_changed();
+        let (_, flags) = viewer
+            .runtime
+            .run_action(
+                &mut viewer.app,
+                "naive.eval",
+                "run",
+                &format!(
+                    r#"local s = naive.sessions.list({{id={}}})[1]
+            return s.finished, s.unread, require("naive.sessions").blocked(s)"#,
+                    id.index() + 1
+                ),
+            )
+            .unwrap();
+        observed.push(flags);
+    }
+    assert_eq!(
+        observed,
+        [
+            "false\tfalse\ttrue",
+            "false\tfalse\tfalse",
+            "true\ttrue\tfalse"
+        ]
+    );
 }

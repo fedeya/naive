@@ -15,7 +15,7 @@ const INIT: &str = r#"
     naive.pack.add("naive.epic", { item_chars = 120 })
     naive.pack.add("naive.worktrees")
     naive.keymap.set("n", "<leader>x", naive.windows.zoom)
-    naive.keymap.set("n", "<leader>f", "<Cmd>projects.pick<CR>")
+    naive.keymap.set("n", "<leader>f", "<Cmd>normal<CR>")
     naive.keymap.set("n", "Z", "V")
     naive.keymap.set({"n","x"}, "m", function(ctx) return ctx:operator(function() end) end)
     naive.commands.add("hello", function() naive.notify("Hello") end, { desc = "Greet" })
@@ -196,7 +196,7 @@ fn one_init_file_loads_in_every_role() {
         });
         side.lua("close_float()");
         side.lua("assert(require('naive.epic').is_enabled() and require('naive.worktrees').is_enabled())");
-        let hint = side.app.keymap.hint(Binding::Pick);
+        let hint = side.app.keymap.hint(Binding::Normal);
         assert_eq!(hint == Some(",f"), role.has_client(), "{hint:?}");
     }
 }

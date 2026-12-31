@@ -329,7 +329,7 @@ impl Runtime {
                 let Some(handler) = self.scene.input_handler(panel, action) else {
                     return Ok(Effect::None);
                 };
-                let Some(buffer) = app.panels.get(panel).and_then(|p| p.input.as_ref()) else {
+                let Some(buffer) = app.panels.get(panel).and_then(|p| p.input()) else {
                     return Ok(Effect::None);
                 };
                 let id = match buffer {

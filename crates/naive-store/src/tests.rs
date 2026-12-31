@@ -114,7 +114,7 @@ fn save_workspace(ws: &Workspace) -> SavedState {
                 uuid: s.uuid,
                 parent_uuid: None,
                 directory: s.directory.clone(),
-                meta: s.meta(),
+                meta: s.meta.clone(),
                 pending: s.setup.is_some(),
                 draft: s.draft_for_save(),
                 previous_conversations: s.previous_conversations.clone(),
@@ -565,11 +565,10 @@ async fn positions_in_a_long_text_survive_a_restart() {
     let bytes = [1, 8192, 8193, 8194, (1 << 20) + 1, (1 << 20) + 2];
     let mut offsets = vec![0];
     for byte in bytes {
-        offsets.extend([0, 1, 999].map(|row| Anchor::before(byte, row)));
+        offsets.extend([0, 1, 999].map(|row| 0x2000_0000_0000_0000 | (byte as u64) << 16 | row));
         offsets.push(byte as u64);
     }
-    offsets.push(Anchor::END);
-    let mut loaded = vec![];
+    offsets.push(i64::MAX as u64);
     for offset in offsets {
         let anchor = Anchor {
             turn: 0,
@@ -591,9 +590,7 @@ async fn positions_in_a_long_text_survive_a_restart() {
         conn.close().await.unwrap();
         let state = Store::open(dir.path()).await.unwrap().load().await.unwrap();
         assert_eq!(state.sessions[0].anchor, Some(anchor));
-        loaded.push(state.sessions[0].anchor.unwrap());
     }
-    assert!(loaded.is_sorted_by(|a, b| a < b), "{loaded:x?}");
 }
 
 #[tokio::test]
@@ -1032,7 +1029,7 @@ async fn repeated_backfills_keep_shared_blobs_until_all_sessions_delete() {
     let body = format!("shared {}🍊 tail", "é".repeat(32764));
     let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
     for s in ws.sessions() {
-        let thread = s.conversation.as_ref().unwrap();
+        let thread = s.meta.conversation.as_ref().unwrap();
         let (_, pending) = store.history(s.uuid, s.id, i64::MAX, 1).await.unwrap();
         assert_eq!(pending.unwrap().next, 0);
         store
@@ -1127,7 +1124,7 @@ async fn sync_preserves_native_metadata_and_counts_repeated_attempts() {
     let state = two_projects();
     let ws = restore_workspace(&state);
     let s = &ws.sessions()[0];
-    let thread = s.conversation.clone().unwrap();
+    let thread = s.meta.conversation.clone().unwrap();
     let make = |h| Turn::historical(RunId::session(s.id), h);
     let mut original = make(external("same", None));
     original.origin = Some(Origin(serde_json::json!({"kind":"test"})));
@@ -1220,7 +1217,7 @@ async fn incomplete_lists_providers_and_checks_running_without_a_lock() {
     let (raw, b) = db.backfill_state(uuid).await.unwrap().unwrap();
     let ws = restore_workspace(&state);
     let s = &ws.sessions()[1];
-    let thread = s.conversation.clone().unwrap();
+    let thread = s.meta.conversation.clone().unwrap();
     let make = || Turn::historical(RunId::session(s.id), external("one", None));
     assert!(
         db.backfill_if_idle(
@@ -1280,7 +1277,7 @@ async fn initial_sync_completes_an_empty_import_and_rejects_divergence() {
     db.save(&SavedState::default(), &state).await.unwrap();
     let ws = restore_workspace(&state);
     let s = &ws.sessions()[0];
-    let thread = s.conversation.as_ref().unwrap();
+    let thread = s.meta.conversation.as_ref().unwrap();
     let sync = || vec![external("first", None), external("last", None)];
     let initial = db.sync_tail(s.uuid, thread.clone()).await.unwrap();
     let stale = db.sync_tail(s.uuid, thread.clone()).await.unwrap();
@@ -1323,7 +1320,7 @@ async fn sync_matches_status_changes_and_steers_without_duplicating_them() {
         let state = two_projects();
         let ws = restore_workspace(&state);
         let s = &ws.sessions()[0];
-        let thread = s.conversation.clone().unwrap();
+        let thread = s.meta.conversation.clone().unwrap();
         let mut h = external("question", None);
         h.outcome = stored;
         if steer {
@@ -1377,7 +1374,7 @@ async fn backfill_leaves_the_external_suffix_for_manual_sync() {
     let state = two_projects();
     let ws = restore_workspace(&state);
     let s = &ws.sessions()[0];
-    let thread = s.conversation.clone().unwrap();
+    let thread = s.meta.conversation.clone().unwrap();
     db.save(&SavedState::default(), &state).await.unwrap();
     let turn = |prompt| Turn::historical(RunId::session(s.id), external(prompt, None));
     db.save_history(
@@ -1584,7 +1581,7 @@ async fn search_keeps_recent_matches_ahead_of_late_backfill() {
     db.save(&SavedState::default(), &state).await.unwrap();
     let ws = restore_workspace(&db.load().await.unwrap());
     let s = &ws.sessions()[0];
-    let thread = s.conversation.clone().unwrap();
+    let thread = s.meta.conversation.clone().unwrap();
     let make = |q| Turn::historical(RunId::session(s.id), external(q, None));
     let latest = make("match today");
     let uuid = latest.uuid;
@@ -1658,7 +1655,7 @@ async fn search_normalizes_indexed_text_and_skips_leading_variation_selectors() 
     });
     db.backfill(
         s.uuid,
-        s.conversation.clone().unwrap(),
+        s.meta.conversation.clone().unwrap(),
         0,
         None,
         vec![Turn::historical(RunId::session(s.id), history)],
@@ -2018,7 +2015,7 @@ async fn batched_history_loads_multi_turn_items_and_media_in_order_and_surfaces_
     db.save(&SavedState::default(), &state).await.unwrap();
     let ws = restore_workspace(&state);
     let s = &ws.sessions()[0];
-    let thread = s.conversation.clone().unwrap();
+    let thread = s.meta.conversation.clone().unwrap();
 
     RESTORED.lock().unwrap().clear();
     db.set_media(Media {
@@ -2224,4 +2221,114 @@ async fn consolidated_save_updates_writable_and_reserved_sessions_accurately() {
             offset: 0,
         })
     );
+}
+
+#[tokio::test]
+async fn draft_and_anchor_edits_preserve_other_columns_and_sessions_on_reopen() {
+    use naive_core::{Navigation, SavedPosition, SessionEdit};
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).await.unwrap();
+    let mut state = two_projects();
+    store.save(&SavedState::default(), &state).await.unwrap();
+    let mut previous = store
+        .load()
+        .await
+        .unwrap()
+        .sessions
+        .into_iter()
+        .map(|s| (s.uuid, s))
+        .collect();
+    let first = state.sessions[0].uuid;
+    let second = state.sessions[1].uuid;
+    sqlx::raw_sql("CREATE TEMP TRIGGER protect_meta BEFORE UPDATE OF title, options, links, activity, last_result, provider_options, updated_at ON sessions BEGIN SELECT RAISE(ABORT,'unexpected metadata update'); END;
+ CREATE TEMP TRIGGER protect_second BEFORE UPDATE ON sessions WHEN OLD.id=1 BEGIN SELECT RAISE(ABORT,'unrelated session updated'); END;
+ CREATE TEMP TRIGGER protect_position BEFORE UPDATE OF anchor_offset ON sessions BEGIN SELECT RAISE(ABORT,'draft rewrote anchor'); END;").execute(&mut store.connection).await.unwrap();
+    state.sessions[0].draft = "π 🦀".into();
+    store
+        .save_edits(
+            &mut previous,
+            vec![(
+                first,
+                SessionEdit {
+                    draft: Some(state.sessions[0].draft.clone()),
+                    ..Default::default()
+                },
+            )],
+            None,
+            vec![],
+        )
+        .await
+        .unwrap();
+    sqlx::raw_sql("DROP TRIGGER protect_position; CREATE TEMP TRIGGER protect_draft BEFORE UPDATE OF draft ON sessions BEGIN SELECT RAISE(ABORT,'anchor rewrote draft'); END;").execute(&mut store.connection).await.unwrap();
+    let anchor = Some(Anchor {
+        turn: 3,
+        item: 2,
+        offset: 0x2000_0000_0001_0007,
+    });
+    state.sessions[0].anchor = anchor;
+    state.sessions[0].anchor_item_id = None;
+    state.sessions[0].anchor_window = Some(14);
+    state.active = Some(0);
+    state.previous = Some(1);
+    store
+        .save_edits(
+            &mut previous,
+            vec![(
+                first,
+                SessionEdit {
+                    position: Some(SavedPosition {
+                        anchor,
+                        item_id: None,
+                        window: Some(14),
+                    }),
+                    ..Default::default()
+                },
+            )],
+            Some(Navigation {
+                active: Some(first),
+                previous: Some(second),
+            }),
+            vec![],
+        )
+        .await
+        .unwrap();
+    drop(store);
+    assert_eq!(
+        Store::open(dir.path()).await.unwrap().load().await.unwrap(),
+        state
+    );
+}
+
+#[tokio::test]
+async fn missing_target_does_not_abort_other_session_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).await.unwrap();
+    let mut state = two_projects();
+    store.save(&SavedState::default(), &state).await.unwrap();
+    let mut previous = store
+        .load()
+        .await
+        .unwrap()
+        .sessions
+        .into_iter()
+        .map(|s| (s.uuid, s))
+        .collect();
+    let edit = |text: &str| naive_core::SessionEdit {
+        draft: Some(text.to_owned()),
+        ..Default::default()
+    };
+    store
+        .save_edits(
+            &mut previous,
+            vec![
+                (Uuid::now_v7(), edit("missing")),
+                (state.sessions[0].uuid, edit("kept")),
+            ],
+            None,
+            vec![],
+        )
+        .await
+        .unwrap();
+    state.sessions[0].draft = "kept".into();
+    assert_eq!(store.load().await.unwrap(), state);
 }

@@ -55,7 +55,7 @@ pub(super) fn turn_event(app: &App, msg: &Msg) -> Option<(SessionId, SessionEven
             }
             let turn = turn.uuid;
             let session = &app.sessions()[index];
-            let untitled = session.conversation.is_none() && session.title.is_none();
+            let untitled = session.meta.conversation.is_none() && session.meta.title.is_none();
             Some((run.session, SessionEvent::Start { turn, untitled }))
         }
         Change::Requested(request) => {
@@ -205,10 +205,10 @@ fn session_start(
     let data = lua.create_table()?;
     data.set("id", s.id.index() + 1)?;
     data.set("parent", s.parent.map(|p| p.index() + 1))?;
-    data.set("saved", s.conversation.is_some())?;
+    data.set("saved", s.meta.conversation.is_some())?;
     data.set("turns", s.turns.len())?;
     data.set("has_draft", !s.draft.is_empty())?;
-    data.set("backend", s.backend.as_deref())?;
+    data.set("backend", s.meta.backend.as_deref())?;
     match hooks.get::<Function>("enter")?.call::<mlua::Value>(data)? {
         mlua::Value::Boolean(false) => Ok(SessionStart::Idle),
         mlua::Value::Boolean(true) | mlua::Value::Nil => Ok(SessionStart::Connect),

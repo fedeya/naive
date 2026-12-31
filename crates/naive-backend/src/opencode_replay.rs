@@ -290,12 +290,18 @@ fn antigravity_uses_base_models_and_acp_thinking_levels() {
     let prompt = send(&mut ws, output);
     assert_eq!(prompt["method"], "session/prompt");
     assert_eq!(
-        ws.get(id).unwrap().options.get("model").map(String::as_str),
+        ws.get(id)
+            .unwrap()
+            .meta
+            .options
+            .get("model")
+            .map(String::as_str),
         Some("m")
     );
     assert_eq!(
         ws.get(id)
             .unwrap()
+            .meta
             .options
             .get("reasoning")
             .map(String::as_str),
@@ -416,7 +422,7 @@ fn configure_stream_approve_and_cancel() {
     let session = ws.get(id).unwrap();
     assert_eq!(session.latest().unwrap().progress.as_deref(), None);
     assert!(session.steerable());
-    assert_eq!(session.conversation.as_ref().unwrap().native_id, "s");
+    assert_eq!(session.meta.conversation.as_ref().unwrap().native_id, "s");
     assert_eq!(
         prompt["params"]["prompt"],
         json!([{"type":"text","text":"hello"}])
@@ -972,7 +978,7 @@ fn interrupt_before_session_creation_never_sends_the_prompt() {
         .unwrap();
     assert!(apply(&mut ws, output).is_empty());
     let session = ws.get(id).unwrap();
-    assert!(session.conversation.is_none());
+    assert!(session.meta.conversation.is_none());
     assert_eq!(session.draft, "draft");
 }
 
@@ -1163,7 +1169,7 @@ fn native_title_is_bound_to_the_first_prompt_even_if_it_arrives_after_the_turn()
         if !late {
             update(&mut p, &mut ws, title.clone());
             assert_eq!(
-                ws.get(id).unwrap().title.as_deref(),
+                ws.get(id).unwrap().meta.title.as_deref(),
                 Some("Arreglar vistas")
             );
         }
@@ -1185,7 +1191,7 @@ fn native_title_is_bound_to_the_first_prompt_even_if_it_arrives_after_the_turn()
         assert!(ws.get(id).unwrap().active_turn().is_none());
         if late {
             assert_eq!(
-                ws.get(id).unwrap().title.as_deref(),
+                ws.get(id).unwrap().meta.title.as_deref(),
                 Some("Revisá las vistas")
             );
             update(
@@ -1194,13 +1200,13 @@ fn native_title_is_bound_to_the_first_prompt_even_if_it_arrives_after_the_turn()
                 json!({"sessionUpdate":"session_info_update","title":"bad\ntitle"}),
             );
             assert_eq!(
-                ws.get(id).unwrap().title.as_deref(),
+                ws.get(id).unwrap().meta.title.as_deref(),
                 Some("Revisá las vistas")
             );
             update(&mut p, &mut ws, title);
         }
         assert_eq!(
-            ws.get(id).unwrap().title.as_deref(),
+            ws.get(id).unwrap().meta.title.as_deref(),
             Some("Arreglar vistas")
         );
         update(
@@ -1209,7 +1215,7 @@ fn native_title_is_bound_to_the_first_prompt_even_if_it_arrives_after_the_turn()
             json!({"sessionUpdate":"session_info_update","title":"Another title"}),
         );
         assert_eq!(
-            ws.get(id).unwrap().title.as_deref(),
+            ws.get(id).unwrap().meta.title.as_deref(),
             Some("Arreglar vistas")
         );
     }
@@ -2116,7 +2122,7 @@ fn acp_bounds_idle_processes_waiting_for_late_titles_with_close_after() {
     )));
     apply(&mut ws, settled);
     assert_eq!(
-        ws.get(sessions[0]).unwrap().title.as_deref(),
+        ws.get(sessions[0]).unwrap().meta.title.as_deref(),
         Some("Titled")
     );
 }
@@ -2414,6 +2420,7 @@ fn antigravity_preserves_per_model_thinking_levels_and_syncs_config_updates() {
     assert_eq!(
         ws.get(id)
             .unwrap()
+            .meta
             .options
             .get("permissions")
             .map(String::as_str),
@@ -2437,6 +2444,7 @@ fn antigravity_preserves_per_model_thinking_levels_and_syncs_config_updates() {
     assert_eq!(
         ws.get(id)
             .unwrap()
+            .meta
             .options
             .get("permissions")
             .map(String::as_str),
@@ -2484,6 +2492,7 @@ fn antigravity_preserves_per_model_thinking_levels_and_syncs_config_updates() {
     assert_eq!(
         ws.get(id)
             .unwrap()
+            .meta
             .options
             .get("permissions")
             .map(String::as_str),
@@ -2532,7 +2541,7 @@ fn opencode_syncs_session_options_without_overwriting_global_defaults() {
     assert_eq!(specs[2].default, "current");
     let prompt = send(&mut ws, output);
     assert_eq!(prompt["method"], "session/prompt");
-    let options = &ws.get(id).unwrap().options;
+    let options = &ws.get(id).unwrap().meta.options;
     assert_eq!(
         options.get("model").map(String::as_str),
         Some("anthropic/opus")
@@ -2559,7 +2568,12 @@ fn opencode_syncs_session_options_without_overwriting_global_defaults() {
     assert_eq!(spec_ids, ["model", "mode", "permissions"]);
     assert!(apply(&mut ws, update_out).is_empty());
     assert_eq!(
-        ws.get(id).unwrap().options.get("model").map(String::as_str),
+        ws.get(id)
+            .unwrap()
+            .meta
+            .options
+            .get("model")
+            .map(String::as_str),
         Some("anthropic/haiku")
     );
 }
@@ -2592,6 +2606,7 @@ fn antigravity_migrates_legacy_mode_without_overriding_full_access() {
         assert_eq!(
             ws.get(id)
                 .unwrap()
+                .meta
                 .options
                 .get("permissions")
                 .map(String::as_str),
@@ -2634,6 +2649,7 @@ fn antigravity_migrates_legacy_mode_without_overriding_full_access() {
     assert_eq!(
         ws.get(id)
             .unwrap()
+            .meta
             .options
             .get("permissions")
             .map(String::as_str),

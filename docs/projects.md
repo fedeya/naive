@@ -648,7 +648,7 @@ naive.keymap.del("n", "<leader>n", { default = true })
 naive.keymap.set("n", "<leader>c", require("naive.pickers").new_session)
 ```
 
-The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) load before your config. Lua functions retain their local state across invocations. Migrate old command strings to `"<Cmd>projects.pick<CR>"` and `"<Cmd>sessions.new<CR>"`. In text modes, strings specify [key sequences](ui.md#text-mappings). For a custom action, pass a function directly. See [Lua pickers](ui.md#lua-pickers) for examples.
+The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) load before your config. Lua functions retain their local state across invocations. Replace the old `projects.pick` and `sessions.new` commands with callbacks `require("naive.pickers").projects` and `require("naive.pickers").new_session`. For `sessions.previous` and `sessions.next`, pass `require("naive.sessions").previous` and `require("naive.sessions").next` directly. In text modes, strings specify [key sequences](ui.md#text-mappings). For a custom action, pass a function directly. See [Lua pickers](ui.md#lua-pickers) for examples.
 
 The example above moves **New session** to `,c` in normal mode. The global shortcuts `<prefix>n` for a new session and `<prefix>c` for a shell tab stay in place. Omit the deletion to keep `,n` as an alias. The last binding for a command appears in shortcut hints. Setting an identical key in the same layer replaces it. A complete command runs immediately and shadows longer keys in that layer until removed.
 

@@ -348,7 +348,7 @@ impl Runtime {
                 let Some(panel) = id.and_then(|id| panels.get(id)) else {
                     return Ok(None);
                 };
-                let Some(list) = &panel.list else {
+                let Some(list) = &panel.list() else {
                     return Ok(None);
                 };
                 let item = lua.create_table()?;

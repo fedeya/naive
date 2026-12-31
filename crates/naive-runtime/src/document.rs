@@ -399,7 +399,7 @@ impl Mount {
         opts.set("height", bounds.height)?;
         let show = app.panel() == id;
         opts.set("focused", show)?;
-        if let Some(state) = app.panels.get(id).and_then(|p| p.list.as_ref()) {
+        if let Some(state) = app.panels.get(id).and_then(|p| p.list()) {
             if let Some(ItemId::Integer(i)) = state.cursor {
                 opts.set("cursor", i)?
             }

@@ -122,7 +122,7 @@ impl Team {
 
     /// Where a session says that it came from, until that relation is saved.
     pub fn source(&self, id: SessionId) -> Option<&str> {
-        let links = &self.app.sessions()[id.index()].links;
+        let links = &self.app.sessions()[id.index()].meta.links;
         links.get("naive:source").map(String::as_str)
     }
 
@@ -275,7 +275,7 @@ fn an_agent_finds_and_imports_conversations_without_changing_focus() {
     let result = call(&mut team, "import_sessions", args).unwrap();
     assert_eq!(result["imported"].as_array().unwrap().len(), 1);
     let session = team.app.sessions().last().unwrap();
-    assert_eq!(session.stage.as_deref(), Some("settled"));
+    assert_eq!(session.meta.stage.as_deref(), Some("settled"));
 
     let found = call(&mut team, "find_external_sessions", json!({})).unwrap();
     assert_eq!(ids(&found), ["claude:b"]);
@@ -797,6 +797,7 @@ fn tools_can_answer_background_notifications_only_while_the_completed_run_is_liv
     assert!(reply.try_recv().unwrap().is_ok());
     assert!(
         team.app.sessions()[team.lead.index()]
+            .meta
             .links
             .contains_key("https://github.com/example/project/pull/42")
     );

@@ -289,11 +289,28 @@ pub struct Response {
     pub text: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LastResult {
     Completed,
     Interrupted,
     Failed,
+}
+impl LastResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Interrupted => "interrupted",
+            Self::Failed => "failed",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "completed" => Some(Self::Completed),
+            "interrupted" => Some(Self::Interrupted),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
 }
 
 impl From<&Outcome> for LastResult {
@@ -306,10 +323,12 @@ impl From<&Outcome> for LastResult {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Summary {
     pub result: Option<LastResult>,
+    /// Unix microseconds. Zero means no completion.
     pub completed_at: i64,
+    /// Latest acknowledged completion in Unix microseconds.
     pub read_at: i64,
 }
 
@@ -846,8 +865,9 @@ impl Action {
 
 impl Session {
     pub fn provider_or<'a>(&'a self, default: &'a str) -> &'a str {
-        let linked = self.conversation.as_ref().map(|r| &r.provider);
-        self.backend
+        let linked = self.meta.conversation.as_ref().map(|r| &r.provider);
+        self.meta
+            .backend
             .as_ref()
             .or(linked)
             .map_or(default, |name| name)
@@ -862,7 +882,7 @@ impl Session {
     }
 
     pub fn unseen_turns(&self) -> Option<usize> {
-        if self.conversation.as_ref()?.provider == self.provider_or("") {
+        if self.meta.conversation.as_ref()?.provider == self.provider_or("") {
             return Some(0);
         }
         Some(self.activity.saturating_sub(self.previous_segment()?.end))
@@ -938,7 +958,7 @@ impl Session {
     pub(crate) fn submit(&mut self, prompt: Option<String>) -> Option<Submission> {
         if self.syncing
             || self.setup.is_some()
-            || self.history != History::Ready
+            || self.pagination.history != History::Ready
             || self.active_turn().is_some()
         {
             return None;
@@ -955,6 +975,7 @@ impl Session {
             self.push_prompt(prompt);
         }
         let conversation = self
+            .meta
             .conversation
             .as_ref()
             .filter(|r| r.provider == self.provider_or(""))
@@ -974,7 +995,7 @@ impl Session {
             text: turn.prompt.clone(),
             origin: turn.origin.clone(),
             from_draft: turn.draft_revision.is_some(),
-            options: self.options.clone(),
+            options: self.meta.options.clone(),
             title_seed: None,
             integration: None,
         })
@@ -1008,8 +1029,8 @@ impl Session {
 
     pub(crate) fn apply(&mut self, run: RunId, change: Change, duration_ms: Option<u64>) -> bool {
         if let Change::Joined(reference, prompt) = change {
-            if self.history != History::Ready
-                || self.conversation.as_ref() != Some(&reference)
+            if self.pagination.history != History::Ready
+                || self.meta.conversation.as_ref() != Some(&reference)
                 || self.busy()
                 || self.queued()
                 || self.turns.len() != run.index
@@ -1043,14 +1064,14 @@ impl Session {
         let mut summary_changed = false;
         match change {
             Change::Started(reference) if turn.status == Status::Sending => {
-                if self.title.is_none() {
-                    self.title = crate::title_from_prompt(&turn.prompt);
+                if self.meta.title.is_none() {
+                    self.meta.title = crate::title_from_prompt(&turn.prompt);
                 }
                 if !turn.observed {
                     self.local.send_failed = false;
                 }
                 self.updated_at = crate::now_micros();
-                if let Some(old) = &self.conversation
+                if let Some(old) = &self.meta.conversation
                     && old != &reference
                 {
                     turn.provider_change = Some((old.provider.clone(), reference.provider.clone()));
@@ -1060,7 +1081,7 @@ impl Session {
                     });
                     self.context = None;
                 }
-                self.conversation = Some(reference);
+                self.meta.conversation = Some(reference);
                 turn.accept();
                 summary_changed = true;
             }
@@ -1100,14 +1121,14 @@ impl Session {
                     self.local.draft.clone_from(&turn.prompt);
                 }
                 if turn.status == Status::Running {
-                    if let crate::Pagination::Provider(Some(cursor)) = &mut self.pages
+                    if let crate::Pagination::Provider(Some(cursor)) = &mut self.pagination.pages
                         && cursor.segment == self.previous_conversations.len()
                     {
                         cursor.segment_read += 1;
                     }
                     self.local.committed = Some(turn.uuid);
                     self.activity += 1;
-                    if self.history != History::Loading {
+                    if self.pagination.history != History::Loading {
                         self.seen_activity = self.activity;
                     }
                 }
