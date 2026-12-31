@@ -12,7 +12,7 @@ t.describe("Session navigation", function()
   t.it("follows sidebar activity and nesting in both directions", function(app)
     t.one_project()
     app:restore { { updated_at = 10 }, {}, { parent = 1 }, {} }
-    t.eq({ "project:work", "section:work:Idle", 1, 3, 4, 2 }, app:list_ids("sessions"))
+    t.eq({ 1, 3, 4, 2 }, app:list_ids("sessions"))
     t.eq(4, app:current().id)
 
     for _, step in ipairs { { "[s", 3 }, { "[s", 1 }, { "[s", 2 }, { "]s", 1 }, { "]s", 3 } } do
@@ -112,7 +112,7 @@ t.describe("Projects and sections in the sidebar", function()
       { status = "error", send_failed = true },
     }
     t.eq({ { "a", true,
-      { "Needs you", { 3, 4, 8 } }, { "Working", { 2 } }, { "In review", { 5 } }, { "Idle", { 1, 6 } },
+      { "Needs you", { 3, 4, 8 } }, { "Working", { 2 } }, { "Idle", { 1, 5, 6 } },
     } }, projects)
     t.eq({ 7 }, settled)
   end)
@@ -128,7 +128,7 @@ t.describe("Projects and sections in the sidebar", function()
     }
     t.eq({ { "a", true, { "Needs you", { 6, 7 } }, { "Waiting", { 1, 3, 4 } }, { "Idle", { 5 } } } },
       (shape(sessions)))
-    t.eq({ 6, 7, 1, 3, 4, 5, 2 }, ids(organize.ordered(sessions)))
+    t.eq({ 6, 7, 5, 1, 3, 4, 2 }, ids(organize.ordered(sessions)))
     child["naive:report"] = "sent"
     sessions[3].links, sessions[4].background = {}, 0
     t.eq({ { "a", true, { "Needs you", { 1, 3, 6, 7 } }, { "Idle", { 4, 5 } } } }, (shape(sessions)))
@@ -169,28 +169,89 @@ t.describe("Projects and sections in the sidebar", function()
     }, (shape(sessions)))
   end)
 
-  t.it("prioritize sessions needing attention across projects in the picker", function()
+  t.it("prioritize blocked sessions across projects and keep working after ready in the picker", function()
     local sessions = prepare {
       { root = "/b" }, { root = "/a", active = true }, { root = "/b", status = "working" },
       { root = "/a", stage = "settled" }, { root = "/b", status = "needs_input" },
       { root = "/a", unread = true },
     }
-    t.eq({ 5, 6, 3, 1, 2, 4 }, ids(organize.ordered(sessions)))
+    t.eq({ 5, 1, 2, 6, 3, 4 }, ids(organize.ordered(sessions)))
   end)
 
-  t.it("show another project without leaving the session", function(app)
+  t.it("arranges blocked first, ready by activity without jumping unread, older fold, and working shelf", function()
+    local list = {}
+    for i = 1, 19 do
+      list[i] = {}
+    end
+    list[2].status = "needs_input"
+    list[3].status = "working"
+    list[4].unread = true
+    list[5].active = true
+    list[6].stage = "settled"
+    local prepared = prepare(list)
+    for i, s in ipairs(prepared) do s.updated_at = i end
+    local plan = organize.arrange(prepared)
+    local out = {}
+    for _, section in ipairs(plan.sections) do
+      out[#out + 1] = { section.id, ids(section.sessions) }
+    end
+    t.eq({
+      { "inbox", { 2, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 5, 4 } },
+      { "older", { 7, 1 } },
+      { "working", { 3 } },
+    }, out)
+    t.eq({ 6 }, ids(plan.settled))
+  end)
+
+  t.it("keeps parents and visible subagents together when arranging", function()
+    local sessions = prepare {
+      { updated_at = 1 },
+      { parent = 1, status = "working", updated_at = 2 },
+      { updated_at = 3 },
+    }
+    local plan = organize.arrange(sessions)
+    t.eq({ "inbox", "working" }, { plan.sections[1].id, plan.sections[2].id })
+    t.eq({ 3 }, ids(plan.sections[1].sessions))
+    t.eq({ 1, 2 }, ids(plan.sections[2].sessions))
+    sessions[2].status, sessions[2].finished = "needs_input", false
+    plan = organize.arrange(sessions)
+    t.eq(1, #plan.sections)
+    t.eq({ 1, 2, 3 }, ids(plan.sections[1].sessions))
+  end)
+
+  t.it("follows a plugin arrange override in both the sidebar and session cycling", function(app)
+    t.one_project()
+    local original = organize.arrange
+    organize.arrange = function(sessions)
+      local plan = original(sessions)
+      for _, section in ipairs(plan.sections) do
+        table.sort(section.sessions, function(a, b) return a.id < b.id end)
+      end
+      return plan
+    end
     app:restore { {}, {}, {} }
-    local one, two, three = "project:/work/project-1", "project:/work/project-2", "project:/work/project-3"
-    t.eq({ one, two, three, "section:/work/project-3:Idle", 3 }, app:list_ids("sessions"))
-    app:feed("[p")
-    t.eq({ one, two, "section:/work/project-2:Idle", 2, three, 3 }, app:list_ids("sessions"))
+    t.eq({ 1, 2, 3 }, app:list_ids("sessions"))
     t.eq(3, app:current().id)
     app:feed("]s")
+    t.eq(1, app:current().id)
+    app:feed("]s")
     t.eq(2, app:current().id)
-    t.eq({ one, two, "section:/work/project-2:Idle", 2, three }, app:list_ids("sessions"))
+    organize.arrange = original
+  end)
+
+  t.it("filters another project without leaving the session", function(app)
+    app:restore { {}, {}, {} }
+    t.eq({ 3, 2, 1 }, app:list_ids("sessions"))
+    app:feed("[p")
+    t.eq({ 1 }, app:list_ids("sessions"))
+    t.eq(3, app:current().id)
+    app:feed("]s")
+    t.eq(1, app:current().id)
+    t.eq({ 1 }, app:list_ids("sessions"))
     app:feed("]p")
+    t.eq({ 3 }, app:list_ids("sessions"))
     app:feed("]p")
-    t.eq({ one, "section:/work/project-1:Idle", 1, two, 2, three }, app:list_ids("sessions"))
+    t.eq({ 2 }, app:list_ids("sessions"))
   end)
 end)
 
@@ -308,7 +369,7 @@ t.it("settles the session under the cursor without moving focus", function(app)
     t.eq(2, app:current().id)
     t.eq("sessions", app:focused())
   end
-  app:select("sessions", "section:work:Idle")
+  app:select("settled", "section")
   app:feed("gD")
   t.eq(nil, app:dialog())
   t.eq("Move to a session first", app:notice())
@@ -335,6 +396,18 @@ t.describe("Smart picker and pending request cycling", function()
     app:feed("<CR>")
     naive.sessions.create = create
     t.eq("/work/fresh", created and created.cwd)
+  end)
+
+  t.it("orders the smart picker by recent visits with the current session last", function(app)
+    require("naive.projects").sources = { function(done) done({}) end }
+    app:restore { { title = "First", visited = 10 }, { title = "Second", visited = 20 }, { title = "Third", visited = 30 } }
+    t.eq(3, app:current().id)
+    app:feed("<leader><leader>")
+    app:feed("<CR>")
+    t.eq(2, app:current().id)
+    app:feed("<leader><leader>")
+    app:feed("<CR>")
+    t.eq(3, app:current().id)
   end)
 
   t.it("cycles sessions with pending requests across projects", function(app)
@@ -397,13 +470,62 @@ t.it("filters sessions by literal link prefix and keeps all matching owners' lin
   t.eq(3, matching[2].id)
 end)
 
-t.it("groups the sidebar and settled list once per snapshot", function()
+  t.it("prioritizes conflict badges and project tags over routine details on narrow rows", function(app)
+    local rows_ui = require("naive.ui.rows")
+    local ui = require("naive.ui")
+    local res = naive.resources.create {
+      title = "Rows",
+      render = function(win) return ui.document { key = "body", buffer = win.primary } end,
+    }
+    local view = rows_ui.view(res, "test")
+    local pr = ui.span("#42", "sidebar.detail")
+    local term = ui.span(" >_ 2", "sidebar.detail")
+    local conflict = ui.span(" #7!", "warning")
+    conflict.priority = 3
+    local project = ui.span(" billing", "muted")
+    project.priority = 2
+    local row = {
+      id = "1",
+      prefix = { ui.span("  · ", "muted") },
+      text = { ui.span("Migrate invoices table v3", "text") },
+      right = { pr, term, conflict, project },
+      min_text = 12,
+    }
+    naive.ui.root(function() return view:document({ row }, { key = "test", title = "Rows" }) end)
+    local pane = app:panes(30, 6)[1]
+    local line = pane.rows[1].text
+    assert(line:find("#7!", 1, true) and line:find("billing", 1, true), line)
+    assert(not line:find(">_ 2", 1, true) and not line:find("#42", 1, true), line)
+    local narrow = app:panes(22, 6)[1].rows[1].text
+    assert(narrow:find("#7!", 1, true) and not narrow:find("billing", 1, true), narrow)
+  end)
+
+  t.it("freezes sidebar order while focused and applies updates when focus leaves", function()
+    local organize = require("naive.sessions")
+    local cursor_state = { list = "sessions" }
+    local orig_cursor = naive.ui.cursor
+    naive.ui.cursor = function() return cursor_state end
+    local s1 = { id = 1, root = "/a", project = "a", status = "done", finished = true, updated_at = 10, links = {} }
+    local s2 = { id = 2, root = "/a", project = "a", status = "done", finished = true, updated_at = 20, links = {} }
+    local first = organize.arranged({ sessions = { s1, s2 } })
+    t.eq({ 2, 1 }, { first.sections[1].sessions[1].id, first.sections[1].sessions[2].id })
+    local s1_new = { id = 1, root = "/a", project = "a", status = "done", finished = true, updated_at = 999, links = {} }
+    local s2_new = { id = 2, root = "/a", project = "a", status = "done", finished = true, updated_at = 20, links = {} }
+    local frozen_plan = organize.arranged({ sessions = { s1_new, s2_new } })
+    t.eq({ 2, 1 }, { frozen_plan.sections[1].sessions[1].id, frozen_plan.sections[1].sessions[2].id })
+    cursor_state = nil
+    local unfrozen = organize.arranged({ sessions = { s1_new, s2_new } })
+    t.eq({ 1, 2 }, { unfrozen.sections[1].sessions[1].id, unfrozen.sections[1].sessions[2].id })
+    naive.ui.cursor = orig_cursor
+  end)
+
+  t.it("groups the sidebar and settled list once per snapshot", function()
   local organize = require("naive.sessions")
   local calls = 0
-  local outline = organize.outline
-  organize.outline = function(sessions)
+  local arrange = organize.arrange
+  organize.arrange = function(sessions)
     calls = calls + 1
-    return outline(sessions)
+    return arrange(sessions)
   end
   local ctx = { height = 24, sessions = { { id = 1, stage = "settled", root = "/work", project = "work" } } }
   require("naive.components.sidebar")(ctx)

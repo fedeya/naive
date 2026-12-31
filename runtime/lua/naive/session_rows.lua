@@ -1,6 +1,8 @@
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 local organize = require("naive.sessions")
+local pickers = require("naive.pickers")
+local projects = require("naive.projects")
 local lists = require("naive.ui.rows")
 
 local M = {}
@@ -24,6 +26,18 @@ function M.heading(id, target, label, count, opts)
     copy = opts.copy,
     on_activate = function() organize.fold(target) end,
   }
+end
+
+---Compact project label for a session row, capped to eight cells.
+---@param session Naive.Session
+---@param duplicate_label? boolean True when another computer has a project with the same name.
+---@return Naive.Span
+function M.project_tag(session, duplicate_label)
+  local _, label = organize.group(session)
+  local text = session.host and duplicate_label and ("@" .. session.host) or label
+  local span = ui.span(naive.str.truncate(text, 8), session.host and "special" or "muted")
+  span.priority = 2
+  return span
 end
 
 ---@param session Naive.Session
@@ -85,40 +99,106 @@ local shared = naive.on_client(function()
   }
 end)
 
----Go back to every project, on the one that was alone.
----@param ctx table
----@param view Naive.RowsView
+---Go back to every project.
+---@param ctx? table
+---@param view? Naive.RowsView
 function M.leave_root(ctx, view)
-  local rows = view.rows
-  if not rows.rooted then return end
+  local filter = view and view.rows.filter
+  if not filter and not (view and view.rows.rooted) then return end
   organize.root()
-  if rows.root then view:jump(ctx, "project:" .. rows.root) end
+  if ctx and view and view.rows.root then view:jump(ctx, "project:" .. view.rows.root) end
+end
+
+---Choose a project to filter the sidebar, or return to every project.
+function M.pick_project()
+  local plan = organize.arrange(naive.sessions.list())
+  if #plan.projects == 0 then return naive.notify("No open projects") end
+  local items = {}
+  if plan.filter then
+    items[#items + 1] = { all = true, label = "All projects", count = plan.total }
+  end
+  for _, project in ipairs(plan.projects) do
+    items[#items + 1] = project
+  end
+  naive.ui.select(items, {
+    preset = #items <= 6 and "select" or "dropdown",
+    header = "Filter sidebar",
+    prompt = "Project",
+    action = "filter",
+    start_on_marked = true,
+    format_item = function(item)
+      local count = ("%d session%s"):format(item.count, item.count == 1 and "" or "s")
+      if item.all then return item.label, count, false end
+      return projects.on(item.label, item.host), count, plan.filter and plan.filter.key == item.key or false
+    end,
+  }, function(item)
+    if not item then return end
+    if item.all then return organize.root() end
+    organize.root(item.key)
+  end)
+end
+
+---@param resource Naive.WindowResource
+---@param ctx table
+local function toggle_settled(resource, ctx, in_settled)
+  if in_settled then
+    organize.fold(organize.settled, true)
+    naive.panels.focus("up")
+    return
+  end
+  local settled = organize.arrange(naive.sessions.list()).settled
+  if #settled == 0 then return naive.notify("No settled sessions") end
+  organize.fold(organize.settled, false)
+  local target_view = lists.view(resource, "settled")
+  local settled_key = ctx.key == "sessions" and "settled" or ctx.key:gsub(":sessions$", ":settled")
+  target_view:jump({ key = settled_key }, tostring(settled[1].id))
+  naive.panels.focus("down")
+end
+
+---@param view Naive.RowsView
+local function new_in_scope(view)
+  local filter = view and view.rows.filter
+  if filter then
+    return pickers.new_session(nil, nil, filter.root, filter.host)
+  end
+  return pickers.new_session()
 end
 
 local insert = { "<Cmd>prompt.insert<CR>", desc = "Write a prompt" }
-local keys = {
-  sessions = {
-    i = insert,
-    d = { organize.settle, desc = "Settle session" },
-    D = { organize.delete, desc = "Delete session" },
-    ["."] = { function(row, ctx, view)
-      if view.rows.rooted or not row or not row.project then return end
-      organize.root(row.project)
-      if row.first then view:jump(ctx, row.first) end
-    end, desc = "Show this project alone" },
-    ["-"] = { function(_, ctx, view) M.leave_root(ctx, view) end, desc = "Show every project" },
-  },
-  settled = {
-    i = insert,
-    d = { organize.settle, desc = "Reopen session" },
-    D = { organize.delete, desc = "Delete session" },
-  },
-}
+
+---@param resource Naive.WindowResource
+local function bindings(resource)
+  return {
+    sessions = {
+      i = insert,
+      d = { organize.settle, desc = "Settle session" },
+      D = { organize.delete, desc = "Delete session" },
+      s = { function(_, ctx) toggle_settled(resource, ctx, false) end, desc = "Show settled sessions" },
+      p = { function() M.pick_project() end, desc = "Filter by project" },
+      a = { function(_, _, view) new_in_scope(view) end, desc = "New session" },
+      ["."] = { function(row, ctx, view)
+        if not row or not row.project then return end
+        if view.rows.filter and view.rows.filter.key == row.project then return end
+        organize.root(row.project)
+        if row.first then view:jump(ctx, row.first) end
+      end, desc = "Show this project alone" },
+      ["-"] = { function(_, ctx, view) M.leave_root(ctx, view) end, desc = "Show every project" },
+    },
+    settled = {
+      i = insert,
+      d = { organize.settle, desc = "Reopen session" },
+      D = { organize.delete, desc = "Delete session" },
+      s = { function(_, ctx) toggle_settled(resource, ctx, true) end, desc = "Hide settled sessions" },
+      p = { function() M.pick_project() end, desc = "Filter by project" },
+      ["-"] = { function(_, ctx, view) M.leave_root(ctx, view) end, desc = "Show every project" },
+    },
+  }
+end
 
 ---Create the lists of a resource. Call it outside of rendering.
 ---@param resource Naive.WindowResource
 function M.attach(resource)
-  for key, maps in pairs(keys) do lists.view(resource, key, maps):map() end
+  for key, maps in pairs(bindings(resource)) do lists.view(resource, key, maps):map() end
 end
 
 if shared then M.attach(shared) end

@@ -2764,7 +2764,7 @@ end
 
 Entries run in name order while the sidebar draws, so keep them quick and free of side effects. Set one to nil to remove it.
 
-The component returns a column with its heading and the document. To change what the rows are, set the [sections and groups](projects.md#the-sidebar) or write a component of your own on `naive.sessions.outline`. To change how a session looks, wrap `session` in [`naive.session_rows`](../runtime/lua/naive/session_rows.lua). This one marks the sessions that run on another computer.
+The component returns a column with its heading and the document. To change what the rows are and how `[s`/`]s` traverse them, replace [`naive.sessions.arrange`](projects.md#the-sidebar), or write a component of your own on `naive.sessions.arrange` or `naive.sessions.outline`. To change how a session looks, wrap `session` in [`naive.session_rows`](../runtime/lua/naive/session_rows.lua). This one marks the sessions that run on another computer.
 
 ```lua
 local rows = require("naive.session_rows")

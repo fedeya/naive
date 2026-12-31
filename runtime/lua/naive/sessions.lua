@@ -168,6 +168,34 @@ M.sections = {
   { name = "Idle", match = function() return true end },
 }
 
+---Whether a session is blocked on human input, an error or a failed send.
+---@param session Naive.Session
+---@return boolean
+function M.blocked(session)
+  if session.send_failed then return true end
+  if conversation.status(session) == "needs_input" then return not session.finished end
+  if session.status == "error" then return not session.finished or session.unread == true end
+  return false
+end
+
+---@param session Naive.Session
+---@return boolean
+local function running(session)
+  return busy[session.status] or session.waiting == true
+end
+
+---Sessions currently running or waiting in the background.
+---@type Naive.SessionSection
+M.working = { name = "Working", folded = false }
+
+---Read idle sessions folded past `older_limit`.
+---@type Naive.SessionSection
+M.older = { name = "Older", folded = true }
+
+---Maximum read idle root families shown before folding the rest into `Older`.
+---@type integer
+M.older_limit = 12
+
 ---Sessions that you settled, in a list of their own.
 ---@type Naive.SessionSection
 M.settled = { name = "Settled", folded = true }
@@ -220,6 +248,12 @@ end
 ---@field sessions Naive.Session[] In the order of its sections.
 
 local folds = {}
+local frozen
+
+---Drop the focused sidebar's frozen order so the next frame re-sorts immediately.
+function M.unfreeze()
+  frozen = nil
+end
 
 ---A computer in the sidebar.
 ---@class Naive.HostGroup
@@ -247,6 +281,7 @@ end
 function M.fold(target, fold)
   if fold == nil then fold = not M.folded(target) end
   folds[fold_key(target)] = fold
+  M.unfreeze()
 end
 
 ---@param sessions Naive.Session[] Open sessions.
@@ -298,7 +333,8 @@ local rooted = false
 ---@param key? string
 function M.root(key)
   rooted = key ~= nil
-  if key then viewing = key end
+  viewing = key
+  M.unfreeze()
 end
 
 local entered
@@ -306,8 +342,9 @@ naive.scope("session_view", { clear = true, role = "client" }):watch(naive.works
   local session = id and naive.sessions.list({ id = id })[1]
   if not session then return end
   local key = M.located(session)
-  if key ~= entered and viewing then
-    viewing = nil
+  if key ~= entered and viewing and key ~= viewing then
+    rooted, viewing = false, nil
+    M.unfreeze()
     naive.ui.redraw()
   end
   entered = key
@@ -369,6 +406,281 @@ function M.computers(outline)
   return groups
 end
 
+---@class Naive.SidebarFilter
+---@field key string
+---@field label string
+---@field host? string
+---@field root string
+---@field count integer
+---@field latest integer
+---@field max_id integer
+
+---@class Naive.SidebarSection
+---@field id string
+---@field label? string
+---@field style? string
+---@field target? Naive.SessionSection
+---@field sessions Naive.Session[]
+
+---@class Naive.SidebarPlan
+---@field filter? Naive.SidebarFilter
+---@field projects Naive.SidebarFilter[] Open projects sorted by recent activity.
+---@field sections Naive.SidebarSection[]
+---@field open integer Open sessions in the current view.
+---@field total integer Total open sessions across every project.
+---@field settled Naive.Session[]
+---@field done Naive.Session[] Sessions left out of the sidebar.
+
+---@param sessions Naive.Session[] Already ordered by `nested`.
+---@return table[] families
+local function families(sessions)
+  local by_id = {}
+  for _, session in ipairs(sessions) do by_id[session.id] = session end
+  local by_root, list = {}, {}
+  for _, session in ipairs(sessions) do
+    local root = session
+    while root.parent and by_id[root.parent] do root = by_id[root.parent] end
+    local family = by_root[root.id]
+    if not family then
+      family = {
+        root = root.id,
+        sessions = {},
+        updated_at = session.updated_at or 0,
+        visited = session.visited or 0,
+        max_id = session.id,
+        blocked = false,
+        working = false,
+        unread = false,
+        active = false,
+      }
+      by_root[root.id] = family
+      list[#list + 1] = family
+    end
+    family.sessions[#family.sessions + 1] = session
+    local updated = session.updated_at or 0
+    if updated > family.updated_at then family.updated_at = updated end
+    local visited = session.visited or 0
+    if visited > family.visited then family.visited = visited end
+    if session.id > family.max_id then family.max_id = session.id end
+    if M.blocked(session) then family.blocked = true end
+    if running(session) then family.working = true end
+    if session.unread and not session.waiting then family.unread = true end
+    if session.active then family.active = true end
+  end
+  return list
+end
+
+local function by_family_activity(a, b)
+  if a.updated_at ~= b.updated_at then return a.updated_at > b.updated_at end
+  return a.max_id > b.max_id
+end
+
+local function by_family_visited(a, b)
+  if a.active ~= b.active then return not a.active end
+  if a.visited ~= b.visited then return a.visited > b.visited end
+  if a.updated_at ~= b.updated_at then return a.updated_at > b.updated_at end
+  return a.max_id > b.max_id
+end
+
+local function flatten_families(list)
+  local result = {}
+  for _, family in ipairs(list) do
+    table.move(family.sessions, 1, #family.sessions, #result + 1, result)
+  end
+  return result
+end
+
+---Arrange sessions for the default sidebar: blocked first, then ready by last
+---turn activity (folding excess read idle rows into `Older`), then `Working`
+---and `Settled`. Replace this function to customize the sidebar and `[s`/`]s`.
+---@param sessions Naive.Session[]
+---@return Naive.SidebarPlan
+function M.arrange(sessions)
+  local open, settled, done = M.split(sessions)
+  ---@type table<string, Naive.SidebarFilter>, Naive.SidebarFilter[]
+  local by_key, project_list = {}, {}
+  for _, session in ipairs(open) do
+    local key, label = M.located(session)
+    local project = by_key[key]
+    if not project then
+      project = {
+        key = key, label = label, host = session.host, root = session.root,
+        count = 0, latest = session.updated_at or 0, max_id = session.id,
+      }
+      by_key[key] = project
+      project_list[#project_list + 1] = project
+    end
+    project.count = project.count + 1
+    local updated = session.updated_at or 0
+    if updated > project.latest or (updated == project.latest and session.id > project.max_id) then
+      project.latest = updated
+      project.max_id = session.id
+    end
+  end
+  table.sort(project_list, function(a, b)
+    if a.latest ~= b.latest then return a.latest > b.latest end
+    return a.max_id > b.max_id
+  end)
+
+  local filter = rooted and viewing and by_key[viewing] or nil
+  if rooted and not filter then
+    rooted, viewing = false, nil
+  end
+  local scoped = open
+  if filter then
+    scoped = {}
+    for _, session in ipairs(open) do
+      if M.located(session) == filter.key then scoped[#scoped + 1] = session end
+    end
+  end
+
+  local blocked, ready, working = {}, {}, {}
+  for _, family in ipairs(families(scoped)) do
+    if family.blocked then
+      blocked[#blocked + 1] = family
+    elseif family.working then
+      working[#working + 1] = family
+    else
+      ready[#ready + 1] = family
+    end
+  end
+  table.sort(blocked, by_family_activity)
+  table.sort(ready, by_family_activity)
+  table.sort(working, by_family_activity)
+
+  local inbox, older = {}, {}
+  for _, family in ipairs(blocked) do inbox[#inbox + 1] = family end
+  local idle_seen = 0
+  local limit = M.older_limit or 12
+  for _, family in ipairs(ready) do
+    if family.active or family.unread or idle_seen < limit then
+      inbox[#inbox + 1] = family
+      if not family.active and not family.unread then idle_seen = idle_seen + 1 end
+    else
+      older[#older + 1] = family
+    end
+  end
+
+  ---@type Naive.SidebarSection[]
+  local sections = {}
+  if #inbox > 0 then
+    sections[#sections + 1] = { id = "inbox", sessions = flatten_families(inbox) }
+  end
+  if #older > 0 then
+    sections[#sections + 1] = {
+      id = "older", label = M.older.name, style = "muted", target = M.older, sessions = flatten_families(older),
+    }
+  end
+  if #working > 0 then
+    sections[#sections + 1] = {
+      id = "working", label = M.working.name, style = "muted", target = M.working, sessions = flatten_families(working),
+    }
+  end
+
+  return {
+    filter = filter,
+    projects = project_list,
+    sections = sections,
+    open = #scoped,
+    total = #open,
+    settled = settled,
+    done = done,
+  }
+end
+
+local function is_sidebar_focused(ctx)
+  local cursor = naive.ui and naive.ui.cursor and naive.ui.cursor()
+  if not cursor or not cursor.list then return false end
+  if ctx and ctx.window then return cursor.list == ctx.window:key("sessions") end
+  return cursor.list == "sessions"
+end
+
+---@param plan Naive.SidebarPlan
+---@return Naive.SidebarPlan
+local function apply_freeze(plan)
+  local filter_key = plan.filter and plan.filter.key or ""
+  if not frozen or frozen.filter ~= filter_key then
+    local order = {}
+    for _, section in ipairs(plan.sections) do
+      local ids = {}
+      for i, session in ipairs(section.sessions) do ids[i] = session.id end
+      order[#order + 1] = {
+        id = section.id, label = section.label, style = section.style, target = section.target, ids = ids,
+      }
+    end
+    frozen = { filter = filter_key, sections = order }
+    return plan
+  end
+
+  local live = {}
+  for _, section in ipairs(plan.sections) do
+    for _, session in ipairs(section.sessions) do live[session.id] = session end
+  end
+
+  local placed, sections, by_id = {}, {}, {}
+  for _, saved in ipairs(frozen.sections) do
+    local list = {}
+    for _, id in ipairs(saved.ids) do
+      if live[id] then
+        list[#list + 1] = live[id]
+        placed[id] = true
+      end
+    end
+    if #list > 0 then
+      local section = {
+        id = saved.id, label = saved.label, style = saved.style, target = saved.target, sessions = list,
+      }
+      sections[#sections + 1] = section
+      by_id[section.id] = section
+    end
+  end
+
+  for _, section in ipairs(plan.sections) do
+    for _, session in ipairs(section.sessions) do
+      if not placed[session.id] then
+        local target = by_id[section.id]
+        if not target then
+          target = {
+            id = section.id, label = section.label, style = section.style, target = section.target, sessions = {},
+          }
+          sections[#sections + 1] = target
+          by_id[section.id] = target
+        end
+        target.sessions[#target.sessions + 1] = session
+        placed[session.id] = true
+      end
+    end
+  end
+
+  return {
+    filter = plan.filter,
+    projects = plan.projects,
+    sections = sections,
+    open = plan.open,
+    total = plan.total,
+    settled = plan.settled,
+    done = plan.done,
+  }
+end
+
+local plans = setmetatable({}, { __mode = "k" })
+
+---@param ctx Naive.Context
+---@return Naive.SidebarPlan
+function M.arranged(ctx)
+  local sessions = ctx.sessions
+  if not plans[sessions] then
+    local plan = M.arrange(sessions)
+    if is_sidebar_focused(ctx) then
+      plan = apply_freeze(plan)
+    else
+      frozen = nil
+    end
+    plans[sessions] = plan
+  end
+  return plans[sessions]
+end
+
 local outlines = setmetatable({}, { __mode = "k" })
 
 ---@param ctx Naive.Context
@@ -381,37 +693,68 @@ end
 
 ---The sessions that the sidebar shows as rows, in its order. The current
 ---session is always one of them.
----@param outline Naive.SessionOutline
+---@param plan Naive.SidebarPlan
 ---@return Naive.Session[]
-local function visible(outline)
-  local rows, grouped = {}, M.computers(outline) ~= nil
-  for _, project in ipairs(outline.projects) do
-    local closed = M.folded(project) or grouped and M.folded({ computer = project.host or false })
-    if outline.rooted then closed = project ~= outline.root end
-    for _, group in ipairs(project.groups) do
-      local folded = closed or M.folded(group.section)
-      for _, session in ipairs(group.sessions) do
-        if session.active or not folded then rows[#rows + 1] = session end
-      end
+local function visible(plan)
+  local rows = {}
+  for _, section in ipairs(plan.sections) do
+    local folded = section.target and M.folded(section.target)
+    for _, session in ipairs(section.sessions) do
+      if session.active or not folded then rows[#rows + 1] = session end
     end
   end
   local folded = M.folded(M.settled)
-  for _, session in ipairs(outline.settled) do
+  for _, session in ipairs(plan.settled) do
     if session.active or not folded then rows[#rows + 1] = session end
   end
   return rows
 end
 
----Group open sessions by section across all projects in the picker.
+---Order sessions for the session picker: blocked first, then recent activity,
+---then settled and hidden subagents.
 ---@param sessions Naive.Session[]
 ---@return Naive.Session[]
 function M.ordered(sessions)
   local open, settled, done = M.split(sessions)
+  local blocked, ready, working = {}, {}, {}
+  for _, family in ipairs(families(open)) do
+    if family.blocked then
+      blocked[#blocked + 1] = family
+    elseif family.working then
+      working[#working + 1] = family
+    else
+      ready[#ready + 1] = family
+    end
+  end
+  table.sort(blocked, by_family_activity)
+  table.sort(ready, by_family_activity)
+  table.sort(working, by_family_activity)
   ---@type Naive.Session[]
   local rows = {}
   local function append(list) table.move(list, 1, #list, #rows + 1, rows) end
-  for _, group in ipairs(sectioned(open)) do append(group.sessions) end
+  append(flatten_families(blocked))
+  append(flatten_families(ready))
+  append(flatten_families(working))
   append(settled)
+  append(done)
+  return rows
+end
+
+---Order sessions by most recently visited for `<leader><leader>`, placing the
+---current session last among open ones so Enter jumps to the previous session.
+---@param sessions Naive.Session[]
+---@return Naive.Session[]
+function M.recent(sessions)
+  local open, settled, done = M.split(sessions)
+  local list = families(open)
+  table.sort(list, by_family_visited)
+  local settled_list = families(settled)
+  table.sort(settled_list, by_family_visited)
+  ---@type Naive.Session[]
+  local rows = {}
+  local function append(items) table.move(items, 1, #items, #rows + 1, rows) end
+  append(flatten_families(list))
+  append(flatten_families(settled_list))
   append(done)
   return rows
 end
@@ -463,18 +806,22 @@ end
 ---@param session Naive.Session
 local function leave(session)
   if not session.active then return end
-  local outline = M.outline(naive.sessions.list())
-  local rows = visible(outline)
+  local all = naive.sessions.list()
+  local plan = M.arrange(all)
+  local rows = visible(plan)
   for i, other in ipairs(rows) do
     if other.id == session.id then
       local next = rows[i + 1] or rows[i - 1]
       if next then return naive.sessions.focus(next.id) end
     end
   end
-  for _, project in ipairs(outline.projects) do
-    for _, other in ipairs(project.sessions) do
+  for _, section in ipairs(plan.sections) do
+    for _, other in ipairs(section.sessions) do
       if other.id ~= session.id then return naive.sessions.focus(other.id) end
     end
+  end
+  for _, other in ipairs((M.split(all))) do
+    if other.id ~= session.id then return naive.sessions.focus(other.id) end
   end
 end
 
@@ -484,10 +831,12 @@ function M.settle()
   if not session then return end
   local title = naive.str.truncate(conversation.title(session), 40)
   if session.stage == "settled" then
+    M.unfreeze()
     naive.sessions.set_stage(session.id)
     return naive.notify("Reopened · " .. title)
   end
   if in_progress(session, "settling") then return end
+  M.unfreeze()
   naive.sessions.set_stage(session.id, "settled")
   naive.notify("Settled · " .. title)
   leave(session)
@@ -512,6 +861,7 @@ function M.delete()
     local current = naive.sessions.list({ id = session.id })[1]
     if current then
       if in_progress(current, "deleting") then return end
+      M.unfreeze()
       naive.sessions.delete(current.id)
       naive.notify("Deleted · " .. naive.str.truncate(title, 40))
       return leave(current)
@@ -521,13 +871,15 @@ end
 
 ---@param step 1|-1
 local function cycle(step)
-  local sessions = visible(M.outline(naive.sessions.list()))
-  if #sessions < 2 then return end
+  local sessions = visible(M.arrange(naive.sessions.list()))
+  if #sessions == 0 then return end
   for i, session in ipairs(sessions) do
     if session.active then
+      if #sessions < 2 then return end
       return naive.sessions.focus(sessions[(i - 1 + step) % #sessions + 1].id)
     end
   end
+  return naive.sessions.focus(sessions[step > 0 and 1 or #sessions].id)
 end
 
 function M.next() cycle(1) end
@@ -563,18 +915,22 @@ function M.previous_request() cycle_requests(-1) end
 
 ---@param step 1|-1
 local function view(step)
-  local list = M.outline(naive.sessions.list()).projects
+  local sessions = naive.sessions.list()
+  local plan = M.arrange(sessions)
+  local list = plan.projects
   if #list == 0 then return end
+  local current = plan.filter and plan.filter.key
+  if not current then
+    for _, session in ipairs(sessions) do
+      if session.active then current = M.located(session) break end
+    end
+  end
   local at = step > 0 and 0 or 1
   for i, project in ipairs(list) do
-    if project.viewed then at = i break end
+    if project.key == current then at = i break end
   end
   local project = list[(at - 1 + step) % #list + 1]
-  viewing = project.key
-  folds[fold_key({ computer = project.host or false })] = nil
-  for key in pairs(folds) do
-    if key:sub(1, 8) == "project:" then folds[key] = nil end
-  end
+  M.root(project.key)
 end
 
 function M.next_project() view(1) end

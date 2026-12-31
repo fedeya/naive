@@ -228,8 +228,8 @@ for i = 1, 9 do
 end
 sessions:feed("<Esc><C-h>")
 for _, step in ipairs {
-  { "G", 1 }, { "gg", "project:work" }, { "<C-d>", 7 }, { "<C-f>", 1 }, { "<C-u>", 5 },
-  { "<C-b>", "project:work" }, { "j", "section:work:Idle" }, { "k", "project:work" }, { "G", 1 },
+  { "G", 1 }, { "gg", 9 }, { "<C-d>", 5 }, { "<C-f>", 1 }, { "<C-u>", 5 },
+  { "<C-b>", 9 }, { "j", 8 }, { "k", 9 }, { "G", 1 },
 } do
   sessions:feed(step[1])
   local at = sessions:lua("=naive.ui.document_state(naive.ui.cursor().list).cursor.item"):gsub('[%s"]', "")
@@ -1492,7 +1492,7 @@ do
   ]])
   app:notify("reply", { session = 1, text = "Waiting" })
   local waiting = app:screen()
-  assert(waiting:find("Waiting  1") and waiting:find("◷ Delegate", 1, true), waiting)
+  assert(waiting:find("Working  1") and waiting:find("◷ Delegate", 1, true), waiting)
   assert(waiting:find("Waiting for Subtask") and not waiting:find("Agent finished") and not waiting:find("✓ Done"), waiting)
   app:notify("reply", { session = 2, text = "**Result**" })
   eventually(app, function() return app:lua("=naive.sessions.list()[1].busy") == "true" end)

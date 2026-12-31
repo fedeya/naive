@@ -1130,7 +1130,6 @@ impl Workspace {
         let session = self.sessions.get_mut(id.0)?;
         session.local.draft_revision += 1;
         if session.draft != text {
-            session.updated_at = now_micros();
             session.local.draft = text;
             self.touch_summary(id);
         }
