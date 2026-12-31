@@ -66,9 +66,7 @@ function M.get(pr)
     width = width,
     needs_decorate = false,
   }
-  local items = {}
-  for i, row in ipairs(doc.rows) do
-    doc.targets[row.id] = row
+  render.pack(doc, function(row)
     local block = row.code_block or (row.line and row.line.code_block)
     if block then
       doc.fences[block.language] = true
@@ -82,8 +80,9 @@ function M.get(pr)
     if row.code_block or row.fit or row.line.clock or row.line.images then
       doc.needs_decorate = true
     end
-    local parts = { table.unpack(row.line) }
+    local parts = row.line
     if not row.source and not row.split_row then
+      parts = { table.unpack(row.line) }
       table.remove(parts, 1)
     end
     local marker = gutter(row, parts)
@@ -106,50 +105,25 @@ function M.get(pr)
     if fold and row.thread and (fold:match("^thread:") or fold:match("^inline:")) then
       closed = row.hunk ~= nil or row.thread.isResolved or row.thread.isOutdated
     end
-    local source = row.source and (row.source.raw or row.source.text)
-    if source or row.split_row then
-      doc.ends[row.hunk] = row.id
-    end
-    parts = render.sanitize_spans(parts, "\u{fffd}")
-    items[i] = {
-      id = row.id,
-      parent = row.parent,
-      folded = closed,
-      gutter = marker,
-      wrap_words = not source and not row.split_row and not row.line.background,
-      lines = {
-        {
-          id = "text",
-          spans = parts,
-          version = source,
-          background = row.line.background,
-          padding = row.line.prefix ~= nil and row.line.background == "review.code",
-          prefix = row.line.prefix_spans
-            or (row.line.prefix and ui.span(render.display(row.line.prefix, "\u{fffd}"), "muted")),
-          continuation = row.line.continuation_span
-            or (row.line.continuation and ui.span(render.display(row.line.continuation, "\u{fffd}"), "muted")),
-          fill = row.line.rule and ui.span("─", "muted"),
-        },
-      },
-    }
     if row.fit then
-      items[i] = {
+      return {
         id = row.id,
         parent = row.parent,
         lines = { { id = "image", media = row.media } },
       }
     end
-  end
-  doc.buffer:replace(items)
-  items = nil
-  if #doc.rows > 1000 then
-    for _, row in ipairs(doc.rows) do
-      if row.line and (row.source or row.split_row) and not row.line.clock and not row.line.images then
-        row.line = nil
-      end
-    end
-    collectgarbage("collect")
-  end
+    local line = render.source_line(row, "text", "\u{fffd}", parts)
+    line.padding = row.line.prefix ~= nil and row.line.background == "review.code"
+    line.fill = row.line.rule and ui.span("─", "muted")
+    return {
+      id = row.id,
+      parent = row.parent,
+      folded = closed,
+      gutter = marker,
+      wrap_words = not row.source and not row.split_row and not row.line.background,
+      lines = { line },
+    }
+  end, "\u{fffd}")
   pr.documents[key] = doc
   return doc
 end
@@ -231,7 +205,7 @@ function M.mount(pr)
   end
   local decorate = (doc.needs_decorate or (pr.tab ~= "Diff" and pr.tab ~= "Reading"))
       and function(pos, width, cell)
-        local row = doc.targets[pos.item]
+        local row = render.lookup_row(doc, pos)
         if row.code_block then
           markdown.resolve(row.code_block.language, row.code_block.text)
         end
@@ -256,7 +230,7 @@ function M.mount(pr)
     filter = pr.report_filter,
     navigate = pr.navigation[doc.buffer],
     layout_key = pr.tab == "Diff" and function(cursor)
-      local row = cursor and doc.targets[cursor.item]
+      local row = render.lookup_row(doc, cursor)
       return row and row.file or 0
     end or nil,
     decorate = decorate,

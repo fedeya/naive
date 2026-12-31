@@ -12,10 +12,6 @@ local fit_cell_spans = render.fit_cell_spans
 M.status_badge = render.status_badge
 M.hunk_range = render.hunk_range
 
-local function clone_span(part, text)
-  return { text = text, style = part.style, background = part.background, bold = part.bold, italic = part.italic }
-end
-
 local function append_spans(dst, src)
   for _, part in ipairs(src) do
     dst[#dst + 1] = part
@@ -63,56 +59,6 @@ function M.location_label(comment)
       and ("L" .. comment.start_line .. "–" .. comment.end_line)
     or ("L" .. comment.start_line)
   return comment.side == "old" and (range .. " (old)") or range
-end
-
-local function wrap_spans(spans, max_width)
-  if max_width <= 0 then
-    return { {} }
-  end
-  local lines, cur, cur_w = {}, {}, 0
-  local function flush()
-    lines[#lines + 1], cur, cur_w = cur, {}, 0
-  end
-  for _, part in ipairs(spans) do
-    local text, pos = display(part.text or ""), 1
-    while pos <= #text do
-      local s, e = text:find("^%s+", pos)
-      local is_space = s ~= nil
-      if not s then
-        s, e = text:find("^%S+", pos)
-      end
-      local tok = text:sub(s, e)
-      local w = naive.str.width(tok)
-      if is_space then
-        if cur_w > 0 and cur_w + w <= max_width then
-          cur[#cur + 1], cur_w = clone_span(part, tok), cur_w + w
-        end
-      else
-        if cur_w > 0 and cur_w + w > max_width then
-          flush()
-        end
-        while #tok > 0 do
-          local rw, room = naive.str.width(tok), max_width - cur_w
-          if rw <= room then
-            cur[#cur + 1], cur_w, tok = clone_span(part, tok), cur_w + rw, ""
-          else
-            local piece = naive.str.truncate(tok, math.max(1, room))
-            if piece == "" or #piece >= #tok then
-              piece = tok:sub(1, 1)
-            end
-            cur[#cur + 1] = clone_span(part, piece)
-            flush()
-            tok = tok:sub(#piece + 1)
-          end
-        end
-      end
-      pos = e + 1
-    end
-  end
-  if cur_w > 0 or #lines == 0 then
-    lines[#lines + 1] = cur
-  end
-  return lines
 end
 
 local function render_comment(comment, parent, add, doc, opts)
@@ -231,16 +177,12 @@ local function render_comment(comment, parent, add, doc, opts)
   add_card(boxed(h_inner), nil, key .. ":head", key)
   add_card(frame_row { span("├" .. string.rep("─", box_w - 2) .. "┤", outline) }, nil, key .. ":sep", key)
 
-  local body_lines = ui.markdown(comment.body, nil, { logical = true })
+  local body_lines = ui.markdown(comment.body, inner)
   if #body_lines == 0 then
     body_lines = { { span(display(comment.body), "text") } }
   end
-  local body_idx = 0
-  for _, raw_line in ipairs(body_lines) do
-    for _, wline in ipairs(wrap_spans(raw_line, inner)) do
-      body_idx = body_idx + 1
-      add_card(boxed(fit_cell_spans(wline, inner)), nil, key .. ":body:" .. body_idx, key)
-    end
+  for index, line in ipairs(body_lines) do
+    add_card(boxed(fit_cell_spans(line, inner)), nil, key .. ":body:" .. index, key)
   end
   add_card(frame_row { span("╰" .. string.rep("─", box_w - 2) .. "╯", outline) }, nil, key .. ":end", key)
 end
@@ -355,7 +297,6 @@ function M.build(model, opts)
     buffer = model.buffer,
     rows = {},
     targets = {},
-    line_targets = {},
     order = {},
     files = {},
     hunks = {},
@@ -487,11 +428,9 @@ function M.build(model, opts)
             on_header = function(hrow)
               hrow.parent, hrow.file_index, hrow.file_path, hrow.hunk_index =
                 file.key, file_index, file.path, hunk_index
-              doc.ends[hunk.key] = hrow.id
             end,
             on_row = function(row, info)
               row.file_index, row.file_path, row.hunk_index = file_index, file.path, hunk_index
-              doc.ends[hunk.key] = row.id
               local attached = collect_attached(bucket, row.old_line, row.new_line, emitted)
               if #attached > 0 then
                 row.attached_comments = attached
@@ -525,109 +464,28 @@ function M.build(model, opts)
     end
   end
 
-  local function make_source_line(row, line_id)
-    local source = row.source and (row.source.raw or row.source.text)
-    local line = row.line
-    return {
-      id = line_id,
-      spans = render.sanitize_spans(line),
-      version = source,
-      background = line.background,
-      padding = line.padding == true,
-      prefix = line.prefix_spans or (line.prefix and span(display(line.prefix), "muted")),
-      continuation = line.continuation_span or (line.continuation and span(display(line.continuation), "muted")),
+  render.pack(doc, function(row)
+    local item = {
+      id = row.id,
+      parent = row.parent,
+      folded = row.default_folded == true,
+      gap = row.gap,
+      padding_top = row.padding_top,
+      padding_bottom = row.padding_bottom,
+      gutter = gutter_for(row),
+      expanded = row.expanded and render.sanitize_spans(row.expanded) or nil,
+      wrap_words = not row.source and not row.split_row and not row.comment and not row.line.background,
+      lines = { render.source_line(row, "text") },
     }
-  end
-
-  local items, chunk_seq = {}, {}
-  local open_item, open_hunk, open_map
-  local function flush_chunk()
-    open_item, open_hunk, open_map = nil, nil, nil
-  end
-  for _, row in ipairs(doc.rows) do
-    local packable = row.hunk
-      and row.kind ~= "hunk"
-      and not row.fold
-      and not row.comment
-      and (row.source or row.split_row)
-    if packable then
-      if open_hunk ~= row.hunk then
-        local seq = (chunk_seq[row.hunk] or 0) + 1
-        chunk_seq[row.hunk] = seq
-        local chunk_id = row.hunk .. ":body:" .. seq
-        open_map = {}
-        open_item = {
-          id = chunk_id,
-          parent = row.parent,
-          foldable = false,
-          folded = false,
-          wrap_words = false,
-          lines = {},
-        }
-        open_hunk = row.hunk
-        items[#items + 1] = open_item
-        doc.line_targets[chunk_id] = open_map
-        doc.targets[chunk_id] = row
-        doc.ends[row.hunk] = chunk_id
-      end
-      local line_id = tostring(#open_item.lines + 1)
-      open_item.lines[#open_item.lines + 1] = make_source_line(row, line_id)
-      open_map[line_id] = row
-      if row.attached_comments then
-        flush_chunk()
-      end
-    else
-      flush_chunk()
-      local source = row.source and (row.source.raw or row.source.text)
-      items[#items + 1] = {
-        id = row.id,
-        parent = row.parent,
-        folded = row.default_folded == true,
-        gap = row.gap,
-        padding_top = row.padding_top,
-        padding_bottom = row.padding_bottom,
-        gutter = gutter_for(row),
-        expanded = row.expanded and render.sanitize_spans(row.expanded) or nil,
-        wrap_words = not source and not row.split_row and not row.comment and not row.line.background,
-        lines = { make_source_line(row, "text") },
-      }
-      if row.hunk and row.kind ~= "hunk" then
-        doc.ends[row.hunk] = row.id
-      end
-    end
-  end
-
-  doc.buffer:replace(items)
-  for _, row in ipairs(doc.rows) do
-    row.line, row.expanded = nil, nil
-  end
-  items = nil
-  if #doc.rows > 1000 then
-    collectgarbage("collect")
-  end
+    row.expanded = nil
+    if not row.source and not row.split_row then row.line = nil end
+    return item
+  end)
   model.doc = doc
   return doc
 end
 
----Resolve a document row from a cursor/target position table or item ID.
----@param doc table?
----@param pos table|string?
----@return table?
-function M.row_at(doc, pos)
-  if not doc or not pos then
-    return nil
-  end
-  if type(pos) == "string" then
-    return doc.targets[pos]
-  end
-  if pos.item and pos.line and doc.line_targets then
-    local by_line = doc.line_targets[pos.item]
-    if by_line and by_line[pos.line] then
-      return by_line[pos.line]
-    end
-  end
-  return pos.item and doc.targets[pos.item] or nil
-end
+M.row_at = render.lookup_row
 
 ---Mount the `ui.document` node for a diff view.
 ---@param view table

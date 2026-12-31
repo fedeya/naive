@@ -16,42 +16,19 @@ local function sent(session, before)
     and (session.loaded_turns > before.loaded_turns or before.steerable and session.busy and not session.steerable)
 end
 
-local IMAGE_CACHE_LIMIT = 64
+local lru = require("naive.lru")
 
 local function cached_image_rows(state, image, slot, cell)
   local key = table.concat({ slot.width, slot.height, cell and cell.width or 1, cell and cell.height or 2 }, ":")
-  local cache, order = state.image_cache, state.image_order
-  local sizes = cache[image]
-  local lines = sizes and sizes[key]
-  if lines then
-    for i = #order, 1, -1 do
-      local entry = order[i]
-      if entry[1] == image and entry[2] == key then
-        if i < #order then
-          table.remove(order, i)
-          order[#order + 1] = entry
-        end
-        break
-      end
-    end
-    return lines
+  local cache = state.image_cache.rows
+  if not cache then
+    cache = lru(64)
+    state.image_cache.rows = cache
   end
-  lines = ui.image_rows(image, slot, cell)
-  if not sizes then
-    sizes = {}
-    cache[image] = sizes
-  end
-  sizes[key] = lines
-  order[#order + 1] = { image, key }
-  while #order > IMAGE_CACHE_LIMIT do
-    local evicted = table.remove(order, 1)
-    local bucket = cache[evicted[1]]
-    if bucket then
-      bucket[evicted[2]] = nil
-      if not next(bucket) then
-        cache[evicted[1]] = nil
-      end
-    end
+  local lines = cache:get(image, key)
+  if not lines then
+    lines = ui.image_rows(image, slot, cell)
+    cache:set(image, lines, key)
   end
   return lines
 end
