@@ -686,7 +686,7 @@ local function show()
           return naive.notify(reason or "Notes not found")
         end
         local uri = "epic://" .. id
-        local tree = naive.tabs.bundled() and naive.tabs.tree()
+        local tree = naive.tabs.tree()
         if tree then
           for _, win in ipairs(naive.windows.list()) do
             if win.uri == uri and tree:get(win.group) then

@@ -329,7 +329,7 @@
 
 ---@class Naive.Tabs
 ---@field tree fun(id?: integer): Naive.PaneTree?
----@field bundled fun(): boolean
+---@field layout Naive.LayoutProvider
 ---@field install fun(root: Naive.Root, tab: function)
 ---@field restore fun(id: integer, tree: Naive.PaneTree): Naive.PaneTree
 ---@field render fun(ctx: Naive.Context, render?: Naive.WindowRenderer, bar?: Naive.Node|false): Naive.Responsive
@@ -620,6 +620,7 @@
 ---@field focused boolean
 ---@field visible boolean
 ---@field group string
+---@field tab_group? string Named tab group in the active layout.
 ---@field independent boolean Whether the group has its own tab in the default layout.
 ---@field uri string
 ---@field state table Local state for this window.
@@ -680,9 +681,31 @@
 ---@field focus fun(direction: Naive.Direction): boolean Move to the closest panel, before other changes in the same action. Returns false and stays without one.
 ---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
 
+---@class Naive.LayoutView
+---@field key? string Required when tracking or encoding the view.
+---@field resource Naive.WindowResource
+---@field initial? table
+---@field primary? Naive.Document
+
+---@alias Naive.DecodeView fun(token: table): Naive.LayoutView?, (fun(id: integer))?
+
+---@class Naive.LayoutProvider
+---@field name? string Stable identifier for restart.
+---@field open? fun(resource: Naive.WindowResource, opts: Naive.OpenWindow, primary?: Naive.Document): boolean
+---@field close? fun(win: Naive.Window): boolean
+---@field place? fun(win: Naive.Window, mode: "right"|"down"|"tab"|"float"|"maximized"): boolean?
+---@field action? fun(action: "swap"|"zoom", moving?: Naive.Direction): boolean
+---@field reveal? fun(win: Naive.Window)
+---@field decorate? fun(win: Naive.Window|Naive.WindowLeaf)
+---@field destination? fun(resource: Naive.WindowResource): string?
+---@field compose? Naive.Root
+---@field save? fun(session: Naive.Session, encode: fun(view: Naive.LayoutView): table): table?
+---@field restore? fun(session: Naive.Session, data: table, decode: Naive.DecodeView)
+
 ---@class Naive.Windows
----@field track fun(spec: {key: string, resource: Naive.WindowResource}, validate?: fun(resource: Naive.WindowResource))
----@field untrack fun(spec: {key: string, resource: Naive.WindowResource})
+---@field reading fun(win: Naive.Window, height?: integer)
+---@field track fun(spec: Naive.LayoutView, validate?: fun(resource: Naive.WindowResource))
+---@field untrack fun(spec: Naive.LayoutView)
 ---@field opened Naive.Topic<{ session: integer, key: string, startup: boolean }>
 ---@field closed Naive.Topic<{ session: integer, key: string }>
 ---@field open fun(resource: Naive.WindowResource|Naive.Document, opts?: Naive.OpenWindow)

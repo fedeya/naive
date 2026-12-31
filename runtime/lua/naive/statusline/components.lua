@@ -3,7 +3,7 @@ local idle = require("naive.idle")
 local conversation = require("naive.conversation")
 local github = require("naive.github")
 local pickers = require("naive.pickers")
-local windows = require("naive.windows")
+local windows = require("naive.defaults.window_actions")
 local M = {}
 
 local function link(text, style, click)
