@@ -14,7 +14,15 @@ mod unix {
 
     const TIMEOUT: Duration = Duration::from_secs(5);
 
-    fn shell(script: &str) -> (PtyHost, sync::Receiver<PtyEvent>) {
+    /// Limit PTY allocation across both libtest threads and Nextest processes.
+    fn pty_permit() -> std::fs::File {
+        let file = std::fs::File::open(env::current_exe().unwrap()).unwrap();
+        file.lock().unwrap();
+        file
+    }
+
+    fn shell(script: &str) -> (std::fs::File, PtyHost, sync::Receiver<PtyEvent>) {
+        let permit = pty_permit();
         let spec = PtySpec {
             cwd: env::temp_dir(),
             argv: ["/bin/sh", "-c", script].map(Into::into).into(),
@@ -26,7 +34,7 @@ mod unix {
             let _ = tx.send(event);
         })
         .unwrap();
-        (host, rx)
+        (permit, host, rx)
     }
 
     fn read_until(rx: &sync::Receiver<PtyEvent>, suffix: &[u8]) -> Vec<u8> {
@@ -57,6 +65,7 @@ mod unix {
             argv: ["/bin/sh", "-c", "read -r line"].map(Into::into).into(),
             control: None,
         };
+        let _permit = pty_permit();
         let host = PtyHost::spawn(42, spec, PtySize::default(), move |_, event| {
             let _ = tx.send((thread::current().id(), event));
         })
@@ -73,7 +82,7 @@ mod unix {
 
     #[test]
     fn kill_after_close_reaches_the_process_group() {
-        let (host, rx) = shell(r#"trap '' HUP; sleep 10 & printf '%d\n' "$!"; wait"#);
+        let (_permit, host, rx) = shell(r#"trap '' HUP; sleep 10 & printf '%d\n' "$!"; wait"#);
         let output = read_until(&rx, b"\n");
         let pid = Pid::from_raw(
             std::str::from_utf8(&output)
@@ -98,7 +107,7 @@ mod unix {
 
     #[test]
     fn resize_and_input_reach_the_same_process() {
-        let (host, rx) =
+        let (_permit, host, rx) =
             shell(r#"stty -echo; stty size; read -r word; stty size; printf '%s' "$word""#);
         let mut before = Vec::new();
         let mut seq = 0;
@@ -168,7 +177,7 @@ mod unix {
 
     #[test]
     fn nonzero_exit_is_emitted_once_across_repeated_shutdown() {
-        let (host, rx) = shell("exit 37");
+        let (_permit, host, rx) = shell("exit 37");
         let status = Some(PtyExitStatus::Code(37));
         assert_eq!(
             rx.recv_timeout(TIMEOUT).unwrap(),
@@ -193,6 +202,7 @@ mod unix {
                 .into(),
             control: None,
         };
+        let _permit = pty_permit();
         let host = PtyHost::spawn(42, spec, PtySize::default(), move |_, event| {
             let _ = started.send(());
             let _ = tx.send(event);
@@ -230,7 +240,7 @@ mod unix {
 
     #[test]
     fn output_offsets_reconstruct_one_raw_stream() {
-        let (host, rx) =
+        let (_permit, host, rx) =
             shell(r"stty -echo; printf '\033[31m\377'; read -r word; printf 'done\033[0m'");
         let mut bytes = Vec::new();
         let mut sent = false;
@@ -263,7 +273,7 @@ mod unix {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn foreground_refreshes_after_exec() {
-        let (host, rx) = shell("printf ready; read -r line; exec sleep 30");
+        let (_permit, host, rx) = shell("printf ready; read -r line; exec sleep 30");
         read_until(&rx, b"ready");
         assert_eq!(host.foreground_process().as_deref(), Some("sh"));
         host.write(vec![b'\r']).unwrap();
@@ -276,7 +286,8 @@ mod unix {
 
     #[test]
     fn close_allows_a_hangup_handler_to_flush_output() {
-        let (host, rx) = shell("trap 'printf bye; exit 19' HUP; printf ready; read -r line");
+        let (_permit, host, rx) =
+            shell("trap 'printf bye; exit 19' HUP; printf ready; read -r line");
         read_until(&rx, b"ready");
         host.close().unwrap();
         host.close().unwrap();
@@ -292,7 +303,8 @@ mod unix {
 
     #[test]
     fn drop_cannot_accept_a_prompt_that_ignores_hangup() {
-        let (host, rx) = shell("trap '' HUP; printf '[Y/n]'; read -r answer && printf accepted");
+        let (_permit, host, rx) =
+            shell("trap '' HUP; printf '[Y/n]'; read -r answer && printf accepted");
         read_until(&rx, b"[Y/n]");
         host.close().unwrap();
         drop(host);
@@ -301,7 +313,7 @@ mod unix {
 
     #[test]
     fn drop_finishes_escalation_before_returning() {
-        let (host, rx) = shell("trap '' HUP; printf ready; exec sleep 30");
+        let (_permit, host, rx) = shell("trap '' HUP; printf ready; exec sleep 30");
         read_until(&rx, b"ready");
         let process = host.child.clone();
         drop(host);
@@ -311,7 +323,7 @@ mod unix {
 
     #[test]
     fn exit_during_grace_is_reported_promptly() {
-        let (host, rx) =
+        let (_permit, host, rx) =
             shell("trap '' HUP; printf ready; exec sleep 0.05 </dev/null >/dev/null 2>&1");
         read_until(&rx, b"ready");
         host.close().unwrap();
@@ -326,7 +338,7 @@ mod unix {
 
     #[test]
     fn denied_group_kill_still_reaps_the_child() {
-        let (host, rx) = shell("trap '' HUP; printf ready; exec sleep 30");
+        let (_permit, host, rx) = shell("trap '' HUP; printf ready; exec sleep 30");
         read_until(&rx, b"ready");
         terminate(&host.child, |process| {
             kill_group(process, |_, _| Err(rustix::io::Errno::PERM))
@@ -344,7 +356,7 @@ mod unix {
     #[test]
     fn kill_and_drop_reap_a_child_that_ignores_hangup() {
         for force in [true, false] {
-            let (host, rx) = shell("trap '' HUP; printf ready; exec sleep 30");
+            let (_permit, host, rx) = shell("trap '' HUP; printf ready; exec sleep 30");
             read_until(&rx, b"ready");
             let pid = host
                 .child
@@ -373,7 +385,7 @@ mod unix {
 
     #[test]
     fn kill_terminates_the_entire_process_group() {
-        let (host, rx) = shell("sleep 30 & printf '%d\\n' \"$!\"; wait");
+        let (_permit, host, rx) = shell("sleep 30 & printf '%d\\n' \"$!\"; wait");
         let output = read_until(&rx, b"\n");
         let grandchild: i32 = std::str::from_utf8(&output)
             .unwrap()
