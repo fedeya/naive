@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use snow::{Builder, HandshakeState, StatelessTransportState};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split},
+    sync::Notify,
     time::{Duration, timeout},
 };
 
@@ -257,6 +258,20 @@ fn open(state: &StatelessTransportState, nonce: u64, sealed: &[u8]) -> io::Resul
     Ok(bytes)
 }
 
+async fn drain<T>(
+    remaining: impl Future<Output = io::Result<T>>,
+    progress: &Notify,
+) -> io::Result<T> {
+    tokio::pin!(remaining);
+    loop {
+        tokio::select! {
+            result = &mut remaining => return result,
+            _ = progress.notified() => {}
+            _ = tokio::time::sleep(SILENCE) => return Err(io::ErrorKind::TimedOut.into()),
+        }
+    }
+}
+
 impl Tunnel {
     pub async fn send(
         &mut self,
@@ -280,7 +295,8 @@ impl Tunnel {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    /// Carry a local stream until either side ends or the other computer goes silent.
+    /// After a half-close, allow SILENCE between data frames. Heartbeats do not extend the drain.
+    /// If the workspace rejects input, drain the peer for up to SILENCE to avoid a TCP reset.
     pub async fn carry(
         self,
         net: impl AsyncRead + AsyncWrite,
@@ -293,6 +309,7 @@ impl Tunnel {
         } = self;
         let (mut net_in, mut net_out) = split(net);
         let (mut local_in, mut local_out) = split(local);
+        let progress = Notify::new();
         let outgoing = async {
             let mut buffer = vec![0; CHUNK];
             loop {
@@ -305,33 +322,59 @@ impl Tunnel {
                 };
                 write(&mut net_out, &seal(&state, sent, &buffer[..len])?).await?;
                 sent += 1;
-            }
-            net_out.shutdown().await?;
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            Ok(())
-        };
-        let incoming = async {
-            loop {
-                let Ok(frame) = timeout(SILENCE, read(&mut net_in)).await else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "The other computer stopped answering",
-                    ));
-                };
-                let Some(frame) = frame? else {
-                    return Ok(());
-                };
-                let bytes = open(&state, received, &frame)?;
-                received += 1;
-                if !bytes.is_empty() && local_out.write_all(&bytes).await.is_ok() {
-                    let _ = local_out.flush().await;
+                if len > 0 {
+                    progress.notify_one();
                 }
             }
+            net_out.shutdown().await
         };
-        tokio::select! {
-            result = outgoing => result,
-            result = incoming => result,
+        tokio::pin!(outgoing);
+        let (failure, remaining) = {
+            let incoming = async {
+                loop {
+                    let Ok(frame) = timeout(SILENCE, read(&mut net_in)).await else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "The other computer stopped answering",
+                        ));
+                    };
+                    let Some(frame) = frame? else {
+                        return Ok(local_out.shutdown().await.err());
+                    };
+                    let bytes = open(&state, received, &frame)?;
+                    received += 1;
+                    if !bytes.is_empty() {
+                        if let Err(error) = local_out.write_all(&bytes).await {
+                            return Ok(Some(error));
+                        }
+                        if let Err(error) = local_out.flush().await {
+                            return Ok(Some(error));
+                        }
+                        progress.notify_one();
+                    }
+                }
+            };
+            tokio::pin!(incoming);
+            tokio::select! {
+                result = &mut outgoing => {
+                    result?;
+                    (drain(incoming, &progress).await?, None)
+                }
+                result = &mut incoming => (result?, Some(outgoing)),
+            }
+        };
+        let finish = async {
+            match remaining {
+                Some(output) => drain(output, &progress).await,
+                None => Ok(()),
+            }
+        };
+        if let Some(error) = failure {
+            let discard = async { while let Ok(Some(_)) = read(&mut net_in).await {} };
+            let _ = tokio::join!(finish, timeout(SILENCE, discard));
+            return Err(error);
         }
+        finish.await
     }
 }
 
@@ -391,6 +434,162 @@ mod tests {
         let host = Identity::generate().unwrap();
         let (call, answer) = meet(Expect::Key(&host.public()), None, &host).await;
         (call.unwrap().tunnel, answer.unwrap().tunnel)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn half_close_drains_a_delayed_reply() {
+        let (near, far) = pair().await;
+        let (net_a, net_b) = duplex(1024);
+        let (mut left, left_end) = duplex(64);
+        let (mut right, right_end) = duplex(64);
+        let a = tokio::spawn(near.carry(net_a, left_end));
+        let b = tokio::spawn(far.carry(net_b, right_end));
+        left.shutdown().await.unwrap();
+        assert_eq!(right.read(&mut [0]).await.unwrap(), 0);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        right.write_all(b"reply").await.unwrap();
+        right.shutdown().await.unwrap();
+        let mut bytes = Vec::new();
+        left.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"reply");
+        a.await.unwrap().unwrap();
+        b.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_input_does_not_drop_a_buffered_farewell() {
+        let (near, far) = pair().await;
+        let (mut net, wire) = duplex(64);
+        let (local, mut workspace) = duplex(CHUNK * 2);
+        let mut message = vec![b'x'; CHUNK];
+        message.extend_from_slice(b"Bye");
+        workspace.write_all(&message).await.unwrap();
+        drop(workspace);
+        write(
+            &mut net,
+            &seal(&near.state, near.sent, b"late input").unwrap(),
+        )
+        .await
+        .unwrap();
+        let task = tokio::spawn(far.carry(wire, local));
+        let more = seal(&near.state, near.sent + 1, &[7; 128]).unwrap();
+        timeout(SILENCE / 2, write(&mut net, &more))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut received = Vec::new();
+        let mut nonce = near.received;
+        while let Some(frame) = read(&mut net).await.unwrap() {
+            received.extend(open(&near.state, nonce, &frame).unwrap());
+            nonce += 1;
+        }
+        assert_eq!(received.len(), message.len());
+        assert_eq!(received, message);
+        assert_eq!(
+            task.await.unwrap().unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+
+    #[tokio::test]
+    async fn tcp_preserves_the_farewell_while_the_peer_is_still_sending() {
+        use tokio::net::{TcpListener, TcpSocket};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(16 * 1024).unwrap();
+        let (client, server) = tokio::join!(
+            socket.connect(listener.local_addr().unwrap()),
+            listener.accept()
+        );
+        let mut client = client.unwrap();
+        let (server, _) = server.unwrap();
+        let (near, far) = pair().await;
+        let mut message = vec![b'x'; 100_000];
+        message.extend_from_slice(b"Bye");
+        let (local, mut workspace) = duplex(message.len());
+        workspace.write_all(&message).await.unwrap();
+        drop(workspace);
+        for nonce in near.sent..near.sent + 4 {
+            write(&mut client, &seal(&near.state, nonce, &[1; CHUNK]).unwrap())
+                .await
+                .unwrap();
+        }
+        let task = tokio::spawn(far.carry(server, local));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut received = Vec::new();
+        let mut nonce = near.received;
+        while let Some(frame) = read(&mut client).await.unwrap() {
+            received.extend(open(&near.state, nonce, &frame).unwrap());
+            nonce += 1;
+        }
+        assert_eq!(received.len(), message.len());
+        assert_eq!(received, message);
+        assert!(!task.is_finished());
+        client.shutdown().await.unwrap();
+        let result = timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_input_is_drained_even_after_output_eof() {
+        let (near, far) = pair().await;
+        let (mut net, wire) = duplex(64);
+        let (local, workspace) = duplex(64);
+        drop(workspace);
+        let task = tokio::spawn(far.carry(wire, local));
+        assert!(read(&mut net).await.unwrap().is_none());
+        for nonce in near.sent..near.sent + 3 {
+            write(&mut net, &seal(&near.state, nonce, &[2; 128]).unwrap())
+                .await
+                .unwrap();
+        }
+        net.shutdown().await.unwrap();
+        assert_eq!(
+            task.await.unwrap().unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_timeout_tracks_data_progress() {
+        let (near, far) = pair().await;
+        let (mut net, wire) = duplex(1024);
+        let (local, mut workspace) = duplex(64);
+        let task = tokio::spawn(far.carry(wire, local));
+        net.shutdown().await.unwrap();
+        assert_eq!(workspace.read(&mut [0]).await.unwrap(), 0);
+        for _ in 0..3 {
+            tokio::time::sleep(SILENCE / 2).await;
+            workspace.write_all(b"x").await.unwrap();
+        }
+        workspace.shutdown().await.unwrap();
+        task.await.unwrap().unwrap();
+        let mut received = Vec::new();
+        let mut nonce = near.received;
+        while let Some(frame) = read(&mut net).await.unwrap() {
+            received.extend(open(&near.state, nonce, &frame).unwrap());
+            nonce += 1;
+        }
+        assert_eq!(received, b"xxx");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_write_failure_ends_the_tunnel() {
+        let (near, far) = pair().await;
+        let (mut net, wire) = duplex(1024);
+        let (local, closed) = duplex(64);
+        drop(closed);
+        write(&mut net, &seal(&near.state, near.sent, b"data").unwrap())
+            .await
+            .unwrap();
+        let start = tokio::time::Instant::now();
+        let error = far.carry(wire, local).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(start.elapsed(), SILENCE);
     }
 
     #[tokio::test]
