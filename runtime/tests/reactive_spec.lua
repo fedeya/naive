@@ -267,7 +267,9 @@ t.it("isolates session state across hosts and publishes current readiness", func
   local mounted = assert(app:current())
   mounted.host, mounted.cwd = "mounted", "/other"
   local other = naive.sessions.state(mounted)
-  naive.scope("schedules", { clear = true }):close()
+  for _, name in ipairs { "schedules", "waits.session", "waits.poll:activity", "waits.poll:pull_request" } do
+    naive.scope(name, { clear = true }):close()
+  end
   naive.scope("session_view", { clear = true }):close()
   naive.scope("jumplist", { clear = true }):close()
   naive.scope("moves", { clear = true }):close()

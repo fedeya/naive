@@ -102,3 +102,16 @@ t.it("adds packages outside of the catalog without listing them", function()
   t.eq({ "client", "daemon" }, calls)
   for _, entry in ipairs(pack.list()) do assert(entry.name ~= "my-plugin") end
 end)
+
+t.it("adds the epic context placement only while the plugin and fallback are enabled", function()
+  local display = require("naive.display")
+  local request = { uri = "epic://demo", kind = "epic" }
+  t.eq(nil, display.route(request))
+  pack.add("naive.epic")
+  t.eq({ group = "context", direction = "right", min_width = 32 }, display.route(request))
+  request.split = "down"
+  t.eq(nil, display.route(request))
+  request.split = nil
+  naive.display.remove_context()
+  t.eq(nil, display.route(request))
+end)

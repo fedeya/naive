@@ -739,6 +739,11 @@ function M.setup(opts)
   if epic.enabled.client then
     return
   end
+  naive.display.register(function(req)
+    if not req.split and not req.overlay and req.uri:match("^epic://") then
+      return { group = "context", direction = "right", min_width = req.kind == "epic" and 32 or nil }
+    end
+  end, { context = true, desc = "Group epic notes with other context" })
   naive.resources.register("epic", resource)
   naive.commands.add("epic", function(text)
     if not text or text == "" then

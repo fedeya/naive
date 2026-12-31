@@ -18,7 +18,7 @@ end
 function M.new(kind, seconds, lookup, wanted, desc)
   ---@type table<string, integer>
   local failures = {}
-  local scope = naive.scope("schedules", { role = "daemon" })
+  local scope = naive.scope("waits.poll:" .. kind, { clear = true, role = "daemon" })
   local wake = naive.stream.new()
   local due = 0
 

@@ -7,40 +7,32 @@ local tools = require("naive.backends.claude.tools")
 local path_cache = {}
 local path_cache_count = 0
 
----Never use io.popen here. A program that another thread starts meanwhile
----inherits its pipe and keeps the reader waiting until that program exits.
+local locate = require("naive.backends.locate")
+
 ---@param id string
----@param done fun(path?: string)
-local function find(id, done)
-  if not id:match("^[%w-]+$") then return done() end
+---@return string?
+local function find(id)
+  if not id:match("^[%w-]+$") then return end
   local root = os.getenv("CLAUDE_CONFIG_DIR")
   if not root or root == "" then root = (os.getenv("HOME") or "") .. "/.claude" end
   local cache_key = root .. "\0" .. id
   local cached = path_cache[cache_key]
   if cached then
     local stat = worker.fs.stat(cached)
-    if stat and stat.type == "file" then return done(cached) end
+    if stat and stat.type == "file" then return cached end
     path_cache[cache_key] = nil
     path_cache_count = path_cache_count - 1
   end
-  ---@type string?
-  local path
-  worker.spawn({
-    "find", "-L", root .. "/projects", "-mindepth", "2", "-maxdepth", "2", "-name", id .. ".jsonl",
-  }, {
-    on_line = function(line) if not path or line < path then path = line end end,
-    on_exit = function()
-      if path then
-        if path_cache_count >= 256 then
-          path_cache = {}
-          path_cache_count = 0
-        end
-        path_cache[cache_key] = path
-        path_cache_count = path_cache_count + 1
-      end
-      done(path)
-    end,
-  })
+  local path = locate(root .. "/projects", 1, id .. ".jsonl")
+  if path then
+    if path_cache_count >= 256 then
+      path_cache = {}
+      path_cache_count = 0
+    end
+    path_cache[cache_key] = path
+    path_cache_count = path_cache_count + 1
+  end
+  return path
 end
 
 ---@param text string
@@ -231,11 +223,9 @@ end
 ---@param cursor? string
 ---@param limit integer
 local function load(id, done, cursor, limit)
-  find(id, function(path)
-    local ok, turns, reason, older = pcall(read, path, cursor, limit)
-    if not ok then return done(nil, tostring(turns)) end
-    done(turns, reason, older)
-  end)
+  local ok, turns, reason, older = pcall(read, find(id), cursor, limit)
+  if not ok then return done(nil, tostring(turns)) end
+  done(turns, reason, older)
 end
 
 return { load = load, read = read }

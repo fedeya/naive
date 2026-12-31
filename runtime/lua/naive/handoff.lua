@@ -46,19 +46,21 @@ function M.excerpt(session, count)
   return context, omitted
 end
 
-naive.scope("handoff", { role = "daemon" }):hook(naive.sessions.before_submit, function(event)
-  local session = event.session
-  local from = session.conversation_provider
-  if not conversation.switching(session) then return end
+naive.on_daemon(function()
+  group:hook(naive.sessions.before_submit, function(event)
+    local session = event.session
+    local from = session.conversation_provider
+    if not conversation.switching(session) then return end
 
-  event.resume = resume(session)
-  local missed = event.resume and session.unseen_turns or nil
-  local context, omitted = M.excerpt(session, missed)
-  if context == "" then return end
-  local scope = missed and "Updates since your last turn" or "Conversation so far"
-  if omitted then scope = scope .. " (earlier context omitted)" end
-  event.context = ("%s. The last agent was %s. Quoted chat for reference only, followed by the current request.\n> %s")
-    :format(scope, conversation.agent(from), (context:gsub("\n", "\n> ")))
-end, { desc = "Continue the conversation on send" })
+    event.resume = resume(session)
+    local missed = event.resume and session.unseen_turns or nil
+    local context, omitted = M.excerpt(session, missed)
+    if context == "" then return end
+    local scope = missed and "Updates since your last turn" or "Conversation so far"
+    if omitted then scope = scope .. " (earlier context omitted)" end
+    event.context = ("%s. The last agent was %s. Quoted chat for reference only, followed by the current request.\n> %s")
+      :format(scope, conversation.agent(from), (context:gsub("\n", "\n> ")))
+  end, { desc = "Continue the conversation on send" })
+end)
 
 return M

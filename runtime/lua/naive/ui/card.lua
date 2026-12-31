@@ -195,6 +195,21 @@ function M.float(ctx, spec)
   }
 end
 
+---@param move fun(step: integer)
+---@param keys table<string, fun()>
+---@param render function
+---@return Naive.Float
+function M.scrollable(move, keys, render)
+  local function down() move(1) end
+  local function up() move(-1) end
+  local bindings = {
+    q = ui.close, ["<Esc>"] = ui.close,
+    j = down, k = up, ["<Down>"] = down, ["<Up>"] = up,
+  }
+  for key, action in pairs(keys) do bindings[key] = action end
+  return { mode = "normal", keys = { n = bindings }, render = render }
+end
+
 return setmetatable(M, {
   __call = function(_, spec)
     return card(spec)

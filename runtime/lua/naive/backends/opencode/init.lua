@@ -37,6 +37,7 @@ end
 return acp {
   name = "OpenCode",
   program = "opencode",
+  tool_agent = require("naive.backends.opencode.tool_agent"),
   full_detail = "Allow each request once when offered",
   reasoning = "effort",
   discover = discover,

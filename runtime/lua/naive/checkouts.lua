@@ -216,7 +216,7 @@ function M.worktrunk(opts)
     return command
   end, opts, function(reason, ...)
     if not reason:match("^Cannot prompt for approvals? in non%-interactive environment") then return nil, reason end
-    return require("naive.worktrunk").review(...)
+    return require("naive.worktrunk").review(M.approval, ...)
   end)
 end
 
@@ -229,7 +229,9 @@ M.on_create = nil
 M.on_submit = naive.sessions.prepare
 
 local bridge = naive.bridge
+local scope = naive.scope("checkouts.bridge", { clear = true })
 local questions = bridge.shared("checkouts.approvals", function() naive.ui.redraw() end)
+scope:defer(questions.dispose)
 ---@type table<string, {id: integer, answer: fun(index: integer), review?: fun(answer: fun(index: integer))}>
 local waiting = {}
 local last = 0
@@ -320,17 +322,17 @@ function M.approval(session, title, actions, review)
 end
 
 naive.on_daemon(function()
-  bridge.handle("checkouts.answer", function(reply)
+  scope:defer(bridge.handle("checkouts.answer", function(reply)
     local entry = waiting[reply.session]
     if entry and entry.id == reply.approval then entry.answer(reply.index) end
-  end)
-  bridge.handle("checkouts.prepares", function() return M.create ~= M.directory end)
-  bridge.handle("checkouts.here", function(uuid)
+  end))
+  scope:defer(bridge.handle("checkouts.prepares", function() return M.create ~= M.directory end))
+  scope:defer(bridge.handle("checkouts.here", function(uuid)
     local session = naive.sessions.list({ uuid = uuid })[1]
     if not session or session.ready then return end
     forget(uuid)
     naive.sessions.place(session.id, { cwd = session.root })
-  end)
+  end))
 end)
 
 ---A program needs its working directory before the first prompt.

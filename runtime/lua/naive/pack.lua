@@ -139,7 +139,10 @@ return function(entries)
       if reason then naive.notify(reason, { kind = "error" }) end
     end)
   end
-  if naive.role == "daemon" then naive.bridge.handle("naive.pack.add", function(module) M.add(module) end) end
+  if naive.role == "daemon" then
+    local scope = naive.scope("pack", { clear = true })
+    scope:defer(naive.bridge.handle("naive.pack.add", function(module) M.add(module) end))
+  end
 
   function M.show()
     require("naive.plugins")()

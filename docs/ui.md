@@ -176,7 +176,7 @@ naive.hosts.connect({ name = "studio", command = argv, env = env, key = key }, f
 end)
 ```
 
-- `naive.hosts` exists in clients and in a standalone window. Only a client of a local daemon can mount, so check `naive.role == "client"` before calling `connect`. `naive.hosts.list()` returns the primary first (nil name), followed by mounted hosts in name order with `name`, `label`, `remote` and `connected`. Use the name for routing. `naive.hosts.disconnect(name)` also cancels a pending connection. Watch `naive.hosts.connections` for names added to or removed from the connected set. Disconnecting leaves the daemon running. A new connection to the same name gets fresh handles. The client keeps unsent drafts and unacknowledged prompts in memory by host name and session UUID until remount. It never resends them automatically.
+- `naive.hosts` exists in clients and in a standalone window. Only a client of a local daemon can mount, so check `naive.role == "client"` before calling `connect`. `naive.hosts.list()` returns the primary first (nil name), followed by mounted hosts in name order with `name`, `label`, `remote` and `connected`. Use the name for routing. Check a single mount with `naive.hosts.connected(name)`. It returns true only for a currently mounted host. `naive.hosts.disconnect(name)` also cancels a pending connection. Watch `naive.hosts.connections` for names added to or removed from the connected set. Disconnecting leaves the daemon running. A new connection to the same name gets fresh handles. The client keeps unsent drafts and unacknowledged prompts in memory by host name and session UUID until remount. It never resends them automatically.
 - The [remote plugin](remote.md) remembers successful `:connect` mounts by public key. It restores them when `naive.bridge.connected` becomes true in local clients, watches `naive.hosts.connections` and schedules retries with `naive.defer`. Use `naive.remote.disconnect(name)` to cancel a managed mount and its retries. Plugins that call `naive.hosts.connect` directly own their own retries and notices. Report initial errors from the callback and later losses from the watch. Read `naive.hosts.last_error(name)` for the reason, if any. A successful connection clears it.
 - Session and terminal snapshots expose `host`. Nil selects the primary, including in a single-host `naive connect` client. Such a client has `naive.host.remote == true` and cannot mount additional daemons. A child inherits its parent's host. Terminal opens inherit the active session's host unless given a name or `host = false` for the primary. While a mounted terminal attaches, keys and pastes wait for that terminal's snapshot. Navigation stays available. A failed attach, detach or disconnect discards that input.
 - Services, project scans, `naive.projects.open(path, opts)`, independent session creation and bridge calls default to the primary regardless of focus. Pass `{ host = session.host }` explicitly for session work. One action can scan several hosts with separate callbacks. A disconnected scan completes with an empty list. After directory resolution, `naive.projects.resume(host, path)` selects the most recently visited matching session or creates one. Override this Lua function to change that behavior. Directory resolution for a mounted host uses that daemon's working directory for relative paths.
@@ -413,6 +413,8 @@ Set `args = true` in the options to require an argument or `args = "optional"` t
 naive.commands.add("echo", function(text) naive.notify(text) end,
   { desc = "Show a message", args = true, prompt = false })
 ```
+
+`naive.commands.add(name, run, opts)` returns a function that removes that registration. For reloadable commands use `scope:defer(naive.commands.add("config", edit_config))`. Duplicate names still raise an error.
 
 For custom `:` suggestions, pass `complete = function(tail, ctx) ... end` to `naive.commands.add`. Return completions and an optional empty message. Each item's `text` replaces the whole line without the colon. Include `run` to execute on confirmation. Pass candidate arrays through `naive.commands.filter(items, query, opts?)` to reuse the built-in fuzzy ranking (keeping an exact label match first) and match highlights (`positions`). The callback receives the text after the command name and a per-command `ctx.cache` for this dialog. After asynchronous results arrive, call `ctx.refresh()` to recompute the latest query if the dialog is still open. Slash commands retain their own argument behavior.
 
@@ -838,6 +840,7 @@ require("my_build").finished:on( function(event)
 end)
 ```
 
+- `scope:on(schedules.added, function(kind) ... end)` receives the wait’s `on` string after a new wait is saved. The stream and action registrations survive reloading `naive.schedules`. Use `waiting(kind)` for existing waits.
 - `happened(on, match, event)` returns how many schedules it made due. `match` is a key or a function of the schedule and its session. The prompt action puts `event.text` before the prompt and names the transcript row after `event.label`.
 - `waiting(on)` returns the schedules that still wait, each with its `session`, for a plugin that has to ask a server or look after a restart. Paused sessions are left out. Change `entry.wait.state` or `entry.wait.problem` and call `save(entry.session.id, entry)`. The state comes back after a restart, and the problem tells the agent and the user why nobody can tell yet.
 - A plugin can own a polling task with [a scope](state.md#scopes-and-streams). For pull requests, [`naive.waits.poll`](../runtime/lua/naive/waits/poll.lua) asks about each one in turn, reports lookups that keep failing and stops when nothing waits.
@@ -865,14 +868,18 @@ Pass `{ clear = true }` to replace earlier scopes of that name on reload. A [rol
 | `handoff` | [Agent handoffs](backends.md#switching-agents), including context, thread resumption and option recall. |
 | `idle` | `naive.sessions.events.idle`, along with the completion sounds and notices that listen to it. |
 | `moves` | [Following agents](projects.md#when-a-session-moves) to other directories, and the move after `move_to_worktree`. Remove that tool too. |
-| `opencode_moves` | Moving the OpenCode session after Naive moves its own. |
+| `moves.claude` | Remembering a Claude project change and starting a new thread with context. |
+| `moves.opencode` | Moving the OpenCode session after Naive moves its own. |
 | `sounds` | Input and completion sounds, and the bell of terminals in the background. Use `:sounds` to mute them temporarily instead. |
 | `clipboard` | Copying [text selected with the mouse](#copy-text). |
 | `clipboard.yank` | Copying unnamed [yanks](#registers) to the clipboard, and the notice after a named one. |
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
 | `empty_sessions` | Removing [unused new sessions](projects.md#starting-and-returning) the first time you switch away. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
-| `schedules` | Resuming [schedules](#schedules) when you open Naive, and running those that wait for a turn or a merged PR. |
+| `schedules` | Resuming [schedules](#schedules) when you open Naive and checking due actions. |
+| `waits.session` | Detecting when a session finishes or disappears. |
+| `waits.pull_request`, `waits.activity` | Reacting to a new PR wait or watch. The first also listens for merges. |
+| `waits.poll:pull_request`, `waits.poll:activity` | The corresponding GitHub polling tasks, including their timers. |
 
 For current focus, active session, readiness, provider, directory and background counts, watch [runtime observables](state.md#runtime-observables). The following streams deliver each impulse as a separate action per listener. Listeners share a table. Treat the following notifications as read-only. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Listeners run after the change, when the session can already be in its next turn. Match `event.turn_uuid` against `turn.uuid` in `naive.sessions.turns(id)` instead of reading the latest turn. Loading history emits no turn events.
 
@@ -978,6 +985,8 @@ Set `event.cancelled = true` when nothing was put. That skips the remaining list
 
 #### Ordered events
 
+`naive.hook.callable(name, fn)` creates a hook that also accepts a direct call. Calling `hook(value)` returns `fn(value)`. Use `hook:run(event)` to dispatch listeners, as in `naive.locations.jump`.
+
 Create a hook with `local hook = naive.hook.new({ name = "review.before_open" })`. Register with `hook:add(fn, opts)` or `scope:hook(hook, fn, opts)` and check for handlers with `hook:has()`. Use `hook:run(event)` when you need the result before continuing. It returns the same mutable table after calling listeners in registration order. A listener can set `event.cancelled = true` to skip remaining listeners. Errors propagate to the caller. Listeners can suspend when the caller is a suspendable action. Registrations added during dispatch take effect on the next call.
 
 | Hook | Writable fields | When it runs |
@@ -1030,6 +1039,7 @@ end
     naive.ui.card.border = "rounded"
     ```
 
+  - `ui.float(ui.card.scrollable(move, keys, render))` opens a normal-mode dialog. The card renderer and scroll position belong to the caller. The helper maps `j` and Down to `move(1)`, `k` and Up to `move(-1)`, and `q` and Escape to close. Entries in `keys` override those bindings.
   - `ui.card.float(ctx, { child, rows = #lines, width = 64, title = ..., hints = ... })` returns a complete float view around a card. It adds blank rows where the screen allows them, so contents need no spacing of their own. It accepts the labels of a card, `max_height` and the position, `dim` and `background` of a float. Contents that overflow use every row unless you set `scroll = true`, which keeps the blank rows for contents with an `offset`. Read `view.rows` for the rows left for the contents, which is the page size when scrolling.
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` reserves one cell around a child for its labels and border. Set `border` to `"none"`, `"single"`, `"rounded"` or `"double"`. It defaults to `"none"`, which leaves those cells blank. Labels and contents stay in place with every border. `style` colors the line. An unknown name is an error.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. In the workspace, `dim_with = "jobs"` dims styled lines together with the view of that key, so a heading stays the same color as the list below it. In a window, pass `win:key("jobs")`. Until the window shows that view, the lines dim with the window. Text with a `turn` or `turn_footer` context accepts it too. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step, at)` receive the mouse. `at` has the pointer position `x`, `y` and the view's `width`, `height`, all in cells.
@@ -1484,7 +1494,7 @@ The numbered bar shows root windows. The unnumbered bar belongs to its pane. Cli
 
 `:totab` moves a live split or overlay to its enclosing tab group. `:toright`, `:tobelow` and `:tofloat` move it beside or over its sibling. From a tab they use the previous tab as the destination. For example, select PR #141, then PR #155, and run `:toright` to compare them. Lua can call `naive.windows.move("right")`, `"down"`, `"float"` or `"tab"`. Moving keeps the reader, folds and selection.
 
-`naive.display.register(rule, opts)` runs rules newest first in every bundled tree. The first placement wins. Return nil to try the next rule. A rule in `init.lua` can override the bundled `context` placement for individual PRs, Goals or local diffs. Call `naive.display.remove_context()` only to disable that fallback entirely.
+`naive.display.register(rule, opts)` runs rules newest first in every bundled tree. The first placement wins. Return nil to try the next rule. Pass `{ context = true }` to register a fallback after ordinary rules. Context fallbacks run in registration order. PRs and local diffs use this group, and the optional epic plugin adds its own rule when enabled. Call `naive.display.remove_context()` to disable all context fallbacks, including those added later.
 
 Pass a [scope](state.md) to remove the rule on `scope:close()`, `scope:clear()` or a named reload. The returned function also removes just this rule. This plugin sends reports to the shared pane and respects explicit splits and overlays.
 
@@ -2383,6 +2393,8 @@ Return an array of lines with optional clickable spans, or `nil` for no footer. 
 Try `naive --config examples/theme.lua` to see a [compact layout](../examples/theme.lua) that moves the agent and its options to the left side of the composer.
 
 ### Conversation objects
+
+`require("naive.objects").attach(buffer, bind)` calls `bind(key, spec)` for each existing object and future registration. Each buffer has one binder. Pass nil as the binder to detach on disposal.
 
 Try `yia` in a conversation, switch sessions with `Ctrl-^` (or `<leader><leader>`) and press `gp` to append the answer to the draft. Use `gP` to prepend. Read-only documents leave `p` and `P` idle unless a plugin handles [put events](#registers).
 

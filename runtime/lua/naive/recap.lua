@@ -12,7 +12,8 @@ local function clean(answer)
 end
 
 naive.on_daemon(function()
-  naive.bridge.handle("recap.generate", function(args)
+  local scope = naive.scope("recap.bridge", { clear = true, role = "daemon" })
+  scope:defer(naive.bridge.handle("recap.generate", function(args)
     local session = naive.sessions.list({ uuid = args.session })[1]
     local id = session and session.id
     local turns = id and naive.sessions.turns(id, { last = 12, items = 200 })
@@ -26,7 +27,7 @@ naive.on_daemon(function()
     local text = clean(answer)
     if not text then return nil, reason end
     return { text = text }
-  end)
+  end))
 end)
 
 naive.on_client(function()

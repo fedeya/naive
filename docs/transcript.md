@@ -61,6 +61,8 @@ To open files some other way, [register a link handler](ui.md#open-a-resource-fr
 
 Set `naive.transcript.actions(kind, text)` in `init.lua` to mark ranges in the original text of a `message` or `prompt`. Return sorted, non-overlapping ranges with one-based inclusive byte indices, a string value and an optional underline. The layout maps them to visible cells after Markdown formatting and wrapping. A left click calls `naive.transcript.on_click(value)` as a Lua action. Set `actions` to nil to disable the targets.
 
+Use `naive.transcript.on_invalidate(owner, fn)` to release cached work when the transcript is invalidated. Each owner has one callback. Pass nil to detach it on disposal. A custom renderer can call `naive.transcript.default_tool(item, view)` for the original tool presentation.
+
 Custom action hooks receive the full source when the message changes. The built-in detector can reuse settled lines during streaming. Keep the function stable and call `naive.transcript.invalidate()` when other inputs change. Markdown destinations also come from the parser, including references defined later in the message.
 
 For example, this replaces the link plugin's click behavior with issue references.

@@ -311,8 +311,8 @@ return function(M, shared)
   end
 
   return function()
-    naive.bridge.handle("naive.remote.share", manage)
     local scope = naive.scope("remote", { clear = true, role = "daemon" })
+    scope:defer(naive.bridge.handle("naive.remote.share", manage))
     scope:defer(cancel_retry)
     scope:watch(naive.workspace.started, function(started)
       if started then

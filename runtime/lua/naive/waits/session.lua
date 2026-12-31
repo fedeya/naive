@@ -80,7 +80,7 @@ function M.check()
   end
 end
 
-local group = naive.scope("schedules", { role = "daemon" })
+local group = naive.scope("waits.session", { clear = true, role = "daemon" })
 group:on(naive.sessions.events.finished, function(event)
   if naive.g.schedules ~= false then M.finished(event.session, event.outcome) end
 end, { desc = "Run schedules that waited for a turn" })

@@ -33,6 +33,7 @@ local commands = {}
 ---@param name string
 ---@param run function
 ---@param opts? string|{desc?: string, args?: boolean|"optional", prompt?: boolean, complete?: Naive.CommandComplete}
+---@return fun() remove
 function M.add(name, run, opts)
   local desc = opts
   if type(opts) == "table" then desc = opts.desc end
@@ -45,10 +46,16 @@ function M.add(name, run, opts)
   end
   local options = type(opts) == "table" and opts or {}
   assert(options.complete == nil or type(options.complete) == "function", "expected a command completer")
-  commands[#commands + 1] = {
+  local entry = {
     name = name, run = run, desc = desc or "",
     complete = options.complete, args = options.args or false, prompt = options.prompt ~= false,
   }
+  commands[#commands + 1] = entry
+  return function()
+    for i, command in ipairs(commands) do
+      if command == entry then table.remove(commands, i) break end
+    end
+  end
 end
 
 function lent.invoke_key(run, ctx)
