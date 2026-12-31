@@ -21,6 +21,8 @@ use std::{
 use tokio::sync::mpsc;
 use wire::Outbox;
 
+const CLOSE_TIMEOUT: tokio::time::Duration = tokio::time::Duration::from_secs(1);
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -260,7 +262,7 @@ impl Server {
     pub async fn close(mut self) {
         self.hub.close();
         self.listener = None;
-        let _ = tokio::time::timeout(tokio::time::Duration::from_secs(1), async {
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
             while self.tasks.join_next().await.is_some() {}
         })
         .await;
