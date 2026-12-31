@@ -502,9 +502,9 @@ end)
 
   t.it("freezes sidebar order while focused and applies updates when focus leaves", function()
     local organize = require("naive.sessions")
-    local cursor_state = { list = "sessions" }
-    local orig_cursor = naive.ui.cursor
-    naive.ui.cursor = function() return cursor_state end
+    local focused = "sessions"
+    local original = naive.ui.document_state
+    naive.ui.document_state = function(reader) return { focused = focused == reader } end
     local s1 = { id = 1, root = "/a", project = "a", status = "done", finished = true, updated_at = 10, links = {} }
     local s2 = { id = 2, root = "/a", project = "a", status = "done", finished = true, updated_at = 20, links = {} }
     local first = organize.arranged({ sessions = { s1, s2 } })
@@ -513,12 +513,12 @@ end)
     local s2_new = { id = 2, root = "/a", project = "a", status = "done", finished = true, updated_at = 20, links = {} }
     local frozen_plan = organize.arranged({ sessions = { s1_new, s2_new } })
     t.eq({ 2, 1 }, { frozen_plan.sections[1].sessions[1].id, frozen_plan.sections[1].sessions[2].id })
-    cursor_state = nil
+    focused = nil
     local unfrozen = organize.arranged({ sessions = { s1_new, s2_new } })
     t.eq({ 1, 2 }, { unfrozen.sections[1].sessions[1].id, unfrozen.sections[1].sessions[2].id })
 
-    local win = { key = function(_, name) return "@window:9:" .. name end }
-    cursor_state = { list = "@window:9:sessions" }
+    local win = { state = {}, key = function(_, name) return "@window:9:" .. name end }
+    focused = "@window:9:sessions"
     local snap1 = { s1, s2 }
     local side1 = organize.arranged({ sessions = snap1 })
     local win1 = organize.arranged({ sessions = snap1, window = win })
@@ -529,7 +529,35 @@ end)
     local win2 = organize.arranged({ sessions = snap2, window = win })
     t.eq({ 1, 2 }, { side2.sections[1].sessions[1].id, side2.sections[1].sessions[2].id })
     t.eq({ 2, 1 }, { win2.sections[1].sessions[1].id, win2.sections[1].sessions[2].id })
-    naive.ui.cursor = orig_cursor
+
+    naive.ui.document_state = original
+  end)
+
+  t.it("keeps newly displayed sessions in order across updates and section changes", function()
+    local organize = require("naive.sessions")
+    local original = naive.ui.document_state
+    naive.ui.document_state = function() return { focused = true } end
+    local function order(sessions)
+      local plan = organize.arranged({ sessions = sessions })
+      local rows = {}
+      for _, section in ipairs(plan.sections) do
+        for _, session in ipairs(section.sessions) do
+          rows[#rows + 1] = section.id .. ":" .. session.id
+        end
+      end
+      return rows
+    end
+    local first = { id = 1, root = "/a", project = "a", status = "done", updated_at = 10, links = {} }
+    local second = { id = 2, root = "/a", project = "a", status = "working", updated_at = 20, links = {} }
+    local third = { id = 3, root = "/a", project = "a", status = "working", updated_at = 30, links = {} }
+    t.eq({ "inbox:1" }, order({ first }))
+    local expected = { "inbox:1", "working:3", "working:2" }
+    t.eq(expected, order({ first, second, third }))
+    second.updated_at = 40
+    t.eq(expected, order({ first, second, third }))
+    second.status, second.finished = "done", true
+    t.eq(expected, order({ first, second, third }))
+    naive.ui.document_state = original
   end)
 
   t.it("groups the sidebar and settled list once per snapshot", function()

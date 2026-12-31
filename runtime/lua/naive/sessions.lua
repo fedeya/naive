@@ -248,11 +248,11 @@ end
 ---@field sessions Naive.Session[] In the order of its sections.
 
 local folds = {}
-local frozen = {}
+local displayed = setmetatable({}, { __mode = "k" })
 
 ---Drop the focused sidebar's frozen order so the next frame re-sorts immediately.
 function M.unfreeze()
-  frozen = {}
+  for owner in pairs(displayed) do displayed[owner] = nil end
 end
 
 ---A computer in the sidebar.
@@ -588,46 +588,26 @@ function M.arrange(sessions)
   }
 end
 
-local function reader_key(ctx)
-  return ctx and ctx.window and ctx.window:key("sessions") or "sessions"
-end
-
-local function is_sidebar_focused(reader)
-  local cursor = naive.ui and naive.ui.cursor and naive.ui.cursor()
-  return cursor ~= nil and cursor.list == reader
-end
-
----@param reader string
+---@param previous Naive.SidebarPlan?
 ---@param plan Naive.SidebarPlan
 ---@return Naive.SidebarPlan
-local function apply_freeze(reader, plan)
-  local filter_key = plan.filter and plan.filter.key or ""
-  local state = frozen[reader]
-  if not state or state.filter ~= filter_key then
-    local order = {}
-    for _, section in ipairs(plan.sections) do
-      local ids = {}
-      for i, session in ipairs(section.sessions) do ids[i] = session.id end
-      order[#order + 1] = {
-        id = section.id, label = section.label, style = section.style, target = section.target, ids = ids,
-      }
-    end
-    frozen[reader] = { filter = filter_key, sections = order }
-    return plan
-  end
+local function apply_freeze(previous, plan)
+  if not previous or previous == plan then return plan end
+  if (previous.filter and previous.filter.key) ~= (plan.filter and plan.filter.key) then return plan end
 
   local live = {}
   for _, section in ipairs(plan.sections) do
     for _, session in ipairs(section.sessions) do live[session.id] = session end
   end
 
-  local placed, sections, by_id = {}, {}, {}
-  for _, saved in ipairs(state.sections) do
+  local sections, by_id = {}, {}
+  for _, saved in ipairs(previous.sections) do
     local list = {}
-    for _, id in ipairs(saved.ids) do
+    for _, old in ipairs(saved.sessions) do
+      local id = old.id
       if live[id] then
         list[#list + 1] = live[id]
-        placed[id] = true
+        live[id] = nil
       end
     end
     if #list > 0 then
@@ -641,7 +621,7 @@ local function apply_freeze(reader, plan)
 
   for _, section in ipairs(plan.sections) do
     for _, session in ipairs(section.sessions) do
-      if not placed[session.id] then
+      if live[session.id] then
         local target = by_id[section.id]
         if not target then
           target = {
@@ -651,7 +631,7 @@ local function apply_freeze(reader, plan)
           by_id[section.id] = target
         end
         target.sessions[#target.sessions + 1] = session
-        placed[session.id] = true
+        live[session.id] = nil
       end
     end
   end
@@ -678,11 +658,12 @@ function M.arranged(ctx)
     plan = M.arrange(sessions)
     plans[sessions] = plan
   end
-  local reader = reader_key(ctx)
-  if is_sidebar_focused(reader) then
-    return apply_freeze(reader, plan)
-  end
-  frozen[reader] = nil
+  local win = ctx.window
+  local owner = win and win.state or M
+  local reader = win and win:key("sessions") or "sessions"
+  local state = naive.ui.document_state(reader)
+  if state and state.focused then plan = apply_freeze(displayed[owner], plan) end
+  displayed[owner] = plan
   return plan
 end
 
@@ -768,19 +749,26 @@ function M.interrupt()
   if not naive.sessions.interrupt() then naive.notify("No interruptible turn in the current session") end
 end
 
+local function focused_sidebar()
+  local cursor = naive.ui.cursor()
+  if not cursor then return end
+  if cursor.list == "sessions" then return cursor.list, M end
+  if cursor.list == "settled" then return cursor.list end
+  local win = naive.windows.current()
+  local state = win and win.uri == "sessions://all" and win.state
+  if state and cursor.list == state.sessions then return cursor.list, state end
+  if state and cursor.list == state.settled then return cursor.list end
+end
+
 ---The session under the cursor in the sidebar, or else the current one.
 ---@return Naive.Session?
 local function target()
-  local cursor = naive.ui.cursor()
-  local win = cursor and naive.windows.current()
-  local state = win and win.uri == "sessions://all" and win.state
-  local browsing = cursor ~= nil and (cursor.list == "sessions" or cursor.list == "settled"
-    or (state and (cursor.list == state.sessions or cursor.list == state.settled)))
+  local browsing = focused_sidebar()
   local session
   if not browsing then
     session = naive.sessions.list({ active = true })[1]
   else
-    local at = naive.ui.document_state(cursor.list)
+    local at = naive.ui.document_state(browsing)
     local id = at and at.cursor and math.tointeger(tonumber(at.cursor.item))
     session = id and naive.sessions.list({ id = id })[1]
   end
@@ -876,15 +864,21 @@ end
 
 ---@param step 1|-1
 local function cycle(step)
-  local sessions = visible(M.arrange(naive.sessions.list()))
+  local plan = M.arrange(naive.sessions.list())
+  local _, owner = focused_sidebar()
+  if owner then plan = apply_freeze(displayed[owner], plan) end
+  local sessions = visible(plan)
   if #sessions == 0 then return end
+  local index = step > 0 and 1 or #sessions
   for i, session in ipairs(sessions) do
     if session.active then
       if #sessions < 2 then return end
-      return naive.sessions.focus(sessions[(i - 1 + step) % #sessions + 1].id)
+      index = (i - 1 + step) % #sessions + 1
+      break
     end
   end
-  return naive.sessions.focus(sessions[step > 0 and 1 or #sessions].id)
+  if owner then displayed[owner] = nil end
+  return naive.sessions.focus(sessions[index].id)
 end
 
 function M.next() cycle(1) end

@@ -67,6 +67,33 @@ assert(app:screen():match("^  Sessions  2"), app:screen())
 app:feed("s")
 assert(cursor():match("^sessions "), cursor())
 
+for _, split in ipairs({ false, true }) do
+  local reader = naive.headless.new({ width = 145, height = 18 })
+  reader:open("/work/alpha")
+  reader:submit("Review docs")
+  reader:lua("naive.sessions.create({ cwd = '/work/alpha' })")
+  reader:submit("Run tests")
+  reader:lua("naive.sessions.create({ cwd = '/work/alpha' })")
+  reader:submit("Update billing")
+  reader:notify("reply", { session = 3, text = "Updated billing." })
+  reader:feed("<Esc>")
+  if split then
+    reader:lua([[
+      local resource = naive.resources.get_or_create { uri = "sessions://all", scope = "client" }
+      naive.windows.open(resource, { split = "right" })
+    ]])
+  else
+    reader:feed("<C-h>")
+  end
+  reader:notify("approval", { session = 2, text = "Run tests?" })
+  local screen = reader:screen()
+  assert(screen:find("Update billing[^\n]*\n[^\n]*Working  2[^\n]*\n[^\n]*! Run tests"), screen)
+  if split then assert(screen:match("^[^\n]*\n  ! Run tests"), screen) end
+  reader:feed(split and "[s" or "]s")
+  assert(reader:inspect().session == (split and 1 or 2), reader:screen())
+  assert(reader:screen():find("Working  1", 1, true), reader:screen())
+end
+
 local tabs = naive.headless.new({ width = 100, height = 24 })
 tabs:open("/work/alpha")
 tabs:feed("<Esc><prefix>c<prefix>[")
