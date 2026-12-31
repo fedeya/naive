@@ -388,13 +388,14 @@ Codex and Claude Code share the same names for permissions.
 
 | Permissions | Value | Codex | Claude Code |
 |---|---|---|---|
-| Read only | `read-only` | Reads files. Asks before changing anything. | Reads files. Asks before edits and most commands. |
+| Read only | `read-only` | Reads files. Asks before changing anything. | Reads files and safe commands without asking. Denies edits and unapproved actions automatically. |
+| Agent rules | `default` | Not available. | Reads files. Asks before edits and most commands. |
 | Edit project | `workspace` | Edits files and runs commands inside the project. Asks for network access and other folders. This is the default. | Edits files inside the project. Asks for most commands. |
 | Full access | `full` | Runs without a sandbox and never asks. | Never asks. |
 | Plan | `plan` | Not available. | Proposes a plan and waits for your approval before changing anything. |
 | Auto | `auto` | Not available. | Checks each action by itself. |
 
-The rules in your Claude Code settings still apply. Claude's commands run without a sandbox unless you enable the one in Claude Code.
+The rules in your Claude Code settings still apply. In `read-only`, Claude Code denies actions that would prompt, blocks its edit tools and still honors explicit allow rules in your Claude Code settings. Claude's commands run without a sandbox unless you enable the one in Claude Code.
 
 Set your own defaults in `init.lua`. Each entry is optional. `"*"` covers every agent, and the values for a single agent take priority over it.
 

@@ -6,16 +6,22 @@ local M = {}
 ---@field mode string The CLI's own name.
 ---@field label string
 ---@field detail string
+---@field disallowed? string
 
 ---@type Naive.ClaudePermission[]
 local permissions = {
-  { id = "read-only", mode = "manual", label = "Read only", detail = "Asks before edits and commands" },
+  {
+    id = "read-only", mode = "dontAsk", label = "Read only",
+    detail = "Reads files and safe commands without asking",
+    disallowed = "Edit,Write,NotebookEdit",
+  },
+  { id = "default", mode = "manual", label = "Agent rules", detail = "Asks before edits and commands" },
   { id = "workspace", mode = "acceptEdits", label = "Edit project", detail = "Edits files, asks for other commands" },
   { id = "plan", mode = "plan", label = "Plan", detail = "Proposes a plan before changing anything" },
   { id = "auto", mode = "auto", label = "Auto", detail = "Claude Code checks each action by itself" },
   { id = "full", mode = "bypassPermissions", label = "Full access", detail = "No questions" },
 }
-M.default_permission = "read-only"
+M.default_permission = "default"
 
 ---@param value unknown
 ---@return unknown
@@ -150,8 +156,12 @@ end
 ---@param suggest boolean
 ---@return Naive.ClaudeLaunch
 function M.launch(options, suggest)
-  local mode = assert(find("id", options.permissions or M.default_permission)).mode
+  local permission = assert(find("id", options.permissions or M.default_permission))
+  local mode = permission.mode
   local args = { "--permission-mode", mode }
+  if permission.disallowed then
+    table.move({ "--disallowedTools", permission.disallowed }, 1, 2, #args + 1, args)
+  end
   local effort = options.reasoning ~= "default" and options.reasoning or nil
   if options.model then table.move({ "--model", options.model }, 1, 2, #args + 1, args) end
   if effort then table.move({ "--effort", effort }, 1, 2, #args + 1, args) end
@@ -159,7 +169,9 @@ function M.launch(options, suggest)
   local full = mode == "bypassPermissions" and "full" or ""
   return {
     args = args, mode = mode, suggest = suggest,
-    key = table.concat({ options.model or "", effort or "", full, tostring(suggest) }, "\n"),
+    key = table.concat({
+      options.model or "", effort or "", full, permission.disallowed or "", tostring(suggest),
+    }, "\n"),
   }
 end
 

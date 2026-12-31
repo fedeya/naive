@@ -152,7 +152,7 @@ Naive suppresses warnings for wildcard options missing from a backend’s catalo
 
 For settings such as permissions or a required execution environment, add `strict = true` to the option spec. Naive still lists valid choices in the picker. On submission, it forwards the highest-priority configured or saved value even if that choice is missing. Validate it in `submit` and reject unsupported values before launching the agent. Without `strict`, Naive falls back to an available choice.
 
-All four bundled adapters use `model`, `reasoning` and `permissions`. The shared permission level `full` enables automatic approvals across all four. Codex and Claude Code also offer `read-only` and `workspace`. OpenCode and Antigravity offer `default` for native approval rules.
+All four bundled adapters use `model`, `reasoning` and `permissions`. The shared permission level `full` enables automatic approvals across all four. Codex and Claude Code also offer `read-only` and `workspace`. Claude Code, OpenCode and Antigravity offer `default` for native approval rules.
 
 The connection opens when a session without a conversation gets focus, so the options are ready before the first prompt. If a prompt leaves before the backend publishes them, `submit` receives the saved and configured values unchecked. Validate any value that grants permissions and fail the turn if it is unknown.
 
@@ -310,7 +310,7 @@ Modules run as trusted local code with the user's privileges. A separate Lua sta
 The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.claude.com/docs/en/headless) and its own sign-in. Your `CLAUDE.md`, settings, hooks, MCP servers and skills work as usual. Slash commands such as `/compact` go through the prompt.
 
 - **Processes.** Each conversation has one, which takes about two seconds to start and stays ready for the next prompt. Naive keeps the four idle ones used most recently, plus those with commands in the background. The others resume from disk.
-- **Options.** The models, their effort levels and your defaults come from the CLI, without a model turn. A new permission mode applies to the running process. Another model, effort or **Full access** restarts it, which stops its background commands. If the CLI rejects a mode, the turn fails instead of running with a different one.
+- **Options.** The models, their effort levels and your defaults come from the CLI, without a model turn. `default` (**Agent rules**) uses Claude Code's `manual` mode and asks before edits and commands; `read-only` (**Read only**) uses `dontAsk` with `--disallowedTools Edit,Write,NotebookEdit`, so reads and safe commands run without asking while edits and unapproved actions are denied automatically. Switching between `default`, `workspace`, `plan` and `auto` applies to the running process. Another model, effort, **Read only** or **Full access** restarts it, which stops its background commands. If the CLI rejects a mode, the turn fails instead of running with a different one.
 - **Approvals.** **Approve for this session** accepts the narrowest rule that Claude Code suggests. For an edit that is accepting every edit in the project.
 - **Questions and plans.** Each question is a request with its options. A plan appears as a message with three choices.
 - **History.** The CLI has no command for this, so the [reader](../runtime/lua/naive/backends/claude/history.lua) opens the file under `~/.claude/projects`. Its format is undocumented and can change with a release.
