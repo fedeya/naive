@@ -89,7 +89,9 @@ for _, split in ipairs({ false, true }) do
   reader:notify("approval", { session = 2, text = "Run tests?" })
   local screen = reader:screen()
   assert(screen:find("Update billing[^\n]*\n    Project root[^\n]*\n[^\n]*Working  2[^\n]*\n[^\n]*! Run tests"), screen)
-  if split then assert(screen:match("^[^\n]*\n  ! Run tests"), screen) end
+  if split then
+    assert(screen:match("^[^\n]*\n " .. string.rep("─", 28) .. " │[^\n]*\n  ! Run tests"), screen)
+  end
   reader:feed(split and "[s" or "]s")
   assert(reader:inspect().session == (split and 1 or 2), reader:screen())
   assert(reader:screen():find("Working  1", 1, true), reader:screen())
@@ -136,6 +138,7 @@ layout:lua([[
 ]])
 layout:feed(":resize<CR>l<Esc>")
 assert(width() == 40, layout:screen())
+assert(layout:screen():find("\n " .. string.rep("─", 38) .. " │", 1, true), layout:screen())
 layout:feed("<C-l><C-w>s")
 assert(layout:screen():find("├", 1, true), layout:screen())
 layout:drag(40, 4, 33, 4)
