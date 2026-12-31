@@ -1161,6 +1161,7 @@
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
 ---@field syntax {search: fun(text: string): Naive.StyledLine[], shell: fun(text: string, width?: integer): Naive.StyledLine[], highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[], language: fun(path?: string): string}
+---@field fuzzy Naive.Fuzzy
 ---@field markdown Naive.Markdown
 ---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{path: string, key?: string}|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
 ---@field transcript Naive.Transcript
@@ -1176,6 +1177,29 @@
 ---@field cancel_timer fun(callback: fun()) Cancel the pending timer for this callback.
 ---@field defer fun(ms: integer, callback: fun(), keep_alive?: boolean) Run once after a delay. Reusing a callback resets its timer. Optionally keep a detached server running.
 ---@field system (fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult)|(fun(command: string[], opts: Naive.ProcessOptions?, on_exit: fun(result: Naive.ProcessResult)): Naive.Process) Wait for exit or pass a callback for a process handle.
+
+---@class Naive.FuzzyOptions
+---@field paths? boolean Prefer file path separators and shorter paths on ties.
+---@field case? "smart"|"ignore"|"respect" Case sensitivity. Defaults to `"smart"`.
+---@field normalize? boolean Fold Unicode diacritics when the query is ASCII. Defaults to true.
+
+---@class Naive.FuzzySearchOptions: Naive.FuzzyOptions
+---@field limit? integer Maximum number of results to return.
+---@field positions? boolean Include sorted 1-based Unicode character positions for each match.
+
+---@class Naive.FuzzyMatch
+---@field index integer 1-based index in the input array.
+---@field score integer Match score, higher is better.
+---@field positions? integer[] Sorted 1-based character positions in the candidate text.
+
+---@class Naive.FuzzyCorpus
+---@field search fun(self: Naive.FuzzyCorpus, query: string, opts?: Naive.FuzzySearchOptions): Naive.FuzzyMatch[]
+---@field len fun(self: Naive.FuzzyCorpus): integer
+
+---@class Naive.Fuzzy
+---@field match fun(text: string, query: string, opts?: Naive.FuzzySearchOptions): integer?, integer[]? Match one candidate and return its score and optional 1-based positions.
+---@field filter fun(items: string[], query: string, opts?: Naive.FuzzySearchOptions): Naive.FuzzyMatch[] Filter and rank an array of candidates in one call.
+---@field new fun(items: string[], opts?: Naive.FuzzyOptions): Naive.FuzzyCorpus Prepare a reusable UTF-32 corpus for repeated searches.
 
 ---@class Naive.CodeBlock
 ---@field id? integer Block sequence number within a rendered Markdown or HTML fragment.

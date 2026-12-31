@@ -1,6 +1,39 @@
 local ui = require("naive.ui")
 local width = naive.str.width
 
+---@param line Naive.StyledLine
+---@param text string
+---@param positions? integer[]
+---@param bold boolean
+local function highlight(line, text, positions, bold)
+  if not positions or #positions == 0 then
+    if text ~= "" then line[#line + 1] = ui.span(text, "text", bold) end
+    return
+  end
+  local cursor, count = 1, #positions
+  local chunks, matched = {}, false
+  local function flush()
+    if #chunks > 0 then
+      line[#line + 1] = ui.span(table.concat(chunks), matched and "picker.match" or "text", matched or bold)
+      chunks = {}
+    end
+  end
+  local index = 0
+  local function step(char)
+    index = index + 1
+    local hit = cursor <= count and positions[cursor] == index
+    if hit then cursor = cursor + 1 end
+    if hit ~= matched then flush() end
+    chunks[#chunks + 1], matched = char, hit
+  end
+  if not text:find("[\128-\255]") or not utf8.len(text) then
+    for i = 1, #text do step(text:sub(i, i)) end
+  else
+    for _, code in utf8.codes(text) do step(utf8.char(code)) end
+  end
+  flush()
+end
+
 ---@param complete fun(text: string, refresh: fun()): Naive.Completion[], string?
 return function(complete)
   local items, empty, query
@@ -85,11 +118,11 @@ return function(complete)
         local row = {
           ui.span(" "),
           ui.span(item.current and "● " or "  ", "info"),
-          ui.span(label, "text", i == selected),
-          ui.span(string.rep(" ", label_width - width(label) + 2)),
-          ui.span(detail, "muted"),
           background = i == selected and "picker.selected" or nil,
         }
+        highlight(row, label, item.positions, i == selected)
+        row[#row + 1] = ui.span(string.rep(" ", label_width - width(label) + 2))
+        row[#row + 1] = ui.span(detail, "muted")
         if shortcut ~= "" then
           local gap = room - width(detail) - width(shortcut)
           row[#row + 1] = ui.span(string.rep(" ", gap) .. shortcut, i == selected and "text" or "muted")

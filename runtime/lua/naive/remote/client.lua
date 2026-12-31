@@ -621,17 +621,16 @@ return function(M, shared)
   function M.complete(tail)
     local items = {}
     for _, computer in ipairs(M.computers()) do
-      if computer.name:sub(1, #tail) == tail then
-        items[#items + 1] = {
-          label = computer.name,
-          detail = detail(computer),
-          text = "connect " .. computer.name,
-          run = function()
-            M.connect(computer.name)
-          end,
-        }
-      end
+      items[#items + 1] = {
+        label = computer.name,
+        detail = detail(computer),
+        text = "connect " .. computer.name,
+        run = function()
+          M.connect(computer.name)
+        end,
+      }
     end
+    items = naive.commands.filter(items, tail)
     if tail:find("%S") and not (items[1] and items[1].label == tail) then
       items[#items + 1] = {
         label = tail,
@@ -649,17 +648,15 @@ return function(M, shared)
   function M.complete_disconnect(tail)
     local items = {}
     for _, name in ipairs(attached()) do
-      if name:sub(1, #tail) == tail then
-        items[#items + 1] = {
-          label = name,
-          text = "disconnect " .. name,
-          run = function()
-            M.disconnect(name)
-          end,
-        }
-      end
+      items[#items + 1] = {
+        label = name,
+        text = "disconnect " .. name,
+        run = function()
+          M.disconnect(name)
+        end,
+      }
     end
-    return items, "No other computer is connected"
+    return naive.commands.filter(items, tail), "No other computer is connected"
   end
 
   local dialog

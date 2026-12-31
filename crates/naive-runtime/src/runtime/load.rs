@@ -263,6 +263,7 @@ impl Runtime {
             )?,
         )?;
         api.set("syntax", syntax)?;
+        api.set("fuzzy", crate::fuzzy::api(&lua)?)?;
         type MarkdownArgs = (
             mlua::BorrowedStr,
             Option<usize>,
