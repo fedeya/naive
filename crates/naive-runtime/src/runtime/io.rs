@@ -113,6 +113,7 @@ impl Runtime {
         timers.last().map(|t| t.due).into_iter().chain(waits).min()
     }
 
+    #[cfg(test)]
     pub(crate) fn workers_pending(&self) -> bool {
         !self
             .lua
@@ -120,17 +121,6 @@ impl Runtime {
             .unwrap()
             .callbacks
             .is_empty()
-    }
-
-    pub fn keep_alive(&self) -> bool {
-        if self.workers_pending() {
-            return true;
-        }
-        self.lua
-            .app_data_ref::<Vec<Timer>>()
-            .unwrap()
-            .iter()
-            .any(|t| t.keep_alive)
     }
 
     /// Processes to start or stop after an update.
@@ -321,7 +311,6 @@ pub(super) fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
                     redirect: spec.get("redirect")?,
                     stream: spec.get("stream")?,
                     max_bytes: spec.get("max_bytes")?,
-                    keep_alive: spec.get("keep_alive")?,
                 },
             )
         }
@@ -340,7 +329,6 @@ pub(super) fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
                 host: spec.get("host")?,
                 port: spec.get("port")?,
                 broadcast: spec.get("broadcast")?,
-                keep_alive: spec.get("keep_alive")?,
             },
         ),
         _ => {
@@ -352,7 +340,6 @@ pub(super) fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
                 address,
                 timeout: Duration::from_millis(spec.get("timeout")?),
                 tls: spec.get("tls")?,
-                keep_alive: spec.get("keep_alive")?,
             };
             if action == "listen" {
                 NetRequest::Listen(id, spec)

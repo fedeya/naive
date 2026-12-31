@@ -187,10 +187,6 @@ pub struct Hub {
     pub restart: Option<(bool, Option<String>)>,
 }
 
-/// How long a new daemon waits for its first client before exiting when idle.
-#[cfg(unix)]
-const GRACE: tokio::time::Duration = tokio::time::Duration::from_secs(10);
-
 #[cfg(unix)]
 pub enum ServerEvent {
     Peer(Box<Input>),
@@ -201,7 +197,6 @@ pub enum ServerEvent {
 #[cfg(unix)]
 pub struct Server {
     listener: Option<crate::daemon::Listener>,
-    grace: Option<tokio::time::Instant>,
     tasks: tokio::task::JoinSet<()>,
     last_id: u64,
     pub hub: Hub,
@@ -214,7 +209,6 @@ impl Server {
         hub.projection.locks = locks;
         Ok(Self {
             listener: Some(lock.listen()?),
-            grace: Some(tokio::time::Instant::now() + GRACE),
             tasks: tokio::task::JoinSet::new(),
             last_id: 0,
             hub,
@@ -238,22 +232,7 @@ impl Server {
                 });
                 ServerEvent::Accepted
             }
-            _ = tokio::time::sleep_until(self.grace.unwrap_or_else(tokio::time::Instant::now)), if self.grace.is_some() => {
-                ServerEvent::Accepted
-            }
         }
-    }
-
-    pub fn finished(&mut self, idle: bool) -> bool {
-        let attached = self.hub.attached();
-        if attached
-            || self
-                .grace
-                .is_some_and(|until| until <= tokio::time::Instant::now())
-        {
-            self.grace = None;
-        }
-        !attached && self.grace.is_none() && idle
     }
 
     /// Notify connected peers, unlink sockets, and wait briefly for peer tasks to flush.

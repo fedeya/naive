@@ -2018,8 +2018,8 @@ review:lua([[
   -- Keep notices from obscuring the tabs in the small test window.
   naive.notify = function(text) notice = text end
   local defer = naive.defer
-  naive.defer = function(ms, fn, keep)
-    if ms == 20000 then poll = fn else defer(ms, fn, keep) end
+  naive.defer = function(ms, fn)
+    if ms == 20000 then poll = fn else defer(ms, fn) end
   end
   pr = {
     title = "Preview changes", headRefOid = string.rep("a", 40), baseRefOid = "b",

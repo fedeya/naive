@@ -63,7 +63,6 @@ fn get(url: impl Into<String>) -> HttpSpec {
         redirect: true,
         stream: false,
         max_bytes: 1024,
-        keep_alive: false,
     }
 }
 

@@ -196,7 +196,7 @@ return function(lent, request, layout)
     local entry = specs[view.resource]
     views[id], entry.states[id] = nil, nil
     local close = entry.spec.on_close
-    if close then naive.defer(0, function() close(id, view.state) end, true) end
+    if close then naive.defer(0, function() close(id, view.state) end) end
   end
 
   local function attach(id, resource, state)
@@ -335,7 +335,7 @@ return function(lent, request, layout)
         end
         local scope = entry.scope
         entry.scope = nil
-        if scope then naive.defer(0, function() scope:close() end, true) end
+        if scope then naive.defer(0, function() scope:close() end) end
         entry.events.emit("dispose", { resource = resource })
       end
     end

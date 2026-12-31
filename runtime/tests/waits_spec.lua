@@ -21,17 +21,14 @@ local function world()
     sent.origin = opts.origin
   end
   local gh = { state = "OPEN", calls = 0, notices = {} }
-  naive.defer = function(_, fn, keep)
+  naive.defer = function(_, fn)
     for i, timer in ipairs(timers) do
       if timer.fn == fn then table.remove(timers, i) break end
     end
-    timers[#timers + 1] = { fn = fn, keep = keep }
+    timers[#timers + 1] = { fn = fn }
   end
-  function gh.held()
-    for _, timer in ipairs(timers) do
-      if timer.keep then return true end
-    end
-    return false
+  function gh.armed()
+    return #timers > 0
   end
   naive.system = function(argv, _, done)
     t.eq({ "gh", "auth", "token", "--hostname", "github.com" }, argv)
@@ -74,7 +71,7 @@ t.it("waits for a pull request and says how it ended", function()
     schedules.label(session), pull_request.awaits(session, (url:gsub("owner", "Owner"))), pull_request.awaits(session, url .. "1"),
   })
   pass()
-  t.eq({ 0, 1, url, true }, { #sent, gh.calls, gh.url, gh.held() })
+  t.eq({ 0, 1, url, true }, { #sent, gh.calls, gh.url, gh.armed() })
   pass(at(12, 0) + 30)
   t.eq(1, gh.calls)
   session.busy, gh.state = true, "MERGED"
@@ -92,16 +89,16 @@ t.it("waits for a pull request and says how it ended", function()
   t.eq("#130 closed  ", label(sent))
 end)
 
-t.it("reports a pull request that it cannot read and stops holding the workspace", function()
+t.it("reports a pull request that it cannot read after three failures", function()
   local _, sent, pass, _, gh = world()
   gh.fail = "no pull requests found"
   prompts.add(ctx, { prompt = "Continue" }, pull_request.wait("https://github.com/owner/project/pull/7"))
   for minute = 0, 1 do
     pass(at(12, minute))
-    t.eq({ true, 0, nil }, { gh.held(), #gh.notices, prompts.show(ctx).schedules[1].problem })
+    t.eq({ true, 0, nil }, { gh.armed(), #gh.notices, prompts.show(ctx).schedules[1].problem })
   end
   pass(at(12, 2))
-  t.eq({ false, "Cannot check https://github.com/owner/project/pull/7 · no pull requests found" }, { gh.held(), gh.notices[1] })
+  t.eq({ true, "Cannot check https://github.com/owner/project/pull/7 · no pull requests found" }, { gh.armed(), gh.notices[1] })
   t.eq("no pull requests found", prompts.show(ctx).schedules[1].problem)
   pass(at(12, 3))
   gh.fail, gh.state = nil, "CLOSED"
@@ -200,11 +197,11 @@ t.it("clears a reported failure after a successful lookup and releases the next 
   gh.fail = "offline"
   prompts.add(ctx, { prompt = "Continue" }, pull_request.wait("https://github.com/owner/project/pull/7"))
   for minute = 0, 3 do pass(at(12, minute)) end
-  t.eq({ 1, "offline", false }, { #gh.notices, prompts.show(ctx).schedules[1].problem, gh.held() })
+  t.eq({ 1, "offline", true }, { #gh.notices, prompts.show(ctx).schedules[1].problem, gh.armed() })
   gh.fail = nil
   pass(at(12, 4))
   t.eq(nil, prompts.show(ctx).schedules[1].problem)
-  assert(gh.held())
+  assert(gh.armed())
   cancelled = {}
   naive.scope("waits.poll:pull_request", { clear = true }):close()
   assert(next(cancelled))
@@ -236,7 +233,7 @@ t.it("serializes unique URLs and ignores an outstanding lookup after scope clear
   assert(pull_request.awaits(session, prefix .. "2"))
 end)
 
-t.it("does not hold the daemon for immediate or delayed wakes while polling is disabled", function()
+t.it("does not schedule timers for immediate or delayed wakes while polling is disabled", function()
   local _, _, _, _, gh = world()
   local poll = require("naive.waits.poll").new("test", function() return 60 end, function() return nil end)
   for _, option in ipairs { "github", "schedules" } do
@@ -244,11 +241,11 @@ t.it("does not hold the daemon for immediate or delayed wakes while polling is d
     naive.g[option] = false
     poll.soon(0)
     poll.soon(30)
-    assert(not gh.held(), option .. " is disabled")
+    assert(not gh.armed(), option .. " is disabled")
     naive.g[option] = previous
   end
   poll.soon(30)
-  assert(gh.held())
+  assert(gh.armed())
 end)
 
 t.it("describes both GitHub pollers for startup and session entry in :events", function()

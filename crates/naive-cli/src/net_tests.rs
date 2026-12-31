@@ -7,7 +7,6 @@ fn spec(address: NetAddress) -> NetSpec {
         address,
         timeout: Duration::from_secs(5),
         tls: false,
-        keep_alive: false,
     }
 }
 
@@ -161,26 +160,11 @@ async fn a_peer_that_never_reads_cannot_fill_the_memory() {
     assert_eq!(next(&mut net).await, (child, NetEvent::Closed(None)));
 }
 
-#[tokio::test]
-async fn only_some_sockets_keep_a_detached_workspace() {
-    let mut net = Net::new();
-    pair(&mut net, local(0)).await;
-    assert!(!net.keep_alive());
-    let mut kept = spec(local(0));
-    kept.keep_alive = true;
-    net.apply(NetRequest::Listen(3, kept));
-    assert!(net.keep_alive());
-    net.apply(NetRequest::Close(3));
-    drain(&mut net, 3).await;
-    assert!(!net.keep_alive());
-}
-
 fn udp(port: u16) -> UdpSpec {
     UdpSpec {
         host: "127.0.0.1".into(),
         port,
         broadcast: false,
-        keep_alive: false,
     }
 }
 

@@ -267,9 +267,7 @@ fn agents_are_idle_once_their_background_work_ends() {
         run
     };
     let settle = |rt: &mut Runtime, app: &mut App| -> String {
-        while rt.keep_alive() {
-            rt.update(app, Msg::Timer);
-        }
+        super::sessions::settle(rt, app);
         let take = "local all = table.concat(events, ' ') events = {} return all";
         rt.lua.load(take).eval().unwrap()
     };
@@ -347,9 +345,7 @@ fn turn_listeners_skip_duplicate_requests_and_stale_events() {
             Msg::Agent(AgentEvent::turn(submission.run, change)),
         );
     }
-    while rt.keep_alive() {
-        rt.update(&mut app, Msg::Timer);
-    }
+    super::sessions::settle(&mut rt, &mut app);
     let events: String = rt
         .lua
         .load("return table.concat(events, ',')")
@@ -450,9 +446,7 @@ fn start_listeners_hear_each_accepted_prompt_once_and_which_one_named_the_sessio
             );
         }
     }
-    while rt.keep_alive() {
-        rt.update(&mut app, Msg::Timer);
-    }
+    super::sessions::settle(&mut rt, &mut app);
     let events: String = rt
         .lua
         .load("return table.concat(events, ',')")

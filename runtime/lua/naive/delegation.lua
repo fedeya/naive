@@ -209,7 +209,7 @@ group:hook(naive.sessions.before_prepare, function(event)
       failures[id] = not checkout and (reason or "unknown error") or nil
       done(checkout, reason)
       if not checkout and event.session.parent then
-        naive.defer(0, function() M.deliver(event.session.parent) end, true)
+        naive.defer(0, function() M.deliver(event.session.parent) end)
       end
     end
     local head = naive.system({ "git", "rev-parse", "--verify", "HEAD" }, { cwd = from, timeout = 10000 })
@@ -293,7 +293,7 @@ function M.send(ctx, args)
       assert(turns and turns[1], "Could not load that conversation")
       reply.status = "sent"
     end
-    naive.defer(0, deliver, true)
+    naive.defer(0, deliver)
     return reply
   end
   if target.busy or naive.sessions.turns(id, { last = 1, items = 0 }) then return send() end
@@ -560,7 +560,7 @@ function M.deliver(id)
   if not ready() or not naive.sessions.turns(id, { last = 0 }) then return end
   local fresh = finished(id)
   for _, child in ipairs(children) do
-    if not by_id(fresh, child.id) then return naive.defer(0, function() M.deliver(id) end, true) end
+    if not by_id(fresh, child.id) then return naive.defer(0, function() M.deliver(id) end) end
   end
   for _, child in ipairs(children) do
     naive.sessions.set_link(child.id, report, "sent")
@@ -584,7 +584,7 @@ local function deliver_pending(id, outcome)
     and #finished(id) == 0 and naive.sessions.list({ id = id, writable = true })[1] then
     naive.sessions.set_stage(id, "settled")
   end
-  naive.defer(0, function() M.deliver(id) end, true)
+  naive.defer(0, function() M.deliver(id) end)
 end
 
 local kinds = { ["naive.results"] = "reported", ["naive.messages"] = "messaged" }

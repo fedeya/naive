@@ -751,7 +751,7 @@ The session may have changed by the time a background lookup returns. Read `naiv
 
 Use `naive.sessions.list({ active = true })[1]` for the current session or `naive.sessions.list({ uuid = uuid })[1]` for a persistent session ID. The host filters before copying snapshots. All supplied filters must match. An invalid UUID or a missing active session produces an empty list. Omitting `active` or setting it to false leaves the selection unrestricted by focus.
 
-`naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach. Call `naive.cancel_timer(callback)` with the same function to remove its pending timer. A callback that already started can still finish. Check the owner or request identity before applying late results. Stop subscriptions and cancel timers when the owner is disposed.
+`naive.defer(ms, callback)` schedules an action callback once. Scheduling the same function again resets its timer. Call `naive.cancel_timer(callback)` with the same function to remove its pending timer. A callback that already started can still finish. Check the owner or request identity before applying late results. Stop subscriptions and cancel timers when the owner is disposed.
 
 Timer, process and network callbacks run without requesting a frame. This includes event listeners dispatched by a timer and actions resumed after I/O. Naive redraws for changes to sessions, windows and dialogs, for notifications and for callback errors.
 
@@ -827,7 +827,7 @@ Registering a name again replaces the action, also a bundled one. The name is sa
 Other calls are `list(session)`, `describe(entry)`, `cancel(session, id)`, `label(session)` for the sidebar and `check()` to run what is due now, for example after registering an action late. `:schedules` lists the schedules of every session.
 
 - A schedule belongs to a session. Deleting the session removes it, and [settling it](projects.md#clean-up-the-sidebar) pauses it. Replace `schedules.paused = function(session) return false end` to change that.
-- A schedule keeps a detached workspace running until it is due. A wait does not, unless the plugin that watches it does.
+- Schedules and waits keep running while the [background workspace](server.md#attach-detach-and-stop) is up, including after all terminals detach.
 
 #### Wait for something
 
@@ -1132,7 +1132,7 @@ end, { desc = "git status" })
 
 - `naive.ui.input("Name")` asks for a line of text. Supply a second string to prefill it, for example `naive.ui.input("Rename", current)`. Enter returns the text, including an empty string. Esc or Ctrl-c returns `nil`. A third argument takes `on_change(text)`, which runs after each edit, and `view(ctx, field)`, which returns a [float view](#build-your-own-dialog) containing the given `field`. Document search uses both to preview matches from a bar. Passing a table still builds an [input node](#text-panels-available-today).
 - `naive.ui.select(items, opts)` returns the chosen value or `nil` on dismissal. Use the callback form for repeated choices with `keep_open`.
-- `naive.sleep(ms)` pauses the action and keeps the workspace alive until the timer fires or the task is cancelled.
+- `naive.sleep(ms)` pauses the action until the timer fires or the task is cancelled.
 - `naive.projects.list()` and `naive.projects.scan()` return their arrays. `naive.sessions.load(id)` waits for the history request to finish. All three also accept a final callback.
 
 Naive applies staged requests at each suspension and on successful return. After a wait, the active session, project or dialog may have changed. Save an ID or pass an explicit `cwd` when an operation belongs to the original project. Only one dialog can be active at a time. Keep rendering, configuration, lifecycle hooks that return a value and [agent tools](agent-tools.md) synchronous. CPU-intensive Lua still occupies the workspace thread.
@@ -1159,7 +1159,7 @@ local branch, status = naive.task.all({
 
 ## Run programs
 
-Use `naive.system(argv, { foreground = true })` in a client action to give a local command the terminal until it exits. The command inherits the terminal streams unless you use `on_stderr` to receive error lines. On Unix the command gets its own foreground process group so Ctrl-C goes to the command and cancellation also stops its descendants. When a foreground command suspends with Ctrl-Z, use `fg` in the shell to resume Naive and the command. The client restores its display afterward. This works for nested clients and interactive editors. Use `service = true` for a daemon process such as a gateway or transport listener that should keep the workspace alive while detached and allow normal stop and restart. Start persistent services on the daemon when `naive.workspace.started:get()` becomes true. The daemon exposes its workspace path as `naive.socket`.
+Use `naive.system(argv, { foreground = true })` in a client action to give a local command the terminal until it exits. The command inherits the terminal streams unless you use `on_stderr` to receive error lines. On Unix the command gets its own foreground process group so Ctrl-C goes to the command and cancellation also stops its descendants. When a foreground command suspends with Ctrl-Z, use `fg` in the shell to resume Naive and the command. The client restores its display afterward. This works for nested clients and interactive editors. Use `service = true` for a background daemon process such as a gateway or transport listener that should not block normal stop and restart. Start persistent services on the daemon when `naive.workspace.started:get()` becomes true. The daemon exposes its workspace path as `naive.socket`.
 
 `naive.config_args` contains the arguments selecting this configuration for a child Naive process. [Remote connections](remote.md) set `naive.host.remote` before client setup. In a daemon bridge handler use `naive.bridge.remote(peer)` to check whether a caller is remote. Disconnected peer IDs are treated as remote.
 
@@ -1193,7 +1193,7 @@ process:write("alpha\n")
 process:close_stdin()
 ```
 
-A program has no terminal, so interactive ones belong in `naive.terminals.open`. It keeps the [workspace](server.md) alive after you detach and stops with it. If a callback raises an error, the programs it requested never start.
+A program has no terminal, so interactive ones belong in `naive.terminals.open`. It keeps running in the [workspace](server.md) after you detach and stops with it. If a callback raises an error, the programs it requested never start.
 
 UI plugins can use the same [JSON helpers](backends.md#processes) as backend workers. For example, use `naive.json.decode(result.stdout)` to read `gh pr list --json number,title` or decode individual lines in `on_stdout` for a JSON-RPC server. Invalid JSON returns nil and an error string. The [usage dialog](../runtime/lua/naive/usage.lua) shows both forms.
 
@@ -1305,7 +1305,7 @@ naive.net.listen({ path = "/tmp/naive-notes.sock" }, {
 - `on_end()` means that the other side sends nothing more but may wait for an answer. Without this handler the socket closes after its queued writes.
 - `socket:close()` sends what is queued, for up to five seconds. `on_close(reason)` always runs once and is the last event. The reason is nil after a normal close.
 - A socket closes with an error if more than 16 MiB wait to be sent.
-- Set `keep_alive = true` to keep a detached workspace running while the socket is open. Sockets never block quitting, and a restart closes them. [Previews](preview.md) disable them.
+- Sockets stay open in the background workspace after you detach, never block quitting or `naive stop`, and close on restart. [Previews](preview.md) disable them.
 - [Agent tools](agent-tools.md#register-a-tool) cannot open a socket directly. Schedule it with `naive.defer(0, callback)`.
 
 **Datagrams.** `naive.net.udp(address, handlers)` opens a UDP socket. It has no connection, so it sends to any peer and hears from any. This action counts a deploy in a StatsD server on your machine.
@@ -1322,7 +1322,7 @@ metrics:send("deploys:1|c", { port = 8125 })
 - `on_error(reason)` reports a datagram that could not be sent, such as one for an unknown host or one that is too large. The socket stays open. Nothing reports a datagram that the network loses.
 - With the default host, the socket only reaches your machine. Set `host = "0.0.0.0"` to reach others, which also lets them send to it. Add `broadcast = true` to send to a broadcast address.
 - To find devices with SSDP or mDNS, send the query to its multicast address. The answers come back to the socket. It cannot join a multicast group to hear what others ask.
-- `close`, `keep_alive` and the 16 MiB limit work as they do for the other sockets.
+- `close` and the 16 MiB limit work as they do for the other sockets.
 
 **Choose who can connect.** Naive creates a Unix socket for your user only, removes its file on close and replaces one left by a crash. Any program on your machine can reach a TCP or UDP port, and a web page can reach a TCP port through your browser. A datagram can also lie about who sent it. Ask for a secret before acting on what arrives. A `host` such as `0.0.0.0` also opens it to your network.
 
@@ -1346,7 +1346,7 @@ end, { desc = "Show a line of GitHub wisdom" })
 - A request fails after 30 seconds or if the body passes 16 MiB. Change this with `timeout` in milliseconds and `max_bytes`.
 - Set `on_data(data, response)` to receive the body as it arrives, for example from a server that streams events. The bytes are split anywhere. `timeout` then covers only the wait for the response to start, and `max_bytes` does not apply.
 - Requests follow the system's proxy and trust its certificates. They use HTTP/1.1, keep no cookies and do not decompress bodies. The `user-agent` is `naive/<version>` unless you set one.
-- A detached workspace waits for a pending request, except for streams. Set `keep_alive` to change either. A restart cancels requests. [Previews](preview.md) answer them with an error.
+- Pending requests continue while the workspace stays running. A restart cancels requests. [Previews](preview.md) answer them with an error.
 - [Agent tools](agent-tools.md#register-a-tool) must schedule a request with `naive.defer(0, callback)`.
 
 **Protect credentials.** Naive follows up to 10 redirects and refuses one from HTTPS to HTTP. On a redirect to another host it drops standard headers such as `Authorization` and `Cookie`, but keeps custom ones such as `X-Api-Key`. Set `redirect = false` when you send a secret in a custom header, or to check each address yourself. Error text never includes the address.
@@ -1369,7 +1369,7 @@ naive.keymap.set("n", "<leader>z", function()
 end, { desc = "Follow the builds channel" })
 ```
 
-- The address starts with `wss://` for TLS or `ws://` without it. `headers` and `protocols` go with the request, and `on_open(protocol)` runs once the server accepts. `timeout` and `keep_alive` work as in `naive.net.connect`.
+- The address starts with `wss://` for TLS or `ws://` without it. `headers` and `protocols` go with the request, and `on_open(protocol)` runs once the server accepts. `timeout` works as in `naive.net.connect`.
 - `socket:send(data)` sends text. Add `{ binary = true }` for bytes. A message sent before the server accepts waits for it.
 - `on_message(data, binary)` receives each message whole. Text is valid UTF-8. A message above 16 MiB closes the connection. Change `websocket.max_message` to allow more.
 - `socket:close(code, reason)` says goodbye and gives the server five seconds to answer. `on_close(code, reason)` always runs once and is the last event. The code 1006 means that no goodbye arrived, and the reason says why, such as a refused connection or a server that answered `403`.

@@ -5,7 +5,7 @@ local import = require("naive.import")
 ---@param after fun(...): table
 local function step(deadline, work, after)
   local result
-  naive.defer(0, function() work(function(...) result = table.pack(...) end) end, true)
+  naive.defer(0, function() work(function(...) result = table.pack(...) end) end)
   local function check()
     if result then return after(table.unpack(result, 1, result.n)) end
     if os.time() >= deadline then return after() end

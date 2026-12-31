@@ -97,7 +97,7 @@ local function present(id)
     M.active_session:set(id)
   end
   pending = { id = id, publish = publish }
-  naive.defer(0, publish, true)
+  naive.defer(0, publish)
 end
 
 lent.workspace = {

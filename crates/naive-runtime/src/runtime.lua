@@ -236,7 +236,7 @@ naive.task = tasks
 
 function naive.sleep(ms)
   tasks.wait(function(done)
-    naive.defer(ms, done, true)
+    naive.defer(ms, done)
     return function() naive.cancel_timer(done) end
   end)
 end
@@ -487,7 +487,7 @@ local function open_socket(action, address, handlers)
   local socket = setmetatable({ id = opened_sockets, listening = action == "listen" or nil }, Socket)
   net({
     id = socket.id, action = action, path = address.path, host = address.host or "127.0.0.1", port = address.port,
-    timeout = handlers.timeout or 10000, tls = handlers.tls == true, keep_alive = handlers.keep_alive == true,
+    timeout = handlers.timeout or 10000, tls = handlers.tls == true,
   })
   naive.after_action(function() sockets[socket.id] = { socket = socket, handlers = handlers } end)
   return socket
@@ -536,7 +536,6 @@ local function send(url, opts, done)
     method = (opts.method or (opts.body and "POST" or "GET")):upper(),
     timeout = opts.timeout or 30000, max_bytes = opts.max_bytes or 16 * 1024 * 1024,
     redirect = opts.redirect ~= false, stream = opts.on_data ~= nil,
-    keep_alive = opts.keep_alive == nil and not opts.on_data or opts.keep_alive == true,
   })
   naive.after_action(function() sockets[handle.id] = { request = handle, on_data = opts.on_data, done = done } end)
   return handle
@@ -590,7 +589,7 @@ function naive.net.udp(address, handlers)
   local socket = setmetatable({ id = opened_sockets }, Datagrams)
   net({
     id = socket.id, action = "udp", host = address.host or "127.0.0.1", port = address.port,
-    broadcast = handlers.broadcast == true, keep_alive = handlers.keep_alive == true,
+    broadcast = handlers.broadcast == true,
   })
   naive.after_action(function() sockets[socket.id] = { socket = socket, handlers = handlers } end)
   return socket
@@ -1428,10 +1427,10 @@ local function invoke(callback, requests, float, tool, ...)
   pending, displayed, shown = nil, nil, nil
   if not ok then
     for _, spec in ipairs(result.processes or {}) do
-      if spec.cancelled then naive.defer(0, function() process(spec) end, true) end
+      if spec.cancelled then naive.defer(0, function() process(spec) end) end
     end
     for _, spec in ipairs(result.net or {}) do
-      if spec.cancelled then naive.defer(0, function() net(spec) end, true) end
+      if spec.cancelled then naive.defer(0, function() net(spec) end) end
     end
     error(value, 0)
   end

@@ -62,10 +62,10 @@ end
 t.describe("WebSocket", function()
   t.it("asks for an upgrade and waits for the server to prove it understood", function()
     local wire = connect("wss://chat.example:8443/rooms?id=7", {
-      headers = { Authorization = "Bearer token" }, protocols = { "chat", "superchat" }, timeout = 250, keep_alive = true,
+      headers = { Authorization = "Bearer token" }, protocols = { "chat", "superchat" }, timeout = 250,
     })
     t.eq({ host = "chat.example", port = 8443 }, wire.address)
-    t.eq({ true, 250, true }, { wire.handlers.tls, wire.handlers.timeout, wire.handlers.keep_alive })
+    t.eq({ true, 250 }, { wire.handlers.tls, wire.handlers.timeout })
     local lines = {}
     for line in wire.written[1]:gmatch("([^\r\n]*)\r\n") do lines[#lines + 1] = line end
     table.sort(lines)

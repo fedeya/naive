@@ -3061,11 +3061,62 @@ print("query-counts", data.count(b'\x1b[?62;22c'), len(re.findall(rb'\x1b\[\d+;\
         wait_visible(&last, &mut last_grid, "NORMAL");
         last.send("\x01d");
         assert!(last.child.wait().unwrap().success());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !workspace.stop(false).contains("not running") {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(workspace.stop(false).trim(), "Naive stopped");
+        assert!(workspace.stop(false).contains("not running"));
+    }
+
+    #[test]
+    fn idle_daemon_stays_running_across_detach_until_stopped() {
+        let agent = Agent::new();
+        agent.configure(
+            r#"
+            naive.g.github = false
+            naive.g.schedules = false
+            naive.on_daemon(function()
+              local count = 0
+              naive.bridge.handle("lifecycle.ping", function()
+                count = count + 1
+                return count
+              end)
+            end)
+            naive.on_client(function()
+              naive.commands.add("ping", function()
+                naive.notify("daemon-ping-" .. naive.bridge.call("lifecycle.ping"))
+              end, "Ping daemon")
+            end)
+        "#,
+        );
+
+        let mut first = agent.open();
+        let mut first_grid = first.open_project();
+        first.send("\x03");
+        wait_visible(&first, &mut first_grid, "NORMAL");
+        first.send(":ping\r");
+        wait_visible(&first, &mut first_grid, "daemon-ping-1");
+        first.send(":quit\r");
+        assert!(first.child.wait().unwrap().success());
+
+        std::thread::sleep(Duration::from_millis(200));
+
+        let mut second = agent.open();
+        let mut second_grid = screen();
+        wait_visible(&second, &mut second_grid, "NORMAL");
+        second.send(":ping\r");
+        wait_visible(&second, &mut second_grid, "daemon-ping-2");
+        second.send("\x01d");
+        assert!(second.child.wait().unwrap().success());
+
+        assert_eq!(agent.stop(false).trim(), "Naive stopped");
+        assert!(agent.stop(false).contains("not running"));
+
+        let mut third = agent.open();
+        let mut third_grid = screen();
+        wait_visible(&third, &mut third_grid, "NORMAL");
+        third.send(":ping\r");
+        wait_visible(&third, &mut third_grid, "daemon-ping-1");
+        third.send(":quit\r");
+        assert!(third.child.wait().unwrap().success());
     }
 }
 

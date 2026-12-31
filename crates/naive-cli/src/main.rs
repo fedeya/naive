@@ -1142,14 +1142,6 @@ async fn daemon_loop(
                     .broadcast(&naive_protocol::DaemonEvent::Notice(reason)),
                 None => {}
             }
-            let idle = !is_running(&host.app, 0)
-                && !host.processes.active()
-                && host.jobs.is_empty()
-                && !host.runtime.keep_alive()
-                && !host.sockets.keep_alive();
-            if server.finished(idle) {
-                return Ok(DaemonEnding::Stop);
-            }
             let watch_ownership =
                 server.hub.attached() && (host.app.has_external_locks() || server.hub.has_locked());
             if watch_ownership {
@@ -1227,13 +1219,6 @@ const PATIENCE: Duration = Duration::from_secs(3);
 fn turns(app: &App) -> usize {
     let sessions = app.sessions().iter();
     sessions.filter(|s| s.active_turn().is_some()).count()
-}
-
-/// Fast allocation-free check for whether any background work is still active.
-fn is_running(app: &App, processes: usize) -> bool {
-    !app.terminals().is_empty()
-        || processes > 0
-        || app.sessions().iter().any(|s| s.active_turn().is_some())
 }
 
 /// Describe the work in this workspace.

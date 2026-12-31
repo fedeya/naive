@@ -469,7 +469,7 @@ local function register()
       naive.sessions.set_link(ctx.session, known_link, learned(ctx.links[known_link], notes, edited))
       if args.section == "Decisions" and args.add then
         decided[id] = true
-        naive.defer(2000, announce, true)
+        naive.defer(2000, announce)
       end
       return { section = args.section, updated = true }
     end,

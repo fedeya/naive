@@ -262,7 +262,7 @@ return function(M, shared)
       end
     end
     retry = resume
-    naive.defer(delays[step], resume, true)
+    naive.defer(delays[step], resume)
   end
 
   local function manage(args, peer)

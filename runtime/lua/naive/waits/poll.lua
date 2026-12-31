@@ -2,14 +2,6 @@ local schedules = require("naive.schedules")
 local M = {}
 local task = naive.task
 
-local function sleep(ms, hold)
-  if hold then return naive.sleep(ms) end
-  task.wait(function(done)
-    naive.defer(ms, done, false)
-    return function() naive.cancel_timer(done) end
-  end)
-end
-
 ---@param kind string The `on` of the waits, whose `key` is a pull request URL.
 ---@param seconds fun(): integer Between rounds of lookups.
 ---@param lookup fun(url: string): string? Return a problem if GitHub gave no answer.
@@ -71,22 +63,17 @@ function M.new(kind, seconds, lookup, wanted, desc)
       entries = schedules.waiting(kind)
       if #entries == 0 then return end
     end
-    local delay = math.max(1, due - os.time())
-    for _, entry in ipairs(entries) do
-      if (failures[entry.wait.key] or 0) < 3 then return delay, true end
-    end
-    return delay, false
+    return math.max(1, due - os.time())
   end
 
   scope:spawn(function()
     local delay = wake:next()
     while true do
-      local hold
-      if not delay then delay, hold = round() end
+      if not delay then delay = round() end
       if delay then
         delay = task.race {
           function() return wake:next() end,
-          function() sleep(delay * 1000, hold ~= false) end,
+          function() naive.sleep(delay * 1000) end,
         }
       else
         delay = wake:next()

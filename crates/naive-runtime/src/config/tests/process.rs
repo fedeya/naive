@@ -259,10 +259,18 @@ fn sequential_actions_resume_with_fresh_state_after_sleep_and_process_exit() {
         end)"#,
     );
     run(&mut runtime, &mut app, key);
-    assert!(runtime.keep_alive());
+    assert!(
+        runtime
+            .next_timer()
+            .is_some_and(|due| due <= std::time::Instant::now())
+    );
     assert!(start(&mut runtime).is_empty());
     runtime.update(&mut app, Msg::Timer);
-    assert!(!runtime.keep_alive());
+    assert!(
+        !runtime
+            .next_timer()
+            .is_some_and(|due| due <= std::time::Instant::now())
+    );
     let first = start(&mut runtime);
     assert_eq!(first.len(), 1);
     assert_eq!(app.keymap.control('e'), None);

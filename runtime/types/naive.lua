@@ -759,7 +759,7 @@
 
 ---@class Naive.ProcessOptions
 ---@field foreground? boolean Give the local terminal to this command until it exits.
----@field service? boolean Keep the daemon alive without blocking stop or restart.
+---@field service? boolean Background daemon process that does not block stop or restart.
 ---@field cwd? string Defaults to the current project.
 ---@field env? table<string, string> Added to the inherited environment.
 ---@field stdin_path? string Regular file relative to cwd or absolute. Mutually exclusive with stdin.
@@ -798,13 +798,11 @@
 ---@field on_open? fun(address: Naive.Address)
 ---@field timeout? integer Milliseconds to connect. Defaults to 10000.
 ---@field tls? boolean Encrypt the connection and check the server's certificate. Needs a host and a port.
----@field keep_alive? boolean Keep a detached workspace running while it is open.
 
 ---@class Naive.ListenOptions
 ---@field on_connection fun(socket: Naive.Socket): Naive.SocketHandlers? Return handlers to start reading, or nil to refuse it.
 ---@field on_open? fun(address: Naive.Address) Listening, with the port that the system chose.
 ---@field on_close? fun(reason?: string)
----@field keep_alive? boolean Keep a detached workspace running while it is open.
 
 ---@class Naive.Listener
 ---@field id integer
@@ -823,7 +821,6 @@
 ---@field max_bytes? integer Fail on a larger body. Defaults to 16 MiB. Not used with `on_data`.
 ---@field redirect? boolean Follow up to 10 redirects. Defaults to true.
 ---@field on_data? fun(data: string, response: Naive.Response) Receive the body as it arrives, split anywhere.
----@field keep_alive? boolean Keep a detached workspace running until it ends. Defaults to true, or to false with `on_data`.
 
 ---@class Naive.Response
 ---@field status? integer Nil if no response arrived. A status such as 404 is not an error.
@@ -842,7 +839,6 @@
 ---@field on_error? fun(reason: string) A datagram could not be sent or received. The socket stays open.
 ---@field on_close? fun(reason?: string)
 ---@field broadcast? boolean Allow sending to a broadcast address.
----@field keep_alive? boolean Keep a detached workspace running while it is open.
 
 ---@class Naive.Datagrams
 ---@field id integer
@@ -1209,7 +1205,7 @@
 ---@field quit fun() Leave the workspace as with the normal quit key.
 ---@field notify fun(content: string|Naive.Node, opts?: Naive.NotificationOptions): Naive.Notification? Replaceable notification provider.
 ---@field cancel_timer fun(callback: fun()) Cancel the pending timer for this callback.
----@field defer fun(ms: integer, callback: fun(), keep_alive?: boolean) Run once after a delay. Reusing a callback resets its timer. Optionally keep a detached server running.
+---@field defer fun(ms: integer, callback: fun()) Run once after a delay. Reusing a callback resets its timer.
 ---@field system (fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult)|(fun(command: string[], opts: Naive.ProcessOptions?, on_exit: fun(result: Naive.ProcessResult)): Naive.Process) Wait for exit or pass a callback for a process handle.
 
 ---@class Naive.FuzzyOptions

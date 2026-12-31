@@ -150,7 +150,7 @@ end
 
 local function arm(seconds)
   if naive.role == "client" then return naive.bridge.emit("naive.schedules.check") end
-  naive.defer(math.max(0, seconds) * 1000, M.check, true)
+  naive.defer(math.max(0, seconds) * 1000, M.check)
 end
 
 ---Say what the schedules of an action do. Registering a name again replaces it.
@@ -289,7 +289,7 @@ function M.check()
       elseif action then
         nearest = math.min(nearest or 5, 5)
         if not action.ready or action.ready(entry, session) then
-          naive.defer(0, function() if not group.closed then run(session.id, entry.id) end end, true)
+          naive.defer(0, function() if not group.closed then run(session.id, entry.id) end end)
           break
         end
       end

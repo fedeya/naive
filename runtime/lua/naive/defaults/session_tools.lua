@@ -320,7 +320,7 @@ naive.tools.register("list_projects", {
       return finish(items)
     end
     local found, deadline = nil, os.time() + 15
-    naive.defer(0, function() projects.list(function(items) found = items end) end, true)
+    naive.defer(0, function() projects.list(function(items) found = items end) end)
     local function check()
       if found then return finish(found) end
       if os.time() >= deadline then error("Project discovery timed out", 0) end

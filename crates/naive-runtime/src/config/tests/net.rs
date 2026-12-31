@@ -39,7 +39,7 @@ fn a_plugin_connects_and_talks_in_bytes() {
         panic!("{requests:?}")
     };
     let address = NetAddress::Inet("127.0.0.1".into(), 4711);
-    assert_eq!((&spec.address, spec.keep_alive), (&address, false));
+    assert_eq!(&spec.address, &address);
     assert!(!spec.tls);
     assert_eq!(
         (spec.timeout.as_millis(), id, &hello[..]),
@@ -73,7 +73,6 @@ fn a_listener_chooses_handlers_for_each_connection() {
         naive.keymap.set("n", "P", function()
           local count = 0
           naive.net.listen({ path = "/tmp/plugin.sock" }, {
-            keep_alive = true,
             on_connection = function(socket)
               count = count + 1
               if count == 2 then return end
@@ -89,7 +88,6 @@ fn a_listener_chooses_handlers_for_each_connection() {
         panic!("{requests:?}")
     };
     assert_eq!(spec.address, NetAddress::Unix("/tmp/plugin.sock".into()));
-    assert!(spec.keep_alive);
     let mut accept = |child| send(&mut rt, &mut app, *id, NetEvent::Accepted(child));
     assert_eq!(accept(100), [NetRequest::Read(100)]);
     assert_eq!(accept(101), [NetRequest::Close(101)]);
@@ -142,7 +140,6 @@ fn a_plugin_exchanges_datagrams_with_any_peer() {
         host: "0.0.0.0".into(),
         port: 0,
         broadcast: true,
-        keep_alive: false,
     };
     assert_eq!((spec, from), (&expected, id));
     assert_eq!(
@@ -275,7 +272,7 @@ fn an_action_can_wait_for_a_response() {
     );
     assert_eq!(spec.body.as_deref(), Some(&b"\0{}"[..]));
     assert_eq!((spec.timeout.as_millis(), spec.max_bytes), (500, 16 << 20));
-    assert!(spec.redirect && spec.keep_alive && !spec.stream);
+    assert!(spec.redirect && !spec.stream);
     send(&mut rt, &mut app, *id, answer(201, "made"));
     let shown = "201 made a https://example.com/ nil";
     assert_eq!(notification(&rt).as_deref(), Some(shown));
@@ -303,7 +300,7 @@ fn a_stream_knows_its_response_and_can_be_cancelled_once() {
     let [NetRequest::Http(id, spec)] = &requests[..] else {
         panic!("{requests:?}")
     };
-    assert!(spec.method == "GET" && spec.stream && !spec.keep_alive);
+    assert!(spec.method == "GET" && spec.stream);
     let head = HttpHead {
         status: 200,
         ..Default::default()
