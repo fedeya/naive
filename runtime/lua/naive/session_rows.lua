@@ -101,7 +101,6 @@ function M.session(session, opts)
   local icon = conversation.icon(session)
   local nesting = session.parent and string.rep("  ", math.min(3, session.depth or 0)) .. "↳ " or ""
   local prefix = {
-    ui.span(session.active and "› " or "  ", "accent"),
     ui.span((opts.indent or "") .. nesting, "muted"),
     settled and ui.span(icon.text, "muted") or icon, ui.span(" "),
   }
@@ -117,7 +116,7 @@ function M.session(session, opts)
   local title = conversation.title(session)
   return {
     id = tostring(session.id), copy = title,
-    prefix = prefix, right = right, project = key, subtitle = subtitle, subtitle_indent = 4,
+    prefix = prefix, right = right, project = key, subtitle = subtitle, subtitle_indent = 2,
     text = { ui.span(title, session.active and "sidebar.active" or settled and "muted" or "text") },
     background = session.active and "sidebar.current" or nil,
     on_activate = function() naive.sessions.focus(session.id) end,

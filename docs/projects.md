@@ -189,7 +189,9 @@ The sidebar shows your open sessions in a single flat list ordered by what needs
 3. **Working** (`▾ Working  N`) sits below the main list whenever sessions are running (`●`) or waiting automatically (`◷`) on a background task, subagent, PR or scheduled prompt, so in-flight work stays visible without crowding sessions waiting for you.
 4. **Settled** (`▸ Settled  N`) stays folded at the bottom of the sidebar.
 
-The first line shows the session status and title. With several projects open, the second line shows the project on the left and Epic progress, PRs and other details on the right. Project and branch labels start in the same column even when a subagent’s title is indented. [Mounted computers](remote.md#work-with-several-computers) use a distinct color and show `@host` when project names match. Conflicting PRs (`#42!`) take priority over routine details. Click either line to open the session. The cursor moves one session at a time and copying a session takes its title.
+The first line shows the session status and title. The active session keeps its accent color and background as you move the cursor through the list.
+
+With several projects open, the second line shows the project on the left and Epic progress, PRs and other details on the right. Project and branch labels start in the same column even when a subagent’s title is indented. [Mounted computers](remote.md#work-with-several-computers) use a distinct color and show `@host` when project names match. Conflicting PRs (`#42!`) take priority over routine details. Click either line to open the session. The cursor moves one session at a time and copying a session takes its title.
 
 With one project open or a filter active, the second line shows the branch. When Git has no branch for that directory, it shows the directory name or `Project root`. The sidebar queries Git once per project every five seconds while showing branches. Set `naive.g.statusline_git = false` to disable Git checks in both the sidebar and the status line. **Settled** still includes every project while filtering, so it keeps project names when the workspace spans several projects.
 
