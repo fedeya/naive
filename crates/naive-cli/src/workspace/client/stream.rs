@@ -46,7 +46,7 @@ pub(super) async fn drive(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     generation: u64,
     incoming: &Sender,
-    rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
 ) -> io::Result<()> {
     let (mut reader, writer) = tokio::io::split(stream);
 
@@ -96,9 +96,22 @@ pub(super) async fn drive(
                 return Ok::<_, io::Error>(());
             }
             if ending {
-                return std::future::pending().await;
+                return Ok(());
             }
         }
     };
-    tokio::select! {r=receive=>r,r=wire::write(writer,rx)=>r}
+    tokio::pin!(receive);
+    tokio::select! {
+        result = &mut receive => result?,
+        result = wire::write(writer, &mut rx) => match result {
+            Err(error) if matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) => {
+                if !matches!(tokio::time::timeout(CLOSE_TIMEOUT, receive).await, Ok(Ok(()))) {
+                    return Err(error);
+                }
+            }
+            other => return other,
+        }
+    }
+    incoming.closed().await;
+    Ok(())
 }

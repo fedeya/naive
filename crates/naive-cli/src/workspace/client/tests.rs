@@ -531,8 +531,58 @@ fn prefetch_tracks_and_releases_non_visible_subscriptions() {
 }
 
 #[tokio::test]
-async fn terminal_burst_survives_a_stalled_writer() {
+async fn pending_write_does_not_hide_the_workspace_farewell() {
+    use tokio::io::AsyncWriteExt;
+
+    let (socket, mut server) = tokio::io::duplex(4096);
+    for event in [E::Notice("closing".into()), E::Bye("Naive stopped".into())] {
+        server
+            .write_all(&wire::encode(&event, &[]).unwrap())
+            .await
+            .unwrap();
+    }
+    drop(server);
     let (mut client, rx) = Client::new(mpsc::unbounded_channel().0);
+    client
+        .binary(C::TerminalInput { id: 4, len: 1 }, b"x", None)
+        .unwrap();
+    let (incoming, mut events) = mpsc::channel(1);
+    let delivery = async {
+        let Some((0, Incoming::Frame(first, _))) = events.recv().await else {
+            panic!("missing notice")
+        };
+        assert!(matches!(*first, E::Notice(_)));
+        client.request(C::Detach, None).unwrap();
+        let Some((0, Incoming::Frame(last, _))) = events.recv().await else {
+            panic!("missing farewell")
+        };
+        assert!(matches!(*last, E::Bye(text) if text == "Naive stopped"));
+    };
+    tokio::select! {
+        biased;
+        result = stream::drive(socket, 0, &incoming, rx) => panic!("connection ended before delivery: {result:?}"),
+        () = delivery => {}
+        _ = tokio::time::sleep(crate::PATIENCE) => panic!("farewell timed out"),
+    }
+}
+
+#[tokio::test]
+async fn disconnect_without_a_farewell_still_fails() {
+    let (socket, server) = tokio::io::duplex(4096);
+    drop(server);
+    let (mut client, rx) = Client::new(mpsc::unbounded_channel().0);
+    client.request(C::Detach, None).unwrap();
+    let (incoming, _events) = mpsc::channel(1);
+    let error = stream::drive(socket, 0, &incoming, rx).await.unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+    ));
+}
+
+#[tokio::test]
+async fn terminal_burst_survives_a_stalled_writer() {
+    let (mut client, mut rx) = Client::new(mpsc::unbounded_channel().0);
     let keys = (b'a'..=b'z').cycle().take(2000);
     for key in keys.clone() {
         client
@@ -540,7 +590,7 @@ async fn terminal_burst_survives_a_stalled_writer() {
             .unwrap();
     }
     let (mut reader, writer) = tokio::io::duplex(64);
-    let drain = tokio::spawn(wire::write(writer, rx));
+    let drain = tokio::spawn(async move { wire::write(writer, &mut rx).await });
     for (i, key) in keys.enumerate() {
         assert!(matches!(wire::read(&mut reader).await.unwrap(),
             ClientFrame::Request { id, request: C::TerminalInput { id: 4, len: 1 } } if id == i as u64 + 1));
