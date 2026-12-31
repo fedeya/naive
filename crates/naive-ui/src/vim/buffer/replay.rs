@@ -1,11 +1,9 @@
 //! Dot repeats only local edits. No event can reach a submission handler,
 //! workspace shortcut, plugin operator or terminal through replay.
-use super::{Event, KeyCode, KeyEventKind, Vim};
-use crossterm::event::KeyEvent;
-use naive_ui::vim::Source;
+use super::{Input, Key, Source, Vim};
 
 pub(super) enum Recorded {
-    Event(bool, Event),
+    Event(bool, Input),
     Local(naive_client::ModalAction),
 }
 
@@ -17,11 +15,9 @@ pub(super) struct Changes {
 }
 
 impl Vim {
-    pub(super) fn press(&mut self, insert: bool, multiline: bool, event: &Event) -> Option<bool> {
-        if !matches!(event, Event::Key(k) if k.kind != KeyEventKind::Release)
-            && !matches!(event, Event::Paste(_))
-        {
-            return self.apply_key(insert, multiline, event);
+    pub(super) fn press(&mut self, insert: bool, multiline: bool, input: &Input) -> Option<bool> {
+        if !matches!(input, Input::Key(_) | Input::Paste(_)) {
+            return self.apply_key(insert, multiline, input);
         }
         if !insert && !self.busy() {
             self.changes.recording.clear();
@@ -29,17 +25,16 @@ impl Vim {
         }
         if insert && self.changes.recording.is_empty() {
             self.changes.edited = false;
-            self.changes.recording.push(Recorded::Event(
-                false,
-                Event::Key(KeyEvent::from(KeyCode::Char('i'))),
-            ));
+            self.changes
+                .recording
+                .push(Recorded::Event(false, Input::Key(Key::Char('i'))));
         }
         if insert || self.session.is_none() {
             self.changes
                 .recording
-                .push(Recorded::Event(insert, event.clone()));
+                .push(Recorded::Event(insert, input.clone()));
         }
-        let result = self.apply_key(insert, multiline, event);
+        let result = self.apply_key(insert, multiline, input);
         if result != Some(true) && !self.busy() {
             if result == Some(false) && self.changes.edited {
                 self.changes.last = std::mem::take(&mut self.changes.recording);
@@ -67,8 +62,8 @@ impl Vim {
         let mut inserting = false;
         for step in &self.changes.last {
             match step {
-                Recorded::Event(expected, event) if *expected == inserting => {
-                    inserting = trial.apply_key(inserting, multiline, event)?;
+                Recorded::Event(expected, input) if *expected == inserting => {
+                    inserting = trial.apply_key(inserting, multiline, input)?;
                 }
                 Recorded::Local(cmd) if !inserting => {
                     use naive_client::modal::{Op, Target};

@@ -854,7 +854,8 @@ impl Document {
             } else {
                 self.before(r.end)
             });
-            l.block(a.start.min(b.start), a.end.max(b.end))
+            let cols = super::block_columns(a, b);
+            l.block(cols.start, cols.end)
         } else {
             r.start.max(l.base)..r.end.min(l.end())
         }
