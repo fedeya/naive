@@ -217,6 +217,27 @@ t.it("respects native approval rules when delegating to an ACP agent", function(
   t.eq("default", native({}).options.permissions)
   assert(not pcall(native, { options = { permissions = "full" } }))
   assert(not pcall(fixture("workspace", levels), {}))
+
+  local codex = fixture("default", { "read-only", "workspace", "full" })
+  t.eq("read-only", codex({}).options.permissions)
+  t.eq("read-only", codex({ options = { permissions = "read-only" } }).options.permissions)
+  for _, broader in ipairs { "workspace", "full" } do
+    assert(not pcall(codex, { options = { permissions = broader } }), broader)
+  end
+
+  local claude = fixture("default", { "read-only", "default", "workspace", "plan", "auto", "full" })
+  t.eq("default", claude({}).options.permissions)
+  t.eq("read-only", claude({ options = { permissions = "read-only" } }).options.permissions)
+  t.eq("plan", claude({ options = { permissions = "plan" } }).options.permissions)
+  for _, broader in ipairs { "workspace", "auto", "full" } do
+    assert(not pcall(claude, { options = { permissions = broader } }), broader)
+  end
+  local listed = delegation.agents({ session = 1, backend = "claude" }, { agent = "claude" }).agents[1]
+  local ids = {}
+  for _, choice in ipairs(listed.options.permissions.choices) do
+    ids[#ids + 1] = choice.id
+  end
+  t.eq({ "read-only", "default", "plan" }, ids)
 end)
 
 t.it("interrupts another running session within permissions and points delegates to stop_task", function()
