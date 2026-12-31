@@ -75,6 +75,7 @@ struct Terminals {
     scroll: HashMap<ResourceId, u64>,
     titles: HashMap<ResourceId, SharedTitle>,
     poll_at: Option<Instant>,
+    polled: Vec<ResourceId>,
     polls: tokio::task::JoinSet<Vec<(ResourceId, Option<String>)>>,
 }
 
@@ -82,8 +83,13 @@ impl Terminals {
     async fn title_changed(&mut self, visible: &[ResourceId]) {
         loop {
             if self.polls.is_empty() {
-                if let Some(at) = self.poll_at {
+                if let Some(at) = self.poll_at
+                    && self.polled == visible
+                {
                     sleep_until(at).await;
+                } else {
+                    self.polled.clear();
+                    self.polled.extend_from_slice(visible);
                 }
                 let hosts: Vec<_> = visible
                     .iter()
@@ -1466,6 +1472,7 @@ mod prefetch_tests {
         tui.draw(&mut app, &mut layout);
         assert!(tui.hits.redraw_at.is_none());
         assert_eq!(tui.hits.local_titles, [local]);
+        tui.terminals.poll_at = Some(Instant::now() + Duration::from_secs(30));
         tui.terminals.titles.entry(local).or_default().process = Some("previous".into());
         tokio::time::timeout(
             Duration::from_secs(3),

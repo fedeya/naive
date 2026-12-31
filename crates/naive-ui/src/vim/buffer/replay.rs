@@ -83,7 +83,7 @@ impl Vim {
                         )?;
                     }
                     trial.copy_register = cmd.register;
-                    inserting = trial.execute(&cmd)?;
+                    inserting = trial.execute(&cmd, multiline)?;
                     if !inserting {
                         trial.state.at = trial.state.text.normal(trial.state.at);
                     }

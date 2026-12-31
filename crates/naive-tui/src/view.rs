@@ -308,7 +308,12 @@ fn workspace(
             editors.float(float).effective_mode(mode),
         )
     } else if let Some(editor) = editors.vim_for(app, panel) {
-        let cursor = editor.draft_cursor(Some(app.mode()));
+        let cursor = match crate::editor::Target::for_panel(app, panel) {
+            Some(crate::editor::Target::Draft(id)) if app.current().is_some_and(|s| s.id == id) => {
+                editor.draft_cursor(Some(app.mode()))
+            }
+            _ => naive_ui::DraftCursor::Inactive,
+        };
         (cursor, editor.effective_mode(mode))
     } else {
         (naive_ui::DraftCursor::Inactive, mode)

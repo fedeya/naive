@@ -105,6 +105,14 @@ pub struct Vim {
     top: usize,
 }
 
+fn field_word_starts(s: &str) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    s.split_word_bound_indices().filter_map(|(i, word)| {
+        word.chars()
+            .any(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+            .then_some(i)
+    })
+}
+
 fn boundary_at_or_after(s: &str, offset: usize) -> usize {
     let start = s.floor_boundary(offset);
     if start < offset {
@@ -180,7 +188,7 @@ impl Vim {
         if text == self.state.text
             && let Some(cmd) = self.stream.as_mut().and_then(|s| s.take_motion())
         {
-            if self.execute(&cmd).is_none() {
+            if self.execute(&cmd, true).is_none() {
                 self.reset_keys();
             } else if self.visual() {
                 self.changes.recording.push(replay::Recorded::Local(cmd));
@@ -278,6 +286,8 @@ impl Vim {
     pub fn insert_only(&mut self, input: &Input) -> Option<()> {
         let at = self.state.at;
         let s = self.state.text.as_str();
+        let previous = || field_word_starts(s).rfind(|&i| i < at).unwrap_or(0);
+        let following = || field_word_starts(s).find(|&i| i > at).unwrap_or(s.len());
         match input {
             Input::Key(Key::Esc | Key::Up | Key::Down | Key::Tab | Key::Other) => return None,
             Input::Key(Key::Ctrl('b')) => self.state.at = prev(s, at),
@@ -287,8 +297,8 @@ impl Vim {
                 let range = match input {
                     Input::Key(Key::Ctrl('u')) => 0..s.len(),
                     Input::Key(Key::Ctrl('k')) => at..s.len(),
-                    Input::Key(Key::Ctrl('w')) => vim::word(s, at, 'B')..at,
-                    _ => at..vim::word(s, at, 'W'),
+                    Input::Key(Key::Ctrl('w')) => previous()..at,
+                    _ => at..following(),
                 };
                 self.register = s[range.clone()].into();
                 self.register_kind = Kind::Character;
@@ -300,8 +310,8 @@ impl Vim {
                 self.register = text;
             }
             Input::Key(Key::Ctrl(c)) if !matches!(c, 'a' | 'e') => return None,
-            Input::Key(Key::PrevWord) => self.state.at = vim::word(s, at, 'B'),
-            Input::Key(Key::NextWord) => self.state.at = vim::word(s, at, 'W'),
+            Input::Key(Key::PrevWord) => self.state.at = previous(),
+            Input::Key(Key::NextWord) => self.state.at = following(),
             _ => {
                 self.apply_key(true, false, input)?;
             }
@@ -418,7 +428,7 @@ impl Vim {
                     }
                 };
                 self.state.at = i;
-                let editing = self.action(ch)?;
+                let editing = self.action(ch, multiline)?;
                 if !editing {
                     self.state.at = self.state.text.normal(self.state.at);
                 }
@@ -460,7 +470,7 @@ impl Vim {
         change
     }
 
-    fn action(&mut self, ch: char) -> Option<bool> {
+    fn action(&mut self, ch: char, multiline: bool) -> Option<bool> {
         let grammar = self.grammar.clone()?;
         let surface = if self.session.is_none() {
             Surface::Field
@@ -549,7 +559,7 @@ impl Vim {
                     }
                 }
             }
-            let Some(editing) = self.execute(&cmd) else {
+            let Some(editing) = self.execute(&cmd, multiline) else {
                 self.reset_keys();
                 self.changes.recording.pop();
                 return Some(false);
@@ -578,11 +588,23 @@ impl Vim {
             }
             Some(editing)
         } else {
-            self.execute(&cmd)
+            let result = self.execute(&cmd, multiline);
+            if self.replaying {
+                result
+            } else {
+                Some(result.unwrap_or(false))
+            }
         }
     }
 
-    fn execute(&mut self, cmd: &naive_client::ModalAction) -> Option<bool> {
+    fn execute(&mut self, cmd: &naive_client::ModalAction, multiline: bool) -> Option<bool> {
+        if cmd.action == Op::Repeat {
+            if self.replaying {
+                return None;
+            }
+            self.repeat_change(multiline)?;
+            return Some(false);
+        }
         let count = cmd.count.max(1);
         if count > 1 && matches!(cmd.action, Op::Put | Op::Before) {
             let text = match self.register_kind {
@@ -738,7 +760,6 @@ impl Vim {
             match action {
                 Op::Put => "put",
                 Op::Before => "before",
-                Op::Repeat => "repeat",
                 _ => target,
             },
             count,
@@ -813,7 +834,6 @@ impl Vim {
         let b = end(s, i);
         let first = b - s[a..b].trim_start().len();
         match ch {
-            "repeat" => self.repeat_change(self.session.is_some())?,
             "insert" | "append" | "first_insert" | "end_insert" => {
                 self.state.at = match ch {
                     "append" => next(s, i).min(b),
@@ -1339,6 +1359,26 @@ mod tests {
         *h.modal.custom_range.borrow_mut() = Some((1, 5));
         h.type_keys("dz");
         assert_eq!(h.vim.text(), "ab");
+    }
+
+    #[test]
+    fn plain_fields_move_and_cut_at_unicode_word_boundaries() {
+        let mut vim = Vim::default();
+        vim.sync("src/foo.rs");
+        vim.insert_only(&Input::Key(Key::Ctrl('w'))).unwrap();
+        assert_eq!(vim.text(), "src/");
+        vim.sync("é/界/foo.rs");
+        for (key, at) in [
+            (Key::Home, 0),
+            (Key::NextWord, 3),
+            (Key::NextWord, 7),
+            (Key::PrevWord, 3),
+        ] {
+            vim.insert_only(&Input::Key(key)).unwrap();
+            assert_eq!(vim.cursor(), at);
+        }
+        vim.insert_only(&Input::Key(Key::DeleteNextWord)).unwrap();
+        assert_eq!(vim.text(), "é/foo.rs");
     }
 
     #[test]
