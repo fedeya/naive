@@ -30,6 +30,8 @@ t.describe("Picker", function()
     t.eq({ "src/view.rs", "servo", "my-server" }, search("sv"))
     t.eq({ "src/view.rs" }, search("rs view"))
     t.eq({ "Übersicht" }, search("über"))
+    t.eq({ "Übersicht" }, search("uber"))
+    t.eq({ "Übersicht" }, search("UBER"))
     t.eq({ "No matches." }, search("zzz"))
     app:feed("<CR>")
     assert(app:dialog())
@@ -548,4 +550,15 @@ t.it("reports a missing search result after the last page", function()
   end
   require("naive.pickers").search()
   t.eq("Could not find the selected turn", notice)
+end)
+
+t.it("tunes path scoring when opts.paths is set", function(app)
+  items = { "src/composer/helpers/other.lua", "src/composer.lua" }
+  options = { paths = true }
+  app:feed("P")
+  app:filter("cmpsr")
+  local rows = app:dialog().rows
+  t.eq("src/composer.lua", label(rows[1]))
+  t.eq("src/composer/helpers/other.lua", label(rows[2]))
+  options = nil
 end)

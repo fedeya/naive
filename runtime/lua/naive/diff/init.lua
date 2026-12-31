@@ -623,6 +623,7 @@ local function pick_file(view)
   local chosen = ui.select(model.files, {
     preset = "dropdown",
     prompt = "Changed files",
+    paths = true,
     format_item = function(file)
       local badge = model.reviewed[file.path] and "✓" or document.status_badge(file.status)
       local right = {}

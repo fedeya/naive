@@ -380,6 +380,7 @@
 ---@field empty? string
 ---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
 ---@field search_detail? boolean Match the detail as well as the label.
+---@field paths? boolean Tune fuzzy scoring for file paths.
 ---@field preset? Naive.PickerPreset A name in picker.presets or a layout function.
 ---@field max_width? integer Column limit for the bundled layouts, margins included.
 ---@field max_height? integer Row limit for the bundled layouts, margins included.

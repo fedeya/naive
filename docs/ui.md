@@ -565,7 +565,7 @@ end)
 ### Selection API
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
-- `opts.format_item(item)` returns a label and optionally a detail string and a marker. The marker is a boolean, or a span one cell wide to show instead of the dot. It defaults to `tostring`. The fuzzy matcher searches the label, and also the detail with `opts.search_detail = true`. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
+- `opts.format_item(item)` returns a label and optionally a detail string and a marker. The marker is a boolean, or a span one cell wide to show instead of the dot. It defaults to `tostring`. The fuzzy matcher (`naive.fuzzy`) searches the label, and also the detail with `opts.search_detail = true`. Set `opts.paths = true` to tune scoring for file paths. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
 - Set `opts.preset` to a name in `picker.presets` or to a layout function. See the [preset table](#move-and-edit-in-the-picker).
 - Use `opts.max_width` and `opts.max_height` to limit the bundled layouts in terminal cells, including margins.
 - Set `opts.expanded = true` to show each detail below its label. It uses the `wide` preset unless you pass another one. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
@@ -2518,7 +2518,7 @@ The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix wi
 Type `@` at the start of a word to search models, files and other sessions. Matching agent names appear first and stay in the prompt. Press `Tab` or click to insert a result. For example, type `/spawn codex Review @composer` and choose `composer.lua` to give Codex a relative path in a background task.
 
 - [Models](../runtime/lua/naive/sources/agents.lua) appear once you type part of a model name or ID, such as `@neon`, `@astra` or `@opus`. Use `@opus:opencode` to narrow the results to one provider. Only loaded catalogs are searched. Open the agent once if its models are missing. Selecting a match shows a label like `@Opus 5.5` in the draft and sends `@[Opus 5.5](model:claude:claude-opus-5-5)` to the current chat. Ask the agent to delegate work to that model. The mention alone leaves the chat model unchanged and starts no task.
-- [Files](../runtime/lua/naive/sources/files.lua) use [FFF](https://github.com/dmtrKovalenko/fff) to search relative paths in the session directory. For example, `@cmpsr` can find `src/composer.lua`. Naive displays up to 50 matches in FFF order and inserts the path without uploading any contents. The source shares an index per directory, caches results for three seconds and drops its index reference after one idle minute.
+- [Files](../runtime/lua/naive/sources/files.lua) search relative paths in the session directory using `naive.host.index` (respecting `.gitignore` and `.ignore` rules, ranked with `naive.fuzzy` in path mode). For example, `@cmpsr` can find `src/composer.lua`. Naive displays up to 50 matches and inserts the path without uploading any contents. The source shares an index per directory, caches results for three seconds and drops its index reference after one idle minute. Replace the `"files"` entry in `require("naive.defaults.completion").sources` to plug in an external search engine such as `fff-mcp`.
 - [Sessions](../runtime/lua/naive/sources/sessions.lua) match a title or project name, most recently updated first. The composer shows `@Review the picker` and stores `@[Review the picker](session:UUID)`. The UUID keeps the reference stable across title changes. Move the cursor into the mention to inspect or edit the full text. The agent can request [recent messages](agent-tools.md#session-references) during this turn. The menu hides sessions when the tool is disabled.
 
 Type `#` at the start of a word at the end of the draft. Choose `#pr:` or `#issue:`, then narrow the list with a number or a word from the title. For example, try `Review #pr:42`. Press `Tab` or click a result to insert its URL. You can keep writing and add more references. The agent receives the visible text. Choosing a PR leaves [session tracking](projects.md#track-github-pull-requests) unchanged.
@@ -2540,9 +2540,24 @@ table.insert(require("naive.references").sources, {
 
 The composer matches a label prefix or text anywhere in the detail. It replaces the last word with the chosen `text` and a space. The `items` callback runs during rendering. Return cached rows and an optional empty-list hint, and request missing data with a [loader](#loading-data-for-renderers). An optional `enabled()` callback can hide a source.
 
+### Fuzzy matching from Lua
+
+`naive.fuzzy` exposes the shared Rust matcher (`nucleo-matcher`) used by `naive.ui.select` and `naive.fs.index`. Queries accept space-separated terms in any order, smart-case matching, and Unicode folding.
+
+- `naive.fuzzy.match(text, query, opts?)` returns a score (or `nil`) and, with `positions = true`, sorted 1-based Unicode character positions.
+- `naive.fuzzy.filter(items, query, opts?)` scores and ranks a string array in one call, returning `{ index, score, positions? }[]`. Pass `limit` to keep only the top matches.
+- `naive.fuzzy.new(items, opts?)` pre-encodes a reusable corpus whose `:search(query, opts?)` method avoids re-sending items on every keystroke.
+
+All three accept `paths = true` (favor path separators and shorter paths on ties), `case = "smart"|"ignore"|"respect"`, and `normalize = true|false`.
+
+```lua
+local corpus = naive.fuzzy.new({ "src/composer.lua", "docs/ui.md" }, { paths = true })
+local hits = corpus:search("cmpsr", { limit = 5, positions = true })
+```
+
 ### Search files from Lua
 
-`naive.fs.index(directory)` starts a background FFF index and returns a reusable search function. Pass a query and a positive result limit. The search waits inside a suspendable action and returns an ordered array of relative paths. Wrap the call in `pcall` to handle indexing errors. A plugin can use the same function in a picker or a completion source. Keep it while you need the filesystem watcher and release all references when finished.
+`naive.fs.index(directory)` scans relative paths on a worker thread (respecting `.gitignore` and `.ignore`) and returns a reusable search function backed by `naive.fuzzy` in path mode. Pass a query and a positive result limit. The search waits inside a suspendable action and returns an ordered array of relative paths. Wrap the call in `pcall` to handle indexing errors. A plugin can use the same function in a picker or a completion source. Release all references when finished to free the index.
 
 ```lua
 naive.commands.add("find-composer", function()
