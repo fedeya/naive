@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{input::Hits, palette::Palette};
 mod document;
 
-pub(crate) enum Gesture {
+pub enum Gesture {
     Screen(Press),
     Document(Press<document::Drag>),
 }
@@ -71,7 +71,7 @@ pub struct TextLine {
 }
 
 /// The left button is down over text.
-pub(crate) struct Press<T = Snapshot> {
+pub struct Press<T = Snapshot> {
     origin: Position,
     /// The other end, once the pointer moved.
     head: Option<Position>,
@@ -81,13 +81,13 @@ pub(crate) struct Press<T = Snapshot> {
     source: T,
 }
 
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     lines: Vec<TextLine>,
     cells: Buffer,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Follow {
+pub enum Follow {
     /// The button is up, or this event has nothing to do with the selection.
     Forward,
     /// Something else happened first. The event still counts.
@@ -268,9 +268,6 @@ impl Press {
         }
     }
 }
-
-#[cfg(test)]
-mod tables;
 
 #[cfg(test)]
 mod tests {

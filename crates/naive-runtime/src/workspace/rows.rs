@@ -208,15 +208,15 @@ pub(crate) fn thumbnail_graphic(source: &Table) -> Result<Option<naive_ui::Graph
     let graphic = match source.get("graphic")? {
         Value::String(key) => {
             let key = key.to_string_lossy();
-            naive_backend::graphic(&key).map(|data| (key, data))
+            naive_media::graphic(&key).map(|data| (key, data))
         }
-        Value::UserData(data) => data.borrow::<naive_backend::OriginalImage>()?.get(),
+        Value::UserData(data) => data.borrow::<naive_media::OriginalImage>()?.get(),
         _ => None,
     };
     Ok(graphic.map(|(key, data)| png(key, data)))
 }
 
-pub(super) fn png(key: String, data: naive_backend::Graphic) -> naive_ui::Graphic {
+pub(super) fn png(key: String, data: naive_media::Graphic) -> naive_ui::Graphic {
     naive_ui::Graphic {
         key,
         width: data.width,

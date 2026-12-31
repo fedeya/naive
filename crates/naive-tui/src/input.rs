@@ -8,7 +8,13 @@ use naive_client::{
     TerminalScroll,
 };
 
-pub(crate) struct OverlayHits {
+pub enum Dispatch {
+    Forward,
+    Continue,
+    Return(Option<Command>),
+}
+
+pub struct OverlayHits {
     pub area: Rect,
     pub panels: std::ops::Range<usize>,
     pub targets: std::ops::Range<usize>,
@@ -29,9 +35,9 @@ pub struct Hits {
     pub prefix_visible: bool,
     /// Cells beneath passive floats, in paint order. Their bounds block clicks.
     pub passive: Vec<ratatui::buffer::Buffer>,
-    pub(crate) passive_views: Vec<crate::float::Dialog>,
+    pub passive_views: Vec<crate::float::Dialog>,
     pub dialog: Option<crate::float::Dialog>,
-    pub(crate) overlays: Vec<OverlayHits>,
+    pub overlays: Vec<OverlayHits>,
     pub panels: Vec<(PanelId, Rect)>,
     /// Text that dims with the view of a key.
     pub(crate) captions: Vec<(naive_client::PanelKey, Rect)>,
@@ -59,7 +65,7 @@ impl Hits {
         None
     }
 
-    pub(crate) fn passive_mouse(&self, mouse: MouseEvent) -> Option<Command> {
+    pub fn passive_mouse(&self, mouse: MouseEvent) -> Option<Command> {
         let point = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => self.passive_click(point),

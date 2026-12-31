@@ -447,6 +447,10 @@ The monorepo uses a [Cargo workspace](../Cargo.toml) with one executable, `naive
 | [naive-client](../crates/naive-client/src/lib.rs) | Manages modes, focus, navigation history, dialog input, and commands. Depends only on `naive-core`. |
 | [naive-runtime](../crates/naive-runtime/src/lib.rs) | Loads Lua 5.4 configuration and bundled modules, runs callbacks and composes workspace views. |
 | [naive-ui](../crates/naive-ui/src/lib.rs) | Computes pane geometry with Taffy and defines list navigation and visible content for frontends. |
+| [naive-lua](../crates/naive-lua/src/lib.rs) | Shares filesystem, JSON, Markdown link and runtime path functions between Lua states. |
+| [naive-media](../crates/naive-media/src/lib.rs) | Decodes images, caches previews and transfers image data between processes. |
+| [naive-process](../crates/naive-process/src/lib.rs) | Manages process groups, file input and bounded output capture. |
+| [naive-vt](../crates/naive-vt/src/lib.rs) | Configures Ghostty for both the headless workspace and the TUI, answers terminal queries and saves snapshots. |
 | [naive-pty](../crates/naive-pty/src/lib.rs) | Runs terminal processes, tracks foreground jobs and retains bounded output for replay. |
 | [naive-tui](../crates/naive-tui/src/lib.rs) | Renders with Ratatui, emulates [interactive terminals](../crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
 | [naive-cli](../crates/naive-cli/src/main.rs) | Runs the [shared workspace](server.md) and attaches terminals to it, starts Tokio and [plugin processes](../crates/naive-cli/src/process.rs), handles signals, schedules frames, and resolves [local projects](../crates/naive-cli/src/projects.rs). |

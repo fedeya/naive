@@ -2241,15 +2241,12 @@ name = "naive-backend"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "blake3",
- "fast_image_resize",
  "image",
- "imagesize",
  "mlua",
  "naive-core",
- "pulldown-cmark",
- "resvg",
- "rustix",
+ "naive-lua",
+ "naive-media",
+ "naive-process",
  "serde",
  "serde_json",
  "tempfile",
@@ -2264,19 +2261,24 @@ dependencies = [
  "clap",
  "clap_complete",
  "crossterm",
+ "futures-util",
  "ghostty-vt",
  "image",
  "mlua",
  "naive-backend",
  "naive-client",
  "naive-core",
+ "naive-lua",
  "naive-mcp",
+ "naive-media",
+ "naive-process",
  "naive-protocol",
  "naive-pty",
  "naive-remote",
  "naive-runtime",
  "naive-store",
  "naive-tui",
+ "naive-vt",
  "nix 0.28.0",
  "portable-pty",
  "ratatui",
@@ -2309,6 +2311,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "naive-lua"
+version = "0.1.0"
+dependencies = [
+ "mlua",
+ "pulldown-cmark",
+ "rustix",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "naive-mcp"
 version = "0.1.0"
 dependencies = [
@@ -2316,6 +2329,30 @@ dependencies = [
  "naive-core",
  "rmcp",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "naive-media"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "fast_image_resize",
+ "image",
+ "imagesize",
+ "mlua",
+ "naive-core",
+ "resvg",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "naive-process"
+version = "0.1.0"
+dependencies = [
+ "rustix",
  "tokio",
 ]
 
@@ -2361,6 +2398,8 @@ dependencies = [
  "mlua",
  "naive-backend",
  "naive-client",
+ "naive-lua",
+ "naive-media",
  "naive-protocol",
  "naive-ui",
  "nucleo-matcher",
@@ -2396,11 +2435,9 @@ dependencies = [
  "libc",
  "naive-client",
  "naive-pty",
- "naive-runtime",
  "naive-ui",
+ "naive-vt",
  "ratatui",
- "serde_json",
- "tempfile",
  "tokio",
  "unicode-segmentation",
  "unicode-width",
@@ -2423,6 +2460,15 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "vte",
+]
+
+[[package]]
+name = "naive-vt"
+version = "0.1.0"
+dependencies = [
+ "ghostty-vt",
+ "naive-core",
+ "naive-pty",
 ]
 
 [[package]]

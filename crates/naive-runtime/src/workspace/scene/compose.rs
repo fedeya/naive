@@ -96,7 +96,7 @@ impl Workspace for Runtime {
         let result = rendering(&self.lua, || {
             let pending = self.lua.create_table_with_capacity(0, visible.len())?;
             for (key, slot) in visible {
-                if let Some(data) = naive_backend::graphic(key) {
+                if let Some(data) = naive_media::graphic(key) {
                     *slot = Some(std::sync::Arc::new(png(key.clone(), data)));
                 }
                 pending.raw_set(key.as_str(), slot.is_none())?;

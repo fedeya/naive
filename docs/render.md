@@ -30,7 +30,7 @@ With `codex-cli 0.177.3`, the live test ran two threads in separate temporary di
 
 In a terminal test with a simulated server, project A received 1,000 numbered deltas. The draft in B appeared while A was still running and remained intact after A finished. Returning to A showed the final number, 999. Separate simulations covered a command rejection and a disconnect during submission.
 
-The [recording](../crates/naive-backend/tests/fixtures/two-projects.jsonl) retains the order of 63 selected messages from the terminal run, including 50 text deltas. It contains synthetic answers and replacement IDs. It omits client prompts, directory paths, metadata, unrelated events, and the empty interrupt response. The [replay](../crates/naive-backend/src/replay.rs) supplies that acknowledgment and verifies routing, final text, interruption, and thread reuse without starting Codex.
+The [recording](../crates/naive-backend/tests/fixtures/two-projects.jsonl) retains the order of 63 selected messages from the terminal run, including 50 text deltas. It contains synthetic answers and replacement IDs. It omits client prompts, directory paths, metadata, unrelated events, and the empty interrupt response. The [replay](../crates/naive-backend/tests/adapters/replay.rs) supplies that acknowledgment and verifies routing, final text, interruption, and thread reuse without starting Codex.
 
 Run the offline suite with `cargo test --locked --workspace`. The following opt-in test uses three real model turns and creates two persistent threads in your signed-in Codex profile. Replace `codex` with `claude` to run it against Claude Code with Haiku. Run it from the repository root.
 
@@ -51,15 +51,15 @@ Input waits for the current frame to finish. These rules keep that line short.
 - **The session picker formats a conversation once.** It reads the turns again when their [revision](ui.md#lua-pickers) changes. While an agent writes, only the reply that changed is formatted again.
 - **Development builds optimize what runs in every frame.** The [workspace manifest](../Cargo.toml) lists those dependencies. Add a new one there if it takes part in drawing.
 
-The [latency benchmark](../crates/naive-tui/examples/latency.rs) times scrolling, switching between loaded conversations, the session picker and streaming with 20 synthetic conversations. Switching includes deferred session entry callbacks. The benchmark runs without a session store, filesystem locks or a live agent.
+The [latency benchmark](../crates/naive-cli/examples/latency.rs) times scrolling, switching between loaded conversations, the session picker and streaming with 20 synthetic conversations. Switching includes deferred session entry callbacks. The benchmark runs without a session store, filesystem locks or a live agent.
 
 ```sh
-cargo run --locked -p naive-tui --example latency
+cargo run --locked -p naive-cli --example latency
 ```
 
 Pass a session count to measure 40 keystrokes in the prompt with a synthetic 24-choice model catalog. This mode leaves histories unloaded and checks that every key reached the draft.
 
 ```sh
-cargo run --locked -p naive-tui --example latency -- 500
-cargo run --locked -p naive-tui --example latency -- 1000
+cargo run --locked -p naive-cli --example latency -- 500
+cargo run --locked -p naive-cli --example latency -- 1000
 ```

@@ -16,13 +16,13 @@ use serde_json::Value;
 use crate::{Provider, process};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TimerRequest {
+pub enum TimerRequest {
     Schedule(u64, std::time::Duration),
     Cancel(u64),
 }
 
 #[derive(Debug)]
-pub(crate) enum Output {
+pub enum Output {
     Send(Value),
     Process(process::Request),
     Timer(TimerRequest),
@@ -91,7 +91,7 @@ fn system(lua: &Lua, (argv, opts): (Vec<String>, Option<Table>)) -> Result<Table
     };
     let timeout = opts.get::<Option<u64>>("timeout")?.unwrap_or(1000);
     let result = lua.create_table()?;
-    match process::capture(
+    match naive_process::capture(
         argv,
         opts.get("stdin_path")?,
         std::time::Duration::from_millis(timeout),
@@ -499,7 +499,7 @@ impl UserData for Run {
     }
 }
 
-fn message_data(lua: &Lua, text: &str, cwd: Option<&str>, restored: bool) -> Option<Value> {
+pub fn message_data(lua: &Lua, text: &str, cwd: Option<&str>, restored: bool) -> Option<Value> {
     let api = lua.globals().get::<Table>("naive").ok()?;
     let render = api.get::<Function>("message_data").ok()?;
     let data = render.call::<Option<Table>>((text, cwd, restored)).ok()??;
@@ -572,7 +572,7 @@ impl InMemory {
             name,
             module,
             path,
-            dirs: crate::runtimepath::dirs(&lua),
+            dirs: naive_lua::runtimepath::dirs(&lua),
             flags: Default::default(),
         };
         let mut backend = Protocol::connect(&provider, provider.load_in(lua)?)?;
@@ -703,7 +703,7 @@ impl InMemory {
     }
 }
 
-pub(crate) struct Protocol {
+pub struct Protocol {
     lua: Lua,
     provider: String,
     api: Table,
@@ -714,12 +714,15 @@ pub(crate) struct Protocol {
 }
 
 impl Protocol {
-    #[cfg(test)]
-    pub fn new(provider: &Provider) -> Result<Self> {
-        Self::tracked(provider, Default::default())
+    pub fn lua(&self) -> &Lua {
+        &self.lua
     }
 
-    pub fn tracked(provider: &Provider, sources: crate::runtimepath::Sources) -> Result<Self> {
+    pub fn has_runs(&self) -> bool {
+        !self.runs.is_empty()
+    }
+
+    pub fn tracked(provider: &Provider, sources: naive_lua::runtimepath::Sources) -> Result<Self> {
         let lua = Lua::new();
         lua.set_app_data(sources);
         let (lua, module) = provider.load_in(lua)?;
@@ -1051,15 +1054,3 @@ impl Protocol {
         Ok(self.drain())
     }
 }
-
-#[cfg(test)]
-#[path = "replay.rs"]
-mod replay;
-
-#[cfg(test)]
-#[path = "claude_replay.rs"]
-mod claude_replay;
-
-#[cfg(test)]
-#[path = "opencode_replay.rs"]
-mod opencode_replay;

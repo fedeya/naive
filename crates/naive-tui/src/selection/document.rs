@@ -2,7 +2,7 @@ use super::*;
 use naive_client::{DocumentPoint, DocumentSelection, PanelId};
 use naive_ui::SourceRow;
 
-pub(crate) struct Drag {
+pub struct Drag {
     panel: PanelId,
     id: i64,
     rows: Vec<(Rect, SourceRow)>,
