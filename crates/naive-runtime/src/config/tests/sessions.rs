@@ -213,11 +213,11 @@ fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
         },
     );
     run(&mut runtime, &mut app, Command::Focus(second));
-    assert_eq!(order(&mut runtime, &mut app), [1, 3, 2]);
+    assert_eq!(order(&mut runtime, &mut app), [3, 2, 1]);
     let (mut reopened, _) = App::restore(app.saved_state());
     assert_eq!(
         order(&mut parse(ONE_PROJECT).unwrap().runtime, &mut reopened),
-        [1, 3, 2]
+        [3, 2, 1]
     );
 }
 
@@ -250,7 +250,7 @@ fn sessions_are_ordered_by_activity_and_found_by_project() {
     run(&mut runtime, &mut app, key.clone());
     assert_eq!(
         titles(&mut runtime, &mut app),
-        ["task 3", "task 4", "task 2", "task 1"]
+        ["task 4", "task 3", "task 2", "task 1"]
     );
     press(&mut runtime, &mut app, "<C-c>");
 
@@ -463,7 +463,7 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     let submit = Command::Input(app.panel(), naive_client::InputAction::Submit);
     for (text, order) in [
         (" ", vec![4, 3, 1, 0, 2]),
-        ("one more thing", vec![2, 4, 3, 1]),
+        ("one more thing", vec![4, 3, 1, 2]),
     ] {
         let draft = Command::SetDraft {
             session: second,
@@ -555,7 +555,7 @@ fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
         let rows = sidebar(runtime, app);
         rows.into_iter().find(|row| row.0 == id).unwrap().1
     };
-    assert_eq!(ids(&mut runtime, &mut app), [2, 1, 3]);
+    assert_eq!(ids(&mut runtime, &mut app), [2, 3, 1]);
     assert!(row(&mut runtime, &mut app, 2).contains('!'));
     assert!(row(&mut runtime, &mut app, 1).contains('✓'));
     let panes = runtime.compose(&mut app, 100, 24);
@@ -1326,22 +1326,18 @@ fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
         tick(&mut runtime, &mut app);
         let others = [(OTHER, Some(other))];
         finish_lookup_with(&mut runtime, &mut app, output, &others, "feature");
-        let panes = runtime.compose(&mut app, 100, 24);
-        let (_, view) = document_pane(panes, &app, "sessions").unwrap();
-        let section = view.rows[1].geometry.item.clone();
-        let section = section.rsplit(':').next().unwrap().to_owned();
         let row = sidebar(&mut runtime, &mut app)[0].1.clone();
         assert_eq!(runtime.update(&mut app, Msg::Timer).effect, Effect::None);
-        (section, row)
+        row
     };
-    let (section, row) = check(&open, "OPEN\tMERGEABLE\n");
-    assert!(section == "Conflicts" && row.ends_with("#42! #7"), "{row}");
+    let row = check(&open, "OPEN\tMERGEABLE\n");
+    assert!(row.ends_with("#42! #7"), "{row}");
     let unknown = open.replace("CONFLICTING", "UNKNOWN");
-    let (section, row) = check(&unknown, "OPEN\tCONFLICTING\n");
-    assert!(section == "Conflicts" && row.ends_with("#42! #7!"), "{row}");
+    let row = check(&unknown, "OPEN\tCONFLICTING\n");
+    assert!(row.ends_with("#42! #7!"), "{row}");
     let clean = open.replace("CONFLICTING", "MERGEABLE");
-    let (section, row) = check(&clean, "MERGED\tUNKNOWN\n");
-    assert!(section == "In review" && row.ends_with("#42"), "{row}");
+    let row = check(&clean, "MERGED\tUNKNOWN\n");
+    assert!(row.ends_with("#42"), "{row}");
     assert_eq!(app.sessions()[0].links[PR], "open");
 }
 

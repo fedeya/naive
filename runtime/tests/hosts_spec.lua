@@ -80,16 +80,16 @@ local function session(id, host, more)
 end
 
 t.describe("Sidebar", function()
-  t.it("stays the same without another computer", function(app)
+  t.it("stays flat without project tags when there is only one project", function(app)
     local lines, heading = sidebar(app, { session(1, nil, { active = true }), session(2) }, 1)
-    t.eq({ "project:/work", "section:/work:Idle", 2, 1 }, ids(lines))
+    t.eq({ 2, 1 }, ids(lines))
     t.eq("  Sessions  2", heading)
     for _, line in ipairs(lines) do
-      assert(not line[2]:find("This computer"), line[2])
+      assert(not line[2]:find("work", 1, true), line[2])
     end
   end)
 
-  t.it("keeps the same path of two computers apart", function(app)
+  t.it("keeps the same path of two computers apart with a remote host tag", function(app)
     app:mount("studio")
     local sessions = {
       session(1, nil, { active = true }),
@@ -97,28 +97,17 @@ t.describe("Sidebar", function()
       session(3, "studio", { unread = true }),
     }
     local lines, heading = sidebar(app, sessions, 1)
-    t.eq({
-      "host:",
-      "project:/work",
-      "section:/work:Idle",
-      1,
-      "host:studio",
-      "project:studio:/work",
-    }, ids(lines))
-    assert(lines[1][2]:find("This computer"), lines[1][2])
-    assert(lines[5][2]:find("studio"), lines[5][2])
-    assert(lines[5][2]:find("2"), lines[5][2])
+    t.eq({ 2, 3, 1 }, ids(lines))
+    assert(lines[1][2]:find("@studio", 1, true), lines[1][2])
+    assert(lines[2][2]:find("@studio", 1, true), lines[2][2])
+    assert(lines[3][2]:find("work", 1, true) and not lines[3][2]:find("@studio", 1, true), lines[3][2])
     t.eq("  Sessions  3", heading)
-
-    app:select("sessions", "host:studio")
-    app:feed("\r")
-    t.eq({ "host:", "project:/work", "section:/work:Idle", 1, "host:studio" }, ids((sidebar(app, sessions, 1))))
   end)
 
-  t.it("names a computer that has no sessions yet", function(app)
+  t.it("stays flat while a mounted computer has no sessions yet", function(app)
     app:mount("studio")
     t.eq(
-      { "host:", "project:/work", "section:/work:Idle", 1, "host:studio" },
+      { 1 },
       ids((sidebar(app, { session(1, nil, { active = true }) }, 1)))
     )
   end)
@@ -138,39 +127,30 @@ t.describe("Sidebar", function()
     t.eq({ "api", "srv/api", "old/api" }, names)
   end)
 
-  t.it("moves between computers with the session keys", function(app)
+  t.it("moves between computers with the session and project filter keys", function(app)
     app:open("/work")
     local remote = app:mount("studio", { { cwd = "/work", title = "Render" } })[1]
     visit(app, remote)
     t.eq("studio", app:current().host)
-    act(app, function()
-      require("naive.sessions").fold({ key = "/work" }, false)
-    end)
     app:feed("[s")
     t.eq(nil, app:current().host)
     app:feed("]p")
-    t.eq(
-      { "host:", "project:/work", 1, "host:studio", "project:studio:/work", "section:studio:/work:Idle", remote },
-      app:list_ids("sessions")
-    )
+    t.eq({ remote }, app:list_ids("sessions"))
   end)
 end)
 
-t.it("reaches the sessions of a folded computer once the last other one leaves", function(app)
+t.it("clears a remote project filter once that project has no open sessions", function(app)
   t.one_project()
   app:restore { {}, {} }
-  app:mount("studio")
+  local remote = app:mount("studio", { { cwd = "/work", title = "Remote" } })[1]
   act(app, function()
-    require("naive.sessions").fold({ computer = false }, true)
+    require("naive.sessions").root("studio:work")
   end)
-  local active = app:current().id
-  app:feed("[s")
-  t.eq(active, app:current().id)
+  t.eq({ remote }, app:list_ids("sessions"))
   act(app, function()
-    t.host.hosts.changed("studio", nil, "Disconnected")
+    naive.sessions.set_stage(remote, "settled")
   end)
-  app:feed("[s")
-  assert(app:current().id ~= active)
+  t.eq({ 2, 1 }, app:list_ids("sessions"))
 end)
 
 t.describe("Status line", function()

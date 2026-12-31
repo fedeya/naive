@@ -182,65 +182,63 @@ An epic covers one project. To try another way of working, pass `naive.pack.add`
 
 ## The sidebar
 
-The sidebar lists every project that has open sessions, by name. The project of the current session starts unfolded. Each of the others takes one row, with a count of the sessions that wait for you (`!`), of those at work (`●`) and of those waiting (`◷`). The current session is always on the list.
+The sidebar shows your open sessions in a single flat list ordered by what needs you and where activity last returned:
 
-Inside a project, each session sits under a heading for what it needs.
+1. **Blocked sessions** (`!`) sit at the top: pending requests, unread errors or failed sends.
+2. **Ready sessions** follow immediately by last turn activity, including unread completions (`✓`) and recent idle threads (`·`). Reading a completed session clears `✓` in place without moving its row. When more than 12 read, idle sessions accumulate, the rest fold into **Older** (`▸ Older  N`), never folding blocked, unread or active sessions.
+3. **Working** (`▾ Working  N`) sits below the main list whenever sessions are running (`●`) or waiting automatically (`◷`) on a background task, subagent, PR or scheduled prompt, so in-flight work stays visible without crowding sessions waiting for you.
+4. **Settled** (`▸ Settled  N`) stays folded at the bottom of the sidebar.
 
-| Section | Sessions |
-|---|---|
-| **Needs you** | A pending request, a final result that you have not read or a prompt that failed to send. |
-| **Conflicts** | An open PR that GitHub cannot merge into its base. |
-| **Working** | An active turn or checkout setup. |
-| **Waiting** | Background work, pending task reports or a prompt [waiting for a PR or another session](agent-tools.md#wait-for-a-pull-request-or-another-session). |
-| **In review** | An open PR that can still change. This section starts folded. |
-| **Idle** | Everything else. |
+When open sessions span more than one project, each row shows a compact project tag (up to eight cells) on the right edge, colored distinctly for [mounted computers](remote.md#work-with-several-computers) (using `@host` when two computers share a project name). The project tag and conflicting PR badges (`#42!`) take priority over routine badges when space is tight.
 
-When a turn ends with work pending, look above the prompt for what the agent is waiting for. Click a task or session to open its conversation, or click a PR to open its review. The footer updates as results arrive and clears when work resumes. A [PR watch](agent-tools.md#watch-a-pull-request) can continue after the agent delivers its result, so it appears in the footer without keeping the session under **Waiting**.
+When a turn ends with work pending, look above the prompt for what the agent is waiting for. Click a task or session to open its conversation, or click a PR to open its review. The footer updates as results arrive and clears when work resumes. A [PR watch](agent-tools.md#watch-a-pull-request) can continue after the agent delivers its result, so it appears in the footer without keeping the session under **Working**.
 
 With three or more pending agents, click the summary or press `gas` to search the full list. The footer keeps one request for input visible even when the list is closed. Progress counts direct delegated tasks in the session. For an epic it uses the epic panel’s progress, including nested tasks.
 
-A session and its visible tasks stay together, under the first heading that fits any of them. Children appear under their parent. Creating a session, editing its draft, or starting or finishing a turn moves it to the top among its siblings. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity.
+A session and its visible tasks stay together under the highest-priority bucket any of them match, with children indented beneath their parent. Creating a session or starting or finishing a turn updates its activity time; reading a conversation or editing a draft leaves the order unchanged. While the sidebar has focus, the list order freezes so rows do not jump under your cursor until you leave or act on a row.
 
 Press `Enter` on a heading or click it to fold or unfold it. Folds last until you close Naive.
 
 | Key | Result |
 |---|---|
-| `[p` / `]p` | Unfold the previous or next project and fold the rest. You stay in the same session. |
-| `.` in Sessions | Show only the project under the cursor. Its name moves to the top, the cursor stays on its row or takes the first one from the heading, and the other projects share the row **‹ Projects** with their counts. |
-| `-` in Sessions | Go back to every project. `Enter` on **‹ Projects** does the same. |
+| `s` in Sessions / Settled | Open **Settled** and jump into it, or fold it and return to **Sessions**. |
+| `p` in Sessions / Settled | Open a compact project picker to filter the sidebar to one project or return to all projects. Clicking the **Sessions** heading does the same when several projects are open. |
+| `[p` / `]p` | Filter the sidebar to the previous or next open project (by recent activity) without leaving the current session. |
+| `.` in Sessions | Filter the sidebar to the project of the row under the cursor. Its name appears as `‹ project` in the heading. |
+| `-` in Sessions / Settled | Clear the project filter and show every project. Clicking `‹ project` in the heading does the same. |
+| `a` in Sessions | Start a new session (directly in the filtered project when a filter is active). |
 | `/` or `?` in Sessions | Search the titles and headings of the list, except what is folded. `n` and `N` repeat the search. |
-| `yy`, or `V` and `y`, in Sessions | Copy the titles of sessions, projects and computers, one per line, without marks or counts. |
+| `yy`, or `V` and `y`, in Sessions | Copy the titles of sessions, one per line, without marks or counts. |
 
 Sessions and Settled are documents, so the other [Vim motions and selections](ui.md#shared-read-only-documents) work too. Drag with the mouse to copy part of a title. When you leave the list, its cursor returns to the current session.
 
-The view follows you when you open a session of another project, and stays where it is while you move within one. `[s` and `]s` go through the session rows on screen, so folding a section or a project takes its sessions out of the rotation.
+Switching to a session outside the active project filter clears the filter automatically. `[s` and `]s` follow the visible session rows on screen, so folding **Older**, **Working** or **Settled** takes their sessions out of the rotation.
 
-While [another computer is connected](remote.md#work-with-several-computers), projects sit under a heading for each computer. Fold one to hide its projects.
-
-The [session module](../runtime/lua/naive/sessions.lua) holds these rules. `sections` is the ordered list that a session goes through, and `group` says which sessions share a top-level heading.
+The [session module](../runtime/lua/naive/sessions.lua) holds these rules. Replace `sessions.arrange` to customize the sidebar sections, order and `[s`/`]s` traversal together, or adjust `sessions.older_limit` (default `12`). `sessions.root(key)` filters to one project and `sessions.root()` clears it. `sessions.recent(sessions)` orders sessions by most recently visited for `<leader><leader>`, placing the active session last among open ones so `<leader><leader><CR>` jumps straight to your previous session.
 
 ```lua
 local sessions = require("naive.sessions")
 
--- A section of your own, above Working.
-sessions.add_section({
-  name = "Blocked",
-  match = function(session) return session.stage == "blocked" end,
-}, "Working")
+-- Fold older read idle sessions after 8 rows.
+sessions.older_limit = 8
 
--- One group for each agent instead of each project.
-sessions.group = function(session) return session.provider, session.provider end
+-- Replace the sidebar arrangement (and `[s`/`]s` order) from a plugin.
+local default_arrange = sessions.arrange
+sessions.arrange = function(list)
+  local plan = default_arrange(list)
+  return plan
+end
 ```
 
-A section can set `folded = true` to start folded and `mark` to a [span](ui.md#clickable-text) that counts its sessions on the row of a folded project. Adding a section with the name of an existing one replaces it. `group` returns a key and a label. Each computer has its own groups, so the key does not need its name. `sessions.located(session)` returns the key with the computer included, and `sessions.computers(outline)` returns the groups of each computer, or nil while there is only one. To build another view on the same rules, call `sessions.outline(naive.sessions.list())` for the projects, their sections and the settled sessions. `sessions.root(key)` shows one project alone and `sessions.root()` goes back.
+`sessions.outline(naive.sessions.list())`, `sessions.sections`, `sessions.add_section`, `sessions.group`, `sessions.located` and `sessions.computers` remain available for plugins that build a project-grouped view.
 
 ## Clean up the sidebar
 
-Press `gs` when you are done with a session. It moves to **Settled**, a list of its own at the bottom of the sidebar, and the next session opens. That list holds the settled sessions of every project. Click its heading to show or hide them, or press `Ctrl-j` in Sessions to reach it and then `Enter`. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `d` (or `D` to delete) directly in Sessions and Settled. `:settle` works too.
+Press `gs` when you are done with a session. It moves to **Settled**, a list of its own at the bottom of the sidebar, and the next session opens. That list holds the settled sessions of every project. Press `s` in Sessions to unfold **Settled** and jump straight into it (and `s` again to fold it and return), click its heading, or press `Ctrl-j`. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `d` (or `D` to delete) directly in Sessions and Settled. `:settle` works too.
 
 ### Subagents in the sidebar
 
-Subagents, including tasks started with `/spawn`, stay out of the sidebar and its counts. A task appears with its ancestors when you open it, when it needs your input or when its prompt failed to send. While the parent waits for a report between turns, it stays under **Waiting** even if you have not read its latest message.
+Subagents, including tasks started with `/spawn`, stay out of the sidebar and its counts. A task appears with its ancestors when you open it, when it needs your input or when its prompt failed to send. While the parent waits for a report between turns, it stays under **Working** with `◷` even if you have not read its latest message.
 
 Nothing is deleted. Open it again from its row in the parent's transcript, `gas`, `:children` or `<prefix>s`. To show all subagents in the sidebar, replace the rule in `init.lua`.
 
@@ -260,7 +258,7 @@ Settled is just the name of a [stage](ui.md#session-stages). The [sidebar](../ru
 
 Codex and Claude Code can [link PRs through MCP](agent-tools.md#pull-requests) as soon as they create them.
 
-With GitHub CLI (`gh`) installed and signed in, run `:pr` to link open PRs for the current branch to the active session. The sidebar shows the numbers of the open ones, for example `#42`, and lists the session under **In review**. An open PR that GitHub cannot merge into its base reads `#42!` and moves the session to **Conflicts**. The status line names every linked PR with its state, such as `#42 conflicts`, and marks that one as a warning. Run the command again to refresh immediately or see a lookup error. This uses read-only GitHub queries.
+With GitHub CLI (`gh`) installed and signed in, run `:pr` to link open PRs for the current branch to the active session. The sidebar shows the numbers of the open ones, for example `#42`. An open PR that GitHub cannot merge into its base reads `#42!` in warning color and stays prioritized over routine badges on narrow rows. The status line names every linked PR with its state, such as `#42 conflicts`, and marks that one as a warning. Run the command again to refresh immediately or see a lookup error. This uses read-only GitHub queries.
 
 PR tracking, scheduled waits, autocompletion and Review share [Naive’s HTTP client](ui.md#send-http-requests) to reuse connections to `api.github.com`. It reads the active account’s token with `gh auth token` and caches it in memory for one minute. After switching accounts, reads can use the previous account until the cache expires. Review checks the active account before every write. A timed-out read gets one retry after a second. Writes are never retried automatically.
 
@@ -483,7 +481,7 @@ Files that a hook copies can take most of that time. Worktrunk's `copy-ignored` 
 step.copy-ignored.exclude = ["target/"]
 ```
 
-When Worktrunk needs [approval](https://worktrunk.dev/hook/) but cannot prompt in a terminal, Naive shows a request above the draft and marks the session under **Needs you**. You can keep typing or switch sessions while the request waits. Click an option in the conversation, or press `<leader>r` in normal mode to review the commands with the keyboard.
+When Worktrunk needs [approval](https://worktrunk.dev/hook/) but cannot prompt in a terminal, Naive shows a request above the draft and floats the session to the top of the sidebar with `!`. You can keep typing or switch sessions while the request waits. Click an option in the conversation, or press `<leader>r` in normal mode to review the commands with the keyboard.
 
 When the full list or the buttons do not fit, click **Review →**. Worktrunk can include commands for other operations, such as merging. Page through the list with `Ctrl-f` and `Ctrl-b`, choose with the arrow keys and press `Enter`. Press `Esc` to close the details and leave the request pending.
 
@@ -577,7 +575,7 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `Ctrl-j` | `panels.down` | Move down through any pending actions to the prompt. |
 | `Ctrl-k` | `panels.up` | Move up toward the transcript. |
 | `Ctrl-l` | `panels.right` | Leave Sessions and return to the current transcript. |
-| `<leader><leader>` | `pickers.smart` | Switch across open sessions and unopened projects in one picker. |
+| `<leader><leader>` | `pickers.smart` | Switch across open sessions (most recently visited first, active session last) and unopened projects in one picker. |
 | `<leader>n` | `pickers.new_session` | Choose a project and focus a fresh prompt. An optional [worktree](#where-new-sessions-run) is created on first send. |
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
 | `<leader>e` | `pickers.editor` | Open Neovim in the current project. [File links](transcript.md#open-a-link) reuse it. |
@@ -590,7 +588,7 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `gs` (`d` in Sessions/Settled) | `sessions.settle` | [Settle or reopen](#clean-up-the-sidebar) the session highlighted in Sessions, or else the current one. |
 | `gD` (`D` in Sessions/Settled) | `sessions.delete` | Delete that session after confirming. |
 | `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through the session rows of the [sidebar](#the-sidebar). Folded headings and the folded Settled list stay out. |
-| `[p` / `]p` | `sessions.previous_project` / `sessions.next_project` | Unfold another project in the sidebar and stay in the same session. |
+| `[p` / `]p` | `sessions.previous_project` / `sessions.next_project` | Filter the sidebar to the previous or next open project without leaving the current session. |
 | `[r` / `]r` | `sessions.previous_request` / `sessions.next_request` | Jump to the previous or next session with a pending request across projects. |
 | `i` | `prompt.insert` | Edit the current prompt. |
 | `k` / `j` | `transcript.up` / `transcript.down` | Move by display row. Use `{` and `}` for transcript blocks. |
@@ -663,7 +661,7 @@ naive.keymap.set("n", "<C-b>", "<Cmd>panels.left<CR>")
 
 Use `:search` to find [saved prompts and replies](persistence.md#searching-saved-turns) across local projects. Type word prefixes in any order. The picker shows up to 100 hits, with recently active sessions first. Press Enter to focus the conversation and load the matching turn by UUID, even if a newer reply has arrived. Results cover the part of each history already archived on this computer.
 
-`<prefix>s` (`:sessions`) lists every session with its status, title and project. `<leader><leader>` (`:smart`) uses the same ranking and appends unopened projects below. Open sessions follow the sidebar's section order across all projects, so **Needs you** comes first even when the project is folded. Within each section, recent activity comes first and tasks stay with their parent. Settled sessions and [hidden subagents](#subagents-in-the-sidebar) come last. Type words from the title or the project in any order to rank matches.
+`<prefix>s` (`:sessions`) lists every session with its status, title and project, ordering blocked sessions first, then ready sessions by recent activity, then working sessions, and settled sessions and [hidden subagents](#subagents-in-the-sidebar) last. `<leader><leader>` (`:smart`) orders open sessions by most recently visited (with the current session last among open ones so `<leader><leader><CR>` returns to the previous session) and appends unopened projects below. Tasks stay with their parent in both pickers. Type words from the title or the project in any order to rank matches.
 
 The preview shows the last turns of the highlighted conversation, starting from the end. Replies are [formatted](transcript.md#text-formats) and tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.
 

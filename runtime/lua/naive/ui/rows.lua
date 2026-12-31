@@ -40,6 +40,7 @@ local function clean(spans)
       style = span.style,
       bold = span.bold,
       italic = span.italic,
+      priority = span.priority,
     }
   end
   return result
@@ -139,8 +140,24 @@ local function fit(row, columns)
     room = columns - width(prefix) - width(trail) - 1
   end
   while #right > 0 and room - edge - 1 < minimum do
-    local removed = table.remove(right)
+    local drop, lowest = #right, right[#right].priority or 0
+    for i = #right - 1, 1, -1 do
+      local priority = right[i].priority or 0
+      if priority < lowest then
+        drop, lowest = i, priority
+      end
+    end
+    local removed = table.remove(right, drop)
     edge = edge - cells(removed.display or removed.text)
+    if drop == 1 and right[1] then
+      local first = right[1]
+      local field = first.display and "display" or "text"
+      local trimmed = first[field]:gsub("^ +", "")
+      if trimmed ~= first[field] then
+        edge = edge - (cells(first[field]) - cells(trimmed))
+        first[field] = trimmed
+      end
+    end
   end
   if #right > 0 then
     room = room - edge - 1

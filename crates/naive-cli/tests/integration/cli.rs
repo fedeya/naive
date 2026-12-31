@@ -1463,28 +1463,26 @@ exec /bin/sh -c "$4"
         client.send("\x03");
         wait_visible(&client, &mut view, "NORMAL");
         client.send(":connect studio\r");
-        wait_visible(&client, &mut view, "studio  1");
-        wait_visible(&client, &mut view, "This computer");
+        wait_visible(&client, &mut view, "StudioProject");
         client.send(":quit\r");
         assert!(client.child.wait().unwrap().success());
         let mut client = laptop.open();
         let mut view = screen();
-        wait_visible(&client, &mut view, "studio  1");
+        wait_visible(&client, &mut view, "StudioProject");
         client.send("\x03");
         wait_visible(&client, &mut view, "NORMAL");
         assert!(host.stop(true).contains("Naive stopped"));
-        wait_hidden(&client, &mut view, "This computer");
+        wait_hidden(&client, &mut view, "StudioProject");
         wait_visible(&client, &mut view, "Disconnected from studio, reconnecting");
         let mut control = host.open();
         let mut grid = screen();
         wait_visible(&control, &mut grid, "StudioProject");
         control.send("\x03");
         wait_visible(&control, &mut grid, "NORMAL");
-        wait_visible(&client, &mut view, "studio  1");
-        wait_visible(&client, &mut view, "This computer");
+        wait_visible(&client, &mut view, "StudioProject");
         control.send(":revoke\r");
         wait_visible(&control, &mut grid, "Revoked access");
-        wait_hidden(&client, &mut view, "studio  1");
+        wait_hidden(&client, &mut view, "StudioProject");
         wait_visible(&client, &mut view, "no longer paired");
         client.send(":connect\r");
         wait_visible(&client, &mut view, "paired · pipe");
@@ -1540,34 +1538,33 @@ exec /bin/sh -c "$4"
         wait_visible(&client, &mut screen, "NORMAL");
         client.send(":rename Nearwork\r");
         wait_visible(&client, &mut screen, "Nearwork");
-        assert!(!visible_text(&screen).contains("This computer"));
+        assert!(!visible_text(&screen).contains("@studio"));
 
         client.send(&format!(":connect pipe:desk:{port}\r"));
         wait_visible(&client, &mut screen, "Code that :share shows");
         client.send(&format!("{code}\r"));
         wait_visible(&client, &mut screen, "Connected to studio · 1 session");
-        wait_visible(&client, &mut screen, "This computer");
+        wait_visible(&client, &mut screen, "@studio");
         wait_visible(&client, &mut screen, "Nearwork");
-        assert!(!visible_text(&screen).contains("@studio"));
+        wait_visible(&client, &mut screen, "Farwork");
 
         client.send(":connect studio\r");
-        wait_visible(&client, &mut screen, "@studio");
+        wait_visible(&client, &mut screen, "@studio ");
         wait_visible(&client, &mut screen, "Farwork");
 
         client.send(":disconnect\r");
         wait_visible(&client, &mut screen, "Disconnected from studio");
-        wait_hidden(&client, &mut screen, "This computer");
         wait_hidden(&client, &mut screen, "Farwork");
         wait_hidden(&client, &mut screen, "@studio");
         wait_visible(&client, &mut screen, "Nearwork");
 
         client.send(":connect studio\r");
         wait_visible(&client, &mut screen, "Connected to studio · 1 session");
-        wait_visible(&client, &mut screen, "This computer");
+        wait_visible(&client, &mut screen, "@studio");
 
         let project = host.dir().join("projects/alpha");
         client.send(&format!(":new project={} host=studio\r", project.display()));
-        wait_visible(&client, &mut screen, "@studio");
+        wait_visible(&client, &mut screen, "@studio ");
         wait_visible(&client, &mut screen, "INSERT");
         client.paste("go");
         client.send("\r");
@@ -1690,7 +1687,7 @@ exec /bin/sh -c "$4"
         remote.send("\x03");
         wait_visible(&remote, &mut remote_grid, "NORMAL");
         remote.send(":scratch\r");
-        wait_visible(&remote, &mut remote_grid, "No project");
+        wait_visible(&remote, &mut remote_grid, "No proj…");
         wait_visible(&remote, &mut remote_grid, "INSERT");
         let scratch = |agent: &Agent| {
             fs::read_dir(agent.dir().join("data"))

@@ -222,7 +222,14 @@ end
 
 ---Switch across pending requests, sessions and available projects in one picker.
 function M.smart()
-  local sessions = ordered_sessions(naive.sessions.list())
+  local all = naive.sessions.list()
+  local sessions
+  if M.session_order then
+    table.sort(all, M.session_order)
+    sessions = all
+  else
+    sessions = organize.recent(all)
+  end
   local open = {}
   for _, session in ipairs(sessions) do
     if session.stage ~= "settled" then

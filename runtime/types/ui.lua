@@ -17,6 +17,7 @@
 ---@field background? Naive.Background Optional background highlight overriding only the cell background while keeping `style` foreground and modifiers.
 ---@field bold? boolean
 ---@field italic? boolean
+---@field priority? number Higher-priority right-hand spans in `naive.ui.rows` stay visible longer on narrow rows.
 ---@field on_click? fun() Click action in workspace text.
 
 ---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
