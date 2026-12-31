@@ -5,6 +5,32 @@ local M = {}
 
 local previews, recent, running = {}, {}, 0
 local generation = 0
+local animations, anim_order, anim_running = {}, {}, 0
+local MAX_ANIMATIONS = 8
+
+M.animate_inline = true
+
+local function now_ms()
+  return naive.now_ms and naive.now_ms() or 0
+end
+
+local function touch_animation(key)
+  for i = #anim_order, 1, -1 do
+    if anim_order[i] == key then
+      table.remove(anim_order, i)
+      break
+    end
+  end
+  anim_order[#anim_order + 1] = key
+  while #anim_order > MAX_ANIMATIONS do
+    local evicted = table.remove(anim_order, 1)
+    local entry = animations[evicted]
+    animations[evicted] = nil
+    if entry and entry.anim and entry.anim.release then
+      entry.anim:release()
+    end
+  end
+end
 
 local function remember(key)
   recent[#recent + 1] = key
@@ -184,6 +210,88 @@ function M.resolve(thumbnail, fallback)
   return cached(thumbnail)
 end
 
+local load_animation = ui.loader(function(key, thumbnail)
+  if animations[key] or anim_running >= 2 or not (naive.image and naive.image.frames) then return end
+  anim_running = anim_running + 1
+  local entry = {}
+  animations[key] = entry
+  touch_animation(key)
+  local _guard <close> = setmetatable({}, {
+    __close = function()
+      entry.done = true
+      anim_running = anim_running - 1
+    end,
+  })
+  local ok, anim = pcall(naive.image.frames, thumbnail)
+  if not (ok and anim) then
+    local source = source_for(key)
+    if source and not source.video then
+      ok, anim = pcall(naive.image.frames, source)
+    end
+  end
+  if ok and type(anim) == "table" and type(anim.frames) == "table" and #anim.frames > 1 then
+    if animations[key] == entry then
+      entry.anim = anim
+      ui.redraw()
+    elseif anim.release then
+      anim:release()
+    end
+  end
+end, 2)
+
+function M.is_animated(thumbnail)
+  return type(thumbnail) == "table" and thumbnail.animated == true and type(thumbnail.graphic) == "string"
+end
+
+function M.frame_at(anim, elapsed_ms)
+  local frames = type(anim) == "table" and anim.frames
+  if type(frames) ~= "table" or #frames == 0 then return nil, nil end
+  if #frames == 1 then return 1, nil end
+  local total = anim.total_ms
+  if not total then
+    total = 0
+    for _, frame in ipairs(frames) do
+      total = total + math.max(1, frame.delay_ms or 100)
+    end
+    anim.total_ms = total
+  end
+  elapsed_ms = math.max(0, math.floor(elapsed_ms or 0))
+  local loops = anim.loops or 0
+  if loops > 0 and elapsed_ms >= loops * total then
+    return #frames, nil
+  end
+  local t = elapsed_ms % total
+  local acc = 0
+  for i, frame in ipairs(frames) do
+    local delay = math.max(1, frame.delay_ms or 100)
+    acc = acc + delay
+    if t < acc then
+      return i, acc - t
+    end
+  end
+  return #frames, nil
+end
+
+function M.animate(thumbnail, now)
+  if not M.animate_inline or not M.is_animated(thumbnail) then return thumbnail, nil end
+  local key = thumbnail.graphic
+  local entry = animations[key]
+  if entry then
+    touch_animation(key)
+    if entry.anim then
+      now = now or now_ms()
+      entry.started_ms = entry.started_ms or now
+      local idx, delay = M.frame_at(entry.anim, now - entry.started_ms)
+      return entry.anim.frames[idx] or thumbnail, delay
+    end
+    return thumbnail, nil
+  end
+  if anim_running < 2 then
+    load_animation(key, thumbnail)
+  end
+  return thumbnail, nil
+end
+
 function M.action(thumbnail)
   return thumbnail.graphic and ("image:" .. thumbnail.graphic) or nil
 end
@@ -267,7 +375,8 @@ function M.show(images, index)
   local spec
   local zoom, x, y = nil, 0.5, 0.5
   local columns, rows, cell = 1, 1, nil
-  local original, original_index, loading
+  local original, animation, loaded_index, loading
+  local playing, frame_index, started_ms, paused_elapsed = true, 1, 0, 0
 
   local function supported(scale)
     return math.max(0.001, math.min(1000, scale))
@@ -333,7 +442,44 @@ function M.show(images, index)
 
   local function release()
     if original then original.graphic:release() end
-    original, original_index = nil, nil
+    if animation and animation.release then animation:release() end
+    original, animation, loaded_index = nil, nil, nil
+    playing, frame_index, started_ms, paused_elapsed = true, 1, 0, 0
+  end
+
+  local function frame_offset(anim, target)
+    local acc = 0
+    for i = 1, math.max(0, target - 1) do
+      acc = acc + math.max(1, anim.frames[i].delay_ms or 100)
+    end
+    return acc
+  end
+
+  local function toggle_play()
+    local anim = loaded_index == index and animation
+    if not anim then return end
+    local now = now_ms()
+    if playing then
+      paused_elapsed = math.max(0, now - started_ms)
+      playing = false
+    else
+      local total = anim.total_ms or 0
+      if (anim.loops or 0) > 0 and total > 0 and paused_elapsed >= anim.loops * total then
+        paused_elapsed, frame_index = 0, 1
+      end
+      started_ms = now - paused_elapsed
+      playing = true
+    end
+  end
+
+  local function step_frame(delta)
+    local anim = loaded_index == index and animation
+    if not anim then return end
+    local count = #anim.frames
+    if count < 2 then return end
+    frame_index = ((frame_index - 1 + delta) % count) + 1
+    paused_elapsed = frame_offset(anim, frame_index)
+    playing = false
   end
 
   local function load()
@@ -341,7 +487,7 @@ function M.show(images, index)
       __close = function() loading = nil end,
     })
     naive.sleep(10)
-    while ui.is_open(spec) and original_index ~= index do
+    while ui.is_open(spec) and loaded_index ~= index do
       release()
       local wanted = index
       local preview = M.resolve(images[wanted])
@@ -352,20 +498,40 @@ function M.show(images, index)
         naive.sleep(10)
       else
         images[wanted] = preview
-        if not cell then break end
-        local image = naive.image.original(preview)
         local source = source_for(preview.graphic)
-        if not image and source and index == wanted and not naive.image.cached(preview.graphic) then
-          local ok, restored = pcall(decode_source, source)
-          if ok and restored and restored.graphic == preview.graphic and index == wanted then
-            image = naive.image.original(restored)
+        local anim
+        if M.is_animated(preview) and naive.image.frames then
+          local ok, decoded = pcall(naive.image.frames, preview)
+          if not (ok and decoded) and source and not source.video and index == wanted then
+            ok, decoded = pcall(naive.image.frames, source)
+          end
+          if ok and type(decoded) == "table" and type(decoded.frames) == "table" and #decoded.frames > 1 then
+            anim = decoded
           end
         end
-        if ui.is_open(spec) then
-          original, original_index = image, wanted
-          ui.redraw()
-        elseif image then
-          image.graphic:release()
+        if anim then
+          if ui.is_open(spec) and index == wanted then
+            animation, loaded_index = anim, wanted
+            playing, frame_index, started_ms, paused_elapsed = true, 1, now_ms(), 0
+            ui.redraw()
+          elseif anim.release then
+            anim:release()
+          end
+        else
+          if not cell then break end
+          local image = naive.image.original(preview)
+          if not image and source and index == wanted and not naive.image.cached(preview.graphic) then
+            local ok, restored = pcall(decode_source, source)
+            if ok and restored and restored.graphic == preview.graphic and index == wanted then
+              image = naive.image.original(restored)
+            end
+          end
+          if ui.is_open(spec) then
+            original, loaded_index = image, wanted
+            ui.redraw()
+          elseif image then
+            image.graphic:release()
+          end
         end
       end
     end
@@ -411,6 +577,9 @@ function M.show(images, index)
       q = close, ["<Esc>"] = close,
       h = left, ["<Left>"] = left, l = right, ["<Right>"] = right,
       k = up, ["<Up>"] = up, j = down, ["<Down>"] = down,
+      ["<Space>"] = toggle_play,
+      [","] = function() step_frame(-1) end,
+      ["."] = function() step_frame(1) end,
       ["0"] = function()
         if cell then zoom, x, y = nil, 0.5, 0.5 end
       end,
@@ -422,15 +591,40 @@ function M.show(images, index)
       local image = images[index]
       columns, rows, cell = math.max(1, ctx.width - 2), math.max(1, ctx.height - 2), ctx.cell
       if cell and zoom then move(x, y) end
+      local shown, delay = image, nil
+      local anim = loaded_index == index and animation or nil
+      if anim then
+        if playing then
+          local now = ctx.elapsed_ms or now_ms()
+          local idx, next_delay = M.frame_at(anim, now - started_ms)
+          frame_index = idx or 1
+          if next_delay then
+            delay = next_delay
+          else
+            playing = false
+            paused_elapsed = (anim.loops or 1) * (anim.total_ms or 0)
+          end
+        end
+        shown = anim.frames[frame_index] or image
+      elseif loaded_index == index and original then
+        shown = original
+      end
       local scale = cell and (zoom or fit())
       local size = ("%d×%d"):format(image.width, image.height)
       if scale then
         local percent = scale < 0.01 and ("%.1f"):format(scale * 100) or math.floor(scale * 100 + 0.5)
         size = ("%s · %s%%"):format(size, percent)
       end
-      local detail = cell and original_index == index and quality(image, original or image)
+      if anim then
+        size = ("%s · %d/%d"):format(size, frame_index, #anim.frames)
+        if not playing then size = size .. " · paused" end
+      end
+      local detail = cell and loaded_index == index and quality(image, shown)
       local hints = {}
       if cell then hints[#hints + 1] = "scroll + - zoom   0 fit   1 100%   2 200%" end
+      if anim then
+        hints[#hints + 1] = (playing and "Space pause" or "Space play") .. "   , . frame"
+      end
       if overflows() then
         hints[#hints + 1] = "drag hjkl move"
       elseif #images > 1 then
@@ -451,7 +645,7 @@ function M.show(images, index)
         view = ui.card {
           width = ctx.width, height = ctx.height,
           ui.image {
-            thumbnail = original_index == index and original or image,
+            thumbnail = shown,
             zoom = cell and zoom, x = cell and x, y = cell and y,
             on_scroll = function(steps, at)
               if not cell then return end
@@ -467,7 +661,7 @@ function M.show(images, index)
           status = size,
           footer = { ui.span(footer(), "muted") },
         },
-      }
+      }, delay
     end,
   }
   ui.float(spec)

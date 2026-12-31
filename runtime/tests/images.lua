@@ -558,3 +558,71 @@ do
   os.remove("screens/cold1.png")
   os.remove("screens/cold2.png")
 end
+
+do
+  local anim_bytes = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\255"
+    .. "\33\255\11NETSCAPE2.0\3\1\0\0\0"
+    .. "\33\249\4\0\5\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0"
+    .. "\33\249\4\0\5\0\0\0,\0\0\0\0\1\0\1\0\0\2\2L\1\0;"
+  local file = assert(io.open("screens/spin.gif", "wb"))
+  file:write(anim_bytes)
+  file:close()
+
+  local anim = naive.headless.new({ width = 100, height = 30, cwd = ".", cell = { 9, 18 } })
+  anim:open("screens")
+  anim:submit("Check the animation")
+  anim:notify("reply", { session = 1, text = "![Spin](spin.gif)" })
+
+  local seen_pngs = {}
+  local distinct = 0
+  for _ = 1, 60 do
+    local _, layers = anim:native()
+    if #layers == 1 and not seen_pngs[layers[1].png] then
+      seen_pngs[layers[1].png] = true
+      distinct = distinct + 1
+      if distinct >= 2 then
+        break
+      end
+    end
+    anim:wait(20)
+  end
+  assert(distinct >= 2, "Inline GIF in transcript did not advance frames")
+
+  anim:feed(":images<CR>")
+  local loaded = false
+  for _ = 1, 60 do
+    local screen = anim:screen()
+    if screen:find("Space pause", 1, true) and (screen:find("1/2", 1, true) or screen:find("2/2", 1, true)) then
+      loaded = true
+      break
+    end
+    anim:wait(20)
+  end
+  assert(loaded, "Animated GIF viewer did not load playback controls\n" .. anim:screen())
+
+  anim:feed("<Space>")
+  local paused_screen = anim:screen()
+  assert(paused_screen:find("paused", 1, true), paused_screen)
+  assert(paused_screen:find("Space play", 1, true), paused_screen)
+  local _, paused_layers = anim:native()
+  assert(#paused_layers == 1)
+  local before_png = paused_layers[1].png
+
+  anim:feed(".")
+  local stepped_screen = anim:screen()
+  assert(stepped_screen:find("paused", 1, true), stepped_screen)
+  local _, stepped_layers = anim:native()
+  assert(#stepped_layers == 1 and stepped_layers[1].png ~= before_png, "Frame step did not change displayed frame")
+
+  anim:feed(",")
+  local _, back_layers = anim:native()
+  assert(#back_layers == 1 and back_layers[1].png == before_png, "Backward frame step did not restore previous frame")
+
+  anim:feed("<Space>")
+  local resumed = anim:screen()
+  assert(not resumed:find("paused", 1, true) and resumed:find("Space pause", 1, true), resumed)
+
+  anim:feed("<Esc>")
+  assert(not anim:screen():find("Esc close", 1, true), anim:screen())
+  os.remove("screens/spin.gif")
+end

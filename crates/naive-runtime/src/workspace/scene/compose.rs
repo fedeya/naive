@@ -112,8 +112,16 @@ impl Workspace for Runtime {
 
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
         let spec = self.float.as_mut()?;
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
         rendering(&self.lua, || {
-            spec.compose(&self.lua, &self.lent, app, width, height, self.cell)
+            spec.compose(
+                &self.lua,
+                &self.lent,
+                app,
+                (width, height),
+                self.cell,
+                elapsed_ms,
+            )
         })
         .unwrap_or_else(|error| {
             app.close_float();
@@ -270,6 +278,27 @@ impl Workspace for Runtime {
                     session.revision != revision || session.history_revision != history;
             }
         }
+        if app.float().is_none()
+            && !scene.document_redraws.is_empty()
+            && scene.size == size
+            && !scene.data_dirty
+            && !scene.rows_dirty
+        {
+            let now = std::time::Instant::now();
+            let mut due_panel = None;
+            let mut due_count = 0usize;
+            for (&id, &due) in &scene.document_redraws {
+                if due <= now {
+                    due_panel = Some(id);
+                    due_count += 1;
+                }
+            }
+            if due_count > 0 {
+                scene.rows_dirty = true;
+                scene.redraw_only = true;
+                scene.reader_dirty = (due_count == 1).then(|| due_panel.unwrap());
+            }
+        }
         if scene.size != size
             || ((scene.data_dirty || scene.rows_dirty) && !scene.sources.is_empty())
         {
@@ -281,6 +310,7 @@ impl Workspace for Runtime {
                     || scene.panes.len() != scene.sources.len()
                 {
                     scene.reader_dirty = None;
+                    scene.redraw_only = false;
                 }
                 scene.data_dirty &= scene.size == size;
                 let mut layout = (scene.size != size)
@@ -290,7 +320,9 @@ impl Workspace for Runtime {
                         })
                     })
                     .transpose()?;
-                scene.prepare(lua, &self.lent, app)?;
+                if !scene.redraw_only {
+                    scene.prepare(lua, &self.lent, app)?;
+                }
                 rendering(lua, || scene.render(lua, app))?;
                 let focused = app.panels.owner(app.panel());
                 let mut staged = None;
@@ -342,6 +374,7 @@ impl Workspace for Runtime {
             })();
             scene.reader_dirty = None;
             scene.rows_dirty = false;
+            scene.redraw_only = false;
             scene.observed = scene
                 .sources
                 .iter()
@@ -469,6 +502,19 @@ impl Workspace for Runtime {
             .filter_map(|id| Some(app.window_session(id)?.latest()?.id))
             .collect();
         scene.visible_runs.retain(|run, _| shown.contains(run));
+        if !scene.document_redraws.is_empty() {
+            let now = std::time::Instant::now();
+            for pane in &mut scene.panes {
+                if let naive_ui::PaneContent::Document(doc) = &mut pane.content
+                    && let Some(&due) = scene.document_redraws.get(&pane.id)
+                {
+                    doc.redraw_after = Some(
+                        due.saturating_duration_since(now)
+                            .max(std::time::Duration::from_millis(1)),
+                    );
+                }
+            }
+        }
         FrameState::sync_panes(&self.lua, app, &scene.panes);
         &scene.panes
     }

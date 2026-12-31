@@ -19,6 +19,7 @@ pub enum Pixels {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Graphic {
     pub key: String,
+    pub group: Option<Arc<str>>,
     pub width: u32,
     pub height: u32,
     pub pixels: Pixels,

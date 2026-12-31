@@ -1,4 +1,5 @@
 local ui = require("naive.ui")
+local images = require("naive.images")
 local maps = require("naive.history.maps")
 local model = require("naive.history.model")
 local paging = require("naive.history.paging")
@@ -22,7 +23,7 @@ local function cached_image_rows(state, image, slot, cell)
   local key = table.concat({ slot.width, slot.height, cell and cell.width or 1, cell and cell.height or 2 }, ":")
   local cache = state.image_cache.rows
   if not cache then
-    cache = lru(64)
+    cache = lru(256)
     state.image_cache.rows = cache
   end
   local lines = cache:get(image, key)
@@ -54,9 +55,20 @@ return function(area, opts)
     end
     if pos.media and row.thumbnails then
       local graphics = {}
+      local now, redraw_after
       for _, slot in ipairs(pos.media) do
         local image = row.thumbnails[slot.id]
         if image then
+          if images.is_animated(image) then
+            now = now or naive.now_ms()
+            local frame, delay = images.animate(image, now)
+            if frame then
+              image = frame
+            end
+            if delay then
+              redraw_after = redraw_after and math.min(redraw_after, delay) or delay
+            end
+          end
           local lines = cached_image_rows(state, image, slot, cell)
           local strip = lines[slot.row]
           if strip then
@@ -64,7 +76,7 @@ return function(area, opts)
           end
         end
       end
-      return { graphics = graphics }
+      return { graphics = graphics, redraw_after = redraw_after }
     end
     if row.background then
       return { background = row.background, extend = row.extend }

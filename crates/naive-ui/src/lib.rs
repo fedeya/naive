@@ -131,6 +131,7 @@ pub struct FloatView {
     /// Highlight group that paints the surface.
     pub background: String,
     pub views: Vec<(Bounds, FloatNode)>,
+    pub redraw_after: Option<std::time::Duration>,
 }
 
 /// The line of a frame. Every kind reserves the same cells for it.
@@ -283,6 +284,7 @@ pub struct DocumentView {
     pub searching: bool,
     pub selected: Option<ItemId>,
     pub rows: Vec<DocumentRow>,
+    pub redraw_after: Option<std::time::Duration>,
 }
 
 #[derive(Clone)]

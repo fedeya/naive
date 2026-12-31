@@ -385,10 +385,11 @@ Attached terminals share the grid, current image, title and controls. The fit pe
 - Scroll to zoom toward the pointer. `+` and `-` step through preset scales and use the wheel factor beyond either end of the list. If fit already reaches or exceeds the manual limit, zooming in leaves fit active. Zooming out stops when the longer side reaches one pixel or the renderer reaches its minimum scale.
 - Press `0` to center the image and resume automatic fitting.
 - When the image is larger than the view, drag it or use `h`, `j`, `k`, `l` or the arrows to move. Press `0` to browse again.
+- For animated GIFs, press `Space` to pause or resume playback and `,` or `.` to step backward or forward one frame while paused.
 
 After loading, the graphics viewer shows `Reduced to 1440×1080` in the footer when only a smaller PNG is available. The numbers give the actual PNG dimensions. A large original can exceed the [encoded size limit](terminal.md#images-and-the-kitty-graphics-protocol), or the workspace may have kept only the preview. `Samples only` means the viewer has just the color samples. Narrow windows show `Reduced` or `Samples` and fall back to `Low` when neither fits. The title and zoom always use the file dimensions.
 
-Set `require("naive.images").presets` to a list of ascending scales or `wheel` to the factor of one scroll step to change them.
+Set `require("naive.images").presets` to a list of ascending scales, `wheel` to the factor of one scroll step, or `animate_inline = false` to show animated GIFs as stills in the transcript while keeping playback in `:images`.
 
 When an assistant finishes a reply, Naive places local images and video posters at their Markdown references. A preview stays under its own bullet, inside a quote or between the surrounding lines of a paragraph. A caption or ordinary link stays above its preview. Tables show images side by side or under the corresponding labels in narrow panes. An image alone keeps its alt text for search and copy. Both `![Screenshot](images/ui.png)` and `[Screenshot](images/ui.png)` work. Relative paths start in the session directory. Previews can read images anywhere the backend has access, including absolute paths such as `/tmp/screenshot.png` and `file://` links. References in code and remote URLs stay text. The bundled [Lua handler](../runtime/lua/naive/backends/images.lua) checks up to eight distinct paths and shows up to four previews per reply, including videos.
 
@@ -404,7 +405,7 @@ The workspace caches up to 128 PNG previews (32 MiB total) and up to 64 MiB of c
 
 The agent connection can transfer a compressed source with a reduced preview. A complete preview normally arrives without a second copy. If only the samples remain, the workspace cannot fetch the agent's file by its graphic handle. A later agent event can supply the image again through the existing cache check.
 
-Codex reports a path for `imageView`. Reloading history resolves paths again and shows the files as they exist now. Missing files, unsupported formats and oversized images keep their text fallback. The backend decodes PNG, JPEG, GIF and WebP as still images, with limits of 16 MiB of input, 8192 pixels per side and a 64 MiB decoder allocation budget.
+Codex reports a path for `imageView`. Reloading history resolves paths again and shows the files as they exist now. Missing files, unsupported formats and oversized images keep their text fallback. The backend decodes PNG, JPEG, WebP and single-frame GIF as still images and multi-frame GIF as animated sequences (up to 240 frames, 960 × 720 max per frame and 16 MiB total), with input limits of 16 MiB, 8192 pixels per side and a 64 MiB decoder allocation budget.
 
 ### Plugin API
 

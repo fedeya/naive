@@ -50,7 +50,9 @@ pub(crate) struct Scene {
     panes: Vec<Pane>,
     footers: HashMap<PanelId, naive_ui::StyledText>,
     rows_dirty: bool,
+    redraw_only: bool,
     reader_dirty: Option<PanelId>,
+    document_redraws: HashMap<PanelId, std::time::Instant>,
     data_dirty: bool,
     observed: Vec<(PanelId, u64, u64, usize)>,
     /// The focused window that the visible separators were drawn for.
@@ -634,6 +636,7 @@ impl Scene {
         self.sources.clear();
         self.panes.clear();
         self.span_actions.clear();
+        self.document_redraws.clear();
         self.requests = None;
     }
 
@@ -804,22 +807,30 @@ impl Scene {
                 if self.reader_dirty.is_none_or(|id| id == source.id)
                     || group.is_some() && doc.node.get::<Option<Function>>("prepare")? == group
                 {
-                    pane.content = naive_ui::PaneContent::Document(doc.render(
-                        lua,
-                        app,
-                        source.id,
-                        source.bounds,
-                    )?);
+                    let view = doc.render(lua, app, source.id, source.bounds)?;
+                    if let Some(delay) = view.redraw_after {
+                        self.document_redraws
+                            .insert(source.id, std::time::Instant::now() + delay);
+                    } else {
+                        self.document_redraws.remove(&source.id);
+                    }
+                    pane.content = naive_ui::PaneContent::Document(view);
                 }
             }
             return Ok(());
         }
         self.panes.clear();
+        self.document_redraws.clear();
         for source in &mut self.sources {
             let id = source.id;
             let bounds = source.bounds;
             let content = if let Some(doc) = &mut source.document {
-                naive_ui::PaneContent::Document(doc.render(lua, app, id, bounds)?)
+                let view = doc.render(lua, app, id, bounds)?;
+                if let Some(delay) = view.redraw_after {
+                    self.document_redraws
+                        .insert(id, std::time::Instant::now() + delay);
+                }
+                naive_ui::PaneContent::Document(view)
             } else if let Some(input) = &source.input {
                 naive_ui::PaneContent::Input(input.clone())
             } else {

@@ -53,7 +53,12 @@ pub fn render(
     workspace(frame, app, layout, editors, children, titles, &mut hits);
     hits.fill_history = layout.fill_history(app);
     hits.report(app);
-    if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance, &hits) {
+    if let Some((dialog, redraw_after)) =
+        draw_dialog(frame, app, layout, editors, palette, appearance, &hits)
+    {
+        if let Some(delay) = redraw_after {
+            hits.redraw_after(delay);
+        }
         hits = Hits {
             dialog: Some(dialog),
             redraw_at: hits.redraw_at,
@@ -80,7 +85,7 @@ fn draw_dialog(
     palette: &Palette,
     appearance: Appearance,
     hits: &Hits,
-) -> Option<crate::float::Dialog> {
+) -> Option<(crate::float::Dialog, Option<std::time::Duration>)> {
     let area = frame.area();
     let view = layout.float(app, area.width, area.height)?;
     let float = app.float()?;
@@ -97,12 +102,15 @@ fn draw_dialog(
     } else {
         dim_inactive(palette, frame.buffer_mut(), hits, &app.panels, amount);
     }
-    Some(crate::float::draw(
-        frame,
-        crate::float::Layer::Active(float),
-        &view,
-        editors,
-        palette,
+    Some((
+        crate::float::draw(
+            frame,
+            crate::float::Layer::Active(float),
+            &view,
+            editors,
+            palette,
+        ),
+        view.redraw_after,
     ))
 }
 
@@ -427,6 +435,11 @@ fn draw_layer<'a>(
         } else if let PaneContent::Document(doc) = &pane.content {
             if app.panels.window(id).is_some() && app.window_session(id).is_some() {
                 hits.interrupt = app.interrupt_target().map(Command::Interrupt);
+            }
+            if app.float().is_none()
+                && let Some(delay) = doc.redraw_after
+            {
+                hits.redraw_after(delay);
             }
             crate::document::draw(frame, id, doc, area, hits, palette);
         } else if id == app.panels.native_transcript() {

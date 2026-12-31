@@ -11,8 +11,8 @@ pub use fs::fs_api;
 pub use process::file_stdin;
 pub use protocol::InMemory;
 pub use thumbnail::{
-    Graphic, ImageHeader, OriginalImage, decode_image, export_image, graphic, image_cached,
-    markdown_links, original_image, receive_image, restore_image, reuse_image,
+    Graphic, ImageHeader, OriginalImage, decode_image, export_image, frames_image, graphic,
+    image_cached, markdown_links, original_image, receive_image, restore_image, reuse_image,
 };
 pub use transport::{Event, Host, failure};
 

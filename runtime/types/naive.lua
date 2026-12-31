@@ -1163,7 +1163,8 @@
 ---@field syntax {search: fun(text: string): Naive.StyledLine[], shell: fun(text: string, width?: integer): Naive.StyledLine[], highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[], language: fun(path?: string): string}
 ---@field fuzzy Naive.Fuzzy
 ---@field markdown Naive.Markdown
----@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{path: string, key?: string}|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Only decode and original suspend the calling action.
+---@field image {on_missing?: (fun(rows: table<string, boolean>)), cached: (fun(graphic: string): boolean, boolean), decode: (fun(source: string|Naive.ImageSource|{path: string, key?: string}|{graphic: string}): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?), frames: (fun(source: string|Naive.Thumbnail|Naive.ImageSource|{path: string, key?: string}|{graphic: string}): Naive.ImageAnimation?), resolution: (fun(thumbnail: Naive.Thumbnail): integer?, integer?)} Decode, original and frames suspend the calling action.
+---@field now_ms fun(): integer Monotonic milliseconds since startup, frozen within a single render pass.
 ---@field transcript Naive.Transcript
 ---@field remote Naive.Remote
 ---@field config_args string[] Flags selecting the local configuration.
@@ -1237,12 +1238,23 @@
 
 ---@class Naive.Thumbnail
 ---@field source? Naive.ImageSource Decode this source to replace a placeholder.
----@field graphic? string|Naive.OriginalImage Opaque handle to the preview in the workspace cache, or to pixels from `naive.image.original`.
+---@field graphic? string|Naive.OriginalImage Opaque handle to the preview in the workspace cache, or to pixels from `naive.image.original` / `naive.image.frames`.
+---@field animated? boolean True when the decoded source contains multiple animation frames.
 ---@field width integer Original width.
 ---@field height integer Original height.
 ---@field columns integer Sample width.
 ---@field rows integer Sample height.
 ---@field rgba string Base64-encoded RGBA8 samples in row order.
+
+---@class Naive.AnimationFrame: Naive.Thumbnail
+---@field delay_ms integer Frame duration in milliseconds.
+
+---@class Naive.ImageAnimation
+---@field width integer Original width.
+---@field height integer Original height.
+---@field loops integer Total plays (`0` loops indefinitely).
+---@field frames Naive.AnimationFrame[]
+---@field release fun(self: Naive.ImageAnimation) Free all frame pixels without waiting for the garbage collector.
 
 ---@class Naive.OriginalImage
 ---@field release fun(self: Naive.OriginalImage) Free the pixels without waiting for the garbage collector.

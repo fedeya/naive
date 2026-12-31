@@ -1,6 +1,7 @@
 local api = require("naive.review.api")
 local ui = require("naive.ui")
 local images = require("naive.review.images")
+local viewer = require("naive.images")
 local markdown = require("naive.markdown")
 local checks = require("naive.review.checks")
 local rows = require("naive.review.rows")
@@ -210,8 +211,15 @@ function M.mount(pr)
           markdown.resolve(row.code_block.language, row.code_block.text)
         end
         if row.fit then
-          local strips, column = row.fit(width, cell)
-          return { graphics = { { column = column, pixels = strips[pos.row_index].pixels } } }
+          local frame, delay
+          if row.image and viewer.is_animated(row.image) then
+            frame, delay = viewer.animate(row.image, naive.now_ms())
+          end
+          local strips, column = row.fit(width, cell, frame)
+          return {
+            graphics = { { column = column, pixels = strips[pos.row_index].pixels } },
+            redraw_after = delay,
+          }
         end
         if row.line and row.line.clock then
           return { suffix = ui.span("  " .. checks.elapsed(row.line.clock, os.time()), "muted") }

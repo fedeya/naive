@@ -465,6 +465,7 @@ impl Mount {
             searching: reader.searching(),
             selected: None,
             rows: vec![],
+            redraw_after: None,
         };
         let Some(at) = reader.cursor() else {
             return Ok(view);
@@ -527,6 +528,10 @@ impl Mount {
                     .get::<Option<u16>>("extend")?
                     .unwrap_or_default()
                     .min(margin);
+                if let Some(ms) = style.get::<Option<u32>>("redraw_after")? {
+                    let delay = std::time::Duration::from_millis(ms.max(1).into());
+                    view.redraw_after = Some(view.redraw_after.map_or(delay, |old| old.min(delay)));
+                }
                 crate::workspace::placements(&style, &mut line)?;
             }
             let source_line = &p.item.lines[r.line];

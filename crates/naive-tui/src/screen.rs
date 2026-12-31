@@ -507,6 +507,7 @@ mod tests {
                     dim: true,
                     background: "float".into(),
                     views: vec![(bounds, node)],
+                    redraw_after: None,
                 },
                 &mut Default::default(),
                 &crate::palette::Palette(Default::default()),
@@ -779,6 +780,7 @@ mod tests {
         let pixels = [255, 0, 0, 255].repeat(8 * 16);
         let image = Arc::new(Graphic {
             key: "tile".into(),
+            group: None,
             width: 8,
             height: 16,
             pixels: Pixels::Rgba,
@@ -858,6 +860,7 @@ mod tests {
                 cells: vec![[[0; 4]; 2]].into(),
                 graphic: Some(Arc::new(Graphic {
                     key: x.to_string(),
+                    group: None,
                     width: 1,
                     height: 1,
                     pixels: Pixels::Rgba,

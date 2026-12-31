@@ -272,6 +272,10 @@ function naive.image.original(thumbnail)
   outside("naive.image.original")
   return decoded(lent.original_image(thumbnail))
 end
+function naive.image.frames(source)
+  outside("naive.image.frames")
+  return decoded(lent.frames_image(source))
+end
 naive.image.resolution = lent.image_resolution
 
 naive.paths = require("naive.paths")

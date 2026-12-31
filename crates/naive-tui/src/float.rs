@@ -682,6 +682,7 @@ mod tests {
             dim: true,
             background: "float".into(),
             views: vec![(bounds, frame), (rule, FloatNode::Rule)],
+            redraw_after: None,
         };
         let float = Float::new(Mode::Normal, String::new(), vec![]);
         let mut terminal = Terminal::new(TestBackend::new(width, 3)).unwrap();
@@ -731,6 +732,7 @@ mod tests {
             dim: true,
             background: "float".into(),
             views: vec![(bounds, node)],
+            redraw_after: None,
         };
         let float = Float::new(Mode::Normal, String::new(), vec![]);
         let mut terminal = Terminal::new(TestBackend::new(6, 2)).unwrap();
