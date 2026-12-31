@@ -63,7 +63,7 @@ pub enum Op {
 }
 
 /// Plugin keys occupy separate namespaces from built-in edit primitives.
-/// A motion, object and mapping can all have the same name.
+/// A motion and object can share the same name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Target {
     #[default]
@@ -72,7 +72,6 @@ pub enum Target {
     Selection,
     Primitive(String),
     Object(String),
-    Mapping(String),
     Span {
         first: usize,
         last: usize,

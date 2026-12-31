@@ -1,5 +1,6 @@
 //! Vim primitives over UTF-8 byte positions. A source can be contiguous
 //! or indexed by logical line with virtual newlines between adjacent lines.
+pub mod buffer;
 pub mod document;
 pub mod search;
 
@@ -148,8 +149,7 @@ pub trait Source {
                 find(self, i, dir, arg, n, again)?
             }
             _ if target.contains(':') => {
-                let (kind, key) = target.split_once(':')?;
-                let (a, b) = object(self, i, kind == "around", key.chars().next()?, n)?;
+                let (a, b) = resolve_object(self, i, target, n)?;
                 if a >= b {
                     return None;
                 }
@@ -459,6 +459,20 @@ pub fn word(s: &(impl Source + ?Sized), i: usize, motion: char) -> usize {
             p
         }
     }
+}
+
+fn block_columns(a: Range<usize>, b: Range<usize>) -> Range<usize> {
+    a.start.min(b.start)..a.end.max(b.end)
+}
+
+pub fn resolve_object(
+    s: &(impl Source + ?Sized),
+    i: usize,
+    target: &str,
+    count: usize,
+) -> Option<(usize, usize)> {
+    let (kind, key) = target.split_once(':')?;
+    object(s, i, kind == "around", key.chars().next()?, count)
 }
 
 pub fn object(

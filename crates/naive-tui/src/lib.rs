@@ -48,6 +48,18 @@ enum PrefixInput {
     Run(Binding),
 }
 
+enum Dispatch {
+    Forward,
+    Continue,
+    Return(Option<Command>),
+}
+
+enum EventStep {
+    Event(Event),
+    Continue,
+    Return(Option<Command>),
+}
+
 #[derive(Default)]
 struct SharedTitle {
     process: Option<String>,
@@ -695,346 +707,418 @@ impl Tui {
 
     async fn next_input_command(&mut self, app: &mut App) -> Option<Command> {
         loop {
-            if app.mode() == Mode::Normal && app.float().is_none() {
-                if let Some(ch) = self.pending.queued() {
-                    return self
-                        .pending
-                        .push_for(app, ch, |b| input::binding_command(app, &self.hits, b));
-                }
-                if self.hits.vim == Some(app.panel())
-                    && let Some(editor) = self.editors.vim(app)
-                    && let Some(ch) = editor.queued()
-                {
-                    let event = Event::Key(crossterm::event::KeyEvent::from(KeyCode::Char(ch)));
-                    return match editor.handle(app, &self.hits, &event) {
-                        Some(Edit::Changed(cmd)) => Some(cmd),
-                        _ => None,
-                    };
-                }
+            if let Dispatch::Return(cmd) = self.take_pending_work(app) {
+                return cmd;
             }
-            if self.hits.prefix_visible
-                && self.pending.prefix().is_empty()
-                && !self.editors.vim(app).is_some_and(|v| v.hint().is_some())
-            {
-                return None;
-            }
-            if self.is_attached()
-                && let Some(
-                    command @ Command::FillHistory {
-                        session, revision, ..
-                    },
-                ) = self.hits.fill_history.take()
-                && self.last_fill != Some((session, revision))
-            {
-                self.last_fill = Some((session, revision));
-                return Some(command);
-            }
-            let target = self.is_attached().then(|| app.prefetch_target()).flatten();
-            if self.prefetch.map(|(id, _)| id) != target {
-                self.prefetch = target.map(|id| (id, Instant::now() + Duration::from_millis(150)));
-            }
-            let deadline = self.insert_deadline(app);
-            if deadline.is_some_and(|at| at <= Instant::now()) {
-                return self.flush_insert(app);
-            }
-            let mut event = if let Some(event) = self.deferred.pop_front() {
-                event
-            } else {
-                let input = if let Some(input) = self.next_input.take() {
-                    input
-                } else {
-                    tokio::select! {
-                        biased;
-                        input = self.inputs.recv() => match input {
-                            Some(input) => input,
-                            None => pending().await,
-                        },
-                        _ = sleep_until(deadline.unwrap_or_else(Instant::now)),
-                            if deadline.is_some() => return self.flush_insert(app),
-                        _ = sleep_until(self.prefetch.map_or_else(Instant::now, |(_, at)| at)),
-                            if self.prefetch.is_some() =>
-                        {
-                            return Some(Command::Prefetch(self.prefetch.take().unwrap().0));
-                        }
-                        _ = sleep_until(self.hits.redraw_at.unwrap_or_else(Instant::now)),
-                            if self.hits.redraw_at.is_some() => {
-                                self.hits.redraw_at = None;
-                                return None;
-                            }
-                        _ = sleep_until(self.preview_at.unwrap_or_else(Instant::now)),
-                            if self.preview_at.is_some() =>
-                        {
-                            self.preview_at = None;
-                            return None;
-                        }
-                    }
-                };
-                if self.insert.is_some()
-                    && !matches!(&input, Input::Event(id, _) if self.screen.is_latest(*id))
-                {
-                    self.next_input = Some(input);
-                    return self.flush_insert(app);
-                }
-                match input {
-                    Input::Attach(id, mut view) => {
-                        self.reset_input();
-                        if let Some(notice) = view.notice.take() {
-                            app.notify(notice);
-                        }
-                        self.screen.attach(id, view);
-                        self.focused = true;
-                        return None;
-                    }
-                    Input::Detach(id) => {
-                        if self.screen.is_latest(id) {
-                            self.reset_input();
-                        }
-                        self.screen.detach(id);
-                        return None;
-                    }
-                    Input::Cell(id, cell) => {
-                        if self.screen.set_cell(id, cell) {
-                            return None;
-                        }
-                        continue;
-                    }
-                    Input::Event(id, event) => {
-                        let switched = !self.screen.is_latest(id);
-                        let cell = self.screen.cell();
-                        let (event, resized) = self.screen.accept(id, event);
-                        if switched && self.screen.is_latest(id) {
-                            self.reset_input();
-                        }
-                        let remeasure = switched
-                            && cell != self.screen.cell()
-                            && self
-                                .hits
-                                .dialog
-                                .as_ref()
-                                .is_some_and(|dialog| dialog.has_image);
-                        match (event, resized || remeasure) {
-                            (event, true) => {
-                                self.deferred.extend(event);
-                                return None;
-                            }
-                            (Some(event), false) => event,
-                            (None, false) => continue,
-                        }
-                    }
-                }
+            let mut event = match self.next_event(app).await {
+                EventStep::Event(event) => event,
+                EventStep::Continue => continue,
+                EventStep::Return(cmd) => return cmd,
             };
-            if let Some(divider) = self.divider.take()
-                && app.float().is_none()
+            match self.dispatch_pre_terminal(app, &mut event) {
+                Dispatch::Forward => {}
+                Dispatch::Continue => continue,
+                Dispatch::Return(cmd) => return cmd,
+            }
+            let event = match self.handle_terminal(app, event) {
+                EventStep::Event(event) => event,
+                EventStep::Continue => continue,
+                EventStep::Return(cmd) => return cmd,
+            };
+            if let Dispatch::Return(cmd) = self.handle_editor_or_keymap(app, event) {
+                return cmd;
+            }
+        }
+    }
+
+    fn take_pending_work(&mut self, app: &App) -> Dispatch {
+        if app.mode() == Mode::Normal && app.float().is_none() {
+            if let Some(ch) = self.pending.queued() {
+                return Dispatch::Return(
+                    self.pending
+                        .push_for(app, ch, |b| input::binding_command(app, &self.hits, b)),
+                );
+            }
+            if self.hits.vim == Some(app.panel())
+                && let Some(editor) = self.editors.vim(app)
+                && let Some(ch) = editor.queued()
             {
-                match &event {
-                    Event::Mouse(m) if m.kind == MouseEventKind::Drag(MouseButton::Left) => {
-                        self.divider = Some(divider);
-                        return Some(Command::Window(naive_client::WindowAction::DragDivider(
-                            divider, m.column, m.row,
-                        )));
-                    }
-                    Event::Mouse(m) if m.kind == MouseEventKind::Up(MouseButton::Left) => continue,
-                    Event::Key(k) if k.kind == KeyEventKind::Release => {
-                        self.divider = Some(divider)
-                    }
-                    _ => {}
+                let event = Event::Key(crossterm::event::KeyEvent::from(KeyCode::Char(ch)));
+                return Dispatch::Return(match editor.handle(app, &self.hits, &event) {
+                    Some(Edit::Changed(cmd)) => Some(cmd),
+                    _ => None,
+                });
+            }
+        }
+        if self.hits.prefix_visible
+            && self.pending.prefix().is_empty()
+            && !self.editors.vim(app).is_some_and(|v| v.hint().is_some())
+        {
+            return Dispatch::Return(None);
+        }
+        if self.is_attached()
+            && let Some(
+                command @ Command::FillHistory {
+                    session, revision, ..
+                },
+            ) = self.hits.fill_history.take()
+            && self.last_fill != Some((session, revision))
+        {
+            self.last_fill = Some((session, revision));
+            return Dispatch::Return(Some(command));
+        }
+        let target = self.is_attached().then(|| app.prefetch_target()).flatten();
+        if self.prefetch.map(|(id, _)| id) != target {
+            self.prefetch = target.map(|id| (id, Instant::now() + Duration::from_millis(150)));
+        }
+        Dispatch::Forward
+    }
+
+    async fn next_event(&mut self, app: &mut App) -> EventStep {
+        let deadline = self.insert_deadline(app);
+        if deadline.is_some_and(|at| at <= Instant::now()) {
+            return EventStep::Return(self.flush_insert(app));
+        }
+        if let Some(event) = self.deferred.pop_front() {
+            return EventStep::Event(event);
+        }
+        let input = if let Some(input) = self.next_input.take() {
+            input
+        } else {
+            tokio::select! {
+                biased;
+                input = self.inputs.recv() => match input {
+                    Some(input) => input,
+                    None => pending().await,
+                },
+                _ = sleep_until(deadline.unwrap_or_else(Instant::now)),
+                    if deadline.is_some() => return EventStep::Return(self.flush_insert(app)),
+                _ = sleep_until(self.prefetch.map_or_else(Instant::now, |(_, at)| at)),
+                    if self.prefetch.is_some() =>
+                {
+                    return EventStep::Return(Some(Command::Prefetch(
+                        self.prefetch.take().unwrap().0,
+                    )));
+                }
+                _ = sleep_until(self.hits.redraw_at.unwrap_or_else(Instant::now)),
+                    if self.hits.redraw_at.is_some() =>
+                {
+                    self.hits.redraw_at = None;
+                    return EventStep::Return(None);
+                }
+                _ = sleep_until(self.preview_at.unwrap_or_else(Instant::now)),
+                    if self.preview_at.is_some() =>
+                {
+                    self.preview_at = None;
+                    return EventStep::Return(None);
                 }
             }
-            if let Some(mut press) = self.press.take() {
-                use selection::Follow;
-                match press.follow(&event, &self.hits) {
-                    Follow::Dismiss => return None,
-                    Follow::Forward => self.press = Some(press),
-                    Follow::Cancel => self.hits.redraw_after(Duration::ZERO),
-                    Follow::Consumed => {
-                        self.press = Some(press);
-                        continue;
-                    }
-                    Follow::Redraw => {
-                        self.press = Some(press);
-                        return None;
-                    }
-                    Follow::Run(command) => return Some(command),
+        };
+        if self.insert.is_some()
+            && !matches!(&input, Input::Event(id, _) if self.screen.is_latest(*id))
+        {
+            self.next_input = Some(input);
+            return EventStep::Return(self.flush_insert(app));
+        }
+        match input {
+            Input::Attach(id, mut view) => {
+                self.reset_input();
+                if let Some(notice) = view.notice.take() {
+                    app.notify(notice);
+                }
+                self.screen.attach(id, view);
+                self.focused = true;
+                EventStep::Return(None)
+            }
+            Input::Detach(id) => {
+                if self.screen.is_latest(id) {
+                    self.reset_input();
+                }
+                self.screen.detach(id);
+                EventStep::Return(None)
+            }
+            Input::Cell(id, cell) => {
+                if self.screen.set_cell(id, cell) {
+                    EventStep::Return(None)
+                } else {
+                    EventStep::Continue
                 }
             }
+            Input::Event(id, event) => {
+                let switched = !self.screen.is_latest(id);
+                let cell = self.screen.cell();
+                let (event, resized) = self.screen.accept(id, event);
+                if switched && self.screen.is_latest(id) {
+                    self.reset_input();
+                }
+                let remeasure = switched
+                    && cell != self.screen.cell()
+                    && self
+                        .hits
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.has_image);
+                match (event, resized || remeasure) {
+                    (event, true) => {
+                        self.deferred.extend(event);
+                        EventStep::Return(None)
+                    }
+                    (Some(event), false) => EventStep::Event(event),
+                    (None, false) => EventStep::Continue,
+                }
+            }
+        }
+    }
+
+    fn dispatch_pre_terminal(&mut self, app: &App, event: &mut Event) -> Dispatch {
+        let step = self.handle_drag_or_selection(app, event);
+        if !matches!(step, Dispatch::Forward) {
+            return step;
+        }
+        let step = self.handle_focus_and_shortcuts(app, event);
+        if !matches!(step, Dispatch::Forward) {
+            return step;
+        }
+        let step = self.handle_passive_float(app, event);
+        if !matches!(step, Dispatch::Forward) {
+            return step;
+        }
+        match self.global_input(app, event) {
+            PrefixInput::Forward => {}
+            PrefixInput::Consumed => return Dispatch::Continue,
+            PrefixInput::Redraw => return Dispatch::Return(None),
+            PrefixInput::Run(binding) => {
+                return Dispatch::Return(input::binding_command(app, &self.hits, binding));
+            }
+        }
+        if self.press(app, event) {
+            return Dispatch::Continue;
+        }
+        self.handle_active_float(app, event)
+    }
+
+    fn handle_drag_or_selection(&mut self, app: &App, event: &Event) -> Dispatch {
+        if let Some(divider) = self.divider.take()
+            && app.float().is_none()
+        {
             match event {
-                Event::FocusGained | Event::FocusLost => {
-                    self.repeat_until = None;
-                    self.focused = event == Event::FocusGained;
-                    self.focus_terminals(app);
-                    return None;
+                Event::Mouse(m) if m.kind == MouseEventKind::Drag(MouseButton::Left) => {
+                    self.divider = Some(divider);
+                    return Dispatch::Return(Some(Command::Window(
+                        naive_client::WindowAction::DragDivider(divider, m.column, m.row),
+                    )));
                 }
-                Event::Key(_) | Event::Paste(_) if !self.focused => {
-                    self.focused = true;
-                    self.focus_terminals(app);
-                    self.hits.redraw_after(Duration::ZERO);
+                Event::Mouse(m) if m.kind == MouseEventKind::Up(MouseButton::Left) => {
+                    return Dispatch::Continue;
+                }
+                Event::Key(k) if k.kind == KeyEventKind::Release => {
+                    self.divider = Some(divider);
                 }
                 _ => {}
             }
-            if let Some(binding) = self.repeat_input(app, &event) {
-                return input::binding_command(app, &self.hits, binding);
-            }
-            match self.insert_input(app, &mut event) {
-                PrefixInput::Forward => {}
-                PrefixInput::Consumed => continue,
-                PrefixInput::Redraw => return None,
-                PrefixInput::Run(binding) => {
-                    return input::binding_command(app, &self.hits, binding);
+        }
+        if let Some(mut press) = self.press.take() {
+            use selection::Follow;
+            match press.follow(event, &self.hits) {
+                Follow::Dismiss => return Dispatch::Return(None),
+                Follow::Forward => self.press = Some(press),
+                Follow::Cancel => self.hits.redraw_after(Duration::ZERO),
+                Follow::Consumed => {
+                    self.press = Some(press);
+                    return Dispatch::Continue;
                 }
-            }
-            if app.float().is_none()
-                && matches!(&event, Event::Key(key) if key.code == KeyCode::F(12)
-                && key.modifiers.is_empty() && key.kind != KeyEventKind::Release)
-            {
-                self.cancel_prefix();
-                for child in self.children.values_mut() {
-                    child.borrow_mut().reset_prefix();
+                Follow::Redraw => {
+                    self.press = Some(press);
+                    return Dispatch::Return(None);
                 }
-                return Some(Command::ToggleTerminal);
+                Follow::Run(command) => return Dispatch::Return(Some(command)),
             }
-            if let Event::Mouse(mouse) = &event
-                && self
-                    .hits
-                    .passive
-                    .iter()
-                    .any(|layer| layer.area.contains((mouse.column, mouse.row).into()))
-            {
-                if app.float().is_none()
-                    && let Some(command) = self.hits.passive_mouse(*mouse)
-                {
-                    if self.pending.busy() {
-                        self.cancel_prefix();
-                    }
-                    return Some(command);
-                }
-                if self.pending.busy() && mouse.kind != MouseEventKind::Moved {
-                    self.cancel_prefix();
-                    return None;
-                }
-                continue;
+        }
+        Dispatch::Forward
+    }
+
+    fn handle_focus_and_shortcuts(&mut self, app: &App, event: &mut Event) -> Dispatch {
+        match *event {
+            Event::FocusGained | Event::FocusLost => {
+                self.repeat_until = None;
+                self.focused = *event == Event::FocusGained;
+                self.focus_terminals(app);
+                return Dispatch::Return(None);
             }
-            match self.global_input(app, &event) {
-                PrefixInput::Forward => {}
-                PrefixInput::Consumed => continue,
-                PrefixInput::Redraw => return None,
-                PrefixInput::Run(binding) => {
-                    return input::binding_command(app, &self.hits, binding);
-                }
+            Event::Key(_) | Event::Paste(_) if !self.focused => {
+                self.focused = true;
+                self.focus_terminals(app);
+                self.hits.redraw_after(Duration::ZERO);
             }
-            if self.press(app, &event) {
-                continue;
+            _ => {}
+        }
+        if let Some(binding) = self.repeat_input(app, event) {
+            return Dispatch::Return(input::binding_command(app, &self.hits, binding));
+        }
+        match self.insert_input(app, event) {
+            PrefixInput::Forward => {}
+            PrefixInput::Consumed => return Dispatch::Continue,
+            PrefixInput::Redraw => return Dispatch::Return(None),
+            PrefixInput::Run(binding) => {
+                return Dispatch::Return(input::binding_command(app, &self.hits, binding));
             }
-            if let Some(float) = app.float() {
-                let dialog = self.hits.dialog.as_ref();
-                match float::event(
-                    &app.keymap,
-                    float,
-                    dialog,
-                    &mut self.float_keys,
-                    &mut self.editors,
-                    &event,
-                ) {
-                    float::Reply::Command(command) => return Some(command),
-                    float::Reply::Redraw => return None,
-                    float::Reply::Ignored => continue,
-                }
+        }
+        if app.float().is_none()
+            && matches!(event, Event::Key(key) if key.code == KeyCode::F(12)
+            && key.modifiers.is_empty() && key.kind != KeyEventKind::Release)
+        {
+            self.cancel_prefix();
+            for child in self.children.values_mut() {
+                child.borrow_mut().reset_prefix();
             }
-            if app.mode() == Mode::Terminal
-                && let Event::Key(key) = &event
-                && let Some(ch) = input::control_char(*key)
-                && Some(ch) != app.keymap.prefix
-                && let Some(binding) = app.keymap.terminal_control(ch)
-            {
-                match naive_client::Keymap::resolve(app, binding) {
-                    Ok(binding) => {
-                        let command =
-                            binding.and_then(|b| input::binding_command(app, &self.hits, b));
-                        if command.is_some() {
-                            return command;
-                        }
-                    }
-                    Err(error) => {
-                        app.notify(format!("Lua · {error}"));
-                        return None;
-                    }
-                }
-            }
-            if let Some(live) = self
+            return Dispatch::Return(Some(Command::ToggleTerminal));
+        }
+        Dispatch::Forward
+    }
+
+    fn handle_passive_float(&mut self, app: &App, event: &Event) -> Dispatch {
+        if let Event::Mouse(mouse) = event
+            && self
                 .hits
-                .terminal_event(app, &mut event, &mut self.dragging)
-                .and_then(|id| app.window_terminal(id))
+                .passive
+                .iter()
+                .any(|layer| layer.area.contains((mouse.column, mouse.row).into()))
+        {
+            if app.float().is_none()
+                && let Some(command) = self.hits.passive_mouse(*mouse)
             {
+                if self.pending.busy() {
+                    self.cancel_prefix();
+                }
+                return Dispatch::Return(Some(command));
+            }
+            if self.pending.busy() && mouse.kind != MouseEventKind::Moved {
                 self.cancel_prefix();
-                let Some(child) = self.children.get_mut(&live.resource) else {
-                    if live.spec.host.is_some() {
-                        if let Some(input) = self.attaching.get_mut(&live.resource)
-                            && matches!(event, Event::Key(_) | Event::Paste(_))
-                        {
-                            input.push(event);
-                        }
-                        continue;
+                return Dispatch::Return(None);
+            }
+            return Dispatch::Continue;
+        }
+        Dispatch::Forward
+    }
+
+    fn handle_active_float(&mut self, app: &App, event: &Event) -> Dispatch {
+        let Some(float) = app.float() else {
+            return Dispatch::Forward;
+        };
+        let dialog = self.hits.dialog.as_ref();
+        match float::event(
+            &app.keymap,
+            float,
+            dialog,
+            &mut self.float_keys,
+            &mut self.editors,
+            event,
+        ) {
+            float::Reply::Command(command) => Dispatch::Return(Some(command)),
+            float::Reply::Redraw => Dispatch::Return(None),
+            float::Reply::Ignored => Dispatch::Continue,
+        }
+    }
+
+    fn handle_terminal(&mut self, app: &mut App, mut event: Event) -> EventStep {
+        if app.mode() == Mode::Terminal
+            && let Event::Key(key) = &event
+            && let Some(ch) = input::control_char(*key)
+            && Some(ch) != app.keymap.prefix
+            && let Some(binding) = app.keymap.terminal_control(ch)
+        {
+            match naive_client::Keymap::resolve(app, binding) {
+                Ok(binding) => {
+                    let command = binding.and_then(|b| input::binding_command(app, &self.hits, b));
+                    if command.is_some() {
+                        return EventStep::Return(command);
                     }
-                    return Some(Command::Normal);
-                };
-                match child.borrow_mut().input(&event) {
-                    terminal::Action::Hide => return Some(Command::Normal),
-                    terminal::Action::Redraw => return None,
-                    _ => continue,
+                }
+                Err(error) => {
+                    app.notify(format!("Lua · {error}"));
+                    return EventStep::Return(None);
                 }
             }
-            if let Event::Key(key) = &event
-                && key.kind != KeyEventKind::Release
-                && key.modifiers.is_empty()
-                && app.mode() == Mode::Insert
-                && let Some(action) = match key.code {
-                    KeyCode::Tab => Some(naive_client::InputAction::Control('\t')),
-                    KeyCode::Esc => Some(naive_client::InputAction::Control('\x1b')),
-                    KeyCode::Up => Some(naive_client::InputAction::Up),
-                    KeyCode::Down => Some(naive_client::InputAction::Down),
-                    _ => None,
+        }
+        if let Some(live) = self
+            .hits
+            .terminal_event(app, &mut event, &mut self.dragging)
+            .and_then(|id| app.window_terminal(id))
+        {
+            self.cancel_prefix();
+            let Some(child) = self.children.get_mut(&live.resource) else {
+                if live.spec.host.is_some() {
+                    if let Some(input) = self.attaching.get_mut(&live.resource)
+                        && matches!(event, Event::Key(_) | Event::Paste(_))
+                    {
+                        input.push(event);
+                    }
+                    return EventStep::Continue;
                 }
-                && self.hits.controls.contains(&(app.panel(), action))
-            {
-                return Some(Command::Input(app.panel(), action));
+                return EventStep::Return(Some(Command::Normal));
+            };
+            return match child.borrow_mut().input(&event) {
+                terminal::Action::Hide => EventStep::Return(Some(Command::Normal)),
+                terminal::Action::Redraw => EventStep::Return(None),
+                _ => EventStep::Continue,
+            };
+        }
+        EventStep::Event(event)
+    }
+
+    fn handle_editor_or_keymap(&mut self, app: &App, mut event: Event) -> Dispatch {
+        if let Event::Key(key) = &event
+            && key.kind != KeyEventKind::Release
+            && key.modifiers.is_empty()
+            && app.mode() == Mode::Insert
+            && let Some(action) = match key.code {
+                KeyCode::Tab => Some(naive_client::InputAction::Control('\t')),
+                KeyCode::Esc => Some(naive_client::InputAction::Control('\x1b')),
+                KeyCode::Up => Some(naive_client::InputAction::Up),
+                KeyCode::Down => Some(naive_client::InputAction::Down),
+                _ => None,
             }
-            if let Event::Key(key) = &mut event
-                && key.code == KeyCode::Char('c')
-                && key.modifiers == KeyModifiers::CONTROL
-                && (app.mode() == Mode::Insert
-                    || app.visual_selection()
-                    || self.pending.busy()
-                    || (self.hits.vim == Some(app.panel())
-                        && self.editors.vim(app).is_some_and(|editor| editor.busy())))
-            {
-                key.code = KeyCode::Esc;
-                key.modifiers = KeyModifiers::NONE;
+            && self.hits.controls.contains(&(app.panel(), action))
+        {
+            return Dispatch::Return(Some(Command::Input(app.panel(), action)));
+        }
+        if let Event::Key(key) = &mut event
+            && key.code == KeyCode::Char('c')
+            && key.modifiers == KeyModifiers::CONTROL
+            && (app.mode() == Mode::Insert
+                || app.visual_selection()
+                || self.pending.busy()
+                || (self.hits.vim == Some(app.panel())
+                    && self.editors.vim(app).is_some_and(|editor| editor.busy())))
+        {
+            key.code = KeyCode::Esc;
+            key.modifiers = KeyModifiers::NONE;
+        }
+        if self.hits.vim == Some(app.panel())
+            && self.pending.prefix().is_empty()
+            && let Some(editor) = self.editors.vim(app)
+            && let Some(edit) = editor.handle(app, &self.hits, &event)
+        {
+            if editor.hint().is_some() && !self.appearance.key_preview_delay.is_zero() {
+                self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
+            } else {
+                self.preview_at = None;
             }
-            if self.hits.vim == Some(app.panel())
-                && self.pending.prefix().is_empty()
-                && let Some(editor) = self.editors.vim(app)
-                && let Some(edit) = editor.handle(app, &self.hits, &event)
-            {
-                if editor.hint().is_some() && !self.appearance.key_preview_delay.is_zero() {
-                    self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
-                } else {
-                    self.preview_at = None;
-                }
-                return match edit {
-                    Edit::Changed(cmd) => Some(cmd),
-                    Edit::Cursor => None,
-                };
-            }
-            let previous = self.pending.prefix().len();
-            let cmd = input::command(app, &self.hits, &mut self.pending, &event);
-            let cmd = self.wheel(&event).or(cmd);
-            if self.update_preview(previous) || cmd.is_some() {
-                return cmd;
-            }
-            match self.editors.edit(app, &event) {
-                Some(Edit::Changed(cmd)) => return Some(cmd),
-                Some(Edit::Cursor) => return None,
-                None => continue,
-            }
+            return Dispatch::Return(match edit {
+                Edit::Changed(cmd) => Some(cmd),
+                Edit::Cursor => None,
+            });
+        }
+        let previous = self.pending.prefix().len();
+        let cmd = input::command(app, &self.hits, &mut self.pending, &event);
+        let cmd = self.wheel(&event).or(cmd);
+        if self.update_preview(previous) || cmd.is_some() {
+            return Dispatch::Return(cmd);
+        }
+        match self.editors.edit(app, &event) {
+            Some(Edit::Changed(cmd)) => Dispatch::Return(Some(cmd)),
+            Some(Edit::Cursor) => Dispatch::Return(None),
+            None => Dispatch::Continue,
         }
     }
 }

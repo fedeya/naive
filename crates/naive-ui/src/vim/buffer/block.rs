@@ -1,13 +1,10 @@
 //! Rectangular edits use display columns on logical lines. Always include
 //! an entire grapheme if either edge of the rectangle intersects it.
-use super::{Kind, Source, Vim, boundary_at_or_after, end, next, start};
+use super::super::block_columns;
+use super::{Input, Key, Kind, Source, Vim, boundary_at_or_after, end, next, prev, start};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-
-fn column(s: &str, at: usize) -> usize {
-    s[start(s, at)..at].width()
-}
 
 fn span(s: &str, row: usize, left: usize, right: usize) -> Range<usize> {
     let mut col = 0;
@@ -28,15 +25,14 @@ fn span(s: &str, row: usize, left: usize, right: usize) -> Range<usize> {
 
 pub(super) fn ranges(s: &str, origin: usize, at: usize) -> Vec<Range<usize>> {
     let bounds = |i| {
-        let left = column(s, i);
-        (left, left + s[i..next(s, i)].width().max(1))
+        let left = s.column(i);
+        left..left + s.glyph(i).width().max(1)
     };
-    let (a, b) = bounds(origin);
-    let (c, d) = bounds(at);
+    let cols = block_columns(bounds(origin), bounds(at));
     let mut row = start(s, origin.min(at));
     let mut result = Vec::new();
     while row <= origin.max(at) {
-        result.push(span(s, row, a.min(c), b.max(d)));
+        result.push(span(s, row, cols.start, cols.end));
         row = end(s, row) + 1;
     }
     result
@@ -56,25 +52,19 @@ pub(super) struct Insert {
 }
 
 impl Vim {
-    pub(super) fn block_input(&mut self, event: &super::Event) -> bool {
-        use super::{Event, KeyCode, KeyEventKind, KeyModifiers};
+    pub(super) fn block_input(&mut self, input: &Input) -> bool {
         let mut insert = self.block_insert.take().unwrap();
         let before = insert.typed.len();
-        match event {
-            Event::Key(key) if key.kind == KeyEventKind::Release => {}
-            Event::Key(key) if key.code == KeyCode::Backspace => {
-                let last = super::prev(&insert.typed, before);
+        match input {
+            Input::Key(Key::Backspace) => {
+                let last = prev(&insert.typed, before);
                 insert.typed.truncate(last);
             }
-            Event::Key(key)
-                if let KeyCode::Char(c) = key.code
-                    && !c.is_control()
-                    && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
-            {
-                insert.typed.push(c);
+            Input::Key(Key::Char(c)) if !c.is_control() => {
+                insert.typed.push(*c);
             }
-            Event::Paste(text) if !text.chars().any(char::is_control) => {
-                insert.typed.push_str(text)
+            Input::Paste(text) if !text.chars().any(char::is_control) => {
+                insert.typed.push_str(text);
             }
             _ => return false,
         }
@@ -154,7 +144,7 @@ impl Vim {
         } else {
             at
         };
-        let col = column(s, pos);
+        let col = s.column(pos);
         let mut text = String::new();
         let mut row = start(s, at);
         let mut last = row;
@@ -173,7 +163,7 @@ impl Vim {
             }
             let offset = span(s, row, col, col).start;
             text.push_str(&s[last..offset]);
-            text.push_str(&" ".repeat(col.saturating_sub(column(s, offset))));
+            text.push_str(&" ".repeat(col.saturating_sub(s.column(offset))));
             text.push_str(part);
             last = offset;
         }
