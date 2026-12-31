@@ -58,18 +58,14 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     mut stream: S,
     load: impl FnOnce() -> io::Result<config::Config>,
     restart: Option<&str>,
-    local_socket: Option<PathBuf>,
+    local_socket: Option<&std::path::Path>,
 ) -> io::Result<Option<Farewell>> {
     let hello = ClientFrame::Request {
         id: 0,
         request: C::Hello(naive_protocol::VERSION),
     };
     let remote = local_socket.is_none();
-    let endpoint = match local_socket {
-        Some(path) => crate::daemon::Endpoint::Local(Some(path)),
-        None => crate::daemon::Endpoint::Remote,
-    };
-    let welcome = match crate::daemon::exchange(&mut stream, &hello, endpoint).await {
+    let welcome = match crate::daemon::exchange(&mut stream, &hello, remote).await {
         Ok(result) => result.map_err(other)?,
         Err(_) if restart.is_some() => return Ok(None),
         Err(e) => return Err(e),

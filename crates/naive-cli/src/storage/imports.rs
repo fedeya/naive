@@ -96,12 +96,27 @@ impl Work {
 struct Reader {
     host: Host,
     events: mpsc::Receiver<Backend>,
+    reused: bool,
 }
 
 impl Reader {
     fn new(providers: Vec<Provider>) -> Self {
         let (host, events) = Host::new(providers.into());
-        Self { host, events }
+        Self {
+            host,
+            events,
+            reused: false,
+        }
+    }
+
+    fn reusable(&mut self) -> bool {
+        loop {
+            match self.events.try_recv() {
+                Ok(Backend::Capabilities(..) | Backend::Options(..)) => {}
+                Err(mpsc::error::TryRecvError::Empty) => return true,
+                Ok(_) | Err(mpsc::error::TryRecvError::Disconnected) => return false,
+            }
+        }
     }
 
     async fn close(self) {
@@ -110,11 +125,38 @@ impl Reader {
     }
 
     async fn page(&mut self, action: Action) -> Result<Option<Page>, String> {
-        let Action::LoadHistory { conversation, .. } = &action else {
+        let Action::LoadHistory {
+            session,
+            directory,
+            conversation,
+            cursor,
+            limit,
+            follow,
+        } = &action
+        else {
             unreachable!()
         };
         let name = conversation.provider.clone();
-        if let Err(event) = self.host.send(&name, action)
+        if self.reused {
+            let attempt = Action::LoadHistory {
+                session: *session,
+                directory: directory.clone(),
+                conversation: conversation.clone(),
+                cursor: cursor.clone(),
+                limit: *limit,
+                follow: *follow,
+            };
+            if let Ok(page) = self.request(&name, attempt).await {
+                return Ok(page);
+            }
+            let fresh = Self::new(self.host.registry.providers());
+            std::mem::replace(self, fresh).close().await;
+        }
+        self.request(&name, action).await
+    }
+
+    async fn request(&mut self, name: &str, action: Action) -> Result<Option<Page>, String> {
+        if let Err(event) = self.host.send(name, action)
             && let AgentEvent::History { result, .. } = *event
         {
             return result.map(|turns| Some((turns, None)));
@@ -216,8 +258,9 @@ impl Imports {
     }
 
     fn reader(&mut self) -> Reader {
-        if let Some((reader, deadline)) = self.reader.take() {
-            if deadline > tokio::time::Instant::now() && reader.events.is_empty() {
+        if let Some((mut reader, deadline)) = self.reader.take() {
+            if deadline > tokio::time::Instant::now() && reader.reusable() {
+                reader.reused = true;
                 return reader;
             }
             self.closing.spawn(reader.close());
@@ -444,6 +487,45 @@ impl Imports {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_backend_metadata_may_be_pending_on_an_idle_reader() {
+        let (tx, events) = mpsc::channel(4);
+        let mut reader = Reader::new(vec![]);
+        reader.events = events;
+        tx.try_send(Backend::Capabilities(
+            "sample".into(),
+            naive_client::Capabilities {
+                history: true,
+                interrupt: false,
+                steer: false,
+                respond: false,
+            },
+        ))
+        .unwrap();
+        tx.try_send(Backend::Options("sample".into(), vec![]))
+            .unwrap();
+        assert!(reader.reusable());
+        assert!(reader.events.is_empty());
+
+        let session = App::default().workspace_mut().create("/work".into());
+        tx.try_send(Backend::Agent(AgentEvent::History {
+            session,
+            conversation: ConversationRef {
+                provider: "sample".into(),
+                native_id: "stale".into(),
+            },
+            result: Ok(vec![]),
+            older: None,
+        }))
+        .unwrap();
+        assert!(!reader.reusable());
+        tx.try_send(Backend::Disconnected("sample".into(), "lost".into()))
+            .unwrap();
+        assert!(!reader.reusable());
+        drop(tx);
+        assert!(!reader.reusable());
+    }
+
     #[tokio::test]
     async fn history_pages_reuse_a_worker_until_expiry_or_close() {
         let dir = tempfile::tempdir().unwrap();
@@ -451,11 +533,17 @@ mod tests {
             dir.path().join("sample.lua"),
             r#"
             return { capabilities = { history = true }, connect = function()
-                local pages = 0
-                return { submit = function() end, history = function(_, done)
-                    pages = pages + 1
-                    done({}, nil, tostring(pages))
-                end }
+                local pages, publish = 0, nil
+                return {
+                    submit = function() end,
+                    options = function(callback) publish = callback end,
+                    history = function(_, done)
+                        pages = pages + 1
+                        if pages == 4 then error("worker stopped") end
+                        done({}, nil, tostring(pages))
+                        naive.after(1, function() publish({}) end)
+                    end,
+                }
             end }
         "#,
         )
@@ -478,7 +566,7 @@ mod tests {
         });
         let session = app.workspace_mut().restore(dir.path().into(), record);
         let uuid = app.sessions()[session.index()].uuid;
-        for expected in ["1", "2", "1"] {
+        for (index, expected) in ["1", "2", "3", "1", "2", "1"].into_iter().enumerate() {
             let backfill = Backfill {
                 cursor: HistoryCursor::default(),
                 next: 0,
@@ -498,7 +586,15 @@ mod tests {
                 panic!("missing history page");
             };
             assert_eq!(cursor.as_deref(), Some(expected));
-            if expected == "2" {
+            let (reader, _) = imports.reader.as_ref().unwrap();
+            timeout(Duration::from_secs(5), async {
+                while reader.events.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .unwrap();
+            if index == 4 {
                 imports.reader.as_mut().unwrap().1 = tokio::time::Instant::now();
                 assert!(
                     timeout(Duration::from_millis(50), imports.next())

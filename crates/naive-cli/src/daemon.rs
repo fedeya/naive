@@ -31,29 +31,30 @@ pub async fn handshake(
     stream: &mut UnixStream,
     frame: &ClientFrame,
 ) -> io::Result<Result<DaemonReply, String>> {
-    exchange(stream, frame, Endpoint::Local(None)).await
-}
-pub enum Endpoint {
-    Local(Option<PathBuf>),
-    Remote,
+    exchange(stream, frame, false).await
 }
 
 pub async fn exchange(
     stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     frame: &ClientFrame,
-    endpoint: Endpoint,
+    remote: bool,
 ) -> io::Result<Result<DaemonReply, String>> {
-    let remote = match endpoint {
-        Endpoint::Remote => true,
-        Endpoint::Local(_path) => false,
-    };
     stream
         .write_all(&wire::encode(frame, &[])?)
         .await
         .map_err(|error| if remote { error } else { incompatible() })?;
-    match timeout(START, wire::read(stream)).await? {
-        Ok(DaemonEvent::Reply { id: 0, result }) => Ok(result),
-        Err(error) if remote && error.kind() != io::ErrorKind::InvalidData => Err(error),
+    read_greeting(stream, remote, START).await
+}
+
+async fn read_greeting(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    remote: bool,
+    wait: Duration,
+) -> io::Result<Result<DaemonReply, String>> {
+    match timeout(wait, wire::read(stream)).await {
+        Ok(Ok(DaemonEvent::Reply { id: 0, result })) => Ok(result),
+        Ok(Err(error)) if remote && error.kind() != io::ErrorKind::InvalidData => Err(error),
+        Err(error) if remote => Err(error.into()),
         _ => Err(incompatible()),
     }
 }
@@ -233,7 +234,7 @@ pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_
                 stream,
                 || source.load_as(naive_runtime::Role::Client),
                 restart,
-                Some(paths.socket.clone()),
+                Some(&paths.socket),
             )
             .await?
         {
@@ -318,6 +319,19 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[tokio::test]
+    async fn only_a_silent_local_daemon_gets_the_upgrade_hint() {
+        let (mut client, _silent) = tokio::io::duplex(1024);
+        let local = read_greeting(&mut client, false, Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert!(local.to_string().contains("naive stop"));
+        let remote = read_greeting(&mut client, true, Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert_eq!(remote.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
     async fn a_remote_drop_during_hello_is_not_a_version_mismatch() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         server.shutdown().await.unwrap();
@@ -325,9 +339,7 @@ mod tests {
             id: 0,
             request: ClientRequest::Hello(naive_protocol::VERSION),
         };
-        let error = exchange(&mut client, &hello, Endpoint::Remote)
-            .await
-            .unwrap_err();
+        let error = exchange(&mut client, &hello, true).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 
