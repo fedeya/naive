@@ -117,6 +117,144 @@ t.it("retains visible inline animations without churn and evicts offscreen ones"
   naive.image.frames = orig_frames
 end)
 
+t.it("schedules remaining cooldown when animation probe is rate-limited", function(app)
+  local images = require("naive.images")
+  local orig_frames = naive.image.frames
+  local decodes, released = {}, {}
+  naive.image.frames = function(thumb)
+    local key = thumb.graphic
+    decodes[key] = (decodes[key] or 0) + 1
+    return {
+      width = 1,
+      height = 1,
+      loops = 0,
+      frames = {
+        { width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==", delay_ms = 50, frame = 1 },
+        { width = 1, height = 1, columns = 1, rows = 1, rgba = "////AA==", delay_ms = 50, frame = 2 },
+      },
+      release = function()
+        released[key] = (released[key] or 0) + 1
+      end,
+    }
+  end
+
+  local thumbs = {}
+  for i = 1, 9 do
+    thumbs[i] = { graphic = ("cooldown-gif-%02d"):format(i), animated = true, width = 1, height = 1 }
+  end
+
+  local function pass(now, list)
+    local results = {}
+    action = function()
+      for _, thumb in ipairs(list) do
+        local frame, delay = images.animate(thumb, now)
+        results[thumb.graphic] = { frame = frame, delay = delay }
+      end
+    end
+    app:feed("P")
+    app:timers()
+    app:timers()
+    app:workers()
+    return results
+  end
+
+  local cached = {}
+  for i = 1, 8 do
+    cached[i] = thumbs[i]
+  end
+  for step = 1, 5 do
+    pass(100 + step * 10, cached)
+  end
+  for i = 1, 8 do
+    t.eq(1, decodes[thumbs[i].graphic])
+  end
+
+  local reverse = { thumbs[9] }
+  for i = 8, 1, -1 do
+    reverse[#reverse + 1] = thumbs[i]
+  end
+  local initial_probe = pass(250, reverse)
+  t.eq(16, initial_probe[thumbs[9].graphic].delay)
+
+  local rate_limited = pass(300, { thumbs[9] })
+  t.eq(200, rate_limited[thumbs[9].graphic].delay)
+  t.eq(nil, decodes[thumbs[9].graphic])
+
+  pass(300 + rate_limited[thumbs[9].graphic].delay, { thumbs[9] })
+  t.eq(1, decodes[thumbs[9].graphic])
+  t.eq(1, released[thumbs[8].graphic])
+
+  naive.image.frames = orig_frames
+end)
+
+t.it("retries remaining visible animations after failed decodes free a slot", function(app)
+  local images = require("naive.images")
+  local orig_frames = naive.image.frames
+  local orig_redraw = naive.ui.redraw
+  local decodes, redraws = {}, 0
+  naive.ui.redraw = function(...)
+    redraws = redraws + 1
+    return orig_redraw(...)
+  end
+  naive.image.frames = function(thumb)
+    local key = thumb.graphic
+    decodes[key] = (decodes[key] or 0) + 1
+    if key == "good-gif-03" then
+      return {
+        width = 1,
+        height = 1,
+        loops = 0,
+        frames = {
+          { width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==", delay_ms = 50, frame = 1 },
+          { width = 1, height = 1, columns = 1, rows = 1, rgba = "////AA==", delay_ms = 50, frame = 2 },
+        },
+      }
+    end
+    return nil
+  end
+
+  local thumbs = {
+    { graphic = "bad-gif-01", animated = true, width = 1, height = 1 },
+    { graphic = "bad-gif-02", animated = true, width = 1, height = 1 },
+    { graphic = "good-gif-03", animated = true, width = 1, height = 1 },
+  }
+
+  local function pass(now)
+    local results = {}
+    action = function()
+      for _, thumb in ipairs(thumbs) do
+        local frame, delay = images.animate(thumb, now)
+        results[thumb.graphic] = { frame = frame, delay = delay }
+      end
+    end
+    app:feed("P")
+    app:timers()
+    app:timers()
+    app:workers()
+    return results
+  end
+
+  pass(100)
+  t.eq(1, decodes["bad-gif-01"])
+  t.eq(1, decodes["bad-gif-02"])
+  t.eq(nil, decodes["good-gif-03"])
+  assert(redraws >= 1, "expected failed animation decodes to trigger a redraw")
+
+  redraws = 0
+  pass(110)
+  t.eq(1, decodes["bad-gif-01"])
+  t.eq(1, decodes["bad-gif-02"])
+  t.eq(1, decodes["good-gif-03"])
+
+  local playing = pass(120)
+  t.eq(50, playing["good-gif-03"].delay)
+  t.eq(1, decodes["bad-gif-01"])
+  t.eq(1, decodes["bad-gif-02"])
+
+  naive.image.frames = orig_frames
+  naive.ui.redraw = orig_redraw
+end)
+
 t.it("finishes concurrent previews and originals after cancellation and bad input", function(app)
   local defer = naive.defer
   naive.defer = function(ms, ...)

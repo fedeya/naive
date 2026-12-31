@@ -244,6 +244,7 @@ local load_animation = ui.loader(function(key, thumbnail)
     __close = function()
       entry.done = true
       anim_running = anim_running - 1
+      ui.redraw()
     end,
   })
   local ok, anim = pcall(naive.image.frames, thumbnail)
@@ -256,7 +257,6 @@ local load_animation = ui.loader(function(key, thumbnail)
   if ok and type(anim) == "table" and type(anim.frames) == "table" and #anim.frames > 1 then
     if animations[key] == entry then
       entry.anim = anim
-      ui.redraw()
     elseif anim.release then
       anim:release()
     end
@@ -330,7 +330,11 @@ function M.animate(thumbnail, now)
         break
       end
     end
-    if maybe_offscreen and (not last_probe_ms or now - last_probe_ms >= 250) then
+    if maybe_offscreen then
+      local elapsed = last_probe_ms and (now - last_probe_ms) or nil
+      if elapsed and elapsed > 0 and elapsed < 250 then
+        return thumbnail, 250 - elapsed
+      end
       last_probe_ms = now
       return thumbnail, 16
     end
