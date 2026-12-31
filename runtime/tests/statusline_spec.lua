@@ -254,6 +254,29 @@ t.it("shows unpushed commits and context use while they fit", function()
   t.eq("", draw(node, 10))
 end)
 
+t.it("lists clickable PR numbers once per status and keeps open numbers when space runs out", function()
+  local git = mock_git()
+  git.setup({ left = { "prs" }, center = {}, right = {} })
+  local ctx = context()
+  local url = "https://github.com/demo/app/pull/"
+  ctx.session.links = {
+    [url .. "361"] = "open", [url .. "372"] = "open", [url .. "400"] = "merged",
+    [url .. "421"] = "merged", [url .. "422"] = "merged",
+  }
+  local opened = {}
+  local opener <close> = t.stub(require("naive.links"), {
+    open = function(link) table.insert(opened, link) end,
+  })
+  local node = git.render(ctx)
+  local text, spans = draw(node, 80)
+  t.eq(" #361, #372 open · #400, #421, #422 merged ", text)
+  for _, span in ipairs(spans) do if span.on_click then span.on_click() end end
+  t.eq({ url .. "361", url .. "372", url .. "400", url .. "421", url .. "422" }, opened)
+  t.eq(" #361, #372 open · 3 merged ", draw(node, 32))
+  t.eq(" #361, #372 open +3 ", draw(node, 21))
+  t.eq(" #361 open +4 ", draw(node, 15))
+end)
+
 t.it("groups linked PRs by status and opens the chosen link at either width", function()
   local git = mock_git()
   git.setup({ left = { "prs" }, center = {}, right = {} })
@@ -272,21 +295,21 @@ t.it("groups linked PRs by status and opens the chosen link at either width", fu
   })
   local node = git.render(ctx)
   local text, spans = draw(node, 80)
-  t.eq(" #1 open · 250 merged · #2 conflicts ", text)
-  t.eq("warning", spans[6].style)
-  spans[4].on_click()
+  t.eq(" #2 conflicts · #1 open · 250 merged ", text)
+  t.eq("warning", spans[2].style)
+  spans[6].on_click()
   t.eq(250, #choices)
   choose(nil)
   t.eq(nil, opened)
-  spans[4].on_click()
+  spans[6].on_click()
   t.eq("#349 merged  demo/app", format(choices[250]))
   choose(choices[250])
   t.eq(url .. "349", opened)
   local compact, small = draw(node, 10)
-  t.eq(" 252 PRs ", compact)
+  t.eq(" #2 +251 ", compact)
   t.eq("warning", small[2].style)
-  small[2].on_click()
-  t.eq(252, #choices)
+  small[3].on_click()
+  t.eq(251, #choices)
   choose(choices[1])
   t.eq(url .. "1", opened)
 end)
@@ -308,7 +331,7 @@ t.it("routes every visible action including each PR and Git statistic", function
   end
   local _, spans = draw(git.render(ctx), 180)
   for _, span in ipairs(spans) do if span.on_click then span.on_click() end end
-  t.eq({ "diff", "diff", "diff", "diff", url .. "1", url .. "3", "projects", "requests", "terminals", "sessions", "sessions" }, opened)
+  t.eq({ "diff", "diff", "diff", "diff", url .. "3", url .. "1", "projects", "requests", "terminals", "sessions", "sessions" }, opened)
   ctx.session.status = "needs_input"
   local activity = git.components.activity(ctx)
   activity[1].on_click()
