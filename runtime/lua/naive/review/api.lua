@@ -242,6 +242,7 @@ local threads = [[
           pageInfo { hasNextPage endCursor }
           nodes {
             id path line startLine originalLine diffSide isResolved isOutdated viewerCanReply
+            context: comments(first:1) { nodes { diffHunk } }
             comments(first:30) { ]] .. comments .. [[ }
           }
         }

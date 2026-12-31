@@ -274,7 +274,8 @@ impl InputView {
 #[derive(Clone)]
 pub struct DocumentView {
     pub background: Option<String>,
-    pub margin: u16,
+    pub left_inset: u16,
+    pub right_inset: u16,
     pub top: usize,
     pub following: bool,
     pub drag_id: i64,
@@ -286,10 +287,18 @@ pub struct DocumentView {
 }
 
 #[derive(Clone)]
+pub struct DocumentGutter {
+    pub column: u16,
+    pub width: u16,
+    pub spans: Box<[Span]>,
+}
+
+#[derive(Clone)]
 pub struct DocumentRow {
     pub background_start: u16,
     pub underlines: Vec<std::ops::Range<u16>>,
     pub extend: u16,
+    pub gutters: Vec<DocumentGutter>,
     pub key: ItemId,
     pub line: Line,
     pub selection: Option<std::ops::Range<u16>>,

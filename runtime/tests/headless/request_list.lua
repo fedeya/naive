@@ -94,3 +94,28 @@ for i = 1, 3 do
   app:notify("reply", { session = 1, text = "Done" })
   assert(not row(app, "Upper case"), app:screen())
 end
+
+do
+  local choices = client()
+  record(choices)
+  choices:lua('naive.keymap.set("n", "ga", naive.requests.approve)')
+  choices:notify("request", {
+    session = 1,
+    request = {
+      id = "mode",
+      kind = "choice",
+      title = "Mode",
+      description = "Pick one",
+      actions = { { id = "approve", label = "Accept" }, { id = "lower", label = "Lower case" } },
+    },
+  })
+  local y, first_line = row(choices, "ga Accept")
+  local _, second_line = row(choices, "Lower case")
+  assert(first_line and second_line, choices:screen())
+  assert(first_line:find("Accept") == second_line:find("Lower case"), choices:screen())
+  local before = first_line:match("^(.-)ga Accept")
+  choices:click(utf8.len(before), y)
+  answered(choices, "mode:approve")
+  choices:feed("<C-l><C-j>ggyy")
+  choices:lua("assert(naive.registers.get().text == 'Accept')")
+end

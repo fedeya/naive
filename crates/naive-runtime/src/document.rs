@@ -3,7 +3,7 @@ use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData, Value};
 use naive_client::modal::{Mode, Op, Shape, Target};
 use naive_client::{App, ItemId, PanelId};
 use naive_ui::vim::{Cursor, Selection, Source, document::Document, search::Pattern};
-use naive_ui::{Bounds, DocumentRow, DocumentView, Line, SourceRow};
+use naive_ui::{Bounds, DocumentGutter, DocumentRow, DocumentView, Line, SourceRow};
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -292,8 +292,20 @@ pub(crate) struct Mount {
     pub frame: Table,
     pub reading: Option<(naive_client::SessionId, Option<naive_client::Anchor>)>,
 }
+
+struct Gutter {
+    column: u16,
+    width: u16,
+    render: Function,
+}
+
 impl Mount {
-    pub fn inner(&self, mut area: Bounds) -> Result<(Bounds, u16)> {
+    pub fn inner_width(&self, area: Bounds) -> Result<u16> {
+        Ok(self.inner(area)?.0.width)
+    }
+
+    fn inner(&self, mut area: Bounds) -> Result<(Bounds, Vec<Gutter>)> {
+        let origin = area.x;
         let margin = self
             .node
             .get::<Option<u16>>("margin")?
@@ -301,8 +313,34 @@ impl Mount {
             .min(area.width.saturating_sub(1) / 2);
         area.x += margin;
         area.width -= 2 * margin;
-        Ok((area, margin))
+        let mut gutters = Vec::new();
+        if let Some(specs) = self.node.get::<Option<Table>>("gutters")? {
+            for spec in specs.sequence_values::<Table>() {
+                let spec = spec?;
+                let width = spec.get::<u16>("width")?.min(area.width.saturating_sub(1));
+                let render = spec.get::<Function>("render")?;
+                area.width -= width;
+                let column = match spec.get::<String>("side")?.as_str() {
+                    "left" => {
+                        let start = area.x - origin;
+                        area.x += width;
+                        start
+                    }
+                    "right" => area.x - origin + area.width,
+                    _ => return Err(Error::runtime("expected gutter side 'left' or 'right'")),
+                };
+                if width > 0 {
+                    gutters.push(Gutter {
+                        column,
+                        width,
+                        render,
+                    });
+                }
+            }
+        }
+        Ok((area, gutters))
     }
+
     pub fn drag(
         &self,
         lua: &Lua,
@@ -378,7 +416,10 @@ impl Mount {
         id: PanelId,
         bounds: Bounds,
     ) -> Result<DocumentView> {
-        let (bounds, margin) = self.inner(bounds)?;
+        let outer = bounds;
+        let (bounds, columns) = self.inner(outer)?;
+        let left_inset = bounds.x - outer.x;
+        let right_inset = outer.width - left_inset - bounds.width;
         let opts = lua.create_table()?;
         self.reading = None;
         let position = self.node.get::<Option<Function>>("position")?;
@@ -457,7 +498,8 @@ impl Mount {
         let drag_id = self.frame.get("drag_id")?;
         let mut view = DocumentView {
             background: self.node.get("background")?,
-            margin,
+            left_inset,
+            right_inset,
             top: reader.top.as_ref().map_or(0, |p| p.row),
             following: self.frame.get::<Table>("reader")?.get("follow")?,
             drag_id,
@@ -520,29 +562,58 @@ impl Mount {
                 }
             }
             let mut extend = 0;
-            if i - base >= usize::from(p.item.gap)
-                && let Some(f) = &decorate
-                && let Some(style) = f.call::<Option<Table>>((
-                    layout.point(lua, &layout.start(i))?,
-                    bounds.width,
-                    cell.as_ref(),
-                ))?
-            {
-                if i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i) {
-                    line.spans.extend(store::decoration(style.get("suffix")?)?)
+            let mut gutters = Vec::with_capacity(columns.len());
+            let offset = i - base;
+            let gap = usize::from(p.item.gap);
+            let content_start = gap + usize::from(p.item.padding_top);
+            let content_end = p.rows.len() - usize::from(p.item.padding_bottom);
+            if offset >= gap && (decorate.is_some() || !columns.is_empty()) {
+                let pos = layout.point(lua, &layout.start(i))?;
+                pos.raw_set("folded", p.folded)?;
+                pos.raw_set("first", offset == gap)?;
+                pos.raw_set("last", offset + 1 == p.rows.len())?;
+                pos.raw_set(
+                    "wrapped",
+                    offset > p.item.leading_rows()
+                        && offset < p.rows.len() - p.item.trailing_rows()
+                        && r.row_index.is_none()
+                        && p.rows[offset - 1].line == r.line,
+                )?;
+                if offset < content_start {
+                    pos.raw_set("padding", "top")?;
+                } else if offset >= content_end {
+                    pos.raw_set("padding", "bottom")?;
                 }
-                extend = style
-                    .get::<Option<u16>>("extend")?
-                    .unwrap_or_default()
-                    .min(margin);
-                crate::workspace::placements(&style, &mut line)?;
+                for gutter in &columns {
+                    if let Some(spans) =
+                        gutter
+                            .render
+                            .call::<Option<Table>>((&pos, gutter.width, bounds.width))?
+                    {
+                        gutters.push(DocumentGutter {
+                            column: gutter.column,
+                            width: gutter.width,
+                            spans: store::decoration(Some(spans))?.into_boxed_slice(),
+                        });
+                    }
+                }
+                if let Some(f) = &decorate
+                    && let Some(style) =
+                        f.call::<Option<Table>>((pos, bounds.width, cell.as_ref()))?
+                {
+                    if i + 1 == doc.rows() || doc.line_number(i + 1) != doc.line_number(i) {
+                        line.spans.extend(store::decoration(style.get("suffix")?)?)
+                    }
+                    extend = style
+                        .get::<Option<u16>>("extend")?
+                        .unwrap_or_default()
+                        .min(left_inset.max(right_inset));
+                    crate::workspace::placements(&style, &mut line)?;
+                }
             }
             let source_line = &p.item.lines[r.line];
             let mut background_start = 0;
-            if line.background.is_none()
-                && i - base >= usize::from(p.item.gap) + usize::from(p.item.padding_top)
-                && i - base < p.rows.len() - usize::from(p.item.padding_bottom)
-            {
+            if line.background.is_none() && (content_start..content_end).contains(&offset) {
                 line.background.clone_from(&source_line.background);
                 background_start = r.background_start.min(bounds.width.into()) as u16;
             }
@@ -654,6 +725,7 @@ impl Mount {
                 background_start,
                 underlines,
                 extend,
+                gutters,
                 key: key(i),
                 line,
                 geometry,
