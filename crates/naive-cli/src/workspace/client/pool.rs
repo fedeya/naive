@@ -72,11 +72,17 @@ impl Client {
 /// A connection generation. Reusing a name never reuses a key.
 type HostKey = u64;
 const PRIMARY: HostKey = 0;
+struct RemoteClient {
+    name: String,
+    client: Client,
+    ready: bool,
+}
+
 pub(super) struct Pool {
-    clients: HashMap<HostKey, Client>,
+    primary: Client,
+    remotes: HashMap<HostKey, RemoteClient>,
     names: HashMap<String, HostKey>,
     tasks: HashMap<HostKey, tokio::task::JoinHandle<()>>,
-    ready: HashSet<HostKey>,
     session_host: HashMap<Uuid, HostKey>,
     drafts: HashMap<String, HashMap<Uuid, String>>,
     next: HostKey,
@@ -95,19 +101,19 @@ impl Pool {
         Self {
             names: HashMap::new(),
             drafts: HashMap::new(),
-            clients: HashMap::from([(PRIMARY, primary)]),
+            primary,
+            remotes: HashMap::new(),
             tasks: HashMap::new(),
-            ready: HashSet::from([PRIMARY]),
             session_host: app.live_sessions().map(|s| (s.uuid, PRIMARY)).collect(),
             next: 0,
             terminal: 0,
         }
     }
     pub(super) fn primary(&mut self) -> &mut Client {
-        self.clients.get_mut(&PRIMARY).unwrap()
+        &mut self.primary
     }
     pub(super) fn contains(&self, id: HostKey) -> bool {
-        self.clients.contains_key(&id)
+        id == PRIMARY || self.remotes.contains_key(&id)
     }
     pub(super) fn id(&self, host: Option<&str>) -> Option<HostKey> {
         match host {
@@ -116,24 +122,48 @@ impl Pool {
         }
     }
     pub(super) fn get(&mut self, host: Option<&str>) -> Option<&mut Client> {
-        let id = self.id(host)?;
-        if !self.ready.contains(&id) {
-            return None;
-        }
-        self.clients.get_mut(&id)
+        let Some(name) = host else {
+            return Some(&mut self.primary);
+        };
+        let remote = self.remotes.get_mut(self.names.get(name)?)?;
+        remote.ready.then_some(&mut remote.client)
     }
+
+    fn connection(&mut self, id: HostKey) -> io::Result<(&mut Client, &mut u64)> {
+        let client = if id == PRIMARY {
+            &mut self.primary
+        } else {
+            &mut self
+                .remotes
+                .get_mut(&id)
+                .ok_or_else(|| other("Host is not connected"))?
+                .client
+        };
+        Ok((client, &mut self.terminal))
+    }
+
     pub(super) fn connect(
         &mut self,
         name: String,
         target: serde_json::Value,
         incoming: stream::Sender,
     ) {
+        if self.names.contains_key(&name) {
+            return;
+        }
         self.next += 1;
         let id = self.next;
         let (mut client, rx) = Client::new(self.primary().terminals.clone());
         self.names.insert(name.clone(), id);
-        client.host = Some(name);
-        self.clients.insert(id, client);
+        client.host = Some(name.clone());
+        self.remotes.insert(
+            id,
+            RemoteClient {
+                name,
+                client,
+                ready: false,
+            },
+        );
         self.tasks.insert(
             id,
             tokio::spawn(async move {
@@ -148,8 +178,10 @@ impl Pool {
         );
     }
     pub(super) fn register(&mut self, id: HostKey, app: &mut App, tui: &mut Tui, mut t: Terminal) {
-        let client = self.clients.get_mut(&id).unwrap();
-        t.id = client.ids.assign(t.id, &mut self.terminal);
+        let Ok((client, next)) = self.connection(id) else {
+            return;
+        };
+        t.id = client.ids.assign(t.id, next);
         register(app, tui, t, client.host.clone());
     }
     pub(super) fn mount(
@@ -179,8 +211,12 @@ impl Pool {
         {
             return Err(other("Duplicate session UUID"));
         }
-        let client = self.clients.get_mut(&id).unwrap();
-        let host = client.host.as_deref().unwrap();
+        let remote = self
+            .remotes
+            .get_mut(&id)
+            .ok_or_else(|| other("Unknown remote host"))?;
+        let host = &remote.name;
+        let client = &mut remote.client;
         backends.extend(default_backend.iter().cloned());
         backends.extend(providers.iter().map(|p| p.name.clone()));
         runtime.host_providers(host, backends).map_err(other)?;
@@ -196,17 +232,14 @@ impl Pool {
         if storage_failed {
             app.notify("Remote workspace storage failed".into())
         }
-        for t in terminals {
-            self.register(id, app, tui, t)
+        remote.ready = true;
+        for mut t in terminals {
+            t.id = client.ids.assign(t.id, &mut self.terminal);
+            register(app, tui, t, Some(host.clone()));
         }
-        self.ready.insert(id);
         runtime.projection_changed();
         runtime
-            .host_changed(
-                self.clients[&id].host.as_deref().unwrap(),
-                Some(&host_label),
-                None,
-            )
+            .host_changed(host, Some(&host_label), None)
             .map_err(other)?;
         Ok(Msg::Timer)
     }
@@ -222,15 +255,15 @@ impl Pool {
         if id == PRIMARY {
             return Err(other("Cannot unmount the primary daemon"));
         }
-        let Some(client) = self.clients.remove(&id) else {
+        let Some(RemoteClient { client, name, .. }) = self.remotes.remove(&id) else {
             return Ok(());
         };
         if let Some(task) = self.tasks.remove(&id) {
             task.abort()
         }
-        self.ready.remove(&id);
-        let name = client.host.unwrap();
-        self.names.remove(&name);
+        if self.names.get(&name) == Some(&id) {
+            self.names.remove(&name);
+        }
         let focused = app
             .current()
             .is_some_and(|s| s.host.as_ref() == Some(&name));
@@ -333,8 +366,8 @@ impl Pool {
                 _ => {}
             }
         }
-        let client = self.clients.get_mut(&id).unwrap();
-        if !client.ids.translate(&mut event, &mut self.terminal) {
+        let (client, next) = self.connection(id)?;
+        if !client.ids.translate(&mut event, next) {
             if let E::Window { token, .. } = event {
                 client.request(
                     C::WindowResult {
@@ -388,10 +421,14 @@ impl Pool {
                     id
                 }
             };
-            self.clients.get_mut(&id).unwrap().command(command)?;
+            self.connection(id)?.0.command(command)?;
         }
-        for &id in &self.ready {
-            let client = self.clients.get_mut(&id).unwrap();
+        for client in std::iter::once(&mut self.primary).chain(
+            self.remotes
+                .values_mut()
+                .filter(|r| r.ready)
+                .map(|r| &mut r.client),
+        ) {
             if client.colors != Some(colors) {
                 client.colors = Some(colors);
                 client.request(C::TerminalColors(colors), None)?;
@@ -437,7 +474,9 @@ impl Pool {
         Ok(())
     }
     pub(super) fn sync_terminals(&mut self, app: &App, tui: &mut Tui) -> io::Result<()> {
-        for client in self.clients.values_mut() {
+        for client in std::iter::once(&mut self.primary)
+            .chain(self.remotes.values_mut().map(|r| &mut r.client))
+        {
             client.sync_terminals(app, tui)?
         }
         Ok(())
@@ -447,19 +486,23 @@ impl Pool {
         for mut command in batch.drain(..) {
             let (TerminalCommand::Write(tid, _) | TerminalCommand::Resize(tid, _)) = &mut command;
             if let Some((id, wire)) = self
-                .clients
-                .iter()
-                .find_map(|(&id, c)| Some((id, *c.ids.wire.get(tid)?)))
+                .primary
+                .ids
+                .wire
+                .get(tid)
+                .map(|&wire| (PRIMARY, wire))
+                .or_else(|| {
+                    self.remotes
+                        .iter()
+                        .find_map(|(&id, r)| Some((id, *r.client.ids.wire.get(tid)?)))
+                })
             {
                 *tid = wire;
                 groups.entry(id).or_default().push(command);
             }
         }
         for (id, mut group) in groups {
-            self.clients
-                .get_mut(&id)
-                .unwrap()
-                .terminal_batch(&mut group)?
+            self.connection(id)?.0.terminal_batch(&mut group)?
         }
         Ok(())
     }
@@ -468,6 +511,35 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn duplicate_connect_preserves_the_active_generation() {
+        let mut app = App::default();
+        let (primary, _) = Client::new(mpsc::unbounded_channel().0);
+        let mut pool = Pool::new(primary, &app);
+        let (tx, _rx) = mpsc::channel(4);
+        let connect =
+            |pool: &mut Pool| pool.connect("studio".into(), serde_json::Value::Null, tx.clone());
+        connect(&mut pool);
+        let first = pool.id(Some("studio")).unwrap();
+        connect(&mut pool);
+        assert_eq!(pool.id(Some("studio")), Some(first));
+        let mut runtime = config::Source::Bundled
+            .load_as(naive_runtime::Role::Client)
+            .unwrap()
+            .runtime;
+        runtime.attach_bridge().unwrap();
+        let mut tui = Tui::new(mpsc::channel(1).1);
+        let mut queue = VecDeque::new();
+        pool.detach(first, &mut app, &mut runtime, &mut tui, &mut queue, None)
+            .unwrap();
+        connect(&mut pool);
+        let second = pool.id(Some("studio")).unwrap();
+        assert_ne!(first, second);
+        pool.detach(first, &mut app, &mut runtime, &mut tui, &mut queue, None)
+            .unwrap();
+        assert_eq!(pool.id(Some("studio")), Some(second));
+    }
+
     #[test]
     fn terminal_numbers_are_private_even_after_exit() {
         let mut next = 0;
@@ -507,8 +579,14 @@ mod tests {
         let (mut remote, _remote_rx) = Client::new(mpsc::unbounded_channel().0);
         remote.host = Some("studio".into());
         pool.names.insert("studio".into(), 1);
-        pool.clients.insert(1, remote);
-        pool.ready.insert(1);
+        pool.remotes.insert(
+            1,
+            RemoteClient {
+                name: "studio".into(),
+                client: remote,
+                ready: true,
+            },
+        );
         pool.sync(&mut app, &Effect::None, [None; 2]).unwrap();
         assert_eq!(pool.primary().focus, Some(local));
         let mut daemon = App::default();
@@ -528,9 +606,9 @@ mod tests {
         app.dispatch(Command::Focus(id));
         pool.sync(&mut app, &Effect::None, [None; 2]).unwrap();
         assert_eq!(pool.primary().focus, None);
-        assert_eq!(pool.clients[&1].focus, Some(far));
+        assert_eq!(pool.remotes[&1].client.focus, Some(far));
         assert!(!pool.primary().subscriptions.contains(&far));
-        assert_eq!(pool.clients[&1].subscriptions, HashSet::from([far]));
+        assert_eq!(pool.remotes[&1].client.subscriptions, HashSet::from([far]));
         assert!(
             pool.event(
                 1,
@@ -621,7 +699,14 @@ mod tests {
             let (mut remote, _remote_rx) = Client::new(mpsc::unbounded_channel().0);
             remote.host = Some(host.into());
             pool.names.insert(host.into(), id);
-            pool.clients.insert(id, remote);
+            pool.remotes.insert(
+                id,
+                RemoteClient {
+                    name: host.into(),
+                    client: remote,
+                    ready: false,
+                },
+            );
             let welcome = R::Welcome {
                 sessions: daemon
                     .live_sessions()
@@ -646,7 +731,8 @@ mod tests {
                 let effect = app.submit_shared(b, "pending".into(), None);
                 pool.sync(&mut app, &effect, [None; 2]).unwrap();
                 assert!(
-                    pool.clients[&id]
+                    pool.remotes[&id]
+                        .client
                         .pending
                         .values()
                         .any(|p| matches!(p, Pending::Submit(_)))

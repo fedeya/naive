@@ -58,12 +58,14 @@ async fn host(
         .tempdir_in("/tmp")?;
     let (mcp, calls) = naive_mcp::Server::start(dir.path())?;
     let (host, events) = Host::new(Registry::from(Vec::new()));
-    let mut agents = Agents::new(host, mcp, data);
+    let mut agents = Agents::new(host, mcp, data).await;
     let result = tokio::select! {
         result = shutdown => result,
         () = agents.run(&listener, events, calls) => Ok(()),
     };
-    let _ = timeout(SHUTDOWN, agents.host.shutdown()).await;
+    if let Some(host) = std::sync::Arc::into_inner(agents.host) {
+        let _ = timeout(SHUTDOWN, host.shutdown()).await;
+    }
     result
 }
 
@@ -90,7 +92,7 @@ enum Role {
 }
 
 struct Agents {
-    host: Host,
+    host: std::sync::Arc<Host>,
     mcp: naive_mcp::Server,
     slots: Slots,
     data: PathBuf,
@@ -112,9 +114,9 @@ struct Agents {
 }
 
 impl Agents {
-    fn new(host: Host, mcp: naive_mcp::Server, data: PathBuf) -> Self {
+    async fn new(host: Host, mcp: naive_mcp::Server, data: PathBuf) -> Self {
         Self {
-            host,
+            host: std::sync::Arc::new(host),
             mcp,
             slots: Slots::default(),
             data,
@@ -124,7 +126,7 @@ impl Agents {
             options: HashMap::new(),
             client: None,
             role: Role::Starting,
-            executable: Executable::current(),
+            executable: Executable::current().await,
             next: 0,
             waiting: Instant::now() + START,
             asked: HashMap::new(),
@@ -187,8 +189,12 @@ impl Agents {
         match self.role {
             Role::Starting => self.role = Role::Current,
             Role::Parked => {
+                let host = self.host.clone();
+                let reusable = tokio::task::spawn_blocking(move || host.reusable())
+                    .await
+                    .unwrap_or(false);
                 self.send(Reply::Handoff(Handoff {
-                    executable: self.executable.filter(|_| self.host.reusable()),
+                    executable: self.executable.filter(|_| reusable),
                     providers: self.host.registry.providers(),
                     next: self.next,
                 }))
@@ -253,13 +259,17 @@ impl Agents {
     }
 
     async fn request(&mut self, request: Request) {
+        let Some(host) = std::sync::Arc::get_mut(&mut self.host) else {
+            self.detach();
+            return;
+        };
         match request {
             Request::Stop | Request::StopIfIdle | Request::Attach | Request::CachedImages(_) => {}
             Request::Park => self.role = Role::Parked,
             Request::Retire => self.retire(),
-            Request::Open(providers) => self.host.registry = providers.into(),
+            Request::Open(providers) => host.registry = providers.into(),
             Request::Connect(name) => {
-                let _ = self.host.connect(&name);
+                let _ = host.connect(&name);
             }
             Request::Action {
                 session,
@@ -275,7 +285,15 @@ impl Agents {
                     self.next = self.next.max(index + 1);
                     let turn = LiveTurn::submitted(provider.clone(), submission);
                     self.live.insert(run, turn);
-                    match naive_store::reserve_turn(&self.data, self.slots.uuid(session)) {
+                    let data = self.data.clone();
+                    let uuid = self.slots.uuid(session);
+                    match tokio::task::spawn_blocking(move || {
+                        naive_store::reserve_turn(&data, uuid)
+                    })
+                    .await
+                    .map_err(io::Error::other)
+                    .and_then(std::convert::identity)
+                    {
                         Ok(file) => {
                             self.reservations.insert(run, file);
                         }
@@ -289,7 +307,7 @@ impl Agents {
                     turn.request(&action);
                 }
                 let sent = match integrate(&self.mcp, &mut action) {
-                    Ok(()) => self.host.send(&provider, action),
+                    Ok(()) => host.send(&provider, action),
                     Err(error) => Err(naive_backend::failure(action, error)),
                 };
                 if let Err(event) = sent {
@@ -429,28 +447,9 @@ fn encode(reply: &Reply) -> Encoded {
                 crate::workspace::services::collect_graphics(data, &mut images);
             }
         }
-        Reply::Agent(_, event) => match event {
-            AgentEvent::Turn { change, .. } => match change {
-                Change::Item(item) => {
-                    crate::workspace::services::collect_graphics(&item.info.data, &mut images)
-                }
-                Change::Requested(request) => {
-                    crate::workspace::services::collect_graphics(&request.data, &mut images)
-                }
-                _ => {}
-            },
-            AgentEvent::History {
-                result: Ok(turns), ..
-            } => {
-                for item in turns.iter().flat_map(|turn| &turn.items) {
-                    crate::workspace::services::collect_graphics(&item.info.data, &mut images);
-                }
-            }
-            AgentEvent::Signal { data, .. } => {
-                crate::workspace::services::collect_graphics(data, &mut images)
-            }
-            _ => {}
-        },
+        Reply::Agent(_, event) => {
+            crate::workspace::services::collect_agent_event_graphics(event, &mut images)
+        }
         _ => {}
     }
     Encoded {
@@ -809,7 +808,7 @@ mod tests {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (mcp, _calls) = naive_mcp::Server::start(dir.path()).unwrap();
         let (host, _events) = Host::new(Registry::from(Vec::new()));
-        let mut agents = Agents::new(host, mcp, dir.path().into());
+        let mut agents = Agents::new(host, mcp, dir.path().into()).await;
         let run = RunId::session(agents.slots.id(Uuid::nil()));
         let thread = naive_client::ConversationRef {
             provider: "sample".into(),

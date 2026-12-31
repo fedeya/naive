@@ -208,7 +208,10 @@ fn doctor(source: Source, out: &mut impl Write) -> io::Result<()> {
     let lua_error = |e: mlua::Error| io::Error::other(e.to_string());
     let mut replaced = config.runtime.replacements().map_err(lua_error)?;
     for name in config.backends.names() {
-        let backend = config.backends.get(name).expect("registered backend");
+        let backend = config
+            .backends
+            .get(name)
+            .ok_or_else(|| io::Error::other(format!("Unknown backend {name}")))?;
         let program = backend
             .program()
             .map_err(|e| io::Error::other(format!("Backend {name} · {e}")))?;
@@ -236,7 +239,15 @@ fn doctor(source: Source, out: &mut impl Write) -> io::Result<()> {
     }
     let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     check_program(out, "Shell", &shell)?;
-    check_program(out, "Neovim", "nvim")?;
+    let editor = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .filter_map(|key| env::var(key).ok())
+        .find(|s| !s.trim().is_empty());
+    if let Some(program) = editor.as_deref().and_then(|s| s.split_whitespace().next()) {
+        check_program(out, "Editor", program)?;
+    } else {
+        check_program(out, "Neovim", "nvim")?;
+    }
 
     let data = crate::workspace_data_dir(&source)?;
     if data.try_exists()? && !data.is_dir() {

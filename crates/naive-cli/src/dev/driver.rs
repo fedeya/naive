@@ -591,7 +591,12 @@ impl UserData for Preview {
 fn key(name: &str) -> Result<KeyEvent> {
     let mut mods = KeyModifiers::NONE;
     let Some(mut token) = name.strip_prefix('<').and_then(|s| s.strip_suffix('>')) else {
-        return Ok(KeyCode::Char(name.chars().next().unwrap()).into());
+        return Ok(KeyCode::Char(
+            name.chars()
+                .next()
+                .ok_or_else(|| Error::runtime("Empty key"))?,
+        )
+        .into());
     };
     for (prefix, flag) in [
         ("C-", KeyModifiers::CONTROL),
@@ -618,8 +623,13 @@ fn key(name: &str) -> Result<KeyEvent> {
         "PageDown" => KeyCode::PageDown,
         "Tab" if mods.contains(KeyModifiers::SHIFT) => KeyCode::BackTab,
         "Tab" => KeyCode::Tab,
-        s if s.chars().count() == 1 => KeyCode::Char(s.chars().next().unwrap()),
-        _ => return Err(Error::runtime(format!("Unknown key {name}"))),
+        s => {
+            let mut chars = s.chars();
+            let (Some(ch), None) = (chars.next(), chars.next()) else {
+                return Err(Error::runtime(format!("Unknown key {name}")));
+            };
+            KeyCode::Char(ch)
+        }
     };
     Ok(KeyEvent::new(code, mods))
 }

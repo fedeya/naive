@@ -46,7 +46,9 @@ struct Names {
 type Shared = Arc<Mutex<Names>>;
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().unwrap()
+    value
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 struct Link {
@@ -98,7 +100,12 @@ struct Found {
 }
 
 /// The sockets of every process that hosts agents for one workspace.
-fn sockets(prefix: &Path) -> Vec<PathBuf> {
+async fn sockets(prefix: &Path) -> io::Result<Vec<PathBuf>> {
+    let prefix = prefix.to_owned();
+    Ok(tokio::task::spawn_blocking(move || socket_paths(&prefix)).await?)
+}
+
+fn socket_paths(prefix: &Path) -> Vec<PathBuf> {
     let Some((dir, name)) = prefix.parent().zip(prefix.file_name()) else {
         return Vec::new();
     };
@@ -128,7 +135,7 @@ async fn dial(path: &Path) -> io::Result<Option<UnixStream>> {
                 io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
             ) =>
         {
-            let _ = std::fs::remove_file(path);
+            let _ = tokio::fs::remove_file(path).await;
             Ok(None)
         }
         Err(e) => Err(e),
@@ -244,7 +251,8 @@ impl Links {
         let mut finished = Vec::new();
         let mut reused = false;
         let mut probes = Vec::new();
-        for path in sockets(prefix).into_iter().rev() {
+        let executable = wire::Executable::current().await;
+        for path in sockets(prefix).await?.into_iter().rev() {
             probes.push(tokio::spawn(
                 async move { timeout(STATE, find(&path)).await? },
             ));
@@ -261,7 +269,7 @@ impl Links {
             };
             let (out, requests) = mpsc::unbounded_channel();
             let current = match found.handoff {
-                Some(offer) if !reused && offer.accepts(registry) => {
+                Some(offer) if !reused && offer.accepts(registry, executable) => {
                     links.current = links.links.len();
                     links.offset = offer.next;
                     true
@@ -574,7 +582,7 @@ impl Links {
 /// Stop agents left without a workspace. A probe never receives their tools.
 pub async fn stop(prefix: &Path, force: bool) -> io::Result<bool> {
     let mut stopped = false;
-    for path in sockets(prefix) {
+    for path in sockets(prefix).await? {
         let Some(mut stream) = timeout(STATE, dial(&path)).await?? else {
             continue;
         };
@@ -1197,7 +1205,7 @@ mod tests {
             wire::send(
                 &mut stream,
                 &Reply::Handoff(Handoff {
-                    executable: super::super::wire::Executable::current(),
+                    executable: super::super::wire::Executable::current().await,
                     providers: Vec::new(),
                     next: 1,
                 }),

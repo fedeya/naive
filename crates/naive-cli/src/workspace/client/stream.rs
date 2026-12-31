@@ -54,20 +54,7 @@ pub(super) async fn drive(
         loop {
             let event = wire::read::<E>(&mut reader).await?;
             if let E::Image(header) = event {
-                let len = header
-                    .png
-                    .checked_add(header.source)
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "oversized image"))?;
-                let bytes = wire::payload(&mut reader, len).await?;
-                if bytes.len() >= 256 << 10 {
-                    tokio::task::spawn_blocking(move || {
-                        naive_backend::restore_image(header, &bytes)
-                    })
-                    .await
-                    .map_err(io::Error::other)??;
-                } else {
-                    naive_backend::restore_image(header, &bytes)?;
-                }
+                naive_backend::receive_image(header, &mut reader).await?;
                 if incoming
                     .send((generation, Incoming::ImageCached))
                     .await

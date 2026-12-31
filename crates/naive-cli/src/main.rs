@@ -134,19 +134,14 @@ fn ephemeral_dir(root: &Path, prefix: &str, reuse: Option<&str>) -> io::Result<E
 }
 
 pub(crate) fn workspace_data_dir(source: &config::Source) -> io::Result<PathBuf> {
-    if std::env::var_os("NAIVE_DATA_DIR").is_some_and(|p| !p.is_empty()) {
-        return naive_store::data_dir();
-    }
-    if matches!(source, config::Source::Bundled) {
-        #[cfg(unix)]
-        return Ok(daemon::run_dir().join("clean"));
-        #[cfg(not(unix))]
-        return Ok(std::env::temp_dir().join("naive-clean"));
-    }
-    naive_store::data_dir()
+    resolve_workspace_data_dir(source, false)
 }
 
 pub(crate) fn prepare_workspace_data_dir(source: &config::Source) -> io::Result<PathBuf> {
+    resolve_workspace_data_dir(source, true)
+}
+
+fn resolve_workspace_data_dir(source: &config::Source, prepare: bool) -> io::Result<PathBuf> {
     if std::env::var_os("NAIVE_DATA_DIR").is_some_and(|p| !p.is_empty()) {
         return naive_store::data_dir();
     }
@@ -154,7 +149,9 @@ pub(crate) fn prepare_workspace_data_dir(source: &config::Source) -> io::Result<
         #[cfg(unix)]
         {
             let run = daemon::run_dir();
-            daemon::private_run_dir(&run)?;
+            if prepare {
+                daemon::private_run_dir(&run)?;
+            }
             return Ok(run.join("clean"));
         }
         #[cfg(not(unix))]
@@ -325,6 +322,7 @@ struct WorkspaceHost {
 
 struct OpenedHost {
     host: WorkspaceHost,
+    locks: Option<naive_store::Locks>,
     first: Command,
     appearance: Appearance,
 }
@@ -352,9 +350,12 @@ impl WorkspaceHost {
                 .restarted(data)
                 .map_err(|e| io::Error::other(e.to_string()))?;
         }
-        let local = storage::open(dir)
-            .await
-            .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", dir.display())))?;
+        let (local, locks) = if daemon {
+            storage::LocalWorkspace::open_with_locks(dir).await
+        } else {
+            storage::open(dir).await.map(|local| (local, None))
+        }
+        .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", dir.display())))?;
         let storage::LocalWorkspace {
             mut app,
             first,
@@ -420,6 +421,7 @@ impl WorkspaceHost {
         };
         Ok(OpenedHost {
             host,
+            locks,
             first,
             appearance: config.appearance,
         })
@@ -707,17 +709,139 @@ pub(crate) fn apply_interactive_requests(
     sockets: &mut net::Net,
     terminal: &mut LocalTerminal,
 ) {
-    let base = terminal.directory();
+    apply_io(runtime, processes, sockets, terminal.directory());
+    apply_clipboard(app, runtime, terminal);
+}
+
+fn apply_io(
+    runtime: &mut Runtime,
+    processes: &mut process::Processes,
+    sockets: &mut net::Net,
+    base: &Path,
+) {
     for request in runtime.process_requests() {
         processes.apply(request, base);
     }
     for request in runtime.net_requests() {
         sockets.apply(request);
     }
+}
+
+fn apply_clipboard(app: &mut App, runtime: &mut Runtime, terminal: &mut LocalTerminal) {
     if let Some(text) = runtime.take_clipboard()
         && let Err(reason) = terminal.copy(&text)
     {
         app.notify(format!("Could not copy · {reason}"));
+    }
+}
+
+#[derive(Default)]
+struct RestartWait(Option<(Option<String>, Instant)>);
+
+impl RestartWait {
+    fn start(&mut self, data: Option<String>) {
+        self.0 = Some((data, Instant::now() + PATIENCE));
+    }
+    async fn deadline(&self) {
+        match &self.0 {
+            Some((_, at)) => sleep_until(*at).await,
+            None => std::future::pending().await,
+        }
+    }
+    fn check(
+        &mut self,
+        host: &WorkspaceHost,
+        attached: bool,
+    ) -> Option<Result<Option<String>, String>> {
+        let (data, deadline) = self.0.as_mut()?;
+        if !attached {
+            self.0 = None;
+            return None;
+        }
+        let turns = if host.agents.persistent() {
+            0
+        } else {
+            turns(&host.app)
+        };
+        let result = match describe(&host.app, host.processes.len(), turns) {
+            None => Ok(data.take()),
+            Some(_) if *deadline > Instant::now() && describe(&host.app, 0, turns).is_none() => {
+                return None;
+            }
+            Some(work) => Err(format!("Cannot restart · {work} still running")),
+        };
+        self.0 = None;
+        Some(result)
+    }
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep each incoming message on the stack instead of allocating per agent delta"
+)]
+enum HostEvent<T> {
+    Update { message: Option<Msg>, redraw: bool },
+    Control(ipc::Request),
+    Local(T),
+}
+
+impl WorkspaceHost {
+    fn step(
+        &mut self,
+        msg: Msg,
+        base: &Path,
+        hub: Option<&mut workspace::Hub>,
+    ) -> naive_client::Update {
+        let mut msg = self.route_message(msg);
+        let boundaries = storage::boundaries(&self.app, &msg);
+        let settled = settled_run(&msg);
+        if let Some(hub) = hub {
+            hub.before(&self.app, &mut msg);
+        }
+        let update = self.runtime.update(&mut self.app, msg);
+        self.persist(update.persist, settled, boundaries);
+        apply_io(
+            &mut self.runtime,
+            &mut self.processes,
+            &mut self.sockets,
+            base,
+        );
+        update
+    }
+
+    async fn next_host_event<T>(
+        &mut self,
+        restart: &RestartWait,
+        local: impl AsyncFnOnce(&mut App) -> io::Result<T>,
+    ) -> io::Result<HostEvent<T>> {
+        let timer = self.runtime.next_timer().map(Instant::from_std);
+        let mut redraw = false;
+        let message = tokio::select! {
+            _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => Some(Msg::Timer),
+            _ = restart.deadline() => None,
+            event = self.imports.next() => self.imports.handle(&mut self.app, &self.saves, &self.loads, event),
+            _ = self.saves.closed(), if !self.app.storage_failed() => Some(Msg::StorageFailed),
+            Some(event) = self.synced.recv() => self.handle_synced(event),
+            Some(result) = self.jobs.join_next(), if !self.jobs.is_empty() => Some(result?),
+            (id, event) = self.processes.next() => Some(Msg::Process(id, event)),
+            (id, event) = self.sockets.next() => Some(Msg::Net(id, event)),
+            Some(event) = self.events.recv() => Some(self.agents.message(&mut self.app, event)),
+            Some(call) = self.calls.recv() => {
+                let (organized, wake) = self.handle_tool_call(call);
+                redraw = organized;
+                wake
+            }
+            Some(request) = self.control.requests.recv() => return Ok(HostEvent::Control(request)),
+            event = local(&mut self.app) => return Ok(HostEvent::Local(event?)),
+        };
+        Ok(HostEvent::Update { message, redraw })
+    }
+
+    async fn force_restart(&mut self) {
+        if !self.agents.persistent() {
+            self.interrupt().await;
+        }
+        self.saves.queue(&self.app);
     }
 }
 
@@ -737,6 +861,7 @@ async fn run_standalone(
         mut host,
         first,
         appearance,
+        ..
     } = WorkspaceHost::open(
         source,
         dir,
@@ -770,33 +895,23 @@ async fn standalone_loop(
 ) -> io::Result<StandaloneEnding> {
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
-    let mut restart: Option<(Option<String>, Instant)> = None;
+    let mut restart = RestartWait::default();
     let mut frames = Frames::default();
     let mut msg = Msg::Command(first);
     loop {
-        msg = host.route_message(msg);
-        let boundaries = storage::boundaries(&host.app, &msg);
         let immediate = !matches!(
             msg,
             Msg::Agent(_) | Msg::Process(..) | Msg::Net(..) | Msg::Timer
         );
         let command = matches!(msg, Msg::Command(_));
-        let settled = settled_run(&msg);
-        let update = host.runtime.update(&mut host.app, msg);
+        let update = host.step(msg, terminal.directory(), None);
         if command && host.app.float().is_none() && !matches!(update.effect, Effect::Quit) {
             quit_armed = None;
         }
-        host.persist(update.persist, settled, boundaries);
         if update.redraw {
             frames.request(Instant::now(), immediate);
         }
-        apply_interactive_requests(
-            &mut host.app,
-            &mut host.runtime,
-            &mut host.processes,
-            &mut host.sockets,
-            terminal,
-        );
+        apply_clipboard(&mut host.app, &mut host.runtime, terminal);
         match update.effect {
             Effect::Restart { force, data } => {
                 if !cfg!(unix) || !host.executable.is_file() {
@@ -805,13 +920,10 @@ async fn standalone_loop(
                 } else if force {
                     host.app.notify("Restarting Naive…".into());
                     terminal.draw(&mut host.app, &mut host.runtime)?;
-                    if !host.agents.persistent() {
-                        host.interrupt().await;
-                    }
-                    host.saves.queue(&host.app);
+                    host.force_restart().await;
                     return Ok(StandaloneEnding::Restart(data));
                 } else {
-                    restart = Some((data, Instant::now() + PATIENCE));
+                    restart.start(data);
                 }
             }
             Effect::Quit if !host.app.terminals().is_empty() => {
@@ -845,26 +957,13 @@ async fn standalone_loop(
             continue;
         }
         msg = loop {
-            if let Some((data, deadline)) = &mut restart {
-                let turns = if host.agents.persistent() {
-                    0
-                } else {
-                    turns(&host.app)
-                };
-                let lasting = describe(&host.app, 0, turns);
-                let work = describe(&host.app, host.processes.len(), turns);
-                if !terminal.is_attached() {
-                    restart = None;
-                } else if let Some(work) = work {
-                    if lasting.is_some() || *deadline <= Instant::now() {
-                        host.app
-                            .notify(format!("Cannot restart · {work} still running"));
-                        frames.request(Instant::now(), true);
-                        restart = None;
-                    }
-                } else {
-                    return Ok(StandaloneEnding::Restart(data.take()));
+            match restart.check(host, terminal.is_attached()) {
+                Some(Ok(data)) => return Ok(StandaloneEnding::Restart(data)),
+                Some(Err(reason)) => {
+                    host.app.notify(reason);
+                    frames.request(Instant::now(), true);
                 }
+                None => {}
             }
             if frames.take_due(Instant::now()) {
                 let reading = |app: &App| app.current().and_then(|s| app.anchor(s.id));
@@ -874,63 +973,47 @@ async fn standalone_loop(
                     host.saves.queue(&host.app);
                 }
             }
-            let timer = host.runtime.next_timer().map(Instant::from_std);
-            let preparing = host
-                .app
-                .current()
-                .is_some_and(|s| matches!(s.setup, Some(Setup::Running { .. })));
-            tokio::select! {
-                _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
-                _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
-                _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
-                _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
-                event = host.imports.next() => {
-                    if let Some(message) = host.imports.handle(&mut host.app, &host.saves, &host.loads, event) {
-                        break message;
+            let event = host.next_host_event(&restart, async |app| {
+                let preparing = app.current().is_some_and(|s| matches!(s.setup, Some(Setup::Running { .. })));
+                tokio::select! {
+                    _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => Ok(None),
+                    _ = sleep(Duration::from_secs(1)), if preparing => Ok(Some(TerminalEvent::Redraw)),
+                    Some(output) = terminal_rx.recv() => {
+                        let mut dirty = terminal.tui_mut().terminal_output(app, output);
+                        for _ in 0..31 {
+                            let Ok(more) = terminal_rx.try_recv() else { break; };
+                            dirty |= terminal.tui_mut().terminal_output(app, more);
+                        }
+                        if dirty { frames.request(Instant::now(), false); }
+                        Ok(None)
                     }
+                    event = terminal.next(app, false) => event.map(Some),
                 }
-                _ = host.saves.closed(), if !host.app.storage_failed() => break Msg::StorageFailed,
-                Some(event) = host.synced.recv() => {
-                    if let Some(message) = host.handle_synced(event) {
-                        break message;
-                    }
-                }
-                Some(result) = host.jobs.join_next(), if !host.jobs.is_empty() => break result?,
-                (id, event) = host.processes.next() => break Msg::Process(id, event),
-                (id, event) = host.sockets.next() => break Msg::Net(id, event),
-                Some(event) = host.events.recv() => break host.agents.message(&mut host.app, event),
-                Some(call) = host.calls.recv() => {
-                    let (organized, wake) = host.handle_tool_call(call);
-                    if organized {
+            }).await?;
+            match event {
+                HostEvent::Update { message, redraw } => {
+                    if redraw {
                         frames.request(Instant::now(), true);
                     }
-                    if let Some(message) = wake {
+                    if let Some(message) = message {
                         break message;
                     }
                 }
-                Some(request) = host.control.requests.recv() => {
-                    if let Some(cmd) = request.apply(terminal.tui(), &mut host.app, &mut host.runtime) {
+                HostEvent::Control(request) => {
+                    if let Some(cmd) =
+                        request.apply(terminal.tui(), &mut host.app, &mut host.runtime)
+                    {
                         break Msg::Command(cmd);
                     }
                     frames.request(Instant::now(), true);
                 }
-                Some(output) = terminal_rx.recv() => {
-                    let mut dirty = terminal.tui_mut().terminal_output(&mut host.app, output);
-                    for _ in 0..31 {
-                        let Ok(more) = terminal_rx.try_recv() else {
-                            break;
-                        };
-                        dirty |= terminal.tui_mut().terminal_output(&mut host.app, more);
-                    }
-                    if dirty {
-                        frames.request(Instant::now(), false);
-                    }
+                HostEvent::Local(None) => {
                     let events = terminal.tui_mut().terminal_events(&host.app);
                     if !events.is_empty() {
                         break Msg::Terminal(events);
                     }
                 }
-                event = terminal.next(&mut host.app, false) => match event? {
+                HostEvent::Local(Some(event)) => match event {
                     TerminalEvent::Command(command) => break Msg::Command(command),
                     TerminalEvent::Redraw => frames.request(Instant::now(), true),
                     TerminalEvent::Closed => return Ok(StandaloneEnding::Stop),
@@ -955,7 +1038,9 @@ async fn run_daemon(
     shutdown: impl Future<Output = io::Result<()>>,
     lock: daemon::Lock,
 ) -> io::Result<()> {
-    let OpenedHost { mut host, .. } = WorkspaceHost::open(
+    let OpenedHost {
+        mut host, locks, ..
+    } = WorkspaceHost::open(
         source,
         dir,
         restart,
@@ -964,7 +1049,7 @@ async fn run_daemon(
         Some(&lock),
     )
     .await?;
-    let mut server = workspace::Server::open(&lock)?;
+    let mut server = workspace::Server::open(&lock, locks)?;
     let result = tokio::select! {
         result = shutdown => result.map(|()| DaemonEnding::Stop),
         result = daemon_loop(&mut host, &mut server) => result,
@@ -983,22 +1068,11 @@ async fn daemon_loop(
     host: &mut WorkspaceHost,
     server: &mut workspace::Server,
 ) -> io::Result<DaemonEnding> {
-    let mut restart: Option<(Option<String>, Instant)> = None;
+    let mut restart = RestartWait::default();
     let mut ownership: Option<tokio::time::Interval> = None;
     let mut msg = Msg::Timer;
     loop {
-        msg = host.route_message(msg);
-        let boundaries = storage::boundaries(&host.app, &msg);
-        let settled = settled_run(&msg);
-        server.hub.before(&host.app, &mut msg);
-        let update = host.runtime.update(&mut host.app, msg);
-        host.persist(update.persist, settled, boundaries);
-        for request in host.runtime.process_requests() {
-            host.processes.apply(request, Path::new("."));
-        }
-        for request in host.runtime.net_requests() {
-            host.sockets.apply(request);
-        }
+        let update = host.step(msg, Path::new("."), Some(&mut server.hub));
         let effect = server
             .hub
             .restart
@@ -1013,17 +1087,14 @@ async fn daemon_loop(
                     host.app.notify("Cannot restart this executable".into());
                 } else if host.app.storage_failed() || !server.hub.attached() {
                 } else if force {
-                    if !host.agents.persistent() {
-                        host.interrupt().await;
-                    }
-                    host.saves.queue(&host.app);
+                    host.force_restart().await;
                     server.hub.broadcast(&naive_protocol::DaemonEvent::Restart(
                         naive_protocol::HostPath(host.executable.clone()),
                         data,
                     ));
                     return Ok(DaemonEnding::Restart);
                 } else {
-                    restart = Some((data, Instant::now() + PATIENCE));
+                    restart.start(data);
                 }
             }
             effect => {
@@ -1045,32 +1116,18 @@ async fn daemon_loop(
             continue;
         }
         msg = loop {
-            if let Some((data, deadline)) = &mut restart {
-                let turns = if host.agents.persistent() {
-                    0
-                } else {
-                    turns(&host.app)
-                };
-                let lasting = describe(&host.app, 0, turns);
-                let work = describe(&host.app, host.processes.len(), turns);
-                if !server.hub.attached() {
-                    restart = None;
-                } else if let Some(work) = work {
-                    if lasting.is_some() || *deadline <= Instant::now() {
-                        server
-                            .hub
-                            .broadcast(&naive_protocol::DaemonEvent::Notice(format!(
-                                "Cannot restart · {work} still running"
-                            )));
-                        restart = None;
-                    }
-                } else {
+            match restart.check(host, server.hub.attached()) {
+                Some(Ok(data)) => {
                     server.hub.broadcast(&naive_protocol::DaemonEvent::Restart(
                         naive_protocol::HostPath(host.executable.clone()),
-                        data.take(),
+                        data,
                     ));
                     return Ok(DaemonEnding::Restart);
                 }
+                Some(Err(reason)) => server
+                    .hub
+                    .broadcast(&naive_protocol::DaemonEvent::Notice(reason)),
+                None => {}
             }
             let idle = !is_running(&host.app, 0)
                 && !host.processes.active()
@@ -1080,7 +1137,6 @@ async fn daemon_loop(
             if server.finished(idle) {
                 return Ok(DaemonEnding::Stop);
             }
-            let timer = host.runtime.next_timer().map(Instant::from_std);
             let watch_ownership =
                 server.hub.attached() && (host.app.has_external_locks() || server.hub.has_locked());
             if watch_ownership {
@@ -1095,34 +1151,46 @@ async fn daemon_loop(
             } else {
                 ownership = None;
             }
-            tokio::select! {
-                _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
-                _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
-                event = host.imports.next() => {
-                    if let Some(message) = host.imports.handle(&mut host.app, &host.saves, &host.loads, event) {
+            let event = host
+                .next_host_event(&restart, async |_| {
+                    let Some(interval) = &mut ownership else {
+                        return Ok(Some(server.next_event().await));
+                    };
+                    tokio::select! {
+                        _ = interval.tick() => Ok(None),
+                        incoming = server.next_event() => Ok(Some(incoming)),
+                    }
+                })
+                .await?;
+            match event {
+                HostEvent::Update { message, .. } => {
+                    if let Some(message) = message {
                         break message;
                     }
                 }
-                _ = async { ownership.as_mut().unwrap().tick().await }, if ownership.is_some() => {
-                    server.hub.refresh_ownership(&host.app);
-                }
-                incoming = server.next_event() => match incoming {
+                HostEvent::Control(request) => server.hub.window(request),
+                HostEvent::Local(None) => server.hub.scan_ownership(&host.app).await,
+                HostEvent::Local(Some(incoming)) => match incoming {
                     workspace::ServerEvent::Peer(input) => {
-                        let mutation = input.mutates();
                         let work = running(&host.app, host.processes.len());
-                        if server.hub.input(
-                            *input,
-                            &mut host.app,
-                            &mut host.runtime,
-                            &mut host.agents,
-                            host.control.path.clone(),
-                            work,
-                        ).await {
-                            return Ok(DaemonEnding::Stop);
-                        }
-                        if mutation {
-                            host.agents.retain(&host.app);
-                            host.saves.queue(&host.app);
+                        match server
+                            .hub
+                            .input(
+                                *input,
+                                &mut host.app,
+                                &mut host.runtime,
+                                &mut host.agents,
+                                host.control.path.clone(),
+                                work,
+                            )
+                            .await
+                        {
+                            workspace::InputOutcome::Stop => return Ok(DaemonEnding::Stop),
+                            workspace::InputOutcome::Dirty => {
+                                host.agents.retain(&host.app);
+                                host.saves.queue(&host.app);
+                            }
+                            workspace::InputOutcome::Unchanged => {}
                         }
                         break Msg::Timer;
                     }
@@ -1134,24 +1202,6 @@ async fn daemon_loop(
                     }
                     workspace::ServerEvent::Accepted => {}
                 },
-                _ = host.saves.closed(), if !host.app.storage_failed() => break Msg::StorageFailed,
-                Some(event) = host.synced.recv() => {
-                    if let Some(message) = host.handle_synced(event) {
-                        break message;
-                    }
-                }
-                Some(result) = host.jobs.join_next(), if !host.jobs.is_empty() => break result?,
-                (id, event) = host.processes.next() => break Msg::Process(id, event),
-                (id, event) = host.sockets.next() => break Msg::Net(id, event),
-                Some(event) = host.events.recv() => break host.agents.message(&mut host.app, event),
-                Some(call) = host.calls.recv() => {
-                    if let (_, Some(message)) = host.handle_tool_call(call) {
-                        break message;
-                    }
-                }
-                Some(request) = host.control.requests.recv() => {
-                    server.hub.window(request);
-                }
             }
         };
     }

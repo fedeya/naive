@@ -36,29 +36,13 @@ pub enum Input {
     Stop(u64, bool, Outbox),
     Done(u64, u64, Answer),
 }
-impl Input {
-    pub fn mutates(&self) -> bool {
-        matches!(
-            self,
-            Self::Frame(
-                _,
-                ClientFrame::Request {
-                    request: C::CreateSession { .. }
-                        | C::Submit { .. }
-                        | C::SetTitle { .. }
-                        | C::PromoteSession { .. }
-                        | C::SetStage { .. }
-                        | C::SetLink { .. }
-                        | C::SetBackend { .. }
-                        | C::MarkRead { .. }
-                        | C::DeleteSession(_),
-                    ..
-                },
-                _
-            )
-        )
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub enum InputOutcome {
+    Unchanged,
+    Dirty,
+    Stop,
 }
+
 struct Peer {
     remote: bool,
     out: Outbox,
@@ -165,6 +149,25 @@ impl PendingHistory {
     }
 }
 
+#[derive(Default)]
+struct Projection {
+    locks: Option<naive_store::Locks>,
+    known: HashMap<Uuid, (u64, SessionSummary)>,
+    published_revision: Option<u64>,
+    locked: HashSet<Uuid>,
+    providers: HashMap<String, Provider>,
+    runs: HashSet<RunId>,
+    resets: HashSet<(u64, Uuid)>,
+}
+
+#[derive(Default)]
+struct HistoryRequests {
+    pending: HashMap<(u64, Uuid), PendingHistory>,
+    lookups: HashMap<Uuid, (u64, u64)>,
+    syncing: HashMap<SessionId, (u64, u64)>,
+    sync_reply: Option<(u64, u64, Answer)>,
+}
+
 pub struct Hub {
     id: Uuid,
     peers: HashMap<u64, Peer>,
@@ -176,16 +179,8 @@ pub struct Hub {
     windows: HashMap<(u64, u64), crate::ipc::Request>,
     next_shell: u64,
     shells: HashMap<u64, terminal::Shell>,
-    known: HashMap<Uuid, (u64, SessionSummary)>,
-    published_revision: Option<u64>,
-    locked: HashSet<Uuid>,
-    providers: HashMap<String, Provider>,
-    pending: HashMap<(u64, Uuid), PendingHistory>,
-    lookups: HashMap<Uuid, (u64, u64)>,
-    syncing: HashMap<SessionId, (u64, u64)>,
-    sync_reply: Option<(u64, u64, Answer)>,
-    runs: HashSet<RunId>,
-    resets: HashSet<(u64, Uuid)>,
+    projection: Projection,
+    history: HistoryRequests,
     pub restart: Option<(bool, Option<String>)>,
 }
 
@@ -211,13 +206,15 @@ pub struct Server {
 
 #[cfg(unix)]
 impl Server {
-    pub fn open(lock: &crate::daemon::Lock) -> io::Result<Self> {
+    pub fn open(lock: &crate::daemon::Lock, locks: Option<naive_store::Locks>) -> io::Result<Self> {
+        let mut hub = Hub::new();
+        hub.projection.locks = locks;
         Ok(Self {
             listener: Some(lock.listen()?),
             grace: Some(tokio::time::Instant::now() + GRACE),
             tasks: tokio::task::JoinSet::new(),
             last_id: 0,
-            hub: Hub::new(),
+            hub,
         })
     }
 
@@ -281,34 +278,59 @@ impl Hub {
             windows: HashMap::new(),
             next_shell: 0,
             shells: Default::default(),
-            known: Default::default(),
-            published_revision: None,
-            locked: Default::default(),
-            providers: Default::default(),
-            pending: Default::default(),
-            lookups: Default::default(),
-            syncing: Default::default(),
-            sync_reply: None,
-            runs: Default::default(),
-            resets: Default::default(),
+            projection: Default::default(),
+            history: Default::default(),
             restart: None,
         }
     }
     pub fn has_locked(&self) -> bool {
-        !self.locked.is_empty()
+        !self.projection.locked.is_empty()
+    }
+
+    pub async fn scan_ownership(&mut self, app: &App) {
+        use naive_core::SessionLocks;
+        let Some(locks) = self
+            .projection
+            .locks
+            .clone()
+            .filter(|_| app.has_external_locks())
+        else {
+            return self.refresh_ownership(app);
+        };
+        let sessions: Vec<_> = app
+            .live_sessions()
+            .filter(|s| s.host.is_none())
+            .map(|s| s.uuid)
+            .collect();
+        let reserved = tokio::task::spawn_blocking(move || {
+            locks.refresh_reserved();
+            sessions
+                .into_iter()
+                .filter(|uuid| locks.reserved(*uuid))
+                .collect::<HashSet<_>>()
+        })
+        .await;
+        match reserved {
+            Ok(reserved) => self.publish_ownership(app, &reserved),
+            Err(error) => eprintln!("Could not refresh session locks · {error}"),
+        }
     }
 
     pub fn refresh_ownership(&mut self, app: &App) {
-        if !app.has_external_locks() && self.locked.is_empty() {
+        if !app.has_external_locks() && self.projection.locked.is_empty() {
             return;
         }
         app.refresh_external_locks();
+        self.publish_ownership(app, &HashSet::new());
+    }
+
+    fn publish_ownership(&mut self, app: &App, reserved: &HashSet<Uuid>) {
         for s in app.live_sessions() {
-            let locked = app.read_only(s.id);
+            let locked = reserved.contains(&s.uuid) || app.read_only(s.id);
             let changed = if locked {
-                self.locked.insert(s.uuid)
+                self.projection.locked.insert(s.uuid)
             } else {
-                self.locked.remove(&s.uuid)
+                self.projection.locked.remove(&s.uuid)
             };
             if changed {
                 self.broadcast(&E::ReadOnly(s.uuid, locked));
@@ -346,7 +368,7 @@ impl Hub {
                 self.reclaim(shell, id);
             }
             self.windows.retain(|(peer, _), _| *peer != id);
-            self.pending.retain(|(peer, _), _| *peer != id);
+            self.history.pending.retain(|(peer, _), _| *peer != id);
             let _ = runtime.disconnect_peer(id);
         }
     }
@@ -355,7 +377,7 @@ impl Hub {
     pub fn before(&mut self, app: &App, msg: &mut Msg) {
         let (name, caps, options) = match msg {
             Msg::Searched(token, result) => {
-                if let Some((peer, id)) = self.lookups.remove(token)
+                if let Some((peer, id)) = self.history.lookups.remove(token)
                     && let Some(p) = self.peers.get_mut(&peer)
                 {
                     p.reply(
@@ -367,7 +389,7 @@ impl Hub {
                 return;
             }
             Msg::Related(token, result) => {
-                if let Some((peer, id)) = self.lookups.remove(token)
+                if let Some((peer, id)) = self.history.lookups.remove(token)
                     && let Some(p) = self.peers.get_mut(&peer)
                 {
                     p.reply(
@@ -382,15 +404,15 @@ impl Hub {
                 if matches!(result, Ok(1..)) {
                     let uuid = app.sessions()[sid.index()].uuid;
                     for &peer in self.peers.keys() {
-                        if let Some(request) = self.pending.get_mut(&(peer, uuid)) {
+                        if let Some(request) = self.history.pending.get_mut(&(peer, uuid)) {
                             request.older_only = false;
                         } else {
-                            self.resets.insert((peer, uuid));
+                            self.projection.resets.insert((peer, uuid));
                         }
                     }
                 }
-                if let Some((peer, id)) = self.syncing.remove(sid) {
-                    self.sync_reply = Some((
+                if let Some((peer, id)) = self.history.syncing.remove(sid) {
+                    self.history.sync_reply = Some((
                         peer,
                         id,
                         result.clone().map(|n| (R::HistorySynced(n), vec![])),
@@ -399,8 +421,8 @@ impl Hub {
                 return;
             }
             Msg::StorageFailed => {
-                self.lookups.clear();
-                self.syncing.clear();
+                self.history.lookups.clear();
+                self.history.syncing.clear();
                 return self.broadcast(&E::StorageFailed);
             }
             Msg::BackendCapabilities(n, c) => (n, Some(*c), None),
@@ -432,6 +454,7 @@ impl Hub {
                         continue;
                     };
                     if self
+                        .history
                         .pending
                         .get(&(peer, s.uuid))
                         .is_some_and(|request| !request.older_only)
@@ -451,7 +474,7 @@ impl Hub {
                         *count += 1;
                     }
                     if p.session(s.uuid, &event) {
-                        self.resets.insert((peer, s.uuid));
+                        self.projection.resets.insert((peer, s.uuid));
                     } else {
                         p.images(keys.clone());
                     }
@@ -461,6 +484,7 @@ impl Hub {
             _ => return,
         };
         let p = self
+            .projection
             .providers
             .entry(name.clone())
             .or_insert_with(|| Provider {
@@ -491,18 +515,19 @@ impl Hub {
         }
         self.plugins(runtime);
         let revision = app.workspace().summary_revision();
-        if self.published_revision != Some(revision) {
-            self.published_revision = Some(revision);
+        if self.projection.published_revision != Some(revision) {
+            self.projection.published_revision = Some(revision);
             for s in app.sessions() {
                 let uuid = s.uuid;
                 if s.deleted {
-                    self.locked.remove(&uuid);
-                    if self.known.remove(&uuid).is_some() {
+                    self.projection.locked.remove(&uuid);
+                    if self.projection.known.remove(&uuid).is_some() {
                         self.broadcast(&E::SessionDeleted(uuid));
                     }
                     continue;
                 }
                 if self
+                    .projection
                     .known
                     .get(&uuid)
                     .is_some_and(|(known_rev, _)| *known_rev == s.summary_revision)
@@ -510,38 +535,44 @@ impl Hub {
                     continue;
                 }
                 let summary = SessionSummary::from_session(app.workspace(), s);
-                let changed = self.known.get(&uuid).is_none_or(|(_, old)| old != &summary);
-                self.known
+                let changed = self
+                    .projection
+                    .known
+                    .get(&uuid)
+                    .is_none_or(|(_, old)| old != &summary);
+                self.projection
+                    .known
                     .insert(uuid, (s.summary_revision, summary.clone()));
                 if changed {
                     self.broadcast(&E::SessionUpdated(Box::new(summary)));
                 }
                 if let Some(turn) = s.active_turn()
-                    && self.runs.insert(turn.id)
+                    && self.projection.runs.insert(turn.id)
                     && let Some(shared) = s.shared_turn(&app.default_backend)
                 {
                     let event = E::TurnStarted(uuid, Box::new(shared));
                     for (&peer, p) in &mut self.peers {
                         if p.sessions.contains_key(&uuid)
                             && self
+                                .history
                                 .pending
                                 .get(&(peer, uuid))
                                 .is_none_or(|request| request.older_only)
                             && p.session(uuid, &event)
                         {
-                            self.resets.insert((peer, uuid));
+                            self.projection.resets.insert((peer, uuid));
                         }
                     }
                 }
             }
-            self.runs.retain(|run| {
+            self.projection.runs.retain(|run| {
                 app.workspace()
                     .get(run.session)
                     .and_then(|s| s.active_turn())
                     .is_some_and(|t| t.id == *run)
             });
         }
-        for (peer, uuid) in self.resets.drain() {
+        for (peer, uuid) in self.projection.resets.drain() {
             let Some(p) = self.peers.get_mut(&peer) else {
                 continue;
             };
@@ -560,12 +591,12 @@ impl Hub {
             p.images(services::images(&event));
             p.session(uuid, &event);
         }
-        if let Some((peer, id, answer)) = self.sync_reply.take()
+        if let Some((peer, id, answer)) = self.history.sync_reply.take()
             && let Some(p) = self.peers.get_mut(&peer)
         {
             p.reply(id, answer);
         }
-        self.pending.retain(|&(peer, uuid), request| {
+        self.history.pending.retain(|&(peer, uuid), request| {
             let Some(p) = self.peers.get_mut(&peer) else {
                 return false;
             };
@@ -653,7 +684,8 @@ impl Hub {
         agents: &mut Agents,
         control: Option<PathBuf>,
         work: Option<String>,
-    ) -> bool {
+    ) -> InputOutcome {
+        let mut outcome = InputOutcome::Unchanged;
         self.plugins(runtime);
         match input {
             Input::Stop(id, force, out) => {
@@ -673,7 +705,11 @@ impl Hub {
                 };
                 let stop = result.is_ok();
                 let _ = out.send(&E::Reply { id, result }, &[]);
-                return stop;
+                return if stop {
+                    InputOutcome::Stop
+                } else {
+                    InputOutcome::Unchanged
+                };
             }
             Input::Join(peer, id, out, remote) => {
                 let mut p = Peer {
@@ -725,8 +761,8 @@ impl Hub {
                         vec![],
                     )),
                 );
-                self.refresh_ownership(app);
-                for &uuid in &self.locked {
+                self.scan_ownership(app).await;
+                for &uuid in &self.projection.locked {
                     p.send(&E::ReadOnly(uuid, true), &[]);
                 }
                 self.peers.insert(peer, p);
@@ -748,7 +784,7 @@ impl Hub {
             }
             Input::Frame(peer, frame, data) => {
                 let Some(remote) = self.peers.get(&peer).map(|p| p.remote) else {
-                    return false;
+                    return InputOutcome::Unchanged;
                 };
                 let ClientFrame::Request { id, request } = frame else {
                     let ClientFrame::Plugin(message) = frame else {
@@ -757,7 +793,7 @@ impl Hub {
                     if runtime.receive_plugin(Some(peer), &message).is_err() {
                         self.disconnect(peer, runtime);
                     }
-                    return false;
+                    return InputOutcome::Unchanged;
                 };
                 let control = if remote { None } else { control };
                 match request {
@@ -798,12 +834,12 @@ impl Hub {
                     }
                     C::SearchTurns(query) => {
                         let token = Uuid::now_v7();
-                        self.lookups.insert(token, (peer, id));
+                        self.history.lookups.insert(token, (peer, id));
                         runtime.enqueue(Effect::Search(token, query));
                     }
                     C::TurnRelations(request) => {
                         let token = Uuid::now_v7();
-                        self.lookups.insert(token, (peer, id));
+                        self.history.lookups.insert(token, (peer, id));
                         runtime.enqueue(Effect::Relations(token, request));
                     }
                     C::SyncHistory(uuid) => {
@@ -811,12 +847,12 @@ impl Hub {
                             app.session_by_uuid(uuid)
                                 .ok_or("Unknown session")
                                 .and_then(|sid| {
-                                    if self.syncing.contains_key(&sid)
+                                    if self.history.syncing.contains_key(&sid)
                                         || app.sessions()[sid.index()].syncing
                                     {
                                         return Err("Session is busy");
                                     }
-                                    self.syncing.insert(sid, (peer, id));
+                                    self.history.syncing.insert(sid, (peer, id));
                                     runtime.enqueue(Effect::Sync(sid));
                                     Ok(())
                                 });
@@ -826,15 +862,16 @@ impl Hub {
                             p.reply(id, Err(reason.into()))
                         }
                     }
-                    C::SubscribeSession { session: uuid, .. } | C::LoadOlder(uuid)
-                        if app.session_by_uuid(uuid).is_some() =>
-                    {
+                    C::SubscribeSession { session: uuid, .. } | C::LoadOlder(uuid) => {
                         let older = matches!(request, C::LoadOlder(_));
                         let Some(sid) = app.session_by_uuid(uuid) else {
-                            return false;
+                            if let Some(p) = self.peers.get_mut(&peer) {
+                                p.reply(id, Err("Unknown session".into()));
+                            }
+                            return InputOutcome::Unchanged;
                         };
                         let Some(p) = self.peers.get_mut(&peer) else {
-                            return false;
+                            return InputOutcome::Unchanged;
                         };
                         let count = p.sessions.entry(uuid).or_default();
                         let s = &app.sessions()[sid.index()];
@@ -854,7 +891,7 @@ impl Hub {
                             load,
                         };
                         pending.start(app, runtime, sid);
-                        if let Some(prev) = self.pending.insert((peer, uuid), pending) {
+                        if let Some(prev) = self.history.pending.insert((peer, uuid), pending) {
                             p.reply(prev.id, Err("Subscription replaced".into()));
                         }
                     }
@@ -879,7 +916,12 @@ impl Hub {
                             | C::SetLink { session, .. } => Some(*session),
                             _ => None,
                         };
-                        let result = self.request(peer, request, app, runtime, agents);
+                        let result = self.request(peer, request, app, runtime, agents).map(
+                            |(reply, change)| {
+                                outcome = change;
+                                (reply, vec![])
+                            },
+                        );
                         if let Some(p) = self.peers.get_mut(&peer) {
                             if result.is_err()
                                 && let Some(s) = edited
@@ -900,7 +942,7 @@ impl Hub {
                 }
             }
         }
-        false
+        outcome
     }
     fn request(
         &mut self,
@@ -909,7 +951,7 @@ impl Hub {
         app: &mut App,
         runtime: &mut Runtime,
         agents: &mut Agents,
-    ) -> Answer {
+    ) -> Result<(R, InputOutcome), String> {
         let session = |uuid| {
             app.session_by_uuid(uuid)
                 .ok_or_else(|| "Unknown session".to_owned())
@@ -925,29 +967,29 @@ impl Hub {
         let effect = match request {
             C::Restart { force, data } => {
                 self.restart = Some((force, data));
-                return ok();
+                return Ok((R::Ok, InputOutcome::Unchanged));
             }
             C::SetFocus { session } => {
                 if runtime.set_peer_focus(peer, session).is_err() {
                     self.disconnect(peer, runtime);
                 }
-                return ok();
+                return Ok((R::Ok, InputOutcome::Unchanged));
             }
             C::UnsubscribeSession(uuid) => {
                 if let Some(p) = self.peers.get_mut(&peer) {
                     p.sessions.remove(&uuid);
                 }
-                return ok();
+                return Ok((R::Ok, InputOutcome::Unchanged));
             }
             C::CachedImages(keys) => {
                 if let Some(p) = self.peers.get_mut(&peer) {
                     services::cached(p, keys)?;
                 }
-                return ok();
+                return Ok((R::Ok, InputOutcome::Unchanged));
             }
             C::Connect(name) => {
                 agents.connect(&name);
-                return ok();
+                return Ok((R::Ok, InputOutcome::Unchanged));
             }
             C::CreateSession {
                 uuid,
@@ -976,13 +1018,16 @@ impl Hub {
                 let (id, effect) = app.create_shared(cwd.0, new, uuid)?;
                 runtime.enqueue(effect);
                 runtime.emit_session(app, id, naive_runtime::SessionEvent::Create);
-                return Ok((R::SessionCreated(app.sessions()[id.index()].uuid), vec![]));
+                return Ok((
+                    R::SessionCreated(app.sessions()[id.index()].uuid),
+                    InputOutcome::Dirty,
+                ));
             }
             C::WindowResult { token, accepted } => {
                 if let Some(request) = self.windows.remove(&(peer, token)) {
                     request.finish(accepted)
                 }
-                return ok();
+                return Ok((R::Ok, InputOutcome::Unchanged));
             }
             C::MarkRead {
                 session: uuid,
@@ -990,6 +1035,9 @@ impl Hub {
             } => {
                 let id = session(uuid)?;
                 let through = through.min(app.sessions()[id.index()].summary.completed_at);
+                if through <= app.sessions()[id.index()].summary.read_at {
+                    return Ok((R::Ok, InputOutcome::Unchanged));
+                }
                 app.workspace_mut().mark_read(id, through);
                 Effect::None
             }
@@ -1027,13 +1075,14 @@ impl Hub {
                 };
                 for (&other, p) in &mut self.peers {
                     if other != peer && p.sessions.contains_key(&uuid) && p.session(uuid, &event) {
-                        self.resets.insert((other, uuid));
+                        self.projection.resets.insert((other, uuid));
                     }
                 }
                 e
             }
             C::Interrupt { session: uuid, run } => {
-                Effect::Agent(Action::Interrupt(active(uuid, run)?))
+                runtime.enqueue(Effect::Agent(Action::Interrupt(active(uuid, run)?)));
+                return Ok((R::Ok, InputOutcome::Unchanged));
             }
             C::RespondRequest {
                 session: uuid,
@@ -1129,7 +1178,7 @@ impl Hub {
             _ => return Err("Invalid workspace request".into()),
         };
         runtime.enqueue(effect);
-        ok()
+        Ok((R::Ok, InputOutcome::Dirty))
     }
 }
 
@@ -1137,14 +1186,26 @@ impl Hub {
 mod tests {
     use super::*;
 
-    #[test]
-    fn submit_queues_a_save_even_while_checkout_is_pending() {
-        let request = C::Submit {
-            session: Uuid::now_v7(),
-            text: "after checkout".into(),
-            origin: None,
-        };
-        assert!(Input::Frame(1, ClientFrame::Request { id: 1, request }, vec![]).mutates());
+    #[tokio::test]
+    async fn daemon_scans_the_stores_shared_reservations() {
+        let dir = tempfile::tempdir().unwrap();
+        let uuid = Uuid::now_v7();
+        let reservation = naive_store::reserve_turn(dir.path(), uuid).unwrap();
+        let (mut local, locks) = crate::storage::LocalWorkspace::open_with_locks(dir.path())
+            .await
+            .unwrap();
+        let mut record = naive_core::Record::new();
+        record.uuid = Some(uuid);
+        local.app.workspace_mut().restore(dir.path().into(), record);
+        let mut hub = Hub::new();
+        hub.projection.locks = Some(locks.unwrap());
+        hub.scan_ownership(&local.app).await;
+        assert!(hub.projection.locked.contains(&uuid));
+        drop(reservation);
+        hub.scan_ownership(&local.app).await;
+        assert!(!hub.has_locked() && !local.app.has_external_locks());
+        drop(local.saves);
+        local.writer.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -1189,6 +1250,91 @@ mod tests {
                 hub.request(1, request, &mut app, &mut config.runtime, &mut agents)
                     .is_err()
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_history_requests_return_session_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let mut runtime = config.runtime;
+        runtime.attach_bridge().unwrap();
+        let (mut agents, _, _) = Agents::local(config.backends, dir.path()).unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        let (out, _wake) = Outbox::new();
+        hub.input(
+            Input::Join(1, 1, out, false),
+            &mut app,
+            &mut runtime,
+            &mut agents,
+            None,
+            None,
+        )
+        .await;
+        let session = Uuid::now_v7();
+        for (id, request) in [
+            (
+                2,
+                C::SubscribeSession {
+                    session,
+                    follow: false,
+                },
+            ),
+            (3, C::LoadOlder(session)),
+        ] {
+            let input = Input::Frame(1, ClientFrame::Request { id, request }, vec![]);
+            assert_eq!(
+                hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
+                    .await,
+                InputOutcome::Unchanged
+            );
+            assert!(hub.peers[&1].out.events().iter().any(|event| {
+                matches!(event, E::Reply {id: found, result: Err(reason)} if *found == id && reason == "Unknown session")
+            }));
+        }
+    }
+
+    #[tokio::test]
+    async fn submit_queues_a_save_even_while_checkout_is_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = naive_runtime::config::Source::Bundled
+            .load_as(naive_runtime::Role::Daemon)
+            .unwrap();
+        let mut runtime = config.runtime;
+        runtime.attach_bridge().unwrap();
+        let (mut agents, _, _) = Agents::local(config.backends, dir.path()).unwrap();
+        let mut hub = Hub::new();
+        let mut app = App::default();
+        let (out, _wake) = Outbox::new();
+        hub.input(
+            Input::Join(1, 1, out, false),
+            &mut app,
+            &mut runtime,
+            &mut agents,
+            None,
+            None,
+        )
+        .await;
+        let mut record = naive_core::Record::new();
+        record.pending = true;
+        let sid = app.workspace_mut().restore(dir.path().into(), record);
+        let session = app.sessions()[sid.index()].uuid;
+        for (id, expected) in [(2, InputOutcome::Dirty), (3, InputOutcome::Unchanged)] {
+            let request = C::Submit {
+                session,
+                text: "after checkout".into(),
+                origin: None,
+            };
+            let input = Input::Frame(1, ClientFrame::Request { id, request }, vec![]);
+            assert_eq!(
+                hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
+                    .await,
+                expected
+            );
+            assert!(app.sessions()[sid.index()].queued());
         }
     }
 
@@ -1245,7 +1391,7 @@ mod tests {
         let mut failed = Msg::StorageFailed;
         hub.before(&app, &mut failed);
         runtime.update(&mut app, failed);
-        assert!(hub.lookups.is_empty());
+        assert!(hub.history.lookups.is_empty());
         let input = Input::Frame(1, ask(9), vec![]);
         hub.input(input, &mut app, &mut runtime, &mut agents, None, None)
             .await;
@@ -1555,7 +1701,7 @@ mod tests {
             checks: VecDeque::new(),
         };
         hub.peers.insert(1, peer);
-        hub.pending.insert(
+        hub.history.pending.insert(
             (1, uuid),
             PendingHistory {
                 id: 7,

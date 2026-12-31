@@ -6,12 +6,14 @@ use std::collections::HashSet;
 use tokio::{task::JoinSet, time::timeout};
 
 const PAGE: usize = 32;
+const READER_IDLE: Duration = Duration::from_secs(30);
 
 type Candidate = (Uuid, String, Backfill);
 type Page = (Vec<HistoricalTurn>, Option<String>);
 type Appended = (Vec<Turn>, usize, i64);
 
 pub enum Work {
+    Locks,
     List,
     Pick(Uuid),
     Align(Candidate, Option<ConversationRef>, Page),
@@ -21,6 +23,7 @@ pub enum Work {
 }
 
 pub enum Event {
+    Locks(naive_store::Locks),
     Listed(Result<Vec<(Uuid, String)>, String>),
     Picked(Option<Candidate>),
     Unsupported(String),
@@ -32,9 +35,26 @@ pub enum Event {
     Finished(SessionId, Result<Appended, String>),
 }
 
+impl LocalWorkspace {
+    pub async fn open_with_locks(dir: &Path) -> io::Result<(Self, Option<naive_store::Locks>)> {
+        let mut local = open(dir).await?;
+        if !local.app.has_external_locks() {
+            return Ok((local, None));
+        }
+        local.saves.push(Job::Import(Box::new(Work::Locks)));
+        if let Some(SyncEvent::Import(event)) = local.synced.recv().await
+            && let Event::Locks(locks) = *event
+        {
+            return Ok((local, Some(locks)));
+        }
+        Err(io::Error::other("Missing workspace lock handle"))
+    }
+}
+
 impl Work {
     pub async fn run(self, store: &mut Store) -> Event {
         match self {
+            Self::Locks => Event::Locks(store.locks()),
             Self::List => Event::Listed(store.incomplete().await.map_err(|e| e.to_string())),
             Self::Pick(uuid) => match store.backfill_state(uuid).await {
                 Ok(state) => Event::Picked(state.map(|(raw, b)| (uuid, raw, b))),
@@ -160,7 +180,9 @@ impl Reader {
 pub struct Imports {
     providers: Vec<Provider>,
     unsupported: HashSet<String>,
-    tasks: JoinSet<Event>,
+    reader: Option<(Reader, tokio::time::Instant)>,
+    closing: JoinSet<()>,
+    tasks: JoinSet<(Event, Option<Reader>)>,
     requests: HashMap<tokio::task::Id, Option<SessionId>>,
     stop: watch::Sender<()>,
 }
@@ -180,6 +202,8 @@ impl Imports {
         Self {
             providers,
             unsupported: HashSet::new(),
+            reader: None,
+            closing: JoinSet::new(),
             tasks: JoinSet::new(),
             requests: HashMap::new(),
             stop: watch::channel(()).0,
@@ -191,18 +215,58 @@ impl Imports {
         self.tasks.is_empty() && self.requests.is_empty()
     }
 
+    fn reader(&mut self) -> Reader {
+        if let Some((reader, deadline)) = self.reader.take() {
+            if deadline > tokio::time::Instant::now() && reader.events.is_empty() {
+                return reader;
+            }
+            self.closing.spawn(reader.close());
+        }
+        Reader::new(self.providers.clone())
+    }
+
+    fn recycle(&mut self, reader: Reader) {
+        if let Some((previous, _)) = self
+            .reader
+            .replace((reader, tokio::time::Instant::now() + READER_IDLE))
+        {
+            self.closing.spawn(previous.close());
+        }
+    }
+
+    fn expire(&mut self) {
+        if let Some((reader, _)) = self.reader.take() {
+            self.closing.spawn(reader.close());
+        }
+    }
+
     pub async fn close(&mut self) {
         self.stop.send_replace(());
-        while self.tasks.join_next().await.is_some() {}
+        self.expire();
+        while let Some(result) = self.tasks.join_next().await {
+            if let Ok((_, Some(reader))) = result {
+                self.closing.spawn(reader.close());
+            }
+        }
+        while self.closing.join_next().await.is_some() {}
         self.requests.clear();
     }
 
     pub async fn next(&mut self) -> Event {
-        let Some(result) = self.tasks.join_next_with_id().await else {
-            return std::future::pending().await;
+        let result = loop {
+            let deadline = self.reader.as_ref().map(|(_, deadline)| *deadline);
+            tokio::select! {
+                Some(result) = self.tasks.join_next_with_id(), if !self.tasks.is_empty() => break result,
+                _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => self.expire(),
+                _ = self.closing.join_next(), if !self.closing.is_empty() => {},
+                else => return std::future::pending().await,
+            }
         };
         match result {
-            Ok((id, event)) => {
+            Ok((id, (event, reader))) => {
+                if let Some(reader) = reader {
+                    self.recycle(reader);
+                }
                 self.requests.remove(&id);
                 event
             }
@@ -272,6 +336,7 @@ impl Imports {
                 && !self.unsupported.contains(provider)
         };
         match event {
+            Event::Locks(_) => return None,
             Event::Unsupported(provider) => {
                 self.unsupported.insert(provider);
                 return Some(Msg::Backfilled(Ok(false)));
@@ -306,19 +371,22 @@ impl Imports {
                 }
                 let provider = conversation.provider.clone();
                 let head = cursor.is_none().then(|| conversation.clone());
-                let mut reader = Reader::new(self.providers.clone());
+                let mut reader = self.reader();
                 let mut stop = self.stop.subscribe();
                 let task = self.tasks.spawn(async move {
                     let result = tokio::select! {
                         result=reader.page(action)=>result,
                         _=stop.changed()=>Err("History import cancelled".into()),
                     };
-                    reader.close().await;
-                    match result {
+                    let event = match result {
+                        Ok(Some(page)) => {
+                            return (Event::Read(candidate, head, Ok(page)), Some(reader));
+                        }
                         Ok(None) => Event::Unsupported(provider),
-                        Ok(Some(page)) => Event::Read(candidate, head, Ok(page)),
                         Err(reason) => Event::Read(candidate, head, Err(reason)),
-                    }
+                    };
+                    reader.close().await;
+                    (event, None)
                 });
                 self.requests.insert(task.id(), None);
             }
@@ -339,15 +407,20 @@ impl Imports {
             Event::Saved(result) => return Some(Msg::Backfilled(result)),
             Event::Started(id, Ok(tail)) => {
                 let directory = app.sessions()[id.index()].directory.clone();
-                let mut reader = Reader::new(self.providers.clone());
+                let mut reader = self.reader();
                 let mut stop = self.stop.subscribe();
                 let task = self.tasks.spawn(async move {
                     let result = tokio::select! {
                         result=reader.fetch(id,directory,&tail)=>result,
                         _=stop.changed()=>Err("History sync cancelled".into()),
                     };
-                    reader.close().await;
-                    Event::Fetched(id, tail, result)
+                    let reader = if result.is_ok() {
+                        Some(reader)
+                    } else {
+                        reader.close().await;
+                        None
+                    };
+                    (Event::Fetched(id, tail, result), reader)
                 });
                 self.requests.insert(task.id(), Some(id));
             }
@@ -372,6 +445,76 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn history_pages_reuse_a_worker_until_expiry_or_close() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("sample.lua"),
+            r#"
+            return { capabilities = { history = true }, connect = function()
+                local pages = 0
+                return { submit = function() end, history = function(_, done)
+                    pages = pages + 1
+                    done({}, nil, tostring(pages))
+                end }
+            end }
+        "#,
+        )
+        .unwrap();
+        let provider = serde_json::from_value(serde_json::json!({
+            "name":"sample","module":"sample","path":dir.path().join("?.lua"),"dirs":[],"flags":{}
+        }))
+        .unwrap();
+        let mut imports = Imports::new(vec![provider]);
+        let LocalWorkspace {
+            mut app,
+            saves,
+            writer,
+            ..
+        } = open(dir.path()).await.unwrap();
+        let mut record = naive_core::Record::new();
+        record.conversation = Some(ConversationRef {
+            provider: "sample".into(),
+            native_id: "thread".into(),
+        });
+        let session = app.workspace_mut().restore(dir.path().into(), record);
+        let uuid = app.sessions()[session.index()].uuid;
+        for expected in ["1", "2", "1"] {
+            let backfill = Backfill {
+                cursor: HistoryCursor::default(),
+                next: 0,
+                native: vec![],
+            };
+            let event = Event::Picked(Some((uuid, String::new(), backfill)));
+            assert!(
+                imports
+                    .handle(&mut app, &saves, &Loads::default(), event)
+                    .is_none()
+            );
+            let Event::Read(_, _, Ok((_, cursor))) =
+                timeout(Duration::from_secs(5), imports.next())
+                    .await
+                    .unwrap()
+            else {
+                panic!("missing history page");
+            };
+            assert_eq!(cursor.as_deref(), Some(expected));
+            if expected == "2" {
+                imports.reader.as_mut().unwrap().1 = tokio::time::Instant::now();
+                assert!(
+                    timeout(Duration::from_millis(50), imports.next())
+                        .await
+                        .is_err()
+                );
+                assert!(imports.reader.is_none());
+            }
+        }
+        imports.close().await;
+        drop(saves);
+        writer.await.unwrap().unwrap();
+        assert!(imports.reader.is_none() && imports.closing.is_empty() && imports.tasks_idle());
+    }
+
+    #[tokio::test]
     async fn failed_reader_is_reported_without_stopping_the_workspace() {
         let mut imports = Imports::new(vec![]);
         let task = imports.tasks.spawn(async { panic!("broken reader") });
@@ -384,7 +527,7 @@ mod tests {
         let mut stop = imports.stop.subscribe();
         imports.tasks.spawn(async move {
             stop.changed().await.unwrap();
-            Event::Saved(Ok(false))
+            (Event::Saved(Ok(false)), None)
         });
         imports.close().await;
         assert!(imports.tasks_idle());
