@@ -492,7 +492,7 @@ async fn send_reply(
         checks.check(out, &mut reply.images).await?;
     }
     for key in reply.images {
-        if let Some(image) = naive_backend::export_image(&key) {
+        if let Some(image) = naive_media::export_image(&key) {
             wire::send(out, &Reply::Image(Box::new(image.header))).await?;
             out.write_all(image.png.as_bytes()).await?;
             if let Some(source) = image.source {
@@ -751,7 +751,7 @@ mod tests {
                 let Reply::Image(header) = next(&mut client).await else {
                     panic!("missing image")
                 };
-                naive_backend::receive_image(*header, &mut client)
+                naive_media::receive_image(*header, &mut client)
                     .await
                     .unwrap();
             }

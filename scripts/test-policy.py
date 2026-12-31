@@ -118,19 +118,26 @@ require("naive.ui")
             self.assertFalse(problems("plugin.lua", code))
 
     def test_crate_boundaries(self):
-        def graph(kind):
+        def graph(source, target, kind):
             return [
                 {
-                    "name": "naive-tui",
-                    "manifest_path": "tui",
-                    "dependencies": [{"name": "naive-runtime", "rename": "alias", "kind": kind}],
+                    "name": source,
+                    "manifest_path": source,
+                    "dependencies": [{"name": target, "rename": "alias", "kind": kind}],
                 },
-                {"name": "naive-runtime", "manifest_path": "runtime", "dependencies": []},
+                {"name": target, "manifest_path": target, "dependencies": []},
             ]
 
-        self.assertFalse(list(policy["check_graph"](graph("dev"))))
-        for kind in (None, "build"):
-            self.assertTrue(list(policy["check_graph"](graph(kind))))
+        for kind in (None, "build", "dev"):
+            for source, target in (
+                ("naive-tui", "naive-runtime"),
+                ("naive-cli", "naive-ui"),
+                ("naive-vt", "naive-tui"),
+                ("naive-media", "naive-backend"),
+                ("naive-lua", "naive-runtime"),
+                ("naive-process", "naive-backend"),
+            ):
+                self.assertTrue(list(policy["check_graph"](graph(source, target, kind))))
 
         store_graph = lambda target: [
             {

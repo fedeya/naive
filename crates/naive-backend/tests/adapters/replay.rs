@@ -1,6 +1,6 @@
 //! Drive the bundled module through the same connection API as a live worker.
+use super::connect as open;
 use super::{Output, Protocol as Connection};
-use crate::Provider;
 use naive_core::{
     Action, AgentEvent, Change, ConversationRef, Outcome, Record, RunId, SessionId, Status,
     Workspace,
@@ -20,13 +20,12 @@ impl Default for Protocol {
 
 impl Protocol {
     fn with_suggestions(enabled: bool) -> Self {
-        let mut conn = Connection::new(&Provider {
-            name: "codex".into(),
-            flags: [("prompt_suggestions".into(), enabled)].into(),
-            module: "naive.backends.codex".into(),
-            path: String::new(),
-            dirs: Vec::new(),
-        })
+        let mut conn = open(
+            "codex",
+            "naive.backends.codex".into(),
+            String::new(),
+            [("prompt_suggestions".into(), enabled)].into(),
+        )
         .unwrap();
         assert!(!conn.ready());
         assert!(
@@ -53,13 +52,13 @@ impl Protocol {
 fn worker_uuid_produces_unique_v7_identifiers_across_vms() {
     let first = Protocol::default()
         .0
-        .lua
+        .lua()
         .load("return naive.uuid(), naive.uuid()")
         .eval::<(String, String)>()
         .unwrap();
     let second = Protocol::default()
         .0
-        .lua
+        .lua()
         .load("return naive.uuid()")
         .eval::<String>()
         .unwrap();
@@ -186,7 +185,7 @@ fn setup_delivers_boolean_flags_to_plugins_before_initialization() {
     .unwrap();
     let lua = mlua::Lua::new();
     lua.load("naive = { g = {} }").exec().unwrap();
-    crate::Registry::install(&lua).unwrap();
+    naive_backend::Registry::install(&lua).unwrap();
     lua.globals()
         .get::<mlua::Table>("package")
         .unwrap()
@@ -201,18 +200,19 @@ fn setup_delivers_boolean_flags_to_plugins_before_initialization() {
     )
     .exec()
     .unwrap();
-    let registry = crate::Registry::finish(&lua, true).unwrap();
+    let registry = naive_backend::Registry::finish(&lua, true).unwrap();
     assert_eq!(
         registry.options["demo"].values,
         [("model".into(), "small".into())].into()
     );
     assert!(!registry.options.contains_key("codex"));
     assert!(
-        Connection::new(registry.get("demo").unwrap())
+        Connection::tracked(registry.get("demo").unwrap(), Default::default())
             .unwrap()
             .ready()
     );
-    let mut codex = Connection::new(registry.get("codex").unwrap()).unwrap();
+    let mut codex =
+        Connection::tracked(registry.get("codex").unwrap(), Default::default()).unwrap();
     assert!(matches!(&codex.drain()[..], [Output::Send(req)]
         if req["params"]["capabilities"]["experimentalApi"] == true));
 }
@@ -253,7 +253,7 @@ fn replay_interleaved_projects_interrupt_and_followup() {
     let mut chunks = String::new();
     let mut interrupt_sent = false;
     let mut continued = false;
-    for line in include_str!("../tests/fixtures/two-projects.jsonl").lines() {
+    for line in include_str!("../fixtures/two-projects.jsonl").lines() {
         let msg: Value = serde_json::from_str(line).unwrap();
         for out in p.receive(msg) {
             match out {
@@ -319,7 +319,7 @@ fn replay_interleaved_projects_interrupt_and_followup() {
         ws.get(b).unwrap().latest().unwrap().status,
         Status::Finished(Outcome::Interrupted)
     );
-    assert!(p.0.runs.is_empty());
+    assert!(!p.0.has_runs());
 }
 
 fn starting() -> (Protocol, RunId) {
@@ -815,7 +815,7 @@ fn failed_start_does_not_acknowledge_or_retry() {
     assert!(
         matches!(&out[..],[Output::Event(AgentEvent::Turn{change:Change::Finished(Outcome::Failed(reason)),..})] if reason=="login required")
     );
-    assert!(p.0.runs.is_empty());
+    assert!(!p.0.has_runs());
 }
 
 fn restored() -> (Workspace, SessionId, Protocol) {
@@ -975,7 +975,7 @@ fn paged_history_is_read_before_resuming_and_sending() {
         Status::Finished(Outcome::Interrupted)
     );
     assert_eq!(saved.draft, "saved draft");
-    assert!(p.0.runs.is_empty());
+    assert!(!p.0.has_runs());
     let (run, resume) = submit(&mut ws, session, &mut p);
     assert_eq!(run.index, 2);
     assert_eq!(resume["method"], "thread/resume");
@@ -1023,7 +1023,7 @@ fn missing_or_mismatched_thread_never_starts_a_replacement_or_sends_the_prompt()
         let s = ws.get(session).unwrap();
         assert_eq!(s.draft, "saved draft");
         assert_eq!(s.meta.conversation.as_ref().unwrap().native_id, "native");
-        assert!(p.0.runs.is_empty());
+        assert!(!p.0.has_runs());
     }
 }
 
@@ -1054,13 +1054,12 @@ fn local_adapter(source: &str) -> (Protocol, RunId, Vec<Output>) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("example.lua"), source).unwrap();
     let mut protocol = Protocol(
-        Connection::new(&Provider {
-            name: "example".into(),
-            flags: Default::default(),
-            module: "example".into(),
-            path: dir.path().join("?.lua").to_str().unwrap().into(),
-            dirs: Vec::new(),
-        })
+        open(
+            "example",
+            "example".into(),
+            dir.path().join("?.lua").to_str().unwrap().into(),
+            Default::default(),
+        )
         .unwrap(),
     );
     let mut ws = Workspace::default();
@@ -1766,7 +1765,7 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
         .save_with_format(&path, image::ImageFormat::Png)
         .unwrap();
     let p = Protocol::default();
-    let lua = &p.0.lua;
+    let lua = p.0.lua();
     lua.load(
         r#"
         local system = naive.system
@@ -1824,7 +1823,7 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
 #[test]
 fn worker_system_captures_binary_output_and_reports_missing_programs() {
     let p = Protocol::default();
-    p.0.lua
+    p.0.lua()
         .load(
             r#"
         local result = naive.system({"printf", [[\000\377]]})
@@ -1850,7 +1849,7 @@ fn worker_stat_reports_file_and_directory_metadata() {
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
         .unwrap();
     let p = Protocol::default();
-    let lua = &p.0.lua;
+    let lua = p.0.lua();
     lua.globals()
         .set("root", dir.path().to_str().unwrap())
         .unwrap();

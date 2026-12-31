@@ -1,19 +1,11 @@
 //! Backend modules run in their own Lua states. Only module names, paths and
 //! ordinary Rust messages cross the boundary with the configuration VM.
-mod fs;
 mod process;
 mod protocol;
-pub mod runtimepath;
-mod thumbnail;
 mod transport;
 
-pub use fs::fs_api;
-pub use process::file_stdin;
+use naive_lua::{fs_api, json_api, runtimepath};
 pub use protocol::InMemory;
-pub use thumbnail::{
-    Graphic, ImageHeader, OriginalImage, decode_image, export_image, graphic, image_cached,
-    markdown_links, original_image, receive_image, restore_image, reuse_image,
-};
 pub use transport::{Event, Host, failure};
 
 use std::{
@@ -21,7 +13,7 @@ use std::{
     path::PathBuf,
 };
 
-use mlua::{Lua, LuaSerdeExt, Result, Table, Value};
+use mlua::{Lua, Result, Table, Value};
 use naive_core::OptionDefaults;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -230,10 +222,22 @@ impl From<Vec<Provider>> for Registry {
     }
 }
 
+pub struct Metadata {
+    pub program: Option<String>,
+    pub replacements: BTreeMap<String, runtimepath::Replacement>,
+}
+
 impl Provider {
     /// Read the module declaration without opening a connection or starting a child.
-    pub fn program(&self) -> Result<Option<String>> {
-        let (_lua, module) = self.load()?;
+    pub fn metadata(&self) -> Result<Metadata> {
+        let (lua, module) = self.load()?;
+        Ok(Metadata {
+            program: Self::program(&module)?,
+            replacements: runtimepath::replacements(&lua)?,
+        })
+    }
+
+    fn program(module: &Table) -> Result<Option<String>> {
         module.get::<mlua::Function>("connect")?;
         if let Some(program) = module.get::<Option<String>>("program")? {
             return Ok(Some(program));
@@ -247,12 +251,6 @@ impl Provider {
                     .ok_or_else(|| mlua::Error::runtime("Empty backend command"))
             })
             .transpose()
-    }
-
-    /// Bundled backend modules that a file in the runtimepath replaces.
-    pub fn replacements(&self) -> Result<BTreeMap<String, runtimepath::Replacement>> {
-        let (lua, _) = self.load()?;
-        runtimepath::replacements(&lua)
     }
 
     fn load(&self) -> Result<(Lua, Table)> {
@@ -279,10 +277,10 @@ impl Provider {
             "uuid",
             lua.create_function(|_, ()| Ok(naive_core::Uuid::now_v7().to_string()))?,
         )?;
-        api.set("thumbnail", lua.create_function(thumbnail::thumbnail)?)?;
+        api.set("thumbnail", lua.create_function(naive_media::thumbnail)?)?;
         api.set(
             "markdown_links",
-            lua.create_function(thumbnail::markdown_links)?,
+            lua.create_function(naive_lua::markdown_links)?,
         )?;
         api.set("version", env!("CARGO_PKG_VERSION"))?;
         lua.globals().set("naive", &api)?;
@@ -294,54 +292,28 @@ impl Provider {
     }
 }
 
-/// Materialize any lazy proxy tables before serde walks raw table entries.
-fn materialize(value: &Value, depth: u8) -> Result<()> {
-    if depth > 32 {
-        return Ok(());
+#[doc(hidden)]
+pub mod test_support {
+    pub use crate::protocol::{Output, Protocol, TimerRequest, message_data};
+    pub mod process {
+        pub use crate::process::{Event, Exit, Request, Spec};
     }
-    let Value::Table(table) = value else {
-        return Ok(());
-    };
-    if let Some(meta) = table.metatable()
-        && let Some(expand) = meta.raw_get::<Option<mlua::Function>>("__materialize")?
-    {
-        expand.call::<()>(table)?;
+    use super::{BTreeMap, Provider};
+    pub fn connect(
+        name: &str,
+        module: String,
+        path: String,
+        flags: BTreeMap<String, bool>,
+    ) -> mlua::Result<Protocol> {
+        Protocol::tracked(
+            &Provider {
+                name: name.into(),
+                module,
+                path,
+                dirs: Vec::new(),
+                flags,
+            },
+            Default::default(),
+        )
     }
-    for pair in table.pairs::<Value, Value>() {
-        let (_, entry) = pair?;
-        if entry.is_table() {
-            materialize(&entry, depth + 1)?;
-        }
-    }
-    Ok(())
-}
-
-/// Shared JSON conversion for worker and controller scripts.
-pub fn json_api(lua: &Lua) -> Result<Table> {
-    let json = lua.create_table()?;
-    json.set("null", lua.null())?;
-    json.set(
-        "encode",
-        lua.create_function(|lua, value: Value| {
-            materialize(&value, 0)?;
-            let value: serde_json::Value = lua.from_value(value)?;
-            Ok(value.to_string())
-        })?,
-    )?;
-    json.set(
-        "decode",
-        lua.create_function(|lua, text: mlua::LuaString| {
-            match serde_json::from_slice::<serde_json::Value>(&text.as_bytes()) {
-                Ok(value) => Ok((lua.to_value(&value)?, None)),
-                Err(error) => Ok((Value::Nil, Some(error.to_string()))),
-            }
-        })?,
-    )?;
-    json.set(
-        "is_array",
-        lua.create_function(|lua, value: Value| {
-            Ok(value.as_table().and_then(|v| v.metatable()) == Some(lua.array_metatable()))
-        })?,
-    )?;
-    Ok(json)
 }

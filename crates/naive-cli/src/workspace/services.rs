@@ -6,7 +6,7 @@ pub(crate) fn collect_graphics(value: &Value, keys: &mut Vec<String>) {
         Value::Object(map) => {
             if let Some(Value::String(key)) = map.get("graphic")
                 && !keys.contains(key)
-                && naive_backend::graphic(key).is_some()
+                && naive_media::graphic(key).is_some()
             {
                 keys.push(key.clone());
             }
@@ -78,7 +78,7 @@ pub(super) fn cached(peer: &mut Peer, keys: Vec<String>) -> Result<(), String> {
     let offered = peer.checks.pop_front().ok_or("Unexpected cache response")?;
     for key in offered {
         if !keys.contains(&key)
-            && let Some(image) = naive_backend::export_image(&key)
+            && let Some(image) = naive_media::export_image(&key)
         {
             let mut bytes = Vec::with_capacity(
                 image.png.len() + image.source.as_ref().map_or(0, |source| source.len()),

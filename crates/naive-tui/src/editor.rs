@@ -1,7 +1,7 @@
 //! Terminal-only cursor and line editing state. Session text lives in the workspace.
 use std::collections::HashMap;
 mod vim;
-use vim::Vim;
+pub use vim::Vim;
 
 use crossterm::event::Event;
 use naive_client::{App, Command, Float, FloatId, InputBuffer, Mode, PanelId, SessionId};

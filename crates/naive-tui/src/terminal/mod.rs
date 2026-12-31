@@ -14,14 +14,16 @@ use std::{
 
 use crossterm::{cursor::SetCursorStyle, event::Event};
 use ghostty_vt::{
-    Event as VtEvent, Terminal as Emulator, TerminalOptions, focus,
+    Terminal as Emulator, focus,
     screen::Screen,
-    snapshot,
     style::RgbColor,
-    terminal::{ClipboardWritePolicy, ColorScheme, CursorStyle, Mode, ScrollViewport},
+    terminal::{ColorScheme, Mode, ScrollViewport},
 };
 use naive_client::{TerminalAlert, TerminalScroll, TerminalSpec};
 use naive_pty::{PtyEvent, PtyHost, PtySize, PtySpec};
+#[cfg(test)]
+use naive_vt::Responder;
+use naive_vt::{ALERTS, cell, color_scheme, drain, emulator, limit_alerts, restore};
 use ratatui::{
     Frame,
     layout::{Position, Rect, Size},
@@ -31,16 +33,19 @@ use tokio::sync::mpsc;
 
 use crate::decoration::Decorated;
 
+#[derive(Default)]
+pub struct SharedTitle {
+    pub(super) process: Option<String>,
+    pub(super) detached_osc: String,
+}
+
 pub struct TerminalOutput {
     pub(super) id: u64,
     pub(super) bytes: Vec<u8>,
 }
 
 const HOLD: Duration = Duration::from_secs(1);
-const BELL: Duration = Duration::from_millis(250);
 const FRAME: Duration = Duration::from_millis(7);
-const ALERTS: usize = 8;
-
 /// Synchronized output. A program that starts a frame wants the previous one
 /// to stay on screen until the new one is complete.
 struct Hold {
@@ -87,109 +92,7 @@ impl Endpoint {
         }
     }
 }
-fn color_scheme(bg: Option<RgbColor>) -> Option<ColorScheme> {
-    bg.map(|RgbColor { r, g, b }| {
-        let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
-        if light > 127_500 {
-            ColorScheme::Light
-        } else {
-            ColorScheme::Dark
-        }
-    })
-}
-
-pub struct Responder(Emulator, Option<ColorScheme>, Option<Instant>);
-impl Responder {
-    pub fn new(size: PtySize) -> io::Result<Self> {
-        let mut term = emulator(size).map_err(io::Error::other)?;
-        term.set_continuation_max_bytes(64 << 20)
-            .map_err(io::Error::other)?;
-        Ok(Self(term, None, None))
-    }
-    pub fn colors(&mut self, fg: Option<[u8; 3]>, bg: Option<[u8; 3]>) -> io::Result<Vec<u8>> {
-        let rgb = |[r, g, b]: [u8; 3]| RgbColor { r, g, b };
-        let bg = bg.map(rgb);
-        self.0
-            .set_default_fg_color(fg.map(rgb))
-            .map_err(io::Error::other)?
-            .set_default_bg_color(bg)
-            .map_err(io::Error::other)?;
-        let scheme = color_scheme(bg);
-        let mut bytes = [0; 16];
-        if self.1 != scheme {
-            self.1 = scheme;
-            self.0.set_color_scheme(scheme);
-            if let Some(scheme) = scheme
-                && self.0.mode(Mode::COLOR_SCHEME_REPORT).unwrap_or(false)
-                && let Ok(n) = scheme.encode_report(&mut bytes)
-            {
-                return Ok(bytes[..n].to_vec());
-            }
-        }
-        Ok(vec![])
-    }
-    pub fn process(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<TerminalAlert>) {
-        self.0.vt_write(bytes);
-        let (reply, mut alerts) = drain(&mut self.0);
-        limit_alerts(&mut alerts, &mut self.2);
-        (reply, alerts)
-    }
-    pub fn resize(&mut self, size: PtySize) {
-        let (w, h) = cell(size);
-        let _ = self.0.resize(size.cols, size.rows, w, h);
-        if w > 0 && h > 0 {
-            let _ = images::enable(&mut self.0);
-        }
-    }
-    pub fn snapshot(&self, limit: usize) -> io::Result<Vec<u8>> {
-        self.checkpoint(limit).map_err(io::Error::other)
-    }
-
-    fn checkpoint(&self, limit: usize) -> ghostty_vt::error::Result<Vec<u8>> {
-        use ghostty_vt::error::Error;
-        let mut output = Checkpoint {
-            bytes: Vec::new(),
-            limit,
-        };
-        match snapshot::encode_to(&self.0, &mut output) {
-            Ok(()) => return Ok(output.bytes),
-            Err(Error::IoError) => {}
-            Err(Error::LimitExceeded | Error::InvalidValue) => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        }
-        let mut decoder = snapshot::Decoder::from_slice(&output.bytes);
-        decoder.set_retain_continuation(true)?;
-        let Ok(term) = decoder.ready() else {
-            return Ok(Vec::new());
-        };
-        term.set_kitty_image_storage_limit(0)?;
-        let compact = snapshot::encode(term)?;
-        if compact.len() <= limit {
-            Ok(compact.to_vec())
-        } else {
-            Ok(Vec::new())
-        }
-    }
-}
-
-struct Checkpoint {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-
-impl io::Write for Checkpoint {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let n = bytes.len().min(self.limit - self.bytes.len());
-        self.bytes.extend_from_slice(&bytes[..n]);
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-pub(super) struct Terminal {
+pub struct Terminal {
     pty: Rc<Endpoint>,
     pub(super) screen_read: bool,
     proposed: Option<PtySize>,
@@ -215,7 +118,7 @@ fn size(area: Size) -> PtySize {
 }
 
 /// Programs size their images from the pixels, so those follow the cells.
-pub(super) fn content_size(area: Size, bar: bool, cell: Option<(u16, u16)>) -> PtySize {
+pub fn content_size(area: Size, bar: bool, cell: Option<(u16, u16)>) -> PtySize {
     let rows = area.height.saturating_sub(u16::from(bar)).max(1);
     let cols = area.width.max(1);
     let (width, height) = cell.unwrap_or_default();
@@ -227,56 +130,8 @@ pub(super) fn content_size(area: Size, bar: bool, cell: Option<(u16, u16)>) -> P
     }
 }
 
-fn cell(size: PtySize) -> (u32, u32) {
-    let cell = |pixels: u16, cells: u16| u32::from(pixels / cells.max(1));
-    (
-        cell(size.pixel_width, size.cols),
-        cell(size.pixel_height, size.rows),
-    )
-}
-
-fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
-    let mut term = Emulator::new(TerminalOptions {
-        cols: size.cols,
-        rows: size.rows,
-        ..Default::default()
-    })?;
-    let (width, height) = cell(size);
-    if width > 0 && height > 0 {
-        term.resize(size.cols, size.rows, width, height)?;
-    }
-    configure(&mut term, size)?;
-    Ok(term)
-}
-
-fn restore(size: PtySize, bytes: &[u8]) -> ghostty_vt::error::Result<Emulator> {
-    if bytes.is_empty() {
-        return emulator(size);
-    }
-    let mut term = snapshot::Decoder::from_slice(bytes).decode()?;
-    configure(&mut term, size)?;
-    Ok(term)
-}
-
-fn configure(term: &mut Emulator, size: PtySize) -> ghostty_vt::error::Result<()> {
-    term.set_scrollback_max_lines(Some(2000))?;
-    term.set_kitty_image_from_file_allowed(false)?
-        .set_kitty_image_temp_file_dir(None)?
-        .set_kitty_image_from_shared_mem_allowed(false)?;
-    term.set_clipboard_write_policy(ClipboardWritePolicy::Deny);
-    term.set_size_reports(false);
-    term.set_default_cursor_style(Some(CursorStyle::BlockHollow))?;
-    let (width, height) = cell(size);
-    if width > 0 && height > 0 {
-        images::configure(term)?;
-    } else {
-        term.set_kitty_image_storage_limit(0)?;
-    }
-    Ok(())
-}
-
 impl Terminal {
-    pub(super) fn shared(
+    pub fn shared(
         id: u64,
         size: PtySize,
         tx: mpsc::UnboundedSender<TerminalCommand>,
@@ -567,7 +422,7 @@ impl Terminal {
             .resize(size.cols, size.rows, width, height)
             .map_err(io::Error::other)?;
         if width > 0 && height > 0 {
-            images::enable(&mut self.emulator).map_err(io::Error::other)?;
+            naive_vt::images::enable(&mut self.emulator).map_err(io::Error::other)?;
         }
         self.size = size;
         self.hold.borrow_mut().dirty = true;
@@ -575,7 +430,7 @@ impl Terminal {
         Ok(())
     }
 
-    pub fn draw(
+    pub(super) fn draw(
         &mut self,
         frame: &mut Frame,
         area: Rect,
@@ -713,40 +568,6 @@ fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
     Ok(hold)
 }
 
-fn limit_alerts(alerts: &mut Vec<TerminalAlert>, last_bell: &mut Option<Instant>) {
-    alerts.retain(|alert| {
-        if *alert != TerminalAlert::Bell {
-            return true;
-        }
-        if last_bell.is_some_and(|at| at.elapsed() < BELL) {
-            return false;
-        }
-        *last_bell = Some(Instant::now());
-        true
-    });
-    alerts.truncate(ALERTS);
-}
-
-fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
-    const CLIPBOARD: &[u8] = b"\x1bP1+r4D73=";
-    let mut bytes = Vec::new();
-    let mut alerts = Vec::new();
-    for event in term.events() {
-        match event {
-            VtEvent::PtyWrite(reply) if reply.starts_with(CLIPBOARD) => {
-                bytes.extend_from_slice(b"\x1bP0+r4D73\x1b\\");
-            }
-            VtEvent::PtyWrite(mut reply) => bytes.append(&mut reply),
-            VtEvent::Bell => alerts.push(TerminalAlert::Bell),
-            VtEvent::DesktopNotification { title, body } => {
-                alerts.push(TerminalAlert::Notification { title, body });
-            }
-            _ => {}
-        }
-    }
-    (bytes, alerts)
-}
-
 pub(super) use input::Action;
 
 #[cfg(test)]
@@ -785,7 +606,7 @@ mod tests {
         for i in 0..100 {
             responder.process(format!("record-{i:02}\r\n").as_bytes());
         }
-        let shell = text(&responder.0);
+        let shell = text(responder.emulator());
         assert!(shell.contains("record-00") && shell.contains("record-99"));
         responder.process(b"\x1b[?1049h\x1b[Heditor");
         let mut viewer = reattach(&responder, grid, 64 << 20);
@@ -827,7 +648,7 @@ mod tests {
         viewer.process(b"\x1b[?1049l", true);
         assert_eq!(
             viewer.emulator.kitty_image_storage_limit().unwrap(),
-            images::STORAGE
+            naive_vt::images::STORAGE
         );
         assert!(!viewer.emulator.is_kitty_image_from_file_allowed().unwrap());
         assert!(
@@ -917,14 +738,16 @@ mod tests {
             responder.process(format!("record-{i:02}\r\n").as_bytes());
         }
         let viewer = reattach(&responder, grid, 64 << 20).emulator;
-        assert_eq!(text(&viewer), text(&responder.0));
+        assert_eq!(text(&viewer), text(responder.emulator()));
         let limited = responder.snapshot(16 << 10).unwrap();
         assert!(limited.len() <= 16 << 10);
         let (tx, _) = mpsc::unbounded_channel();
         let viewer = Terminal::shared(1, grid, tx, &limited).unwrap().emulator;
-        assert!(viewer.scrollback_rows().unwrap() < responder.0.scrollback_rows().unwrap());
+        assert!(
+            viewer.scrollback_rows().unwrap() < responder.emulator().scrollback_rows().unwrap()
+        );
         assert!(viewer.scrollback_rows().unwrap() > 0);
-        assert!(text(&responder.0).ends_with(&text(&viewer)));
+        assert!(text(responder.emulator()).ends_with(&text(&viewer)));
         assert_eq!(viewer.cursor_y().unwrap(), 4);
     }
 
@@ -1121,9 +944,15 @@ mod tests {
             (term.emulator.kitty_image_storage_limit().unwrap(), pixels)
         };
         assert_eq!(limit(None, 12), (0, (0, 0)));
-        assert_eq!(limit(Some((8, 16)), 12), (images::STORAGE, (96, 96)));
-        assert_eq!(limit(Some((10, 20)), 12), (images::STORAGE, (120, 120)));
-        assert_eq!(limit(None, 14), (images::STORAGE, (140, 140)));
+        assert_eq!(
+            limit(Some((8, 16)), 12),
+            (naive_vt::images::STORAGE, (96, 96))
+        );
+        assert_eq!(
+            limit(Some((10, 20)), 12),
+            (naive_vt::images::STORAGE, (120, 120))
+        );
+        assert_eq!(limit(None, 14), (naive_vt::images::STORAGE, (140, 140)));
     }
 
     fn text(term: &Emulator) -> String {

@@ -48,7 +48,7 @@ async fn fill_uses_the_rendered_height_and_stops_when_full() {
     let mut ui = Source::Bundled.load().unwrap().runtime;
     let (_tx, rx) = mpsc::channel(1);
     let mut tui = crate::Tui::new(rx);
-    tui.screen.attach(
+    tui.attach_view(
         1,
         crate::View {
             size: Size::new(100, 30),
@@ -70,7 +70,7 @@ async fn fill_uses_the_rendered_height_and_stops_when_full() {
     assert_eq!(cursor.as_deref(), Some("older"));
     assert!((1..10).contains(&limit));
     tui.draw(&mut app, &mut ui);
-    assert!(tui.hits.fill_history.is_none());
+    assert!(tui.hits().fill_history.is_none());
     app.update(Msg::Agent(AgentEvent::History {
         session,
         conversation: conversation.clone(),
@@ -85,11 +85,10 @@ async fn fill_uses_the_rendered_height_and_stops_when_full() {
         }]),
     }));
     tui.draw(&mut app, &mut ui);
-    assert!(tui.hits.fill_history.is_none());
+    assert!(tui.hits().fill_history.is_none());
     assert_eq!(app.anchor(session), None);
 
-    tui.screen
-        .accept(1, crossterm::event::Event::Resize(150, 90));
+    tui.accept(1, crossterm::event::Event::Resize(150, 90));
     tui.draw(&mut app, &mut ui);
     let command = timeout(Duration::from_secs(1), tui.next_command(&mut app))
         .await

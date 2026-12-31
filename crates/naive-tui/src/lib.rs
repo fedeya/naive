@@ -13,8 +13,11 @@ mod selection;
 mod terminal;
 pub use console::{Console, Events, copy};
 pub use graphics::NativeImage;
+#[cfg(test)]
+use naive_vt::Responder;
 pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
-pub use terminal::{Responder, TerminalCommand, TerminalOutput};
+use terminal::SharedTitle;
+pub use terminal::{TerminalCommand, TerminalOutput};
 mod view;
 
 use std::{
@@ -37,7 +40,7 @@ use naive_client::{
 use ratatui::layout::Position;
 
 use editor::{Edit, Editors};
-use input::Hits;
+use input::{Dispatch, Hits};
 
 pub use naive_ui::Appearance;
 
@@ -48,22 +51,10 @@ enum PrefixInput {
     Run(Binding),
 }
 
-enum Dispatch {
-    Forward,
-    Continue,
-    Return(Option<Command>),
-}
-
 enum EventStep {
     Event(Event),
     Continue,
     Return(Option<Command>),
-}
-
-#[derive(Default)]
-struct SharedTitle {
-    process: Option<String>,
-    detached_osc: String,
 }
 
 type Child = std::rc::Rc<std::cell::RefCell<terminal::Terminal>>;
@@ -1258,8 +1249,8 @@ impl Tui {
     }
 }
 
-#[cfg(test)]
-mod prefix_tests;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 #[cfg(test)]
 mod prefetch_tests {
