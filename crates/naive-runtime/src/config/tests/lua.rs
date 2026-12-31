@@ -379,6 +379,159 @@ impl UserData for TestApp {
             this.runtime.compose(&mut this.app, 100, 24);
             this.dispatch(Command::Normal)
         });
+        methods.add_method_mut("open_deferred", |_, this, path: String| {
+            let (id, _) = this
+                .app
+                .create_shared(
+                    path.into(),
+                    naive_client::NewSession {
+                        prepare: true,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .map_err(Error::runtime)?;
+            this.runtime.projection_changed();
+            Ok(id.index() + 1)
+        });
+        methods.add_method_mut("begin_setup", |_, this, step: Option<String>| {
+            let id = this
+                .app
+                .current()
+                .ok_or_else(|| Error::runtime("no current session"))?
+                .id;
+            let started = this.app.begin_setup(id);
+            if let Some(step) = step {
+                this.app.report_setup(id, step);
+            }
+            this.runtime.projection_changed();
+            Ok(started)
+        });
+        methods.add_method_mut("fail_setup", |_, this, reason: String| {
+            let id = this
+                .app
+                .current()
+                .ok_or_else(|| Error::runtime("no current session"))?
+                .id;
+            this.app.fail_setup(id, reason);
+            this.runtime.projection_changed();
+            Ok(())
+        });
+        methods.add_method_mut("focus_transcript", |_, this, ()| {
+            let panel = this.app.panels.transcript();
+            this.dispatch(Command::FocusPanel(panel))
+        });
+        methods.add_method_mut("doc_enter", |_, this, ()| {
+            let mut pending = PendingKeys::default();
+            let cmd = pending
+                .push_for(&this.app, '\r', |_| None)
+                .ok_or_else(|| Error::runtime("no <CR> document binding on focused panel"))?;
+            this.dispatch(cmd)
+        });
+        methods.add_method_mut("insert", |_, this, ()| {
+            this.runtime.compose(&mut this.app, 100, 24);
+            this.check_error()?;
+            this.dispatch(Command::EditField(this.app.panels.prompt()))
+        });
+        methods.add_method_mut("normal", |_, this, ()| this.dispatch(Command::Normal));
+        methods.add_method_mut("input_key", |_, this, key: String| {
+            use naive_client::InputAction;
+            let action = match key.as_str() {
+                "<CR>" => InputAction::Submit,
+                "<Tab>" => InputAction::Control('\t'),
+                "<Esc>" => InputAction::Control('\x1b'),
+                "<Up>" => InputAction::Up,
+                "<Down>" => InputAction::Down,
+                _ => match naive_client::Keymap::control_chord(&key) {
+                    Some(ch) => InputAction::Control(ch),
+                    None => return Err(Error::runtime(format!("unknown input key: {key}"))),
+                },
+            };
+            this.dispatch(Command::Input(this.app.panel(), action))
+        });
+        methods.add_method_mut(
+            "passive_floats",
+            |lua, this, (width, height): (Option<u16>, Option<u16>)| {
+                let (views, _) = this.runtime.passive_floats(
+                    &mut this.app,
+                    width.unwrap_or(100),
+                    height.unwrap_or(24),
+                    None,
+                );
+                this.check_error()?;
+                let out = lua.create_table()?;
+                for view in views {
+                    let entry = lua.create_table()?;
+                    entry.set("x", view.bounds.x)?;
+                    entry.set("y", view.bounds.y)?;
+                    entry.set("width", view.bounds.width)?;
+                    entry.set("height", view.bounds.height)?;
+                    entry.set("background", view.background.as_str())?;
+                    let rows = lua.create_table()?;
+                    let clickable = lua.create_table()?;
+                    let scrollable = lua.create_table()?;
+                    for (vi, (_, node)) in view.views.iter().enumerate() {
+                        if let FloatNode::Text {
+                            lines,
+                            clickable: click,
+                            scrollable: scroll,
+                            ..
+                        } = node
+                        {
+                            for line in lines {
+                                let text: String =
+                                    line.spans.iter().map(|s| s.text.as_str()).collect();
+                                rows.raw_push(text)?;
+                            }
+                            if *click {
+                                clickable.raw_push(vi + 1)?;
+                            }
+                            if *scroll {
+                                scrollable.raw_push(vi + 1)?;
+                            }
+                        }
+                    }
+                    entry.set("rows", rows)?;
+                    entry.set("clickable", clickable)?;
+                    entry.set("scrollable", scrollable)?;
+                    out.raw_push(entry)?;
+                }
+                Ok(out)
+            },
+        );
+        methods.add_method_mut(
+            "click_passive",
+            |_, this, (float, view, row): (usize, usize, usize)| {
+                let action = naive_client::FloatAction::Click {
+                    view: view.saturating_sub(1),
+                    row: row.saturating_sub(1),
+                };
+                this.dispatch(Command::PassiveFloat(float.saturating_sub(1), action))
+            },
+        );
+        methods.add_method_mut(
+            "scroll_passive",
+            |_, this, (float, view, step): (usize, usize, isize)| {
+                let action = naive_client::FloatAction::Scroll {
+                    view: view.saturating_sub(1),
+                    step,
+                    at: naive_client::Pointer {
+                        column: 0,
+                        row: 0,
+                        width: 1,
+                        height: 1,
+                    },
+                };
+                this.dispatch(Command::PassiveFloat(float.saturating_sub(1), action))
+            },
+        );
+        methods.add_method("draft_text", |_, this, ()| {
+            Ok(this
+                .app
+                .current()
+                .map(|s| s.draft.clone())
+                .unwrap_or_default())
+        });
         methods.add_method_mut("draft", |_, this, text: String| {
             let session = this
                 .app
@@ -444,12 +597,6 @@ impl UserData for TestApp {
                 if let Some(input) = &pane.input {
                     row.set("vim", input.vim)?;
                     row.set("margin_top", input.margin_top)?;
-                    row.set(
-                        "completions",
-                        lua.create_sequence_from(
-                            input.completions.iter().map(|item| item.text.as_str()),
-                        )?,
-                    )?;
                 }
                 rows.push(row)?;
             }

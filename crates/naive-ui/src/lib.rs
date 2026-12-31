@@ -2,20 +2,18 @@
 use naive_client::{App, ItemId, PanelId};
 use std::rc::Rc;
 
-mod activity;
 mod conceal;
 mod layout;
 mod text;
 mod theme;
 pub mod vim;
-pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor, DraftLayout};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
     BlockDelta, BlockKind, CellPosition, CellText, Cells, CodeBlock, DiffLine, Graphic, HtmlRows,
     MarkdownBlock, MarkdownBlocks, MarkdownMedia, MatchedMedia, MediaId, MediaSlot, PixelRow,
     Pixels, ResolvedBlock, Section, TAB, TextAction, TextFormat, TextRow, TextStyle, Thumbnail,
-    ToolBody, Viewport, highlight_rows, html_lines, html_rows, parse_diff,
+    Viewport, ansi_rows, highlight_rows, html_lines, html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 
@@ -111,7 +109,7 @@ pub trait Workspace {
 
     /// Passive views in paint order and an optional delay until the next frame.
     fn passive_floats(
-        &self,
+        &mut self,
         app: &mut App,
         width: u16,
         height: u16,
@@ -212,16 +210,8 @@ pub struct InputView {
     pub label: String,
     pub badge: Option<Span>,
     pub hint: String,
-    pub controls: Vec<char>,
-    pub completions: std::rc::Rc<[Completion]>,
-    pub completion_hint: Vec<Span>,
+    pub controls: Vec<naive_client::InputAction>,
     pub conceal: std::rc::Rc<[Conceal]>,
-}
-
-pub struct Completion {
-    pub text: String,
-    pub label: String,
-    pub detail: String,
 }
 
 #[derive(Clone, Default)]

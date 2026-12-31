@@ -255,6 +255,18 @@ fn a_call_for_the_other_side_names_the_role_and_the_wrapper() {
         ),
         (
             Role::Daemon,
+            "naive.ui.pane_bounds()",
+            "naive.ui.pane_bounds",
+            "on_client",
+        ),
+        (
+            Role::Daemon,
+            "naive.ui.draft_cursor()",
+            "naive.ui.draft_cursor",
+            "on_client",
+        ),
+        (
+            Role::Daemon,
             "naive.terminals.close()",
             "naive.terminals.close",
             "on_client",

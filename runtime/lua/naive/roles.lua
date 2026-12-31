@@ -144,7 +144,7 @@ local function without_client()
     end
     return input(spec)
   end
-  guard(ui, "naive.ui", { "select", "command_line", "close", "is_open", "cursor", "set_cursor" })
+  guard(ui, "naive.ui", { "select", "command_line", "close", "is_open", "cursor", "set_cursor", "pane_bounds", "draft_cursor" })
 
   naive.windows = unavailable("naive.windows", {
     before_split = ignored_hook(),

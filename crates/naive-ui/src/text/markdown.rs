@@ -1,92 +1,31 @@
 //! Markdown for a terminal. Incomplete text renders too, because replies are
 //! painted while they arrive. The HTML formatter lays out its blocks here too.
-use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc};
+use std::{borrow::Cow, ops::Range, rc::Rc, sync::Arc};
 
 use pulldown_cmark::{
-    Alignment, BlockQuoteKind, BrokenLinkCallback, CodeBlockKind, DefaultBrokenLinkCallback, Event,
+    BlockQuoteKind, BrokenLinkCallback, CodeBlockKind, DefaultBrokenLinkCallback, Event,
     HeadingLevel, Options, Parser, Tag, TagEnd,
 };
 
 use super::{
-    Cells, Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, blocks::Above, cell_runs,
+    Cells, MUTED, Run, TextAction, TextRow, TextStyle, Writer, blocks::Above, cell_runs,
     cell_source, cell_text, glyphs, joined, tabs, wrap,
 };
+
+mod media;
+mod prefix;
+mod table;
+
+use media::MediaLayout;
+pub use media::{MarkdownMedia, MatchedMedia, MediaId, MediaSlot};
+use prefix::{Checkpoint, closed_fence, rows_shared};
+use table::{Table, box_room};
 
 const MARKER: TextStyle = TextStyle::tone("accent");
 const CODE: TextStyle = TextStyle::tone("markdown.code");
 const LINK: TextStyle = TextStyle::tone("markdown.link");
 
 const BAR: &str = "▎ ";
-/// A table column can break words longer than this.
-const WORD: usize = 12;
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum MediaId {
-    Integer(i64),
-    Text(Arc<str>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MarkdownMedia {
-    pub id: Option<MediaId>,
-    pub url: Option<Arc<str>>,
-    pub offset: Option<usize>,
-    pub size: (u32, u32),
-    pub bounds: (u16, u16),
-    pub action: Option<Arc<str>>,
-}
-
-#[derive(PartialEq)]
-pub struct MatchedMedia {
-    pub spec: MarkdownMedia,
-    pub row: usize,
-    pub col: usize,
-    pub(super) pure: bool,
-    pub source: Range<usize>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MediaSlot {
-    pub index: usize,
-    pub column: usize,
-    pub width: usize,
-    pub height: usize,
-    pub row: usize,
-}
-
-type MediaLayout<'a> = (&'a [MatchedMedia], Option<(u16, u16)>);
-
-impl MatchedMedia {
-    fn fit(&self, width: usize, cell: Option<(u16, u16)>) -> (usize, usize) {
-        let (cols, rows) = self.spec.bounds;
-        let (w, h) = super::Thumbnail::fit_cells(
-            self.spec.size,
-            (width.clamp(1, cols.into()) as u16, rows),
-            cell.unwrap_or((1, 2)),
-        );
-        (w.into(), h.into())
-    }
-}
-
-impl MediaSlot {
-    fn place(self, media: &[MatchedMedia], drawn: &mut TextRow) {
-        if let Some(action) = &media[self.index].spec.action {
-            drawn.actions.push(TextAction {
-                range: self.column..self.column + self.width,
-                value: Arc::clone(action),
-                underline: false,
-            });
-        }
-        if let Some(cells) = &mut drawn.cells {
-            cells.media.push(self);
-        }
-    }
-}
-
-enum CellLine {
-    Text(Range<usize>),
-    Image(MediaSlot),
-}
 
 enum Container {
     /// The style of its bar.
@@ -96,15 +35,6 @@ enum Container {
         marker: Option<String>,
         width: usize,
     },
-}
-
-#[derive(Default)]
-struct Table<'a> {
-    alignments: Vec<Alignment>,
-    /// The first row names the columns.
-    header: bool,
-    header_image: bool,
-    rows: Vec<Vec<Vec<Run<'a>>>>,
 }
 
 #[derive(Default)]
@@ -152,57 +82,17 @@ struct Code<'a> {
     runs: Vec<Run<'a>>,
 }
 
-impl<'a> Table<'a> {
-    /// The names of the columns and the rows of a table drawn as a list.
-    fn records(&self) -> (&[Vec<Run<'a>>], &[Vec<Vec<Run<'a>>>]) {
-        match self.rows.split_first() {
-            Some((labels, body)) if self.header && !self.header_image && !body.is_empty() => {
-                (labels, body)
-            }
-            _ => (&[], &self.rows),
-        }
-    }
-}
-
 /// Without enough room for some text, containers leave no indentation.
 fn indent(width: usize, indent: usize) -> usize {
     if indent + 8 > width { 0 } else { indent }
 }
 
-/// What the borders and margins of a box leave for the text of its columns.
-fn box_room(width: usize, indent: usize, columns: usize) -> usize {
-    width.saturating_sub(indent + 3 * columns + 1)
-}
-
 type Part = (String, TextStyle);
-
-#[derive(Clone, Copy)]
-struct Checkpoint {
-    /// Reused before a blank line in the new text, which is also always between
-    /// two characters. Most candidates fail that check, before a long comparison.
-    byte_end: usize,
-    row_end: usize,
-    gap: bool,
-}
-
-struct PrefixCache {
-    width: usize,
-    text: String,
-    actions: Vec<TextAction>,
-    rows: Vec<Rc<TextRow>>,
-    checkpoints: Vec<Checkpoint>,
-}
-
-const PREFIX_CACHE_LIMIT: usize = 8;
 
 #[cfg(test)]
 thread_local! {
     /// How many texts this thread wrapped.
     pub(super) static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-thread_local! {
-    static PREFIXES: RefCell<Vec<PrefixCache>> = const { RefCell::new(Vec::new()) };
 }
 
 fn markdown_options() -> Options {
@@ -254,32 +144,6 @@ fn code_source(text: &str, code: &str, range: Range<usize>) -> Range<usize> {
     inside(fence)
         .or_else(|| inside(fence + 1))
         .unwrap_or(range.clone())
-}
-
-/// Whether the last line of a top-level code block closes its fence, by the
-/// rule of the parser, which also ends an open fence at the end of the text.
-/// When in doubt it doesn't, which only costs a layout.
-fn closed_fence(block: &str) -> bool {
-    let block = block.trim_start_matches(' ');
-    let Some(marker @ ('`' | '~')) = block.chars().next() else {
-        return false;
-    };
-    let opening = block.len() - block.trim_start_matches(marker).len();
-    let Some((_, line)) = block.rsplit_once('\n') else {
-        return false;
-    };
-    let fence = line.trim_start_matches(' ');
-    let indent = line.len() - fence.len();
-    let fence = fence.trim_end_matches(' ');
-    indent <= 3 && fence.len() >= opening && fence.chars().all(|c| c == marker)
-}
-
-fn actions_before(actions: &[TextAction], cut: usize) -> Option<&[TextAction]> {
-    let idx = actions.partition_point(|a| a.range.end <= cut);
-    if actions.get(idx).is_some_and(|a| a.range.start < cut) {
-        return None;
-    }
-    Some(&actions[..idx])
 }
 
 pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<TextRow> {
@@ -441,147 +305,6 @@ pub(super) fn drawn<'a>(
 
 pub(super) fn rows_tail(text: &str, width: usize, tail: Option<usize>) -> Vec<Rc<TextRow>> {
     rows_shared(text, width, &[], tail)
-}
-
-fn rows_shared(
-    text: &str,
-    width: usize,
-    actions: &[TextAction],
-    tail: Option<usize>,
-) -> Vec<Rc<TextRow>> {
-    let slice_tail = |mut rows: Vec<Rc<TextRow>>| {
-        if let Some(limit) = tail
-            && rows.len() > limit
-        {
-            return rows.split_off(rows.len() - limit);
-        }
-        rows
-    };
-    if text.len() > 256 && !text.contains("]:") {
-        let cached = PREFIXES.with(|cache| {
-            let cache = cache.borrow();
-            for entry in cache.iter().rev() {
-                if entry.width != width {
-                    continue;
-                }
-                for cp in entry.checkpoints.iter().rev() {
-                    if text
-                        .as_bytes()
-                        .get(cp.byte_end..)
-                        .is_some_and(|rest| rest.starts_with(b"\n\n"))
-                        && text.as_bytes()[..cp.byte_end] == entry.text.as_bytes()[..cp.byte_end]
-                        && let Some(cur_actions) = actions_before(actions, cp.byte_end)
-                        && let Some(old_actions) = actions_before(&entry.actions, cp.byte_end)
-                        && cur_actions == old_actions
-                    {
-                        return Some((
-                            *cp,
-                            entry.rows[..cp.row_end].to_vec(),
-                            entry
-                                .checkpoints
-                                .iter()
-                                .copied()
-                                .take_while(|c| c.byte_end <= cp.byte_end)
-                                .collect::<Vec<_>>(),
-                        ));
-                    }
-                }
-            }
-            None
-        });
-
-        if let Some((cp, mut prefix_rows, mut checkpoints)) = cached {
-            let cut = cp.byte_end;
-            let suffix = &text[cut..];
-            let mut renderer = Renderer {
-                actions,
-                width,
-                gap: cp.gap,
-                has_prior_rows: !prefix_rows.is_empty(),
-                writer: Writer {
-                    rows: Vec::new(),
-                    above: prefix_rows.last().cloned(),
-                },
-                source: Some(text),
-                ..Default::default()
-            };
-            for (event, range) in parse_events(suffix) {
-                renderer.event(event, range.start + cut..range.end + cut);
-            }
-            let base_rows = prefix_rows.len();
-            prefix_rows.extend(renderer.writer.rows.into_iter().map(Rc::new));
-            for mut new_cp in renderer.checkpoints {
-                new_cp.row_end += base_rows;
-                checkpoints.push(new_cp);
-            }
-            if !checkpoints.is_empty() {
-                let stored = PrefixCache {
-                    width,
-                    text: text.to_owned(),
-                    actions: actions.to_vec(),
-                    rows: prefix_rows.clone(),
-                    checkpoints,
-                };
-                PREFIXES.with(|cache| {
-                    let mut cache = cache.borrow_mut();
-                    cache.retain(|e| {
-                        !(e.width == width
-                            && text.starts_with(
-                                &e.text[..e.checkpoints.last().map_or(0, |c| c.byte_end)],
-                            ))
-                    });
-                    if cache.len() >= PREFIX_CACHE_LIMIT {
-                        cache.remove(0);
-                    }
-                    cache.push(stored);
-                });
-            }
-            if prefix_rows.is_empty() {
-                return vec![Rc::new(TextRow::plain(1, String::new()))];
-            }
-            return slice_tail(prefix_rows);
-        }
-
-        let mut renderer = Renderer {
-            actions,
-            width,
-            source: Some(text),
-            ..Default::default()
-        };
-        for (event, range) in parse_events(text) {
-            renderer.event(event, range);
-        }
-        let rows: Vec<Rc<TextRow>> = renderer.writer.rows.into_iter().map(Rc::new).collect();
-        if !renderer.checkpoints.is_empty() {
-            let stored = PrefixCache {
-                width,
-                text: text.to_owned(),
-                actions: actions.to_vec(),
-                rows: rows.clone(),
-                checkpoints: renderer.checkpoints,
-            };
-            PREFIXES.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                if cache.len() >= PREFIX_CACHE_LIMIT {
-                    cache.remove(0);
-                }
-                cache.push(stored);
-            });
-        }
-        if rows.is_empty() {
-            return vec![Rc::new(TextRow::plain(1, String::new()))];
-        }
-        return slice_tail(rows);
-    }
-
-    let rows: Vec<Rc<TextRow>> = layout(parse_events(text), width, actions, Some(text))
-        .into_iter()
-        .map(Rc::new)
-        .collect();
-    if rows.is_empty() {
-        return vec![Rc::new(TextRow::plain(1, String::new()))];
-    }
-    slice_tail(rows)
 }
 
 pub(super) fn layout<'a>(
@@ -760,8 +483,7 @@ impl<'a> Renderer<'a> {
                         bold: true,
                         ..TextStyle::tone(tone)
                     };
-                    self.push(range.start, &first, [(label, style)], None);
-                    self.writer.rows.last_mut().unwrap().inset = quoted(&first);
+                    self.push(range.start, &first, [(label, style)], None).inset = quoted(&first);
                 }
             }
             Tag::CodeBlock(kind) => {
@@ -863,9 +585,10 @@ impl<'a> Renderer<'a> {
                 self.flush(range.start);
                 if self.has_marker() {
                     let (first, _) = self.prefixes();
-                    self.push(range.start, &first, [], None);
-                    if self.logical {
-                        self.writer.rows.last_mut().unwrap().inset = cells(&first);
+                    let logical = self.logical;
+                    let row = self.push(range.start, &first, [], None);
+                    if logical {
+                        row.inset = cells(&first);
                     }
                 }
                 self.containers.pop();
@@ -994,15 +717,15 @@ impl<'a> Renderer<'a> {
         indent(self.width, self.containers.iter().map(width).sum())
     }
 
-    fn rule(&mut self, source: usize, prefix: &[Part]) {
+    fn rule(&mut self, source: usize, prefix: &[Part]) -> &mut TextRow {
         if self.logical {
-            self.push(source, prefix, [], None);
-            let row = self.writer.rows.last_mut().unwrap();
+            let row = self.push(source, prefix, [], None);
             row.inset = cells(prefix);
             row.rule = true;
+            row
         } else {
             let line = "─".repeat(self.width.saturating_sub(cells(prefix)));
-            self.push(source, prefix, [(line.as_str(), MUTED)], None);
+            self.push(source, prefix, [(line.as_str(), MUTED)], None)
         }
     }
 
@@ -1012,18 +735,18 @@ impl<'a> Renderer<'a> {
         prefix: &'b [Part],
         parts: impl IntoIterator<Item = (&'b str, TextStyle)>,
         background: Option<&'static str>,
-    ) {
+    ) -> &mut TextRow {
         let inset = prefix.iter().map(|(text, style)| (text.as_str(), *style));
-        self.writer.push(source, inset.chain(parts), background);
+        let row = self.writer.push(source, inset.chain(parts), background);
         if self.logical
             && let Some(Some(next)) = self.lists.last()
             && let Some((marker, _)) = prefix.last()
             && matches!(marker.as_str(), "☑ " | "☐ ")
-            && let Some(row) = self.writer.rows.last_mut()
         {
             let check = if marker == "☑ " { 'x' } else { ' ' };
             row.ordered_task = Some(format!("{}. [{check}]", next - 1).into_boxed_str());
         }
+        row
     }
 
     fn separate(&mut self) {
@@ -1038,9 +761,8 @@ impl<'a> Renderer<'a> {
             if let Some((bar, _)) = bars.last_mut() {
                 *bar = BAR.trim_end();
             }
-            self.writer.push(self.at, bars, None);
+            self.writer.push(self.at, bars, None).inset = inset;
             self.writer.fill();
-            self.writer.rows.last_mut().unwrap().inset = inset;
         }
     }
 
@@ -1056,63 +778,6 @@ impl<'a> Renderer<'a> {
 
     fn flush(&mut self, source: usize) {
         self.flush_line(source, false);
-    }
-
-    fn flush_line(&mut self, source: usize, continues: bool) {
-        let mut runs = std::mem::take(&mut self.runs);
-        while runs.last().is_some_and(|run| run.text.trim().is_empty()) {
-            runs.pop();
-        }
-        let pending = std::mem::take(&mut self.pending);
-        if continues && runs.is_empty() {
-            self.blank_lines.push((source, pending));
-            return;
-        }
-        for (at, images) in std::mem::take(&mut self.blank_lines) {
-            if images.is_empty() && !runs.is_empty() {
-                self.block(&[], at, None);
-            } else {
-                self.media_lines(images, &[], !runs.is_empty() || self.has_marker());
-            }
-        }
-        let standalone = matches!(pending.as_slice(), [image] if image.pure
-            && runs.iter().all(|r| r.text.trim().is_empty() || image.source.contains(&r.source.start)));
-        if !standalone && !runs.is_empty() {
-            self.block(&runs, source, None);
-        }
-        let replaces = if runs.is_empty() {
-            self.has_marker()
-        } else {
-            standalone
-        };
-        self.media_lines(pending, if standalone { &runs } else { &[] }, replaces);
-    }
-
-    fn media_lines(&mut self, images: Vec<&MatchedMedia>, label: &[Run], replaces: bool) {
-        for (i, image) in images.into_iter().enumerate() {
-            self.media_line(image, label);
-            if !replaces || i > 0 {
-                self.writer.fill();
-            }
-        }
-    }
-
-    fn media_line(&mut self, image: &MatchedMedia, label: &[Run]) {
-        let (prefix, _) = self.prefixes();
-        let alt: String = label
-            .iter()
-            .filter(|run| !run.added)
-            .map(|run| &*run.text)
-            .collect();
-        self.push(
-            image.source.start,
-            &prefix,
-            [(alt.trim(), TextStyle::default())],
-            None,
-        );
-        let row = self.writer.rows.last_mut().unwrap();
-        row.inset = cells(&prefix);
-        row.media = Some(Box::new(image.spec.clone()));
     }
 
     fn block(&mut self, runs: &[Run], source: usize, code: Option<&str>) {
@@ -1152,27 +817,28 @@ impl<'a> Renderer<'a> {
             };
             let padding = [(" ", TextStyle::default())].into_iter().take(margin);
             let logical = self.logical;
-            self.push(
+            let (heading, actions, cell, has_source) =
+                (self.heading, self.actions, self.cell, self.source.is_some());
+            let row = self.push(
                 at,
                 prefix,
                 padding.chain(line.iter().map(|g| (g.shown(logical), g.style))),
                 code.map(|_| diff.unwrap_or("code")),
             );
-            let row = self.writer.rows.last_mut().unwrap();
             row.tabs = tabs(line, prefix_cells + margin);
-            row.inset = if self.logical || join.is_some() || code.is_some() {
+            row.inset = if logical || join.is_some() || code.is_some() {
                 prefix_cells + margin
             } else {
                 prefix_quoted
             };
-            row.heading = self.heading.map(|level| level as u8);
+            row.heading = heading.map(|level| level as u8);
             row.join = join;
-            row.map_actions(self.actions, line, prefix_cells + margin);
-            if let Some((number, column)) = self.cell {
+            row.map_actions(actions, line, prefix_cells + margin);
+            if let Some((number, column)) = cell {
                 let mut text = Vec::with_capacity(1);
                 cell_text(&mut text, column, &glyphs, range.clone(), prefix_cells);
                 let mut sources = Vec::new();
-                if self.source.is_some() {
+                if has_source {
                     let start = prefix.iter().map(|(text, _)| text.len()).sum();
                     let cells = prefix_cells;
                     cell_source(&mut sources, column, &glyphs, range, cells, start, logical);
@@ -1208,327 +874,6 @@ impl<'a> Renderer<'a> {
         if let Some(meta) = meta {
             for row in &mut self.writer.rows[start..] {
                 row.code_block = Some(Arc::clone(&meta));
-            }
-        }
-    }
-
-    fn draw_table(&mut self, mut table: Table, source: usize) {
-        let (media, cell_size) = self.media;
-        table.header_image |= media.iter().any(|m| m.row == 0);
-        if self.logical {
-            return self.records(&table, source);
-        }
-        let mut rows: Vec<Vec<Vec<Glyph>>> = Vec::new();
-        for row in &table.rows {
-            rows.push(row.iter().map(|cell| glyphs(cell)).collect());
-        }
-        for image in media.iter().filter(|m| m.pure) {
-            rows[image.row][image.col].clear();
-        }
-        for glyph in (rows.iter_mut().take(table.header.into()).flatten()).flatten() {
-            glyph.style.bold = true;
-        }
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-        if columns == 0 {
-            return;
-        }
-        let size = |glyphs: &[Glyph]| glyphs.iter().map(|g| g.cells).sum::<usize>();
-        let (mut widths, mut words) = (vec![1; columns], vec![1; columns]);
-        for row in &rows {
-            for (column, cell) in row.iter().enumerate() {
-                for line in cell.split(|g| g.text == "\n") {
-                    widths[column] = widths[column].max(size(line));
-                    for word in line.split(|g| g.text == " ") {
-                        words[column] = words[column].max(size(word).min(WORD));
-                    }
-                }
-            }
-        }
-        let room = box_room(self.width, self.indent(), columns);
-        for image in media {
-            let natural = image.fit(usize::MAX, cell_size).0;
-            widths[image.col] = widths[image.col].max(natural);
-            words[image.col] = words[image.col].max(natural.min(WORD));
-        }
-        if words.iter().sum::<usize>() > room {
-            return self.records(&table, source);
-        }
-        let (first, rest) = self.prefixes();
-        let floors_sum = |height: usize| -> usize {
-            widths
-                .iter()
-                .zip(&words)
-                .map(|(width, word)| width.div_ceil(height).max(*word))
-                .sum()
-        };
-        let (mut low, mut high) = (1, widths.iter().copied().max().unwrap_or(1));
-        while low < high {
-            let middle = (low + high) / 2;
-            if floors_sum(middle) > room {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        let floors: Vec<usize> = widths
-            .iter()
-            .zip(&words)
-            .map(|(width, word)| width.div_ceil(low).max(*word))
-            .collect();
-        let mut spare = room - floors.iter().sum::<usize>();
-        let mut order: Vec<_> = (0..columns).collect();
-        order.sort_by_key(|column| widths[*column] - floors[*column]);
-        for (i, column) in order.into_iter().enumerate() {
-            let available = if media.is_empty() {
-                spare
-            } else {
-                spare.div_ceil(columns - i)
-            };
-            let extra = available.min(widths[column] - floors[column]);
-            widths[column] = floors[column] + extra;
-            spare -= extra;
-        }
-        let mut lines: Vec<Vec<_>> = rows
-            .iter()
-            .map(|row| {
-                let cells = row.iter().zip(&widths);
-                cells
-                    .map(|(cell, width)| {
-                        wrap(cell, *width, true)
-                            .into_iter()
-                            .map(CellLine::Text)
-                            .collect::<Vec<_>>()
-                    })
-                    .collect()
-            })
-            .collect();
-        for (index, image) in media.iter().enumerate() {
-            let cell = &mut lines[image.row][image.col];
-            if image.pure {
-                cell.clear();
-            }
-            let (width, height) = image.fit(widths[image.col], cell_size);
-            let spare = widths[image.col] - width;
-            let column = match table.alignments.get(image.col) {
-                Some(Alignment::Right) => spare,
-                Some(Alignment::Center) => spare / 2,
-                _ => 0,
-            };
-            cell.extend((1..=height).map(|row| {
-                CellLine::Image(MediaSlot {
-                    index,
-                    column,
-                    width,
-                    height,
-                    row,
-                })
-            }));
-        }
-        let tall = lines.iter().flatten().any(|cell| cell.len() > 1);
-        let rule = |left: &str, middle: &str, right: &str| {
-            let line: Vec<_> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
-            format!("{left}{}{right}", line.join(middle))
-        };
-        let indent = self::cells(&rest);
-        let mut start = indent + 2;
-        let columns: Arc<[_]> = (widths.iter())
-            .map(|width| {
-                let column = start..start + width;
-                start += width + 3;
-                column
-            })
-            .collect();
-        let border = |renderer: &mut Self, prefix: &[Part], line: String, row: usize| {
-            renderer.push(source, prefix, [(line.as_str(), MUTED)], None);
-            renderer.writer.fill();
-            renderer.writer.rows.last_mut().unwrap().cells = Some(Box::new(Cells {
-                row,
-                ..Default::default()
-            }));
-        };
-        border(self, &first, rule("┌", "┬", "┐"), 0);
-        let max_pad = widths.iter().copied().max().unwrap_or(0);
-        let spaces = " ".repeat(max_pad);
-        let mut parts: Vec<(&str, TextStyle)> = Vec::new();
-        let mut sources = Vec::new();
-        let prefix_bytes: usize = rest.iter().map(|(text, _)| text.len()).sum();
-        for (index, (row, wrapped)) in rows.iter().zip(&lines).enumerate() {
-            let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
-            for line in 0..height {
-                parts.clear();
-                parts.push(("│ ", MUTED));
-                let mut bytes = prefix_bytes + "│ ".len();
-                sources.clear();
-                let mut at = None;
-                let mut slots = Vec::new();
-                let mut targets = Vec::new();
-                let (mut found, mut breaks) = (Vec::with_capacity(widths.len()), Vec::new());
-                for (column, width) in widths.iter().enumerate() {
-                    let range = match wrapped.get(column).and_then(|c| c.get(line)) {
-                        Some(CellLine::Text(part)) => Some(part.clone()),
-                        Some(CellLine::Image(slot)) => {
-                            slots.push(MediaSlot {
-                                column: columns[column].start + slot.column,
-                                ..*slot
-                            });
-                            None
-                        }
-                        None => None,
-                    };
-                    let drawn = range.is_some();
-                    let part = range.unwrap_or_default();
-                    let cell = row.get(column).map_or(&[][..], |cell| cell);
-                    let text = &cell[part.clone()];
-                    at = at.or(text.first().map(|g| g.source));
-                    let space = width.saturating_sub(size(text));
-                    let left = match table.alignments.get(column) {
-                        Some(Alignment::Right) => space,
-                        Some(Alignment::Center) => space / 2,
-                        _ => 0,
-                    };
-                    let start = columns[column].start + left;
-                    if !self.actions.is_empty() {
-                        targets.push((start, text));
-                    }
-                    bytes += left;
-                    if self.source.is_some() && drawn {
-                        let part = part.clone();
-                        bytes = cell_source(&mut sources, column, cell, part, start, bytes, false);
-                    }
-                    if !text.is_empty() {
-                        cell_text(&mut found, column, cell, part, start);
-                        breaks.extend(tabs(text, start));
-                    }
-                    if left > 0 {
-                        parts.push((&spaces[..left], TextStyle::default()));
-                    }
-                    parts.extend(text.iter().map(|g| (g.text, g.style)));
-                    let right = space - left;
-                    if right > 0 {
-                        parts.push((&spaces[..right], TextStyle::default()));
-                    }
-                    let border = if column + 1 < widths.len() {
-                        " │ "
-                    } else {
-                        " │"
-                    };
-                    bytes += right + border.len();
-                    parts.push((border, MUTED));
-                }
-                self.push(at.unwrap_or(source), &rest, parts.iter().copied(), None);
-                let drawn = self.writer.rows.last_mut().unwrap();
-                for (offset, text) in targets {
-                    drawn.map_actions(self.actions, text, offset);
-                }
-                drawn.tabs = breaks;
-                drawn.cells = Some(Box::new(Cells {
-                    row: index,
-                    columns: columns.clone(),
-                    text: found,
-                    sources: sources.as_slice().into(),
-                    media: vec![],
-                }));
-                for slot in slots {
-                    slot.place(media, drawn);
-                }
-            }
-            if index + 1 < rows.len() && (tall || (index == 0 && table.header)) {
-                border(self, &rest, rule("├", "┼", "┤"), index);
-            }
-        }
-        border(self, &rest, rule("└", "┴", "┘"), rows.len() - 1);
-    }
-
-    /// A table too narrow for its columns lists the cells of each row under the
-    /// name of their column.
-    fn records(&mut self, table: &Table, source: usize) {
-        let (labels, body) = table.records();
-        let mut at = source;
-        let header = table.rows.len() - body.len();
-        for (index, row) in body.iter().enumerate() {
-            let (number, from) = (header + index, self.writer.rows.len());
-            if index > 0 {
-                let (_, rest) = self.prefixes();
-                self.rule(at, &rest);
-                self.writer.fill();
-                self.writer.rows.last_mut().unwrap().cells = Some(Box::new(Cells {
-                    row: number,
-                    ..Default::default()
-                }));
-            }
-            let mut empty = Vec::new();
-            for (column, cell) in row.iter().enumerate() {
-                at = cell.first().map_or(at, |run| run.source.start);
-                let (media, cell_size) = self.media;
-                let first = media.partition_point(|m| (m.row, m.col) < (number, column));
-                let images = media[first..]
-                    .iter()
-                    .take_while(|m| (m.row, m.col) == (number, column));
-                let pure = images.clone().any(|m| m.pure);
-                let label_runs = cell;
-                let cell = if pure { &[][..] } else { cell.as_slice() };
-                let label = labels.get(column).into_iter().flatten().map(|run| Run {
-                    text: run.text.replace('\n', " ").into(),
-                    source: at..at,
-                    style: TextStyle {
-                        bold: true,
-                        ..run.style
-                    },
-                    added: true,
-                    single: run.single,
-                });
-                let mut runs: Vec<Run> = label.collect();
-                if !runs.is_empty() {
-                    let text = if cell.is_empty() { ":" } else { ": " };
-                    runs.push(Run {
-                        text: text.into(),
-                        source: at..at,
-                        style: MUTED,
-                        added: true,
-                        single: false,
-                    });
-                }
-                runs.extend(cell.iter().cloned());
-                if runs.is_empty() {
-                    cell_text(&mut empty, column, &[], 0..0, 0);
-                } else {
-                    self.cell = Some((number, column));
-                    self.block(&runs, at, None);
-                    self.cell = None;
-                }
-                for (i, image) in images.enumerate() {
-                    if self.logical {
-                        self.media_line(image, if pure { label_runs } else { &[] });
-                        continue;
-                    }
-                    let (first_prefix, rest) = self.prefixes();
-                    let x = cells(&rest);
-                    let (width, height) = image.fit(self.width.saturating_sub(x), cell_size);
-                    let blank = " ".repeat(width);
-                    for row in 1..=height {
-                        let prefix = if row == 1 { &first_prefix } else { &rest };
-                        self.push(at, prefix, [(blank.as_str(), TextStyle::default())], None);
-                        let drawn = self.writer.rows.last_mut().unwrap();
-                        drawn.cells = Some(Box::new(Cells {
-                            row: number,
-                            ..Default::default()
-                        }));
-                        MediaSlot {
-                            index: first + i,
-                            column: x,
-                            width,
-                            height,
-                            row,
-                        }
-                        .place(media, drawn);
-                    }
-                }
-            }
-            if let Some(cells) = (self.writer.rows[from..].last_mut())
-                .and_then(|row| row.cells.as_mut())
-                .filter(|_| !empty.is_empty())
-            {
-                cells.text.extend(empty);
             }
         }
     }
@@ -2465,7 +1810,7 @@ mod tests {
         let ends = |from| (from..=text.len()).filter(|i| text.is_char_boundary(*i));
         for cut in ends(257) {
             for width in [60, 13] {
-                PREFIXES.with(|cache| cache.borrow_mut().clear());
+                prefix::clear();
                 show(cut, width);
                 for end in ends(cut + 1).step_by(9).take(4) {
                     show(end, width);
@@ -2532,33 +1877,24 @@ mod tests {
         }
     }
 
-    /// The cuts of the last layout that the cache kept.
-    fn cuts() -> Vec<usize> {
-        PREFIXES.with(|cache| {
-            let cache = cache.borrow();
-            let cuts = cache.last().unwrap().checkpoints.iter();
-            cuts.map(|cut| cut.byte_end).collect()
-        })
-    }
-
     #[test]
     fn a_closed_fence_is_still_reused() {
         let text = format!("```\n{}\n```", "code ".repeat(60));
         rows(&text, 60, &[]);
-        assert_eq!(cuts(), [text.len()]);
+        assert_eq!(prefix::cuts(), [text.len()]);
         let more = text.clone() + "\n\nend";
         assert_fresh(&more, 60, &[]);
-        assert_eq!(cuts(), [text.len(), more.len()]);
+        assert_eq!(prefix::cuts(), [text.len(), more.len()]);
     }
 
     #[test]
     fn a_quote_that_ends_in_html_or_code_is_laid_out_again() {
         let prose = "See src/a.rs. ".repeat(20);
         let stream = |quote: &str| {
-            PREFIXES.with(|cache| cache.borrow_mut().clear());
+            prefix::clear();
             let text = format!("{prose}\n\n{quote}");
             rows(&text, 60, &[]);
-            let reused = cuts().contains(&text.len());
+            let reused = prefix::cuts().contains(&text.len());
             assert_streams(&format!("{text}\n\nmore src/a.rs"));
             reused
         };
