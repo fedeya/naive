@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 use super::Edit;
 use crate::{input::Hits, palette::Palette};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use naive_client::{App, Binding, Command, Float, FloatAction, Mode};
+use naive_client::{App, Binding, Command, Float, FloatAction, InputBuffer, Mode};
 use naive_ui::{Conceal, vim::buffer};
 use ratatui::{
     Frame,
@@ -67,10 +67,50 @@ fn translate_event(event: &Event) -> Option<buffer::Input> {
     }
 }
 
+pub(super) fn plain_event(event: &Event) -> Option<buffer::Input> {
+    use buffer::Key;
+    if let Event::Key(k) = event
+        && k.kind != KeyEventKind::Release
+    {
+        let key =
+            match (k.code, k.modifiers) {
+                (KeyCode::Left, KeyModifiers::CONTROL)
+                | (KeyCode::Char('b'), KeyModifiers::META) => Key::PrevWord,
+                (KeyCode::Right, KeyModifiers::CONTROL)
+                | (KeyCode::Char('f'), KeyModifiers::META) => Key::NextWord,
+                (KeyCode::Delete, KeyModifiers::CONTROL) => Key::DeleteNextWord,
+                (KeyCode::Char(c), mods) if mods == KeyModifiers::CONTROL | KeyModifiers::ALT => {
+                    Key::Char(c)
+                }
+                (KeyCode::Backspace, KeyModifiers::ALT | KeyModifiers::META)
+                | (KeyCode::Char('d'), KeyModifiers::META) => Key::Ctrl('w'),
+                _ => return translate_event(event),
+            };
+        return Some(buffer::Input::Key(key));
+    }
+    translate_event(event)
+}
+
 impl Vim {
-    /// Edit the active draft. Workspace keys pass through when Vim has no use for them.
-    pub fn handle(&mut self, app: &App, hits: &Hits, event: &Event) -> Option<Edit> {
-        let draft = app.current()?;
+    fn leave_insert(app: &mut App) -> Edit {
+        let panel = app.panel();
+        if panel == app.panels.prompt()
+            || app.panels.window(app.panels.owner(panel)).is_some_and(|w| {
+                matches!(
+                    w.resource,
+                    naive_client::ResourceId::Plugin(..) | naive_client::ResourceId::Terminal(_)
+                )
+            })
+        {
+            return Edit::Changed(Command::Normal);
+        }
+        app.dispatch(Command::Normal);
+        Edit::Changed(Command::FocusPanel(panel))
+    }
+
+    /// Edit the focused input. Workspace keys pass through when Vim has no use for them.
+    pub fn handle(&mut self, app: &mut App, hits: &Hits, event: &Event) -> Option<Edit> {
+        let panel = app.panel();
         let insert = app.mode() == Mode::Insert;
         if let Event::Key(k) = event
             && k.kind != KeyEventKind::Release
@@ -96,40 +136,56 @@ impl Vim {
             return None;
         }
         let input = translate_event(event)?;
-        let outcome = self.inner.handle_draft(
-            buffer::DraftContext {
+        let buffer = app.panels.get(panel)?.input.as_ref()?;
+        let (target, text) = match buffer {
+            InputBuffer::Draft(id) => {
+                let draft = app.sessions().get(id.index())?;
+                (
+                    buffer::PanelBuffer::Draft {
+                        session: id.index() + 1,
+                        revision: draft.draft_revision(),
+                    },
+                    draft.draft.as_str(),
+                )
+            }
+            InputBuffer::Local(text) => (buffer::PanelBuffer::Local, text.as_str()),
+        };
+        let outcome = self.inner.handle_panel(
+            buffer::PanelContext {
                 modal: app.keymap.modal.clone(),
-                session: draft.id.index() + 1,
-                revision: draft.draft_revision(),
+                buffer: target,
                 insert,
             },
             &input,
         )?;
         match outcome {
-            buffer::DraftOutcome::Binding(action) => Some(
+            buffer::PanelOutcome::Binding(action) => Some(
                 crate::input::binding_command(app, hits, action)
                     .map_or(Edit::Cursor, Edit::Changed),
             ),
-            buffer::DraftOutcome::Command(cmd) => Some(Edit::Changed(cmd)),
-            buffer::DraftOutcome::Applied { inserting: editing } => {
-                let panel = app.panel();
+            buffer::PanelOutcome::Command(cmd) => Some(Edit::Changed(cmd)),
+            buffer::PanelOutcome::Applied { inserting: editing } => {
                 let entered = editing && !insert;
-                Some(if draft.draft != self.inner.text() {
+                Some(if text != self.inner.text() {
                     let text = self.inner.text().to_owned();
-                    let session = draft.id;
-                    Edit::Changed(if entered {
-                        Command::ChangeDraft {
+                    let command = match buffer {
+                        InputBuffer::Draft(id) if entered => Command::ChangeDraft {
                             panel,
-                            session,
+                            session: *id,
                             text,
+                        },
+                        InputBuffer::Draft(id) => Command::SetDraft { session: *id, text },
+                        InputBuffer::Local(_) if entered => {
+                            app.dispatch(Command::SetField(panel, text));
+                            Command::EditField(panel)
                         }
-                    } else {
-                        Command::SetDraft { session, text }
-                    })
+                        InputBuffer::Local(_) => Command::SetField(panel, text),
+                    };
+                    Edit::Changed(command)
                 } else if entered {
                     Edit::Changed(Command::EditField(panel))
                 } else if insert && !editing {
-                    Edit::Changed(Command::Normal)
+                    Self::leave_insert(app)
                 } else {
                     Edit::Cursor
                 })
@@ -224,7 +280,7 @@ mod tests {
             app.panels.retain_views(Some(session), |_| true);
             app.dispatch(Command::EditField(id));
             let mut hits = Hits {
-                vim: Some(id),
+                vim: vec![id],
                 ..Default::default()
             };
             hits.panels.push((id, Rect::new(0, 10, 50, 4)));
@@ -244,7 +300,7 @@ mod tests {
             let cursor = self.vim.draft_cursor(Some(self.app.mode()));
             let layout = cursor.layout(self.vim.text(), &[], self.hits.panels[0].1.width);
             self.vim.set_layout(Some(std::rc::Rc::new(layout)));
-            let command = match self.vim.handle(&self.app, &self.hits, &event) {
+            let command = match self.vim.handle(&mut self.app, &self.hits, &event) {
                 Some(Edit::Changed(c)) => Some(c),
                 Some(Edit::Cursor) => None,
                 None => input::command(&self.app, &self.hits, &mut self.pending, &event),
@@ -377,7 +433,7 @@ mod tests {
         let press = |editor: &mut Editor, ch| {
             editor.vim.sync(&editor.app.current().unwrap().draft);
             let event = Event::Key(KeyEvent::from(KeyCode::Char(ch)));
-            match editor.vim.handle(&editor.app, &editor.hits, &event) {
+            match editor.vim.handle(&mut editor.app, &editor.hits, &event) {
                 None => input::command(&editor.app, &editor.hits, &mut editor.pending, &event),
                 Some(_) => None,
             }
@@ -639,7 +695,7 @@ mod tests {
         let dispatch = |editor: &mut Editor, event: Event| {
             editor.vim.sync(&editor.app.current().unwrap().draft);
             if editor.pending.prefix().is_empty()
-                && let Some(edit) = editor.vim.handle(&editor.app, &editor.hits, &event)
+                && let Some(edit) = editor.vim.handle(&mut editor.app, &editor.hits, &event)
             {
                 if let Edit::Changed(cmd) = edit {
                     editor.app.dispatch(cmd);

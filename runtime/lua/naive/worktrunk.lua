@@ -36,14 +36,14 @@ local actions = {
   { id = "remember", label = "Approve and remember" },
 }
 
-local function choose(session, root, commands)
+local function choose(approval, session, root, commands)
   local summary = #commands == 1 and phase(commands[1]) or #commands .. " commands"
   local lines, shown = { "Worktrunk · " .. root .. " · " .. summary }, {}
   for i, item in ipairs(commands) do
     lines[#lines + 1] = item.template
     shown[i] = { title = phase(item), template = item.template }
   end
-  return require("naive.checkouts").approval(session, table.concat(lines, "\n"), actions, {
+  return approval(session, table.concat(lines, "\n"), actions, {
     view = "worktrunk", data = { root = root, commands = shown },
   })
 end
@@ -53,7 +53,7 @@ local function preparing(session)
   return current and current.status == "preparing"
 end
 
-function M.review(argv, root, opts, report, session)
+function M.review(approval, argv, root, opts, report, session)
   local list = { "wt", "config", "approvals", "list", "--format=json" }
   local options = { cwd = root, env = opts.env, timeout = 10000 }
   local result = naive.system(list, options)
@@ -65,7 +65,7 @@ function M.review(argv, root, opts, report, session)
     return nil, "Worktree setup stopped"
   end
   report("Review Worktrunk commands")
-  local choice = choose(session, root, commands)
+  local choice = choose(approval, session, root, commands)
   if choice ~= "remember" and choice ~= "skip" then
     return nil, "Worktree creation canceled"
   end

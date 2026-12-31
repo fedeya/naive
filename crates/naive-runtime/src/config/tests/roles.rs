@@ -841,10 +841,10 @@ fn epic_notes_that_arrive_late_show_their_sections() {
         let panes = client.runtime.compose(&mut client.app, 80, 30);
         let mut text = String::new();
         for pane in panes {
-            let heading = pane.text.iter().flat_map(|t| &t.lines);
+            let heading = pane.text().into_iter().flat_map(|t| &t.lines);
             for line in heading.chain(
-                pane.document
-                    .iter()
+                pane.document()
+                    .into_iter()
                     .flat_map(|d| d.rows.iter().map(|r| &r.line)),
             ) {
                 for span in &line.spans {

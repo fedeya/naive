@@ -75,13 +75,11 @@ end
 ---@param agent table
 ---@return Naive.OptionSpec[]
 function M.merge_discovered(catalog, discovered, keys, agent)
-  if agent.merge_discovered then
-    agent.merge_discovered(catalog, discovered, M)
-    return M.catalog_specs(catalog, agent)
-  end
   for _, option in ipairs(discovered or {}) do
     local id = keys[option.id]
-    if id and option.type == "select" then
+    if id and type(option.choices) == "table" and #option.choices > 0 then
+      catalog[id] = option
+    elseif id and option.type == "select" then
       local choices = M.choices(option, true)
       if #choices > 0 then
         catalog[id] = { id = id, name = option.name, default = "current", choices = choices }
@@ -89,6 +87,54 @@ function M.merge_discovered(catalog, discovered, keys, agent)
     end
   end
   return M.catalog_specs(catalog, agent)
+end
+
+local function spec(id, option, previous)
+  local choices = M.choices(option, false)
+  if #choices == 0 then return previous end
+  local default = previous and previous.default
+  if not M.has_choice(choices, default) then
+    default = M.has_choice(choices, option.currentValue) and option.currentValue or choices[1].id
+  end
+  return { id = id, name = option.name, default = default, choices = choices }
+end
+
+local function merge_models(catalog, incoming, per_model, settings)
+  local model = incoming.model
+  if model then
+    local nested = {}
+    for _, choice in ipairs(catalog.model and catalog.model.choices or {}) do
+      nested[choice.id] = choice.options
+    end
+    catalog.model = spec("model", model, catalog.model)
+    for _, choice in ipairs(catalog.model and catalog.model.choices or {}) do
+      choice.options = nested[choice.id]
+    end
+  end
+  local active = model and model.currentValue or settings and settings.model
+  local target
+  for _, choice in ipairs(catalog.model and catalog.model.choices or {}) do
+    if choice.id == active then target = choice break end
+  end
+  for _, id in ipairs { "reasoning", "mode" } do
+    local option = incoming[id]
+    if not per_model[id] or not catalog.model then
+      if option then catalog[id] = spec(id, option, catalog[id]) end
+    elseif target and (model or option) then
+      local options = target.options or {}
+      local index = #options + 1
+      for i, entry in ipairs(options) do
+        if entry.id == id then index = i break end
+      end
+      if option then
+        options[index] = spec(id, option, options[index])
+      elseif options[index] then
+        table.remove(options, index)
+      end
+      target.options = #options > 0 and options or nil
+      catalog[id] = nil
+    end
+  end
 end
 
 ---@param catalog table<string, Naive.OptionSpec>
@@ -105,8 +151,8 @@ function M.merge_config(catalog, config, keys, agent, settings)
       incoming[id] = option
     end
   end
-  if agent.merge_config then
-    agent.merge_config(catalog, incoming, settings, M)
+  if agent.per_model then
+    merge_models(catalog, incoming, agent.per_model, settings)
     return M.catalog_specs(catalog, agent)
   end
   if next(incoming) ~= nil then

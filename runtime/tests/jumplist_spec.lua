@@ -216,3 +216,32 @@ t.describe("Jumplist", function()
     end
   )
 end)
+
+t.it("cancels pending navigation and ignores old load completions", function()
+  local timers, loads, stops = {}, {}, 0
+  local clock <close> = t.stub(naive, {
+    defer = function(ms, fn) t.eq(16, ms) timers[fn] = true end,
+    cancel_timer = function(fn)
+      assert(timers[fn])
+      timers[fn], stops = nil, stops + 1
+    end,
+  })
+  local sessions <close> = t.stub(naive.sessions, {
+    list = t.session_list({ { id = 1, uuid = "one", active = true } }),
+    load = function(_, done) loads[#loads + 1] = done end,
+  })
+  local windows <close> = t.stub(naive.windows, { list = function() return {} end })
+  locations.jump({ session = 1, turn = 1 })
+  assert(next(timers))
+  locations.jump({ focus = function() return true end })
+  t.eq(nil, next(timers))
+  local turns = require("naive.turns")
+  turns.reveal(1, "one", "first")
+  loads[1]()
+  turns.reveal(1, "one", "second")
+  loads[1]()
+  t.eq(nil, next(timers))
+  t.eq(2, stops)
+  loads[2]()
+  assert(next(timers))
+end)

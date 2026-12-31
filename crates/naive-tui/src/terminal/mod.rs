@@ -627,27 +627,24 @@ impl Terminal {
             self.emulator.set_mode(Mode::SYNC_OUTPUT, false)?;
             hold = self.hold.borrow_mut();
         }
-        let held = hold
-            .shot
-            .as_ref()
-            .filter(|(_, shot)| shot.fits(self.size.cols, self.size.rows))
-            .map(|(since, _)| *since);
-        let shot = if let Some(since) = held {
+        let Hold {
+            shot,
+            cached,
+            dirty,
+            renderer,
+            ..
+        } = &mut *hold;
+        let fits = |shot: &render::Shot| shot.fits(self.size.cols, self.size.rows);
+        let shot = if let Some((since, shot)) = shot.as_ref().filter(|(_, shot)| fits(shot)) {
             let remaining = HOLD.saturating_sub(since.elapsed());
             drawn.redraw = Some(drawn.redraw.map_or(remaining, |frame| frame.min(remaining)));
-            &hold.shot.as_ref().unwrap().1
+            shot
+        } else if !*dirty && let Some(shot) = cached.as_ref().filter(|s| fits(s)) {
+            shot
         } else {
-            let needs_capture = hold.dirty
-                || hold
-                    .cached
-                    .as_ref()
-                    .is_none_or(|shot| !shot.fits(self.size.cols, self.size.rows));
-            if needs_capture {
-                let fresh = hold.renderer.capture(&self.emulator)?;
-                hold.cached = Some(fresh);
-                hold.dirty = false;
-            }
-            hold.cached.as_ref().unwrap()
+            let fresh = renderer.capture(&self.emulator)?;
+            *dirty = false;
+            cached.insert(fresh)
         };
         drawn.cursor_shape = shot.draw(frame, area, cursor, &mut drawn.decorations);
         drawn.graphics = shot.images(area);
@@ -1254,7 +1251,7 @@ mod tests {
         tui.attach_terminal(&mut app, 7, grid, tx.clone(), &bytes)
             .unwrap();
         let resource = naive_client::ResourceId::Terminal(7);
-        let mut child = tui.children[&resource].borrow_mut();
+        let mut child = tui.terminals.children[&resource].borrow_mut();
         child.scroll(TerminalScroll::Rows(-20));
         let offset = child.viewport_offset().unwrap();
         let visible_before = child.emulator.scrollbar().unwrap();
@@ -1262,14 +1259,14 @@ mod tests {
         drop(child);
 
         tui.detach_terminal(7);
-        assert!(!tui.children.contains_key(&resource));
+        assert!(!tui.terminals.children.contains_key(&resource));
         for i in 40..45 {
             responder.process(format!("line-{i:02}\r\n").as_bytes());
         }
         let updated = responder.snapshot(64 << 20).unwrap();
         tui.attach_terminal(&mut app, 7, grid, tx.clone(), &updated)
             .unwrap();
-        let mut restored = tui.children[&resource].borrow_mut();
+        let mut restored = tui.terminals.children[&resource].borrow_mut();
         assert_eq!(restored.viewport_offset(), Some(offset));
         assert!(!restored.emulator.is_viewport_active().unwrap());
 
@@ -1279,7 +1276,7 @@ mod tests {
         tui.detach_terminal(7);
         tui.attach_terminal(&mut app, 7, grid, tx, &updated)
             .unwrap();
-        let live = tui.children[&resource].borrow();
+        let live = tui.terminals.children[&resource].borrow();
         assert_eq!(live.viewport_offset(), None);
         assert!(live.emulator.is_viewport_active().unwrap());
     }

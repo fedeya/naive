@@ -6,7 +6,9 @@ M.merged = api.merged
 ---@type Naive.Topic<{session_id: Naive.SessionId, url: string}>
 M.linked = naive.stream.new({ name = "github.linked", deferred = true })
 
+local scope = naive.scope("github.bridge", { clear = true })
 M.conflicts = naive.bridge.shared("github.conflicts", function() naive.ui.redraw() end)
+scope:defer(M.conflicts.dispose)
 
 ---@param session Naive.Session
 function M.pull_requests(session)

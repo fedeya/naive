@@ -51,8 +51,8 @@ function M.wait(url)
   return { on = kind, key = url, name = "#" .. number(url), when = "when " .. url .. " merges or closes" }
 end
 
-local scope = naive.scope("schedules", { role = "daemon" })
-scope:on(schedules._added, function(on) if on == kind then poll.soon(0) end end)
+local scope = naive.scope("waits.pull_request", { clear = true, role = "daemon" })
+scope:on(schedules.added, function(on) if on == kind then poll.soon(0) end end)
 scope:on(api.merged, function(event)
   if naive.g.schedules == false then return end
   for _, url in ipairs(event.urls) do M.resolved(url, true) end

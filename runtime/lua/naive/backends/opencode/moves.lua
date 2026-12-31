@@ -1,9 +1,11 @@
 local link = "naive:opencode:move"
-local group = naive.scope("opencode_moves", { clear = true, role = "daemon" })
+local group = naive.scope("moves.opencode", { clear = true, role = "daemon" })
 
 group:on(naive.sessions.events.moved, function(event)
   local session = event.session
-  if session.conversation_provider ~= "opencode" then return end
+  if session.conversation_provider ~= "opencode" then
+    return
+  end
   if not event.followed then
     naive.sessions.set_link(session.id, link, "pending")
   elseif session.links[link] then
@@ -17,8 +19,13 @@ group:hook(naive.sessions.before_submit, function(event)
     return
   end
   local result = naive.system({
-    "opencode", "api", "POST", "/api/session/" .. session.native_id .. "/move",
-    "--data", naive.json.encode({ directory = session.cwd }), "--standalone",
+    "opencode",
+    "api",
+    "POST",
+    "/api/session/" .. session.native_id .. "/move",
+    "--data",
+    naive.json.encode { directory = session.cwd },
+    "--standalone",
   }, { cwd = session.cwd, timeout = 30000 })
   if result.error or result.code ~= 0 then
     local reason = result.error or result.stderr:match("[^\r\n]+") or "unknown error"

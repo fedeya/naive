@@ -382,10 +382,12 @@ app:feed("q")
 app:lua([[
   tree = naive.tabs.tree()
   wins = naive.windows
-  wins.open(naive.resources.get_or_create {
+  local goal = naive.resources.get_or_create {
     uri = "epic://demo",
     render = function() return naive.ui.text("Goal details") end,
-  })
+  }
+  naive.pack.add("naive.epic")
+  wins.open(goal)
   function check_context(uri)
     local group = assert(tree:group("context"))
     local win = wins.current()

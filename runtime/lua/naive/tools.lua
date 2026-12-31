@@ -1,7 +1,7 @@
 ---@class Naive.Tools
 local M = {}
-local registry = {}
-local names = naive.bridge.shared("naive.tools")
+local tools = require("naive.tools.registry")
+local registry, names = tools.specs, tools.names
 
 local annotation_fields = {
   title = { key = "title", kind = "string" },
@@ -125,15 +125,16 @@ function M.call(session, model, name, args)
 end
 
 naive.on_daemon(function()
-  naive.bridge.handle("naive.tools.list", function(cwd)
+  local scope = naive.scope("tools.bridge", { clear = true, role = "daemon" })
+  scope:defer(naive.bridge.handle("naive.tools.list", function(cwd)
     local tools = {}
     for i, tool in ipairs(M.list(cwd)) do tools[i] = { name = tool.name, description = tool.description } end
     return tools
-  end)
-  naive.bridge.handle("naive.instructions.resolve", function(args)
+  end))
+  scope:defer(naive.bridge.handle("naive.instructions.resolve", function(args)
     local session = naive.sessions.list({ uuid = args.session })[1]
     return session and naive.instructions.resolve(M.context(session, args.model)) or ""
-  end)
+  end))
 end)
 
 function M.show()

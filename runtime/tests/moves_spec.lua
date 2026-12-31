@@ -1,6 +1,6 @@
 local t = require("test")
-require("naive.opencode_moves")
-require("naive.claude_moves")
+require("naive.moves.opencode")
+require("naive.moves.claude")
 
 local link = "naive:opencode:move"
 local claude_link = "naive:claude:handoff"

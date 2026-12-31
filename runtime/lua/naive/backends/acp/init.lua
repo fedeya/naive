@@ -216,7 +216,7 @@ local function connect(agent, flags)
   end
 
   local function start(conv, cwd, native_id, server, instructions, ready, fail)
-    conv.program = agent.program
+    conv.tool_agent = agent.tool_agent
     local rpc, receive = dispatcher(function(message)
       if conv.process then
         conv.process:send(message)
@@ -513,7 +513,7 @@ local function connect(agent, flags)
     local turn = {
       conv = conv,
       run = run,
-      program = agent.program,
+      tool_agent = agent.tool_agent,
       requests = {},
       tools = {},
       serial = 0,

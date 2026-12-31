@@ -2113,7 +2113,7 @@ fn failed_conversation_retries_on_enter() {
     let (panel, view) = panes
         .iter()
         .find_map(|pane| {
-            let view = pane.document.as_ref()?;
+            let view = pane.document()?;
             row_of(view, "status").map(|_| (pane.id, view))
         })
         .unwrap();

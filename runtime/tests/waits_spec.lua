@@ -206,7 +206,7 @@ t.it("clears a reported failure after a successful lookup and releases the next 
   t.eq(nil, prompts.show(ctx).schedules[1].problem)
   assert(gh.held())
   cancelled = {}
-  naive.scope("schedules", { clear = true }):close()
+  naive.scope("waits.poll:pull_request", { clear = true }):close()
   assert(next(cancelled))
   pass(at(12, 5))
   t.eq(5, gh.calls)
@@ -229,7 +229,7 @@ t.it("serializes unique URLs and ignores an outstanding lookup after scope clear
   t.eq(1, #requests)
   requests[1].done({ state = "OPEN" })
   t.eq(prefix .. "2", requests[2].url)
-  naive.scope("schedules", { clear = true }):close()
+  naive.scope("waits.poll:pull_request", { clear = true }):close()
   requests[2].done({ state = "MERGED" })
   pass(at(12, 3))
   t.eq(2, #requests)
@@ -263,7 +263,30 @@ t.it("describes both GitHub pollers for startup and session entry in :events", f
   })
   require("naive.events").show()
   for _, name in ipairs { "workspace.daemon_ready", "workspace.active_session" } do
-    assert(rows[name .. " schedules · Check the pull requests that schedules wait for"], name)
-    assert(rows[name .. " schedules · Check the pull requests that sessions watch"], name)
+    assert(rows[name .. " waits.poll:pull_request · Check the pull requests that schedules wait for"], name)
+    assert(rows[name .. " waits.poll:activity · Check the pull requests that sessions watch"], name)
+  end
+end)
+
+t.it("keeps a single pull request poller and registered actions across reloads", function()
+  local _, sent, pass, _, gh = world()
+  package.loaded["naive.waits.pull_request"] = nil
+  local waits = require("naive.waits.pull_request")
+  package.loaded["naive.schedules"] = nil
+  local reloaded = require("naive.schedules")
+  gh.state = "MERGED"
+  reloaded.add(1, { action = "prompt", args = { prompt = "Continue" },
+    wait = waits.wait("https://github.com/owner/project/pull/7") })
+  pass()
+  pass()
+  t.eq({ 1, 1 }, { gh.calls, #sent })
+end)
+
+t.it("replaces bridge handlers when modules are sourced again", function()
+  for _, name in ipairs({ "recap", "projects", "checkouts", "github", "tools" }) do
+    local module = "naive." .. name
+    require(module)
+    package.loaded[module] = nil
+    require(module)
   end
 end)

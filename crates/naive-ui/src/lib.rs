@@ -12,10 +12,11 @@ pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
     BlockDelta, BlockKind, CellPosition, CellText, Cells, CodeBlock, DiffLine, Graphic, HtmlRows,
     MarkdownBlock, MarkdownBlocks, MarkdownMedia, MatchedMedia, MediaId, MediaSlot, PixelRow,
-    Pixels, ResolvedBlock, Section, TAB, TextAction, TextFormat, TextRow, TextStyle, Thumbnail,
-    Viewport, ansi_rows, highlight_rows, html_lines, html_rows, parse_diff,
+    Pixels, ResolvedBlock, Section, TAB, TextAction, TextRow, TextStyle, Thumbnail, Viewport,
+    ansi_rows, highlight_rows, html_lines, html_rows, markdown_lines, markdown_lines_with_actions,
+    markdown_rows, markdown_table_header, markdown_tail, parse_diff, wrap_spans,
 };
-pub use theme::{MessageStyle, Paint, Theme};
+pub use theme::{Paint, Theme};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Appearance {
@@ -89,6 +90,11 @@ pub trait Workspace {
         mode: EffectiveMode,
         title: &mut dyn FnMut(naive_client::ResourceId) -> Option<String>,
     ) -> &[Pane];
+
+    /// Additional history needed to fill the last composed viewport.
+    fn fill_history(&self, _app: &App) -> Option<naive_client::Command> {
+        None
+    }
 
     /// Focus of the active client, or None while no client is attached.
     fn set_focus(&mut self, _app: &mut App, _focus: Option<bool>) {}
@@ -189,11 +195,40 @@ pub struct StyledText {
 
 #[derive(Clone)]
 pub struct Pane {
-    pub text: Option<StyledText>,
     pub id: PanelId,
     pub bounds: Bounds,
-    pub document: Option<DocumentView>,
-    pub input: Option<InputView>,
+    pub content: PaneContent,
+}
+
+#[derive(Clone)]
+pub enum PaneContent {
+    Text(StyledText),
+    Document(DocumentView),
+    Input(InputView),
+    Panel,
+}
+
+impl Pane {
+    pub fn input(&self) -> Option<&InputView> {
+        match &self.content {
+            PaneContent::Input(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn document(&self) -> Option<&DocumentView> {
+        match &self.content {
+            PaneContent::Document(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn text(&self) -> Option<&StyledText> {
+        match &self.content {
+            PaneContent::Text(view) => Some(view),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Default)]

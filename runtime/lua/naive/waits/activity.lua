@@ -340,7 +340,7 @@ function M.unwatch(ctx, args)
   return { url = matched or args.url, watching = false, was_watching = count > 0 }
 end
 
-local scope = naive.scope("schedules", { role = "daemon" })
-scope:on(schedules._added, function(on) if on == kind then poll.soon() end end)
+local scope = naive.scope("waits.activity", { clear = true, role = "daemon" })
+scope:on(schedules.added, function(on) if on == kind then poll.soon() end end)
 
 return M

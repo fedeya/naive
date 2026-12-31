@@ -18,10 +18,12 @@ pub fn ansi_rows(text: &str, width: usize) -> Vec<(usize, TextRow)> {
             let runs = ansi.runs(&mut parser, line, start);
             write(&mut out, &runs, start, limit);
         } else {
-            for mut row in super::plain(line, limit) {
-                row.offset += start;
-                out.rows.push(row);
-            }
+            write(
+                &mut out,
+                &[run(line, start, TextStyle::default())],
+                start,
+                limit,
+            );
         }
         lines.extend(std::iter::repeat_n(source_line, out.rows.len() - before));
         start += raw.len() + 1;
@@ -40,17 +42,8 @@ fn run(text: &str, start: usize, style: TextStyle) -> Run<'_> {
 }
 
 fn write(out: &mut Writer, runs: &[Run<'_>], start: usize, width: usize) {
-    if let [run] = runs {
-        for mut row in super::plain(&run.text, width) {
-            row.offset += run.source.start;
-            if run.style != TextStyle::default() {
-                row.marks.push((row.text.len(), run.style));
-            }
-            out.rows.push(row);
-        }
-        return;
-    }
-    let glyphs = glyphs(runs);
+    let mut glyphs = glyphs(runs);
+    super::expand_tabs(&mut glyphs, width);
     for range in wrap(&glyphs, width, false) {
         let at = if range.start == 0 {
             start
@@ -64,8 +57,7 @@ fn write(out: &mut Writer, runs: &[Run<'_>], start: usize, width: usize) {
         let join = super::joined(&glyphs, range.start);
         let tabs = super::tabs(&glyphs[range.clone()], 0);
         let parts = glyphs[range].iter().map(|g| (g.text, g.style));
-        out.push(at, parts, None);
-        let row = out.rows.last_mut().unwrap();
+        let row = out.push(at, parts, None);
         (row.join, row.tabs) = (join, tabs);
     }
 }

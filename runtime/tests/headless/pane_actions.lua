@@ -359,11 +359,13 @@ end)
 case("user display rules precede context and delegate unmatched requests", function(app)
   app:lua([[
     tree=naive.tabs.tree()
-    function open_goal(id)
-      wins.open(naive.resources.get_or_create{uri="epic://"..id,render=function()
+    local goals = {}
+    for _, id in ipairs { "custom", "default", "plain" } do
+      goals[id] = naive.resources.get_or_create{uri="epic://"..id,render=function()
         return ui.scroll{key="goal",text=id}
-      end})
+      end}
     end
+    function open_goal(id) wins.open(goals[id]) end
     function parent() return tree:parent(wins.current().group) end
     naive.display.register(function(req)
       assert(req.uri~="epic://custom","older rule ran after a match")
@@ -371,6 +373,7 @@ case("user display rules precede context and delegate unmatched requests", funct
     naive.display.register(function(req)
       if req.uri=="epic://custom" then return {group="custom"} end
     end,{scope=naive.scope()})
+    naive.pack.add("naive.epic")
     open_goal("custom")
   ]])
   app:lua([[assert(parent()==tree:group("custom") and not tree:group("context")); open_goal("default")]])

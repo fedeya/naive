@@ -1,5 +1,5 @@
 use super::{layout::Row, store::SourceLine, *};
-use naive_ui::{TextFormat, TextRow};
+use naive_ui::TextRow;
 use std::ops::Range;
 
 #[derive(PartialEq)]
@@ -46,14 +46,14 @@ impl TableBlock {
                 .into_iter()
                 .skip(usize::from(block.leading_gap(None)))
                 .collect(),
-            None => TextFormat::markdown_lines(markdown),
+            None => naive_ui::markdown_lines(markdown),
         };
         let mut columns = 0;
         let mut has_body = false;
         if logical.first().map(number).transpose()? != Some(0) {
             let (width, body, mut labels) = match &resolved {
                 Some(block) => block.table_header(),
-                None => TextFormat::markdown_table_header(markdown),
+                None => naive_ui::markdown_table_header(markdown),
             }
             .ok_or_else(|| Error::runtime("expected a Markdown table"))?;
             columns = width;
@@ -187,7 +187,7 @@ impl TableBlock {
                 .into_iter()
                 .skip(usize::from(block.leading_gap(Some(width))))
                 .collect(),
-            None => TextFormat::Markdown.message_rows(&self.markdown, width),
+            None => naive_ui::markdown_rows(&self.markdown, width),
         };
         if let [only] = rendered.as_slice()
             && only.cells.is_none()

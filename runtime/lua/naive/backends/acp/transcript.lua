@@ -27,12 +27,10 @@ local function tool(state, update)
   end
   local own = item.data and str(item.data.tool)
   if own and type(update.rawInput) == "table" and next(update.rawInput) then item.data.input = update.rawInput end
-  local output = update.rawOutput
-  local metadata = type(output) == "table" and output.metadata
-  local child = type(metadata) == "table" and str(metadata.sessionId)
-  if state.program == "opencode" and child and child:match("^ses_[%w_%-]+$") then
+  local agent = state.tool_agent and state.tool_agent(update, item.title)
+  if agent then
     item.data = item.data or {}
-    item.data.agent = { id = child, title = item.title, provider = "opencode", spawn = true }
+    item.data.agent = agent
   end
   if update.kind == "execute" then item.kind = "command" end
   if item.kind == "command" then

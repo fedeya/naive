@@ -286,3 +286,29 @@ t.it("follows signed HTTPS log redirects without forwarding the GitHub token", f
   naive.system, naive.net.request = orig_system, orig_request
   assert(ok, err)
 end)
+
+t.it("stops queued GitHub checks on scope close and keeps manual refresh available", function()
+  local session = { id = 1, uuid = "one", ready = true, cwd = "/work", links = {} }
+  local sessions <close> = t.stub(naive.sessions, { list = t.session_list({ session }) })
+  local timers, callbacks, replies = {}, {}, {}
+  local hooks <close> = t.stub(naive, {
+    defer = function(_, fn) timers[fn] = true end,
+    cancel_timer = function(fn) timers[fn] = nil end,
+    system = function(_, _, done) callbacks[#callbacks + 1] = done end,
+  })
+  local function request()
+    naive.bridge.call("github.refresh", "one", function(_, reason) replies[#replies + 1] = reason end)
+  end
+  request()
+  request()
+  callbacks[1]({ code = 1, stderr = "offline" })
+  local advance = assert(next(timers))
+  naive.scope("github", { clear = true }):close()
+  assert(not timers[advance])
+  advance()
+  t.eq(1, #callbacks)
+  t.eq({ "offline", "GitHub refresh stopped" }, replies)
+  request()
+  callbacks[2]({ code = 1, stderr = "retry" })
+  t.eq("retry", replies[3])
+end)

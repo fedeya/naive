@@ -25,12 +25,6 @@ pub use markdown::{MarkdownMedia, MatchedMedia, MediaId, MediaSlot};
 pub use syntax::highlight_rows;
 pub use thumbnail::{Graphic, PixelRow, Pixels, Section, Thumbnail, Viewport};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TextFormat {
-    #[default]
-    Markdown,
-}
-
 /// Style names match the ones in Lua. An empty tone is ordinary text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextStyle {
@@ -414,64 +408,47 @@ impl TextRow {
     }
 }
 
-impl TextFormat {
-    /// A reader supplies its own width, so keep logical lines and their
-    /// structural decorations separate until it mounts the document.
-    pub fn markdown_lines(text: &str) -> Vec<TextRow> {
-        markdown::logical_lines(text)
-    }
+/// A reader supplies its own width, so keep logical lines and their
+/// structural decorations separate until it mounts the document.
+pub fn markdown_lines(text: &str) -> Vec<TextRow> {
+    markdown::logical_lines(text)
+}
 
-    pub fn markdown_lines_with_actions(text: &str, actions: &[TextAction]) -> Vec<TextRow> {
-        markdown::logical_layout(markdown::parse_events(text), actions, Some(text))
-    }
+pub fn markdown_lines_with_actions(text: &str, actions: &[TextAction]) -> Vec<TextRow> {
+    markdown::logical_layout(markdown::parse_events(text), actions, Some(text))
+}
 
-    /// Recover a header hidden by the record layout. Remove only the body
-    /// so reference definitions and the original header offsets survive.
-    pub fn markdown_table_header(text: &str) -> Option<(usize, bool, Vec<TextRow>)> {
-        use pulldown_cmark::{Event, Options, Parser, Tag};
-        let mut events = Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter();
-        let (columns, table) = events.find_map(|(event, range)| match event {
-            Event::Start(Tag::Table(columns)) => Some((columns.len(), range)),
-            _ => None,
-        })?;
-        let body = events
-            .find_map(|(event, range)| {
-                matches!(event, Event::Start(Tag::TableRow)).then_some(range.start)
-            })
-            .unwrap_or(table.end);
-        let header = [&text[..body], &text[table.end..]].concat();
-        Some((columns, body < table.end, Self::markdown_lines(&header)))
-    }
+/// Recover a header hidden by the record layout. Remove only the body
+/// so reference definitions and the original header offsets survive.
+pub fn markdown_table_header(text: &str) -> Option<(usize, bool, Vec<TextRow>)> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    let mut events = Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter();
+    let (columns, table) = events.find_map(|(event, range)| match event {
+        Event::Start(Tag::Table(columns)) => Some((columns.len(), range)),
+        _ => None,
+    })?;
+    let body = events
+        .find_map(|(event, range)| {
+            matches!(event, Event::Start(Tag::TableRow)).then_some(range.start)
+        })
+        .unwrap_or(table.end);
+    let header = [&text[..body], &text[table.end..]].concat();
+    Some((columns, body < table.end, markdown_lines(&header)))
+}
 
-    pub fn markdown_tail(
-        text: &str,
-        width: usize,
-        tail: Option<usize>,
-    ) -> Vec<std::rc::Rc<TextRow>> {
-        markdown::rows_tail(text, width.max(1), tail)
-    }
+pub fn markdown_tail(text: &str, width: usize, tail: Option<usize>) -> Vec<TextRow> {
+    let rows = markdown_rows(text, width);
+    let start = rows.len().saturating_sub(tail.unwrap_or(usize::MAX));
+    rows.into_iter().skip(start).collect()
+}
 
-    pub fn message_rows(self, text: &str, width: usize) -> Vec<TextRow> {
-        self.message_rows_with_actions(text, width, &[])
+/// There is always at least one row.
+pub fn markdown_rows(text: &str, width: usize) -> Vec<TextRow> {
+    let rows = markdown::rows(text, width.max(1), &[]);
+    if rows.is_empty() {
+        return vec![TextRow::plain(1, String::new())];
     }
-
-    pub fn message_rows_with_actions(
-        self,
-        text: &str,
-        width: usize,
-        actions: &[TextAction],
-    ) -> Vec<TextRow> {
-        markdown::rows(text, width.max(1), actions)
-    }
-
-    /// There is always at least one row.
-    pub fn rows(self, text: &str, width: usize) -> Vec<TextRow> {
-        let rows = markdown::rows(text, width.max(1), &[]);
-        if rows.is_empty() {
-            return vec![TextRow::plain(1, String::new())];
-        }
-        rows
-    }
+    rows
 }
 
 /// How a tab looks on screen. No grapheme of the source has several spaces.
@@ -486,53 +463,54 @@ fn visible(glyph: &str) -> &str {
     }
 }
 
-fn plain(text: &str, width: usize) -> Vec<TextRow> {
-    let mut rows = Vec::new();
-    let mut line = String::new();
-    let (mut cells, mut offset) = (0, 1);
-    let mut join = None;
-    let mut tabs = Vec::new();
-    let mut blanks = String::new();
-    let mut push = |offset, line: &mut String, tabs: &mut Vec<usize>, next| {
-        let mut row = TextRow::plain(offset, std::mem::take(line));
-        row.tabs = std::mem::take(tabs);
-        row.join = std::mem::replace(&mut join, next);
-        rows.push(row);
-    };
-    for (byte, glyph) in text.grapheme_indices(true) {
-        if matches!(glyph, "\n" | "\r\n") {
-            push(offset, &mut line, &mut tabs, None);
-            offset = byte + glyph.len() + 1;
-            cells = 0;
-            blanks.clear();
-            continue;
+pub(crate) fn tab_width(column: usize, width: usize) -> usize {
+    (TAB.len() - column % TAB.len()).min(width.max(1))
+}
+
+fn expand_tabs(glyphs: &mut [Glyph], width: usize) {
+    let mut col = 0;
+    for glyph in glyphs {
+        if glyph.tab {
+            glyph.cells = tab_width(col, width);
+            glyph.text = &TAB[..glyph.cells];
         }
-        let source = glyph;
-        let glyph = visible(glyph);
-        let size = glyph.width();
-        if cells + size > width && cells != 0 {
-            push(
-                offset,
-                &mut line,
-                &mut tabs,
-                Some(std::mem::take(&mut blanks)),
-            );
-            offset = byte + 1;
-            cells = 0;
+        if glyph.text == "\n" {
+            col = 0
+        } else {
+            col += glyph.cells
         }
-        match source {
-            "\t" => {
-                tabs.push(cells);
-                blanks.push('\t');
-            }
-            " " => blanks.push(' '),
-            _ => blanks.clear(),
-        }
-        cells += size;
-        line.push_str(glyph);
     }
-    push(offset, &mut line, &mut tabs, None);
-    rows
+}
+
+/// Wrapped rows with each fragment linked to its original style.
+pub fn wrap_spans(spans: &[crate::Span], width: usize) -> Vec<Vec<(&crate::Span, String)>> {
+    let runs: Vec<_> = spans
+        .iter()
+        .enumerate()
+        .map(|(index, span)| Run {
+            text: Cow::Borrowed(&span.text),
+            source: index..index,
+            style: TextStyle::default(),
+            added: false,
+            single: false,
+        })
+        .collect();
+    let mut glyphs = glyphs(&runs);
+    expand_tabs(&mut glyphs, width);
+    wrap(&glyphs, width.max(1), true)
+        .into_iter()
+        .map(|range| {
+            glyphs[range]
+                .chunk_by(|a, b| a.source == b.source)
+                .map(|group| {
+                    (
+                        &spans[group[0].source],
+                        group.iter().map(|g| g.text).collect(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Styled text, usually copied from the source without changes.
@@ -548,6 +526,7 @@ struct Run<'a> {
 }
 
 struct Glyph<'a> {
+    tab: bool,
     text: &'a str,
     cells: usize,
     source: usize,
@@ -563,11 +542,7 @@ struct Glyph<'a> {
 impl<'a> Glyph<'a> {
     /// A reader without a width expands the tabs itself.
     fn shown(&self, logical: bool) -> &'a str {
-        if logical && self.text == TAB {
-            "\t"
-        } else {
-            self.text
-        }
+        if logical && self.tab { "\t" } else { self.text }
     }
 }
 
@@ -582,6 +557,7 @@ fn glyphs<'a>(runs: &'a [Run]) -> Vec<Glyph<'a>> {
                 text => visible(text),
             };
             Glyph {
+                tab: source == "\t",
                 text,
                 cells: if text == "\n" { 0 } else { text.width() },
                 source: run.source.start + if exact { at } else { 0 },
@@ -663,7 +639,7 @@ fn wrap(glyphs: &[Glyph], width: usize, words: bool) -> Vec<Range<usize>> {
     let mut i = 0;
     while let Some(glyph) = glyphs.get(i) {
         let full = i > start && cells + glyph.cells > width;
-        if glyph.text == "\n" || (full && words && glyph.text == " ") {
+        if glyph.text == "\n" || (full && words && !glyph.tab && glyph.text == " ") {
             lines.push(start..i);
             (start, cells, space, cells_at_space) = (i + 1, 0, None, 0);
         } else if full {
@@ -676,7 +652,7 @@ fn wrap(glyphs: &[Glyph], width: usize, words: bool) -> Vec<Range<usize>> {
             continue;
         } else {
             cells += glyph.cells;
-            if glyph.text == " " && i > start {
+            if !glyph.tab && glyph.text == " " && i > start {
                 space = Some(i + 1);
                 cells_at_space = cells;
             }
@@ -703,11 +679,11 @@ fn blanks<'a, 'b>(glyphs: &'a [Glyph<'b>], start: usize) -> Option<&'a [Glyph<'b
 }
 
 fn is_blank(glyph: &Glyph) -> bool {
-    matches!(glyph.text, " " | TAB)
+    glyph.tab || glyph.text == " "
 }
 
 fn blank(glyph: &Glyph) -> char {
-    if glyph.text == TAB { '\t' } else { ' ' }
+    if glyph.tab { '\t' } else { ' ' }
 }
 
 /// Find the text of a cell on a row that starts at this column and shows this
@@ -798,7 +774,7 @@ fn cell_source(
 fn tabs(line: &[Glyph], mut column: usize) -> Vec<usize> {
     let mut tabs = Vec::new();
     for glyph in line {
-        if glyph.text == TAB {
+        if glyph.tab {
             tabs.push(column);
         }
         column += glyph.cells;
@@ -873,26 +849,55 @@ mod tests {
         let join = |blanks: &str| Some(blanks.to_owned());
         let text = "one two\nabcdefghi";
         let expected = [(0, None), (0, join(" ")), (0, None), (0, join(""))];
-        assert_eq!(joins(TextFormat::Markdown.rows(text, 5)), expected);
-        let list = joins(TextFormat::Markdown.rows("- one two", 12));
+        assert_eq!(joins(markdown_rows(text, 5)), expected);
+        let list = joins(markdown_rows("- one two", 12));
         assert_eq!(list, [(0, None)]);
-        let list = joins(TextFormat::Markdown.rows("- one two three", 12));
+        let list = joins(markdown_rows("- one two three", 12));
         assert_eq!(list, [(0, None), (2, join(" "))]);
-        let code = joins(TextFormat::Markdown.rows("```\na\nb\n```", 12));
+        let code = joins(markdown_rows("```\na\nb\n```", 12));
         assert_eq!(code, [(1, None), (1, None)]);
-        let code = joins(TextFormat::Markdown.rows("```\nabc  def\n```", 7));
+        let code = joins(markdown_rows("```\nabc  def\n```", 7));
         assert_eq!(code, [(1, None), (1, join("  "))]);
-        let quote = joins(TextFormat::Markdown.rows("> a\n>\n> - b", 12));
+        let quote = joins(markdown_rows("> a\n>\n> - b", 12));
         assert_eq!(quote, [(2, None), (2, None), (2, None)]);
-        let code = TextFormat::Markdown.rows("```\n\ta\n```", 12);
+        let code = markdown_rows("```\n\ta\n```", 12);
         assert_eq!(code[0].tabs, [1]);
     }
 
     #[test]
+    fn wrapped_styles_and_plain_text_share_document_tab_stops() {
+        let spans = ["a", "\t界", "b"].map(|s| crate::Span {
+            text: s.into(),
+            ..Default::default()
+        });
+        let rows = wrap_spans(&spans, 5);
+        assert_eq!(rows[0][1].1, "   ");
+        assert!(std::ptr::eq(rows[1][0].0, &spans[1]));
+        let mut doc = crate::vim::document::Document::default();
+        let text = "a\t界b";
+        let expected = doc.append(text.into(), 5);
+        let plain = ansi_rows(text, 5);
+        assert_eq!(rows.len(), expected.len());
+        assert_eq!(plain.len(), expected.len());
+        for ((row, (_, plain)), (byte, shown)) in rows.iter().zip(plain).zip(expected) {
+            assert_eq!(
+                row.iter()
+                    .map(|(_, text)| text.as_str())
+                    .collect::<String>(),
+                shown
+            );
+            assert_eq!((plain.offset, plain.text), (byte + 1, shown));
+        }
+    }
+
+    #[test]
     fn plain_text_keeps_graphemes_and_original_offsets() {
-        let rows = plain("e\u{301}🍊a\r\nb\x1b", 3);
+        let rows: Vec<_> = highlight_rows("e\u{301}🍊a\r\nb\x1b", "", 3)
+            .into_iter()
+            .map(|(_, r)| r)
+            .collect();
         assert_eq!(texts(&rows), ["e\u{301}🍊", "a", "b\u{FFFD}"]);
         assert_eq!((rows[1].offset, rows[2].offset), (8, 11));
-        assert_eq!(texts(&TextFormat::Markdown.rows("", 10)), [""]);
+        assert_eq!(texts(&markdown_rows("", 10)), [""]);
     }
 }

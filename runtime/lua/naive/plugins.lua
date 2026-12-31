@@ -79,11 +79,8 @@ return function()
     cursor, copied = row.header, false
     expanded[row.plugin.module] = not expanded[row.plugin.module]
   end
-  local function down() move(1) end
-  local function up() move(-1) end
   local keys = {
-    q = ui.close, ["<Esc>"] = ui.close, ["<CR>"] = toggle,
-    j = down, k = up, ["<Down>"] = down, ["<Up>"] = up,
+    ["<CR>"] = toggle,
     gg = function() move(-#rows) end, G = function() move(#rows) end,
     ["<C-d>"] = function() move(math.max(1, page // 2)) end,
     ["<C-u>"] = function() move(-math.max(1, page // 2)) end,
@@ -97,75 +94,72 @@ return function()
     end,
   }
 
-  ui.float {
-    mode = "normal", keys = { n = keys },
-    render = function(ctx)
-      local columns = math.max(1, math.min(78, ctx.width - (ctx.width >= 60 and 8 or 2)))
-      local margin = columns >= 60 and 4 or 2
-      local cells = math.max(1, columns - 2 * margin)
-      local roomy = ctx.height >= 22
-      local plugins, count = naive.pack.list(), 0
-      local selected = rows[cursor]
-      if last_width ~= cells then cache, last_width = {}, cells end
-      rows = {}
-      for _, plugin in ipairs(plugins) do
-        if plugin.enabled then count = count + 1 end
-        local module, header = plugin.module, #rows + 1
-        if expanded[module] == nil then expanded[module] = #plugins == 1 end
-        local function add(line)
-          rows[#rows + 1] = { plugin = plugin, header = header, line = line }
-        end
-        add(heading(plugin, expanded[module], cells))
-        if expanded[module] then
-          cache[module] = cache[module] or details(plugin, math.max(1, cells - 2))
-          add({})
-          for _, line in ipairs(cache[module]) do
-            add({ span("  "), table.unpack(line) })
-          end
-          if plugin ~= plugins[#plugins] then add({}) end
-        end
-        if selected and selected.plugin.module == module then
-          cursor = math.min(#rows, header + cursor - selected.header)
-        end
+  ui.float(ui.card.scrollable(move, keys, function(ctx)
+    local columns = math.max(1, math.min(78, ctx.width - (ctx.width >= 60 and 8 or 2)))
+    local margin = columns >= 60 and 4 or 2
+    local cells = math.max(1, columns - 2 * margin)
+    local roomy = ctx.height >= 22
+    local plugins, count = naive.pack.list(), 0
+    local selected = rows[cursor]
+    if last_width ~= cells then cache, last_width = {}, cells end
+    rows = {}
+    for _, plugin in ipairs(plugins) do
+      if plugin.enabled then count = count + 1 end
+      local module, header = plugin.module, #rows + 1
+      if expanded[module] == nil then expanded[module] = #plugins == 1 end
+      local function add(line)
+        rows[#rows + 1] = { plugin = plugin, header = header, line = line }
       end
+      add(heading(plugin, expanded[module], cells))
+      if expanded[module] then
+        cache[module] = cache[module] or details(plugin, math.max(1, cells - 2))
+        add({})
+        for _, line in ipairs(cache[module]) do
+          add({ span("  "), table.unpack(line) })
+        end
+        if plugin ~= plugins[#plugins] then add({}) end
+      end
+      if selected and selected.plugin.module == module then
+        cursor = math.min(#rows, header + cursor - selected.header)
+      end
+    end
 
-      local bar_height = roomy and 3 or 2
-      page = math.max(1, math.min(#rows, ctx.height - 2 * bar_height - 2))
-      top = math.max(1, cursor - page + 1, math.min(top, cursor, #rows - page + 1))
-      local pad = (" "):rep(margin - 1)
-      local lines = {}
-      for i = top, math.min(#rows, top + page - 1) do
-        local marker = pad
-        if i == cursor then
-          if rows[i].header == i then
-            rows[i].line[1].style = "accent"
-          else
-            marker = margin > 2 and (" "):rep(margin - 3) .. "› " or "›"
-          end
+    local bar_height = roomy and 3 or 2
+    page = math.max(1, math.min(#rows, ctx.height - 2 * bar_height - 2))
+    top = math.max(1, cursor - page + 1, math.min(top, cursor, #rows - page + 1))
+    local pad = (" "):rep(margin - 1)
+    local lines = {}
+    for i = top, math.min(#rows, top + page - 1) do
+      local marker = pad
+      if i == cursor then
+        if rows[i].header == i then
+          rows[i].line[1].style = "accent"
+        else
+          marker = margin > 2 and (" "):rep(margin - 3) .. "› " or "›"
         end
-        lines[#lines + 1] = { span(marker, "muted"), table.unpack(rows[i].line) }
       end
-      if #rows == 0 then lines[1] = { span(pad .. "No bundled plugins", "muted") } end
-      return {
-        width = columns, height = page + 2 * bar_height,
-        view = ui.card {
-          width = columns, margin = margin, pad = roomy and 1 or 0, gap = 1,
-          title = "Plugins", status = summary(cells, #plugins, count),
-          hints = actions(cells, rows[cursor] and rows[cursor].plugin, copied),
-          ui.text(lines, {
-            on_scroll = function(step)
-              top = math.max(1, math.min(#rows - page + 1, top + step))
-              move(step)
-            end,
-            on_click = function(row)
-              local index = top + row - 1
-              if not rows[index] then return end
-              cursor, copied = index, false
-              if rows[index].header == index then toggle() end
-            end,
-          }),
-        },
-      }
-    end,
-  }
+      lines[#lines + 1] = { span(marker, "muted"), table.unpack(rows[i].line) }
+    end
+    if #rows == 0 then lines[1] = { span(pad .. "No bundled plugins", "muted") } end
+    return {
+      width = columns, height = page + 2 * bar_height,
+      view = ui.card {
+        width = columns, margin = margin, pad = roomy and 1 or 0, gap = 1,
+        title = "Plugins", status = summary(cells, #plugins, count),
+        hints = actions(cells, rows[cursor] and rows[cursor].plugin, copied),
+        ui.text(lines, {
+          on_scroll = function(step)
+            top = math.max(1, math.min(#rows - page + 1, top + step))
+            move(step)
+          end,
+          on_click = function(row)
+            local index = top + row - 1
+            if not rows[index] then return end
+            cursor, copied = index, false
+            if rows[index].header == index then toggle() end
+          end,
+        }),
+      },
+    }
+  end))
 end

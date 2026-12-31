@@ -54,7 +54,12 @@ pub(super) fn enable(term: &mut Terminal) -> Result<()> {
 }
 
 pub(super) fn configure(term: &mut Terminal) -> Result<()> {
-    set_png_decoder(Some(Box::new(Decoder(RustPngDecoder::new()))))?;
+    thread_local! {
+        static DECODER: std::cell::OnceCell<Result<()>> = const { std::cell::OnceCell::new() };
+    }
+    DECODER.with(|slot| {
+        *slot.get_or_init(|| set_png_decoder(Some(Box::new(Decoder(RustPngDecoder::new())))))
+    })?;
     term.set_kitty_image_storage_limit(STORAGE)?
         .set_kitty_image_temp_file_dir(std::env::temp_dir().to_str())?
         .set_kitty_image_from_shared_mem_allowed(true)?;

@@ -1,4 +1,4 @@
-local ui = require("naive.ui")
+local ui = naive.ui
 local tasks = require("naive.task")
 
 ---@param prompt string

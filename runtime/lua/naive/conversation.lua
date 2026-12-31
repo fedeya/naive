@@ -64,7 +64,7 @@ end
 
 ---@class Naive.LabelHook: Naive.Hook<Naive.AgentLabel>
 ---@overload fun(session: Naive.Session): string
-M.agent_label = naive.hook._callable("conversation.agent_label", label_for)
+M.agent_label = naive.hook.callable("conversation.agent_label", label_for)
 
 function M.each_message(turn, visit)
   visit("User", turn.prompt)

@@ -116,7 +116,7 @@ impl Server {
         tools: Vec<Value>,
     ) -> io::Result<Configuration> {
         let tools: Vec<Tool> = serde_json::from_value(Value::Array(tools))?;
-        let mut grants = self.grants.lock().unwrap();
+        let mut grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
         let (token, changed) =
             if let Some((token, grant)) = grants.iter().find(|(_, g)| g.session == session) {
                 (token.clone(), grant.tools != tools)
@@ -139,7 +139,7 @@ impl Server {
     pub fn retain(&self, live: impl Fn(SessionId) -> bool) {
         self.grants
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .retain(|_, grant| live(grant.session));
     }
 }
@@ -159,7 +159,11 @@ async fn serve(mut stream: UnixStream, grants: Grants, tx: mpsc::Sender<Call>) {
     let Ok(key) = std::str::from_utf8(&token) else {
         return;
     };
-    let session = grants.lock().unwrap().get(key).map(|g| g.session);
+    let session = grants
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+        .map(|g| g.session);
     let Some(session) = session else { return };
     let bridge = Bridge {
         token: key.to_owned(),
@@ -188,7 +192,7 @@ impl ServerHandler for Bridge {
         let tools = self
             .grants
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&self.token)
             .map(|g| g.tools.clone())
             .unwrap_or_default();
@@ -198,7 +202,7 @@ impl ServerHandler for Bridge {
     fn get_tool(&self, name: &str) -> Option<Tool> {
         self.grants
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&self.token)
             .and_then(|g| g.tools.iter().find(|tool| tool.name == name).cloned())
     }
@@ -218,9 +222,7 @@ impl ServerHandler for Bridge {
             args: Value::Object(request.arguments.unwrap_or_default()),
             reply,
         };
-        self.tx
-            .try_send(call)
-            .map_err(|_| ErrorData::internal_error("Workspace unavailable", None))?;
+        self.enqueue(call).await?;
         let response = timeout(Duration::from_secs(50), result)
             .await
             .map_err(|_| ErrorData::internal_error("Naive tool timed out", None))?
@@ -236,5 +238,63 @@ impl ServerHandler for Bridge {
             Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
         }
         .into())
+    }
+}
+
+impl Bridge {
+    async fn enqueue(&self, call: Call) -> Result<(), ErrorData> {
+        self.tx
+            .send_timeout(call, Duration::from_secs(1))
+            .await
+            .map_err(|error| {
+                let message = match error {
+                    mpsc::error::SendTimeoutError::Timeout(_) => "Workspace busy, try again",
+                    mpsc::error::SendTimeoutError::Closed(_) => "Workspace unavailable",
+                };
+                ErrorData::internal_error(message, None)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_waits_for_workspace_capacity() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let session = serde_json::from_value(json!(0)).unwrap();
+        let bridge = Bridge {
+            token: String::new(),
+            session,
+            grants: Grants::default(),
+            tx,
+        };
+        let call = |name: &str| Call {
+            session,
+            name: name.into(),
+            args: Value::Null,
+            reply: oneshot::channel().0,
+        };
+        bridge.enqueue(call("first")).await.unwrap();
+        let next = bridge.enqueue(call("next"));
+        tokio::pin!(next);
+        tokio::select! {
+            biased;
+            result = &mut next => panic!("full queue returned {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert_eq!(rx.recv().await.unwrap().name, "first");
+        next.await.unwrap();
+        assert_eq!(rx.recv().await.unwrap().name, "next");
+
+        bridge.enqueue(call("held")).await.unwrap();
+        let busy = bridge.enqueue(call("timeout")).await.unwrap_err();
+        assert_eq!(busy.message, "Workspace busy, try again");
+        assert_eq!(rx.recv().await.unwrap().name, "held");
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        let closed = bridge.enqueue(call("closed")).await.unwrap_err();
+        assert_eq!(closed.message, "Workspace unavailable");
     }
 }

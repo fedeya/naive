@@ -30,7 +30,7 @@ local function name(path) return path:match("([^/]+)/?$") or path end
 ---@return boolean
 function M.pending(id) return jobs[id] ~= nil end
 
----@param job Naive.WorktreeMove
+---@param job Naive.SessionMove
 ---@return string?
 local function leftover(job)
   if not job.left or job.left == 0 then return end
@@ -38,7 +38,7 @@ local function leftover(job)
 end
 
 ---Create the worktree at the last commit of the session.
----@param job Naive.WorktreeMove
+---@param job Naive.SessionMove
 ---@param session Naive.Session
 local function create(job, session)
   local function git(args) return naive.system({ "git", table.unpack(args) }, { cwd = job.from, timeout = 10000 }) end
@@ -48,7 +48,7 @@ local function create(job, session)
     job.failed = "A worktree needs a Git repository with a commit"
     return
   end
-  require("naive.delegation").checkout(base)(job.from, function(checkout, reason)
+  require("naive.checkouts").git({ base = base })(job.from, function(checkout, reason)
     if not checkout then
       job.failed = reason or "unknown error"
     elseif checkout.cwd == job.from then
@@ -135,7 +135,7 @@ function M.request(ctx, args)
   assert(session.ready, "This session is still preparing its directory")
   assert(session.cwd == session.root, "This session already works outside its project directory, in " .. session.cwd)
   assert(not jobs[id], "This session is already moving")
-  ---@type Naive.WorktreeMove
+  ---@type Naive.SessionMove
   local job = { from = session.cwd }
   jobs[id] = job
   naive.defer(0, function()

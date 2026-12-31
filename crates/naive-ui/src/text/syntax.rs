@@ -1,9 +1,9 @@
 //! Apply token colors before wrapping. The lexer sees the displayed text, so
 //! tabs, control characters and Markdown prefixes cannot shift source anchors.
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, HashMap},
     hash::{Hash, Hasher},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use super::{Glyph, Run, TextRow, TextStyle, Writer, glyphs, wrap};
@@ -17,7 +17,7 @@ type CacheKey = (u64, usize);
 struct CachedTokens {
     language: String,
     text: String,
-    tokens: Vec<(u32, TokenKind)>,
+    tokens: Arc<[(u32, TokenKind)]>,
     last_used: u64,
     bytes: usize,
 }
@@ -31,7 +31,12 @@ struct TokenCache {
 }
 
 impl TokenCache {
-    fn get(&mut self, key: CacheKey, language: &str, text: &str) -> Option<&[(u32, TokenKind)]> {
+    fn get(
+        &mut self,
+        key: CacheKey,
+        language: &str,
+        text: &str,
+    ) -> Option<Arc<[(u32, TokenKind)]>> {
         let entry = self.entries.get_mut(&key)?;
         if entry.language != language || entry.text != text {
             return None;
@@ -40,7 +45,7 @@ impl TokenCache {
         self.tick += 1;
         entry.last_used = self.tick;
         self.lru.insert(entry.last_used, key);
-        Some(&entry.tokens)
+        Some(entry.tokens.clone())
     }
 
     fn insert(
@@ -76,7 +81,7 @@ impl TokenCache {
             CachedTokens {
                 language,
                 text,
-                tokens,
+                tokens: tokens.into(),
                 last_used,
                 bytes,
             },
@@ -84,8 +89,12 @@ impl TokenCache {
     }
 }
 
-thread_local! {
-    static TOKENS: RefCell<TokenCache> = RefCell::new(TokenCache::default());
+static TOKENS: LazyLock<Mutex<TokenCache>> = LazyLock::new(Mutex::default);
+
+fn cache() -> std::sync::MutexGuard<'static, TokenCache> {
+    TOKENS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn hash_key(language: &str, text: &str) -> (u64, usize) {
@@ -131,13 +140,9 @@ fn highlight_with_grammar(
         return;
     }
     let key = hash_key(language, &text);
-    let hit = TOKENS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let tokens = cache.get(key, language, &text)?;
-        apply_tokens(glyphs, tokens);
-        Some(())
-    });
-    if hit.is_some() {
+    let hit = cache().get(key, language, &text);
+    if let Some(tokens) = hit {
+        apply_tokens(glyphs, &tokens);
         return;
     }
     let mut tokens = Vec::new();
@@ -152,11 +157,7 @@ fn highlight_with_grammar(
             byte += glyph.text.len();
         }
     });
-    TOKENS.with(|cache| {
-        cache
-            .borrow_mut()
-            .insert(key, language.to_owned(), text, tokens);
-    });
+    cache().insert(key, language.to_owned(), text, tokens);
 }
 
 fn style(kind: TokenKind) -> TextStyle {
@@ -193,6 +194,7 @@ pub fn highlight_rows(text: &str, language: &str, width: usize) -> Vec<(usize, T
         single: false,
     }];
     let mut glyphs = glyphs(&runs);
+    super::expand_tabs(&mut glyphs, width);
     if !language.is_empty() {
         highlight(&mut glyphs, language);
     }

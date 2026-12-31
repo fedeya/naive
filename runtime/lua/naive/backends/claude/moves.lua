@@ -3,7 +3,7 @@ local handoff = require("naive.handoff")
 
 local link = "naive:claude:handoff"
 local pending = "pending"
-local group = naive.scope("claude_moves", { clear = true, role = "daemon" })
+local group = naive.scope("moves.claude", { clear = true, role = "daemon" })
 
 ---@param session Naive.Session
 ---@return string?

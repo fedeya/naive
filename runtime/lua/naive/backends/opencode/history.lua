@@ -34,7 +34,7 @@ local function tool(part)
 end
 
 local function decode(messages)
-  local state = { turns = {}, program = "opencode" }
+  local state = { turns = {}, tool_agent = require("naive.backends.opencode.tool_agent") }
   for i = #messages, 1, -1 do
     local message = messages[i]
     if message.type == "user" then
