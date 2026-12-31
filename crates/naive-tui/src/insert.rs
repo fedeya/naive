@@ -4,27 +4,27 @@ use crossterm::event::KeyEvent;
 use naive_client::InsertAction;
 
 pub(super) struct Pending {
-    session: SessionId,
+    target: editor::Target,
     panel: WindowId,
     keys: String,
     pub deadline: Instant,
 }
 
 impl Tui {
-    fn insert_target(&self, app: &App) -> Option<SessionId> {
+    fn insert_target(&self, app: &App) -> Option<editor::Target> {
         if app.mode() == Mode::Insert
-            && self.hits.vim == Some(app.panel())
+            && self.hits.vim.contains(&app.panel())
             && app.float().is_none()
-            && !self.pending.is_global()
+            && !self.input.pending.is_global()
         {
-            Some(app.current()?.id)
+            editor::Target::for_panel(app, app.panel())
         } else {
             None
         }
     }
 
-    pub(super) fn flush_insert(&mut self, app: &App) -> Option<Command> {
-        let pending = self.insert.take()?;
+    pub(super) fn flush_insert(&mut self, app: &mut App) -> Option<Command> {
+        let pending = self.input.insert.take()?;
         let editor = self.editors.vim(app)?;
         match editor.handle(app, &self.hits, &Event::Paste(pending.keys))? {
             Edit::Changed(cmd) => Some(cmd),
@@ -33,9 +33,9 @@ impl Tui {
     }
 
     pub(super) fn insert_deadline(&mut self, app: &App) -> Option<Instant> {
-        let pending = self.insert.as_ref()?;
-        if pending.panel != app.panel() || self.insert_target(app) != Some(pending.session) {
-            self.insert = None;
+        let pending = self.input.insert.as_ref()?;
+        if pending.panel != app.panel() || self.insert_target(app) != Some(pending.target) {
+            self.input.insert = None;
             return None;
         }
         Some(pending.deadline)
@@ -43,7 +43,7 @@ impl Tui {
 
     pub(super) fn insert_input(&mut self, app: &App, event: &mut Event) -> PrefixInput {
         use PrefixInput::*;
-        let Some(session) = self.insert_target(app) else {
+        let Some(target) = self.insert_target(app) else {
             return Forward;
         };
         match event {
@@ -53,7 +53,7 @@ impl Tui {
                 if (k.modifiers - KeyModifiers::SHIFT).is_empty()
                     && let KeyCode::Char(ch) = k.code =>
             {
-                let mut keys = self.insert.take().map(|p| p.keys).unwrap_or_default();
+                let mut keys = self.input.insert.take().map(|p| p.keys).unwrap_or_default();
                 if keys.is_empty()
                     && app
                         .keymap
@@ -70,8 +70,8 @@ impl Tui {
                     }
                     Some(("", InsertAction::Run(binding))) => return Run(binding),
                     Some(_) => {
-                        self.insert = Some(Pending {
-                            session,
+                        self.input.insert = Some(Pending {
+                            target,
                             panel: app.panel(),
                             keys,
                             deadline: Instant::now() + app.keymap.insert_timeout,
@@ -80,17 +80,22 @@ impl Tui {
                     }
                     None => {
                         let mut chars = keys.chars();
-                        *event = Event::Paste(chars.next().unwrap().to_string());
+                        let Some(first) = chars.next() else {
+                            return Forward;
+                        };
+                        *event = Event::Paste(first.to_string());
                         for c in chars.rev() {
-                            self.deferred
+                            self.input
+                                .deferred
                                 .push_front(Event::Key(KeyEvent::from(KeyCode::Char(c))));
                         }
                     }
                 }
             }
             _ => {
-                if let Some(pending) = self.insert.take() {
-                    self.deferred
+                if let Some(pending) = self.input.insert.take() {
+                    self.input
+                        .deferred
                         .push_front(std::mem::replace(event, Event::Paste(pending.keys)));
                 }
             }

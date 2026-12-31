@@ -5,43 +5,58 @@ use vim::Vim;
 
 use crossterm::event::Event;
 use naive_client::{App, Command, Float, FloatId, InputBuffer, Mode, PanelId, SessionId};
-use tui_input::{Input, backend::crossterm::to_input_request};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Target {
+    Draft(SessionId),
+    Local(PanelId),
+}
+
+impl Target {
+    pub fn for_panel(app: &App, id: PanelId) -> Option<Self> {
+        match app.panels.get(id)?.input.as_ref() {
+            Some(InputBuffer::Draft(session)) => Some(Self::Draft(*session)),
+            Some(InputBuffer::Local(_)) => Some(Self::Local(id)),
+            None if id == app.panels.native_prompt() => Some(Self::Draft(app.current()?.id)),
+            None => None,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Editors {
     float: Option<(FloatId, Vim)>,
-    drafts: HashMap<SessionId, Input>,
-    modal: HashMap<SessionId, Vim>,
-    fields: HashMap<PanelId, Input>,
-}
-
-fn sync<'a>(input: &'a mut Input, text: &str) -> &'a mut Input {
-    if input.value() != text {
-        *input = Input::from(text);
-    }
-    input
+    buffers: HashMap<Target, Vim>,
 }
 
 impl Editors {
     pub fn vim(&mut self, app: &App) -> Option<&mut Vim> {
-        self.vim_for(app, app.panels.prompt())
+        self.vim_for(app, app.panel())
     }
 
     pub fn vim_for(&mut self, app: &App, id: PanelId) -> Option<&mut Vim> {
-        let session = match app.panels.get(id)?.input.as_ref() {
-            Some(InputBuffer::Draft(bound)) => app.sessions().get(bound.index())?,
-            _ => app.current()?,
-        };
-        let editor = self.modal.entry(session.id).or_default();
-        let edits = app.take_draft_edits(session);
-        if let Some((initial, rest)) = edits.split_first() {
-            editor.sync(initial);
-            for text in rest {
-                editor.replace_draft(text);
+        let target = Target::for_panel(app, id)?;
+        let editor = self.buffers.entry(target).or_default();
+        match target {
+            Target::Local(id) => {
+                let InputBuffer::Local(text) = app.panels.get(id)?.input.as_ref()? else {
+                    return None;
+                };
+                editor.sync(text);
             }
-            editor.replace_draft(&session.draft);
-        } else {
-            editor.sync(&session.draft);
+            Target::Draft(bound) => {
+                let session = app.sessions().get(bound.index())?;
+                let edits = app.take_draft_edits(session);
+                if let Some((initial, rest)) = edits.split_first() {
+                    editor.sync(initial);
+                    for text in rest {
+                        editor.replace_draft(text);
+                    }
+                    editor.replace_draft(&session.draft);
+                } else {
+                    editor.sync(&session.draft);
+                }
+            }
         }
         Some(editor)
     }
@@ -54,90 +69,65 @@ impl Editors {
     }
 
     pub fn float(&mut self, float: &Float) -> &mut Vim {
-        if self.float.as_ref().is_none_or(|(id, _)| *id != float.id()) {
-            self.float = Some((float.id(), Vim::default()));
-        }
-        let (_, editor) = self.float.as_mut().unwrap();
+        self.float.take_if(|(id, _)| *id != float.id());
+        let (_, editor) = self
+            .float
+            .get_or_insert_with(|| (float.id(), Vim::default()));
         editor.sync(&float.text);
         editor
     }
 
-    pub fn draft(&mut self, app: &App) -> Option<&mut Input> {
-        let session = app.current()?;
-        Some(sync(
-            self.drafts.entry(session.id).or_default(),
-            &session.draft,
-        ))
+    pub fn draft(&mut self, app: &App) -> Option<&mut Vim> {
+        self.vim_for(app, app.panels.native_prompt())
     }
 
-    pub fn cancel_unfocused(&mut self, app: &App, vim: Option<PanelId>) {
-        let active = app
-            .current()
-            .filter(|_| {
-                vim == Some(app.panel()) && app.float().is_none() && app.mode() == Mode::Normal
-            })
-            .map(|s| s.id);
-        for (session, editor) in &mut self.modal {
-            if Some(*session) != active {
+    pub fn cancel_unfocused(&mut self, app: &App, vim: &[PanelId]) {
+        let active = Target::for_panel(app, app.panel()).filter(|_| {
+            vim.contains(&app.panel()) && app.float().is_none() && app.mode() == Mode::Normal
+        });
+        for (target, editor) in &mut self.buffers {
+            if Some(*target) != active {
                 editor.reset_keys();
             }
         }
     }
 
     pub fn prune(&mut self, app: &App) {
-        let live = |id: &SessionId| {
-            app.sessions()
-                .get(id.index())
-                .is_some_and(|session| !session.deleted)
-        };
-        self.fields.retain(|id, _| app.panels.get(*id).is_some());
-        self.drafts.retain(|id, _| live(id));
-        self.modal.retain(|id, _| live(id));
-    }
-
-    pub fn field(&mut self, id: PanelId, text: &str) -> &mut Input {
-        sync(self.fields.entry(id).or_default(), text)
-    }
-
-    pub fn input(&mut self, app: &App, id: PanelId) -> Option<&mut Input> {
-        match app.panels.get(id)?.input.as_ref()? {
-            InputBuffer::Local(value) => Some(self.field(id, value)),
-            InputBuffer::Draft(bound) => Some(sync(
-                self.drafts.entry(*bound).or_default(),
-                &app.sessions().get(bound.index())?.draft,
-            )),
-        }
+        self.buffers.retain(|target, _| match target {
+            Target::Draft(id) => app.sessions().get(id.index()).is_some_and(|s| !s.deleted),
+            Target::Local(id) => app.panels.get(*id).is_some(),
+        });
+        self.float
+            .take_if(|(id, _)| app.float().is_none_or(|f| f.id() != *id));
     }
 
     pub fn edit(&mut self, app: &App, event: &Event) -> Option<Edit> {
         if app.float().is_some() || app.mode() != Mode::Insert {
             return None;
         }
-        let input = if app.field_focused() {
-            self.input(app, app.panel())?
-        } else {
-            self.draft(app)?
-        };
-        if let Event::Paste(text) = event {
-            paste(input, text);
-        } else {
-            let change = input.handle(to_input_request(event)?)?;
-            if !change.value {
-                return Some(Edit::Cursor);
+        let target = Target::for_panel(app, app.panel())?;
+        let editor = self.vim(app)?;
+        editor.insert_only(&vim::plain_event(event)?)?;
+        let text = editor.text();
+        let command = match target {
+            Target::Local(id) => {
+                let InputBuffer::Local(value) = app.panels.get(id)?.input.as_ref()? else {
+                    return None;
+                };
+                if value == text {
+                    return Some(Edit::Cursor);
+                }
+                Command::SetField(id, text.into())
             }
-        }
-        let text = input.value().to_owned();
-        let command = match app.panels.get(app.panel())?.input.as_ref() {
-            Some(InputBuffer::Local(_)) => Command::SetField(app.panel(), text),
-            Some(InputBuffer::Draft(session)) => Command::SetDraft {
-                session: *session,
-                text,
-            },
-            None if app.panel() == app.panels.native_prompt() => Command::SetDraft {
-                session: app.current()?.id,
-                text,
-            },
-            None => return None,
+            Target::Draft(session) => {
+                if app.sessions().get(session.index())?.draft == text {
+                    return Some(Edit::Cursor);
+                }
+                Command::SetDraft {
+                    session,
+                    text: text.into(),
+                }
+            }
         };
         Some(Edit::Changed(command))
     }
@@ -146,18 +136,6 @@ impl Editors {
 pub enum Edit {
     Cursor,
     Changed(Command),
-}
-
-fn paste(input: &mut Input, text: &str) {
-    let text = text.replace("\r\n", "\n").replace(char::is_control, " ");
-    let cursor = input.cursor();
-    let mut value = input.value().to_owned();
-    let byte = value
-        .char_indices()
-        .nth(cursor)
-        .map_or(value.len(), |(i, _)| i);
-    value.insert_str(byte, &text);
-    *input = Input::new(value).with_cursor(cursor + text.chars().count());
 }
 
 #[cfg(test)]
@@ -179,11 +157,34 @@ mod tests {
         let left = Event::Key(KeyEvent::from(KeyCode::Left));
         assert!(matches!(editors.edit(&app, &left), Some(Edit::Cursor)));
         app.open("/b".into());
-        assert_eq!(editors.draft(&app).unwrap().value(), "");
+        assert_eq!(editors.draft(&app).unwrap().text(), "");
         app.dispatch(Command::Alternate);
         let restored = editors.draft(&app).unwrap();
-        assert_eq!(restored.value(), "ñ 🍊");
-        assert_eq!(restored.cursor(), 2);
+        assert_eq!(restored.text(), "ñ 🍊");
+        assert_eq!(restored.cursor(), "ñ ".len());
+    }
+
+    #[test]
+    fn plain_fields_keep_altgr_input_and_distinguish_control_delete() {
+        use crossterm::event::KeyModifiers as Mods;
+        let mut app = App::default();
+        app.open("/a".into());
+        app.dispatch(Command::Insert);
+        let mut editors = Editors::default();
+        let key = |code, mods| Event::Key(KeyEvent::new(code, mods));
+        let ctrl = Mods::CONTROL;
+        for event in [
+            Event::Paste("two words".into()),
+            key(KeyCode::Home, Mods::NONE),
+            key(KeyCode::Delete, ctrl),
+            key(KeyCode::Char('@'), ctrl | Mods::ALT),
+        ] {
+            if let Some(Edit::Changed(cmd)) = editors.edit(&app, &event) {
+                app.dispatch(cmd);
+            }
+        }
+        assert!(editors.edit(&app, &key(KeyCode::Char('d'), ctrl)).is_none());
+        assert_eq!(app.current().unwrap().draft, "@words");
     }
 
     #[test]
@@ -208,30 +209,38 @@ mod tests {
         app.dispatch(cmd);
         assert_eq!(app.float().unwrap().text, "one two");
         assert!(editors.edit(&app, &Event::Paste("no".into())).is_none());
-        assert_eq!(editors.draft(&app).unwrap().value(), "abc");
+        assert_eq!(editors.draft(&app).unwrap().text(), "abc");
         app.close_float();
         assert_eq!(editors.draft(&app).unwrap().cursor(), 2);
     }
 
     #[test]
-    fn prune_removes_draft_and_modal_state_for_deleted_sessions() {
+    fn plain_and_modal_edits_share_one_buffer_until_the_session_is_deleted() {
         let mut app = App::default();
         let mut editors = Editors::default();
         app.open("/first".into());
         let first = app.current().unwrap().id;
-        editors.draft(&app).unwrap();
-        editors.vim(&app).unwrap();
+        let id = app.panels.draft("review", "Review".into(), first);
+        app.dispatch(Command::SetDraft {
+            session: first,
+            text: "界x".into(),
+        });
+        app.dispatch(Command::EditField(id));
+        assert!(matches!(
+            editors.edit(&app, &Event::Key(KeyEvent::from(KeyCode::Left))),
+            Some(Edit::Cursor)
+        ));
+        assert_eq!(editors.vim_for(&app, id).unwrap().cursor(), "界".len());
         app.open("/second".into());
         let second = app.current().unwrap().id;
         editors.draft(&app).unwrap();
-        editors.vim(&app).unwrap();
-        assert!(editors.drafts.contains_key(&first));
-        assert!(editors.modal.contains_key(&first));
+
+        assert!(editors.buffers.contains_key(&Target::Draft(first)));
+
         assert!(app.delete(first));
         editors.prune(&app);
-        assert!(!editors.drafts.contains_key(&first));
-        assert!(!editors.modal.contains_key(&first));
-        assert!(editors.drafts.contains_key(&second));
-        assert!(editors.modal.contains_key(&second));
+        assert!(!editors.buffers.contains_key(&Target::Draft(first)));
+
+        assert!(editors.buffers.contains_key(&Target::Draft(second)));
     }
 }

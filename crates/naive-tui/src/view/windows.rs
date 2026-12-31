@@ -18,8 +18,7 @@ fn cursor_row(runtime: &mut Runtime, app: &mut App, height: u16) -> usize {
         .iter()
         .find(|p| p.id == app.panel())
         .unwrap()
-        .document
-        .as_ref()
+        .document()
         .unwrap();
     view.top
         + view
@@ -923,6 +922,9 @@ fn broken_layout_keeps_the_latest_turn_visible_and_interruptible() {
     );
     assert_eq!(hits.interrupt, Some(Command::Interrupt(run)));
     assert!(hits.redraw_at.is_some());
+    screen.app.keymap.prefix = Some('z');
+    assert!(screen.render(80).1.join("").contains("Ctrl-z x interrupt"));
+    screen.app.keymap.prefix = Some('a');
     say(
         &mut screen,
         run,
@@ -3717,7 +3719,7 @@ fn check_overlay_input_cursor(vim: bool) {
                 &Default::default(),
             );
             assert_eq!(hits.overlays.len(), 1);
-            assert_eq!(hits.vim, vim.then_some(panel));
+            assert_eq!(hits.vim, vim.then_some(panel).as_slice());
         })
         .unwrap();
         assert_eq!(
@@ -3751,4 +3753,158 @@ fn failing_layout_renders_the_core_notice_in_the_emergency_row() {
         "{row}"
     );
     assert!(lines.join("").contains("Prompt"));
+}
+
+#[test]
+fn plugin_vim_input_edits_its_local_buffer_and_leaves_the_draft_alone() {
+    let (mut screen, mut tui, panel) = notes_editor("");
+    assert_ne!(panel, screen.app.panels.prompt());
+    assert!(tui.hits.vim.contains(&panel));
+    assert!(tui.hits.vim.contains(&screen.app.panels.prompt()));
+    notes_keys(&mut screen, &mut tui, "界b\x1bx");
+    assert_eq!(screen.app.mode(), Mode::Normal);
+    assert_eq!(screen.app.current().unwrap().draft, "");
+    assert!(
+        matches!(&screen.app.panels.get(panel).unwrap().input, Some(naive_client::InputBuffer::Local(text)) if text == "界")
+    );
+}
+
+fn notes_editor(draft: &str) -> (Screen, Tui, PanelId) {
+    let mut screen = Screen::new();
+    screen.app.dispatch(Command::SetDraft {
+        session: screen.app.current().unwrap().id,
+        text: draft.into(),
+    });
+    screen.lua(
+        r#"
+        local ui = naive.ui
+        naive.bo.concealcursor = "ni"
+        ui.root(function(ctx)
+          return ui.column {
+            ui.input { key = "notes", vim = true, height = 5, border = true,
+              label = "Notes-" .. naive.mode(), on_submit = function() end },
+            ui.input { key = "draft", buffer = ctx.draft, vim = true, max_rows = 3,
+              conceal = function(text)
+                if #text > 0 then return {{start=0, finish=#text, text="mention"}} end
+              end, on_submit = function() end }
+          }
+        end)
+    "#,
+    );
+    let mut tui = Tui::new(tokio::sync::mpsc::channel(1).1);
+    tui.hits = screen.render_with_editors(80, &mut tui.editors).0;
+    let panel = tui
+        .hits
+        .panels
+        .iter()
+        .map(|p| p.0)
+        .find(|&id| {
+            matches!(
+                screen.app.panels.get(id).and_then(|p| p.input.as_ref()),
+                Some(naive_client::InputBuffer::Local(_))
+            )
+        })
+        .unwrap();
+    screen
+        .runtime
+        .update(&mut screen.app, Msg::Command(Command::EditField(panel)));
+    (screen, tui, panel)
+}
+
+fn notes_keys(screen: &mut Screen, tui: &mut Tui, keys: &str) -> String {
+    let panel = screen.app.panel();
+    let mut frame = String::new();
+    for ch in keys.chars() {
+        let code = if ch == '\x1b' {
+            KeyCode::Esc
+        } else {
+            KeyCode::Char(ch)
+        };
+        if let crate::Dispatch::Return(Some(cmd)) =
+            tui.handle_editor_or_keymap(&mut screen.app, Event::Key(KeyEvent::from(code)))
+        {
+            screen.runtime.update(&mut screen.app, Msg::Command(cmd));
+        }
+        let (hits, lines) = screen.render_with_editors(80, &mut tui.editors);
+        tui.hits = hits;
+        assert_eq!(screen.app.panel(), panel);
+        frame = lines.join("\n");
+    }
+    frame
+}
+
+#[test]
+fn local_cursor_never_measures_the_concealed_session_draft() {
+    let (mut screen, mut tui, _) = notes_editor("@[é](url)");
+    let frame = notes_keys(&mut screen, &mut tui, "abc");
+    assert!(frame.contains("mention"), "{frame}");
+    assert_eq!(screen.lua("=naive.ui.draft_cursor() == nil"), "true");
+}
+
+#[test]
+fn local_failed_find_does_not_dispatch_the_argument_as_a_shortcut() {
+    let (mut screen, mut tui, panel) = notes_editor("");
+    notes_keys(&mut screen, &mut tui, "abc\x1bf:");
+    assert!(screen.app.float().is_none());
+    assert_eq!(screen.app.panel(), panel);
+    assert_eq!(screen.app.mode(), Mode::Normal);
+}
+
+#[test]
+fn local_repeat_replays_multiline_edits() {
+    let (mut screen, mut tui, _) = notes_editor("");
+    notes_keys(&mut screen, &mut tui, "first\x1boabc\x1b.");
+    assert_eq!(
+        tui.editors.vim(&screen.app).unwrap().text(),
+        "first\nabc\nabc"
+    );
+}
+
+#[test]
+fn local_mode_transitions_refresh_the_root() {
+    let (mut screen, mut tui, _) = notes_editor("");
+    for (keys, label) in [
+        ("abc", "Notes-insert"),
+        ("\x1b", "Notes-normal"),
+        ("i", "Notes-insert"),
+        ("\x1b", "Notes-normal"),
+        ("o", "Notes-insert"),
+        ("\x1b", "Notes-normal"),
+        ("k0cw", "Notes-insert"),
+    ] {
+        let frame = notes_keys(&mut screen, &mut tui, keys);
+        assert!(frame.contains(label), "{frame}");
+    }
+}
+
+#[test]
+fn local_vim_normal_mapping_overrides_delete_without_editing_the_draft() {
+    let (mut screen, mut tui, panel) = notes_editor("keep draft");
+    screen.lua(
+        r#"
+        calls = 0
+        naive.keymap.set("n", "x", function(ctx)
+          calls = calls + 1
+          mapped_text = ctx.text
+        end)
+    "#,
+    );
+    notes_keys(&mut screen, &mut tui, "notes\x1bx");
+    assert_eq!(screen.lua("=calls"), "1");
+    assert_eq!(screen.lua("=mapped_text"), "\"notes\"");
+    assert!(matches!(&screen.app.panels.get(panel).unwrap().input,
+        Some(naive_client::InputBuffer::Local(text)) if text == "notes"));
+    assert_eq!(screen.app.current().unwrap().draft, "keep draft");
+}
+
+#[test]
+fn local_vim_mapping_expands_keys_into_the_focused_panel() {
+    let (mut screen, mut tui, _) = notes_editor("keep draft");
+    screen.lua(r#"naive.keymap.set("n", "Q", "ciwnew")"#);
+    let frame = notes_keys(&mut screen, &mut tui, "old\x1bQ");
+    assert!(frame.contains("Notes-insert"), "{frame}");
+    assert_eq!(tui.editors.vim(&screen.app).unwrap().text(), "new");
+    notes_keys(&mut screen, &mut tui, "\x1bu");
+    assert_eq!(tui.editors.vim(&screen.app).unwrap().text(), "old");
+    assert_eq!(screen.app.current().unwrap().draft, "keep draft");
 }

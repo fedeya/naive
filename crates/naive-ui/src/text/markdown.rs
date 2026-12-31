@@ -13,12 +13,10 @@ use super::{
 };
 
 mod media;
-mod prefix;
 mod table;
 
 use media::MediaLayout;
 pub use media::{MarkdownMedia, MatchedMedia, MediaId, MediaSlot};
-use prefix::{Checkpoint, closed_fence, rows_shared};
 use table::{Table, box_room};
 
 const MARKER: TextStyle = TextStyle::tone("accent");
@@ -69,12 +67,6 @@ struct Renderer<'a> {
     gap: bool,
     /// True when rows were already emitted before this renderer's slice.
     has_prior_rows: bool,
-    /// Depth of open block-level tags, used to record safe streaming checkpoints.
-    depth: usize,
-    checkpoints: Vec<Checkpoint>,
-    /// Whether the last block that opened is HTML or code. They keep their line
-    /// breaks, so one that arrives later can add a row to the end of a quote.
-    literal: bool,
 }
 
 struct Code<'a> {
@@ -147,10 +139,7 @@ fn code_source(text: &str, code: &str, range: Range<usize>) -> Range<usize> {
 }
 
 pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<TextRow> {
-    rows_shared(text, width, actions, None)
-        .into_iter()
-        .map(|row| Rc::try_unwrap(row).unwrap_or_else(|row| (*row).clone()))
-        .collect()
+    layout(parse_events(text), width, actions, Some(text))
 }
 
 pub(super) fn logical_lines(text: &str) -> Vec<TextRow> {
@@ -303,10 +292,6 @@ pub(super) fn drawn<'a>(
     Drawn::Tables(tables.into())
 }
 
-pub(super) fn rows_tail(text: &str, width: usize, tail: Option<usize>) -> Vec<Rc<TextRow>> {
-    rows_shared(text, width, &[], tail)
-}
-
 pub(super) fn layout<'a>(
     events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
     width: usize,
@@ -344,30 +329,8 @@ impl<'a> Renderer<'a> {
     fn event(&mut self, event: Event<'a>, range: Range<usize>) {
         self.at = range.start;
         match event {
-            Event::Start(tag) => {
-                self.depth += 1;
-                self.literal = matches!(tag, Tag::HtmlBlock | Tag::CodeBlock(_));
-                self.start(tag, range);
-            }
-            Event::End(tag) => {
-                let safe = self.depth == 1
-                    && match tag {
-                        TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Table => true,
-                        TagEnd::BlockQuote(_) => !self.literal,
-                        TagEnd::CodeBlock => (self.source.and_then(|text| text.get(range.clone())))
-                            .is_some_and(closed_fence),
-                        _ => false,
-                    };
-                self.end(tag, range.clone());
-                self.depth = self.depth.saturating_sub(1);
-                if safe && self.containers.is_empty() && self.lists.is_empty() {
-                    self.checkpoints.push(Checkpoint {
-                        byte_end: range.end,
-                        row_end: self.writer.rows.len(),
-                        gap: self.gap,
-                    });
-                }
-            }
+            Event::Start(tag) => self.start(tag, range),
+            Event::End(tag) => self.end(tag, range),
             Event::Text(text) => {
                 let style = self.style();
                 let run = Run {
@@ -797,6 +760,9 @@ impl<'a> Renderer<'a> {
         let first_quoted = quoted(&first);
         let rest_quoted = quoted(&rest);
         let room = self.width.saturating_sub(rest_cells + 2 * margin).max(1);
+        if !self.logical && self.cell.is_none() {
+            super::expand_tabs(&mut glyphs, room);
+        }
         let mut diff = None;
         for (index, range) in wrap(&glyphs, room, code.is_none()).into_iter().enumerate() {
             let at = glyphs.get(range.start).map_or(source, |g| g.source);
@@ -892,7 +858,7 @@ fn cells(parts: &[Part]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        CellText, TAB, TextFormat,
+        CellText, TAB, markdown_rows, markdown_tail,
         tests::{ordered, texts},
     };
     use super::*;
@@ -900,7 +866,7 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     fn render(text: &str, width: usize) -> Vec<TextRow> {
-        let rows = TextFormat::Markdown.rows(text, width);
+        let rows = markdown_rows(text, width);
         ordered(&rows);
         mapped(text, &rows);
         rows
@@ -1410,7 +1376,7 @@ mod tests {
     fn unknown_fences_keep_plain_text_and_language_aliases_work() {
         for language in ["", "unknown", "python", "Py"] {
             let rows = render(&format!("```{language}\nreturn\t\"é\"\x1b"), 40);
-            assert_eq!(texts(&rows), [" return    \"é\"�"]);
+            assert_eq!(texts(&rows), [" return  \"é\"�"]);
             let colored = rows[0]
                 .spans()
                 .any(|(s, style)| s.contains("é") && style.tone == "syntax.string");
@@ -1746,26 +1712,31 @@ mod tests {
         assert!(render(&deep, 20).iter().any(|r| r.text.contains("end")));
     }
 
-    /// Compare every field of the rows with a layout that reuses nothing. The
-    /// tail has no actions, so it starts from other cached rows.
     fn assert_fresh(text: &str, width: usize, actions: &[TextAction]) {
         let fresh = layout(parse_events(text), width, actions, Some(text));
         assert_eq!(
-            format!("{:#?}", rows(text, width, actions)),
+            format!("{:#?}", {
+                let blocks = crate::MarkdownBlocks::new(text);
+                let mut rows = Vec::new();
+                for i in 0..blocks.blocks().len() {
+                    rows.extend(blocks.rows(i, width, actions, rows.last()));
+                }
+                rows
+            }),
             format!("{fresh:#?}"),
             "{text:?}"
         );
         let plain = layout(parse_events(text), width, &[], Some(text));
         let last = &plain[plain.len().saturating_sub(5)..];
         assert_eq!(
-            format!("{:#?}", rows_tail(text, width, Some(5))),
+            format!("{:#?}", markdown_tail(text, width, Some(5))),
             format!("{last:#?}"),
             "{text:?}"
         );
     }
 
     #[test]
-    fn a_cached_prefix_needs_the_same_text_and_actions() {
+    fn tail_matches_full_layout_after_text_and_action_changes() {
         let table = format!("| A |\n|---|\n| {} |", "one ".repeat(80));
         let action = |range: Range<usize>, value: &str| TextAction {
             range,
@@ -1810,7 +1781,6 @@ mod tests {
         let ends = |from| (from..=text.len()).filter(|i| text.is_char_boundary(*i));
         for cut in ends(257) {
             for width in [60, 13] {
-                prefix::clear();
                 show(cut, width);
                 for end in ends(cut + 1).step_by(9).take(4) {
                     show(end, width);
@@ -1845,58 +1815,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_closing_fence_ends_a_code_block() {
-        for text in [
-            "```\ncode\n```",
-            "```rust\n\n```  ",
-            "~~~\n~~~~~",
-            "  ````\n```\n   ````",
-            "```\r\ncode\r\n```",
-        ] {
-            assert!(closed_fence(text), "{text:?}");
-        }
-        for text in [
-            "",
-            "```",
-            "``````",
-            "```\n",
-            "```\ncode",
-            "```\n``",
-            "```\n~~~",
-            "```\n    ```",
-            "```\n\t```",
-            "```\n``` x",
-            "```\n```\u{a0}",
-            "```\n``` \t",
-            "```\ncode\n```\n",
-            "````\n```\n\n",
-            "    ```\n    code",
-            "code\n```",
-        ] {
-            assert!(!closed_fence(text), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_closed_fence_is_still_reused() {
-        let text = format!("```\n{}\n```", "code ".repeat(60));
-        rows(&text, 60, &[]);
-        assert_eq!(prefix::cuts(), [text.len()]);
-        let more = text.clone() + "\n\nend";
-        assert_fresh(&more, 60, &[]);
-        assert_eq!(prefix::cuts(), [text.len(), more.len()]);
-    }
-
-    #[test]
     fn a_quote_that_ends_in_html_or_code_is_laid_out_again() {
         let prose = "See src/a.rs. ".repeat(20);
         let stream = |quote: &str| {
-            prefix::clear();
             let text = format!("{prose}\n\n{quote}");
-            rows(&text, 60, &[]);
-            let reused = prefix::cuts().contains(&text.len());
             assert_streams(&format!("{text}\n\nmore src/a.rs"));
-            reused
         };
         for quote in [
             "> <!--",
@@ -1910,7 +1833,7 @@ mod tests {
             "> ```\n>  ",
             "> > ~~~\n> > a\n> >\n> >",
         ] {
-            assert!(!stream(quote), "{quote:?}");
+            stream(quote);
         }
         for quote in [
             "> text",
@@ -1920,7 +1843,7 @@ mod tests {
             "> <!--foo-->\n> - item",
             "> ```\n> a\n> ```\n> text",
         ] {
-            assert!(stream(quote), "{quote:?}");
+            stream(quote);
         }
     }
 
@@ -1957,7 +1880,7 @@ mod tests {
     }
 
     #[test]
-    fn streaming_prefix_cache_matches_uncached_layout() {
+    fn growing_markdown_tail_matches_full_layout() {
         let block = "## Heading\n\nSome **bold** prose with `code` and [link](https://example.com/a).\n\n\
             > Quoted paragraph\n>\n> Second quote line\n\n\
             | A | B |\n|---|---|\n| 1 | 2 |\n\n\
@@ -1966,7 +1889,11 @@ mod tests {
         let mut growing = String::new();
         for _ in 0..4 {
             growing.push_str(block);
-            let cached = rows(&growing, 60, &[]);
+            let blocks = crate::MarkdownBlocks::new(&growing);
+            let mut cached = Vec::new();
+            for i in 0..blocks.blocks().len() {
+                cached.extend(blocks.rows(i, 60, &[], cached.last()));
+            }
             let fresh = layout(parse_events(&growing), 60, &[], Some(&growing));
             assert_eq!(cached.len(), fresh.len());
             for (a, b) in cached.iter().zip(&fresh) {
@@ -1978,7 +1905,7 @@ mod tests {
                 assert_eq!(a.cells, b.cells);
                 assert!(a.spans().eq(b.spans()));
             }
-            let tail = rows_tail(&growing, 60, Some(5));
+            let tail = markdown_tail(&growing, 60, Some(5));
             assert_eq!(tail.len(), 5);
             for (a, b) in tail.iter().zip(&fresh[fresh.len() - 5..]) {
                 assert_eq!(a.text, b.text);

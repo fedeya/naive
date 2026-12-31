@@ -62,7 +62,7 @@ async fn repeatable_prefix_keys_expire_and_forward_the_next_character() {
     tui.draw(&mut app, &mut runtime);
     key(&tx, KeyCode::Char('h'));
     assert_eq!(next(&mut tui, &mut app).await, Some(first));
-    tui.repeat_until = Some(Instant::now());
+    tui.input.repeat_until = Some(Instant::now());
     key(&tx, KeyCode::Char('h'));
     let edit = next(&mut tui, &mut app).await.unwrap();
     runtime.update(&mut app, Msg::Command(edit));
@@ -80,7 +80,7 @@ async fn control_chord_ends_prefix_repeat_and_runs_its_own_mapping() {
     assert_eq!(next(&mut tui, &mut app).await, Some(first));
     press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
     assert_eq!(next(&mut tui, &mut app).await, Some(Command::Pick));
-    assert!(tui.repeat_until.is_none());
+    assert!(tui.input.repeat_until.is_none());
 }
 
 #[tokio::test]
@@ -360,7 +360,7 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
         assert!(tui.terminal_output(&mut app, ready));
     }
     assert_ne!(ids[0], ids[1]);
-    assert_eq!(tui.children.len(), 2);
+    assert_eq!(tui.terminals.children.len(), 2);
     for (index, ch) in [(1, 'x'), (0, 'y')] {
         key(&tx, KeyCode::Char(ch));
         prefix(&tx);
@@ -410,9 +410,13 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
             bytes: vec![],
         },
     );
-    assert_eq!(tui.children.len(), 1);
+    assert_eq!(tui.terminals.children.len(), 1);
     assert_eq!(app.terminal_windows().count(), 1);
-    assert!(tui.children.contains_key(&ResourceId::Terminal(ids[1])));
+    assert!(
+        tui.terminals
+            .children
+            .contains_key(&ResourceId::Terminal(ids[1]))
+    );
 }
 
 #[cfg(unix)]

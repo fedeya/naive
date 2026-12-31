@@ -185,6 +185,40 @@ impl Workspace for Runtime {
         )
     }
 
+    fn fill_history(&self, app: &App) -> Option<naive_client::Command> {
+        let session = app.current()?;
+        if !session.has_older() || session.loading_older || session.older_failed {
+            return None;
+        }
+        let limit = self
+            .scene
+            .panes
+            .iter()
+            .filter_map(|pane| {
+                let doc = pane.document()?;
+                let height = usize::from(pane.bounds.height);
+                if app.panels.window(pane.id).is_none()
+                    || app.window_session(pane.id)?.id != session.id
+                    || doc.top != 0
+                    || doc.following && doc.rows.len() >= height
+                {
+                    return None;
+                }
+                let free = height.saturating_sub(doc.rows.len()).max(1);
+                Some(
+                    (free * session.turns.len())
+                        .div_ceil(doc.rows.len().max(1))
+                        .clamp(1, 8),
+                )
+            })
+            .max()?;
+        Some(naive_client::Command::FillHistory {
+            session: session.id,
+            revision: session.history_revision,
+            limit,
+        })
+    }
+
     fn compose_with_titles(
         &mut self,
         app: &mut App,
@@ -204,16 +238,12 @@ impl Workspace for Runtime {
         if scene.cursor != cursor {
             if (mode == naive_ui::EffectiveMode::Insert
                 && app.current().is_some_and(|s| !s.draft.is_empty()))
-                || scene
-                    .panes
-                    .iter()
-                    .filter_map(|p| p.input.as_ref())
-                    .any(|input| {
-                        input
-                            .conceal
-                            .iter()
-                            .any(|span| scene.cursor.reveals(span) != cursor.reveals(span))
-                    })
+                || scene.panes.iter().filter_map(Pane::input).any(|input| {
+                    input
+                        .conceal
+                        .iter()
+                        .any(|span| scene.cursor.reveals(span) != cursor.reveals(span))
+                })
             {
                 scene.size = None;
             }
@@ -335,7 +365,7 @@ impl Workspace for Runtime {
                 app.clear_layout_splits();
                 scene.retire();
                 let pane = |id, y, height| Pane {
-                    text: None,
+                    content: naive_ui::PaneContent::Panel,
                     id,
                     bounds: Bounds {
                         x: 0,
@@ -343,8 +373,6 @@ impl Workspace for Runtime {
                         width,
                         height,
                     },
-                    document: None,
-                    input: None,
                 };
                 let status = height.saturating_sub(1);
                 let prompt = if app.current().is_some() {
@@ -383,12 +411,12 @@ impl Workspace for Runtime {
                     .is_some_and(|panel| panel.local_key() == Some("@emergency:status"))
             })
         {
-            status_pane.text = Some(emergency_status_text(app));
+            status_pane.content = naive_ui::PaneContent::Text(emergency_status_text(app));
         }
         let vim = scene.modal_input(app.panel());
         for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
             if let Some(text) = scene.footers.remove(&source.id) {
-                pane.text = Some(text);
+                pane.content = naive_ui::PaneContent::Text(text);
             } else if let Some(spec) = &source.text {
                 let mut actions = Vec::new();
                 let result = rendering(&self.lua, || match spec {
@@ -423,7 +451,7 @@ impl Workspace for Runtime {
                 if result.is_ok() {
                     scene.span_actions.insert(source.id, actions);
                 }
-                pane.text = Some(result.unwrap_or_else(|error| {
+                pane.content = naive_ui::PaneContent::Text(result.unwrap_or_else(|error| {
                     if matches!(spec, TextSource::Turn(..)) {
                         return turn_error(error);
                     }
@@ -432,7 +460,7 @@ impl Workspace for Runtime {
                     Default::default()
                 }));
             }
-            if let Some(text) = &mut pane.text {
+            if let naive_ui::PaneContent::Text(text) = &mut pane.content {
                 text.dim_with.clone_from(&source.dim_with);
             }
         }

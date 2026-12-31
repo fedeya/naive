@@ -2,7 +2,7 @@
 //! Stream 50 pieces of five bytes at the end of several messages. Each one updates
 //! the blocks and lays out the ones that changed at 100 columns. Times are in
 //! milliseconds, and the whole message is laid out without any cache to compare.
-use naive_ui::{BlockDelta, MarkdownBlocks, TextFormat, TextRow};
+use naive_ui::{BlockDelta, MarkdownBlocks, TextRow};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     hint::black_box,
@@ -72,10 +72,8 @@ fn table() -> String {
     text
 }
 
-/// A definition keeps the message out of the prefix cache.
 fn whole(text: &str) -> Vec<TextRow> {
-    let text = format!("[unused]: x\n\n{text}");
-    TextFormat::Markdown.message_rows(&text, WIDTH)
+    naive_ui::markdown_rows(text, WIDTH)
 }
 
 fn layout(blocks: &MarkdownBlocks, delta: &BlockDelta) -> usize {

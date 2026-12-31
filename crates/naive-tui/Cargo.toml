@@ -12,7 +12,6 @@ base64.workspace = true
 crossterm.workspace = true
 futures-util.workspace = true
 ratatui.workspace = true
-tui-input.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 naive-pty.workspace = true

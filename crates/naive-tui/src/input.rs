@@ -23,6 +23,7 @@ pub struct Hits {
     /// The shape chosen by the program that placed the cursor.
     pub cursor_shape: Option<crossterm::cursor::SetCursorStyle>,
     pub(crate) decorations: Vec<crate::decoration::Decorated>,
+    pub local_titles: Vec<ResourceId>,
     pub fill_history: Option<Command>,
     pub redraw_at: Option<tokio::time::Instant>,
     pub prefix_visible: bool,
@@ -41,7 +42,7 @@ pub struct Hits {
     pub(crate) escape: Vec<(PanelId, Command)>,
     pub bindings: Vec<(PanelId, Binding, Command)>,
     pub controls: Vec<(PanelId, InputAction)>,
-    pub vim: Option<PanelId>,
+    pub vim: Vec<PanelId>,
     pub interrupt: Option<Command>,
     pub lines: Vec<crate::selection::TextLine>,
 }
@@ -710,7 +711,7 @@ mod tests {
                     app.dispatch(cmd);
                 }
             }
-            assert_eq!(editors.draft(&app).unwrap().value(), text);
+            assert_eq!(editors.draft(&app).unwrap().text(), text);
             assert_eq!(app.mode(), Mode::Insert);
         }
     }

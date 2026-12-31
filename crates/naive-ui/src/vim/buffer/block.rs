@@ -53,7 +53,9 @@ pub(super) struct Insert {
 
 impl Vim {
     pub(super) fn block_input(&mut self, input: &Input) -> bool {
-        let mut insert = self.block_insert.take().unwrap();
+        let Some(mut insert) = self.block_insert.take() else {
+            return false;
+        };
         let before = insert.typed.len();
         match input {
             Input::Key(Key::Backspace) => {
@@ -77,7 +79,10 @@ impl Vim {
             text.push_str(&insert.typed);
         }
         text.push_str(&self.state.text[last..]);
-        self.changes.edited |= self.state.text != text;
+        if self.state.text != text {
+            self.changes.edited = true;
+            self.local_revision = self.local_revision.wrapping_add(1);
+        }
         self.state.text = text;
         self.state.at =
             boundary_at_or_after(&self.state.text, insert.offsets[0] + insert.typed.len());
@@ -88,11 +93,14 @@ impl Vim {
     pub(super) fn block_action(&mut self, op: char, origin: usize) -> bool {
         let s = &self.state.text;
         let ranges = ranges(s, origin, self.state.at);
-        let first = ranges[0].start;
+        let (Some(head), Some(tail)) = (ranges.first(), ranges.last()) else {
+            return false;
+        };
+        let first = head.start;
         let inserting = matches!(op, 'c' | 's' | 'I' | 'A');
         let put = matches!(op, 'p' | 'P');
         if !put && !matches!(op, 'I' | 'A') {
-            self.copied = Some((first, ranges.last().unwrap().end));
+            self.copied = Some((first, tail.end));
             self.register = copy(s, &ranges);
             self.register_kind = Kind::Block;
         }

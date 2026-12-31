@@ -1,5 +1,5 @@
 use mlua::{Error, Result, Table};
-use naive_ui::{MessageStyle, Paint, Span, Theme};
+use naive_ui::{Paint, Theme};
 
 fn rgb(hex: Option<String>) -> Result<Option<[u8; 3]>> {
     hex.map(|value| {
@@ -14,31 +14,6 @@ fn rgb(hex: Option<String>) -> Result<Option<[u8; 3]>> {
     .transpose()
 }
 
-fn block(spec: Table) -> Result<MessageStyle> {
-    let prefix = if let Some(span) = spec.get::<Option<Table>>("prefix")? {
-        Span {
-            text: span.get::<String>("text")?.replace(char::is_control, " "),
-            style: span.get::<Option<String>>("style")?.unwrap_or_default(),
-            background: span.get::<Option<String>>("background")?,
-            bold: span.get("bold")?,
-            italic: span.get("italic")?,
-        }
-    } else {
-        Span::default()
-    };
-    let cells = |key| Ok::<_, Error>(spec.get::<Option<u8>>(key)?.unwrap_or_default());
-    Ok(MessageStyle {
-        background: spec.get("background")?,
-        prefix,
-        margin: cells("margin")?,
-        padding: cells("padding")?,
-        top: cells("top")?,
-        bottom: cells("bottom")?,
-        before: cells("before")?,
-        after: cells("after")?,
-    })
-}
-
 pub(super) fn install(runtime: &super::Runtime) -> Result<()> {
     let lua = &runtime.lua;
     let api: Table = lua.globals().get("naive")?;
@@ -46,10 +21,13 @@ pub(super) fn install(runtime: &super::Runtime) -> Result<()> {
     transcript
         .get::<mlua::Function>("_validate")?
         .call::<()>(())?;
-    let blocks: Table = transcript.get("blocks")?;
-    let gutter = transcript.get("gutter")?;
-    let prompt = block(blocks.get("prompt")?)?;
-    let message = block(blocks.get("message")?)?;
+    transcript.get::<u16>("gutter")?;
+    for name in ["prompt", "message"] {
+        let spec: Table = transcript.get::<Table>("blocks")?.get(name)?;
+        for size in ["margin", "padding", "top", "bottom", "before", "after"] {
+            spec.get::<Option<u8>>(size)?;
+        }
+    }
     let current = runtime.theme.clone();
     let publish = lua.create_function(move |_, groups: Table| {
         let mut styles = std::collections::HashMap::new();
@@ -69,15 +47,7 @@ pub(super) fn install(runtime: &super::Runtime) -> Result<()> {
                 },
             );
         }
-        current.replace(
-            Theme {
-                styles,
-                gutter,
-                prompt: prompt.clone(),
-                message: message.clone(),
-            }
-            .into(),
-        );
+        current.replace(Theme { styles }.into());
         Ok(())
     })?;
     runtime

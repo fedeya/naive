@@ -530,7 +530,6 @@ fn content(node: &Handle) -> String {
 mod tests {
     use super::super::tests::{ordered, texts};
     use super::*;
-    use crate::TextFormat;
     use unicode_width::UnicodeWidthStr;
 
     fn render(html: &str, width: usize) -> HtmlRows {
@@ -582,7 +581,7 @@ mod tests {
 <tbody><tr><td>x <code>y</code></td><td>10</td></tr></tbody></table>end"#;
         for width in [7, 12, 30, 80] {
             let left = render(html, width).rows;
-            let right = TextFormat::Markdown.rows(markdown, width);
+            let right = crate::markdown_rows(markdown, width);
             assert_eq!(texts(&left), texts(&right));
             for (left, right) in left.iter().zip(&right) {
                 assert!(left.spans().eq(right.spans()), "{}", left.text);
@@ -722,7 +721,7 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
         assert!(html.rows.last().unwrap().code_block.is_none());
 
         let md = "Intro\n\n```Mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```\nplain\n```\n";
-        let rows = TextFormat::markdown_lines(md);
+        let rows = crate::markdown_lines(md);
         let tagged: Vec<_> = rows
             .iter()
             .filter_map(|row| row.code_block.as_ref())

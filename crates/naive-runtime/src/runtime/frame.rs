@@ -144,8 +144,7 @@ impl FrameState {
             state.panes.clear();
             state.panes.extend(panes.iter().map(|pane| {
                 let (margin_top, inset) = pane
-                    .input
-                    .as_ref()
+                    .input()
                     .map_or((0, 0), |input| (input.margin_top, input.inset()));
                 PaneBoundsEntry {
                     key: app.panels.get(pane.id).and_then(|p| p.key.clone()),

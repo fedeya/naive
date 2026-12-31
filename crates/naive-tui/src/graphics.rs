@@ -764,8 +764,13 @@ impl Graphics {
                     write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
                 }
                 id
-            } else if let Some(index) = self.recent.iter().position(|(k, _)| k == &key) {
-                self.recent.remove(index).unwrap().1
+            } else if let Some((_, id)) = self
+                .recent
+                .iter()
+                .position(|(k, _)| k == &key)
+                .and_then(|i| self.recent.remove(i))
+            {
+                id
             } else {
                 self.next = self.next.wrapping_add(1).max(1);
                 if let (Fit::Raster(width, height), Layout::Viewport { thumbnail, .. }) =
@@ -832,8 +837,9 @@ impl Graphics {
                 write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
             }
         }
-        while self.recent.len() > RECENT_IMAGES {
-            let (_, id) = self.recent.pop_front().unwrap();
+        while self.recent.len() > RECENT_IMAGES
+            && let Some((_, id)) = self.recent.pop_front()
+        {
             write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
         }
         Ok(())

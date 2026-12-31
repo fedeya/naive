@@ -63,10 +63,10 @@ async fn a_lua_backend_and_the_default_picker_exchange_an_arbitrary_action() {
                     .iter()
                     .position(|p| app.panels.get(p.id).is_some_and(|p| p.title == "Requests"));
                 let request = request.unwrap();
-                let heading = panes[request - 1].text.as_ref().unwrap();
+                let heading = panes[request - 1].text().unwrap();
                 let title = &heading.lines[0].spans[0].text;
                 assert!(title.contains("Format the prompt"), "{title}");
-                assert_eq!(panes[request].document.as_ref().unwrap().rows.len(), 2);
+                assert_eq!(panes[request].document().unwrap().rows.len(), 2);
                 assert_eq!(
                     run(&mut rt, &mut app, window_key(&config.keymap, "n")),
                     Effect::None
@@ -204,14 +204,10 @@ fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
         .find(|p| app.panels.get(p.id).unwrap().title == "Review")
         .unwrap();
     assert_eq!(
-        pane.document.as_ref().unwrap().rows[0].line.spans[0].text,
+        pane.document().unwrap().rows[0].line.spans[0].text,
         "Custom Inspect"
     );
-    let click = Command::ClickItem(
-        pane.id,
-        pane.document.as_ref().unwrap().rows[0].key.clone(),
-        0,
-    );
+    let click = Command::ClickItem(pane.id, pane.document().unwrap().rows[0].key.clone(), 0);
     assert_eq!(
         run(&mut rt, &mut app, window_key(&config.keymap, "r")),
         Effect::None
@@ -513,7 +509,7 @@ fn context_use_hides_while_a_switch_to_another_agent_is_pending() {
         rt.update(&mut app, Msg::Command(switch));
         let mut texts = String::new();
         for pane in rt.compose(&mut app, 120, 24) {
-            let lines = pane.text.iter().flat_map(|t| &t.lines);
+            let lines = pane.text().into_iter().flat_map(|t| &t.lines);
             texts.extend(lines.flat_map(|l| &l.spans).map(|s| s.text.as_str()));
         }
         assert_eq!(texts.contains("ctx 42%"), shown, "{backend}: {texts}");

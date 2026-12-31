@@ -29,7 +29,7 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
             height: 9
         }
     );
-    assert_eq!(panes[6].document.as_ref().unwrap().rows.len(), 4);
+    assert_eq!(panes[6].document().unwrap().rows.len(), 4);
     let old = panes[6].id;
     let id = app.current().unwrap().id;
     run(
@@ -45,18 +45,15 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
         Effect::Agent(Action::Submit(_))
     ));
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(
-        &*panes[4].document.as_ref().unwrap().rows[0].geometry.item,
-        "2"
-    );
-    assert_eq!(panes[6].document.as_ref().unwrap().rows.len(), 2);
+    assert_eq!(&*panes[4].document().unwrap().rows[0].geometry.item, "2");
+    assert_eq!(panes[6].document().unwrap().rows.len(), 2);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
     assert_eq!(panes.len(), 8);
-    assert!(panes.iter().any(|p| p.document.is_some()));
+    assert!(panes.iter().any(|p| p.document().is_some()));
     let status = panes.iter().find(|p| p.bounds.y == 23).unwrap();
     assert_eq!((status.bounds.width, status.bounds.height), (120, 1));
-    assert!(status.text.is_some());
+    assert!(status.text().is_some());
     let bounds = |x, y, width, height| Bounds {
         x,
         y,
@@ -104,10 +101,10 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
     app.open("/a".into());
     let panes = runtime.compose(&mut app, 100, 16);
     let (one, two) = (panes[0].id, panes[1].id);
-    let document = panes[0].document.as_ref().unwrap();
+    let document = panes[0].document().unwrap();
     let generation = document.generation;
     let key = document.rows[1].key.clone();
-    let rows = &panes[1].document.as_ref().unwrap().rows;
+    let rows = &panes[1].document().unwrap().rows;
     let (first, second) = (rows[0].key.clone(), rows[1].key.clone());
     let ItemId::Integer(n) = second else { panic!() };
     runtime.lua.globals().set("second", n).unwrap();
@@ -248,7 +245,7 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         assert_eq!(panes[1].id, app.panels.prompt());
         assert!(!app.panels.focusable(panes[2].id));
         assert!(
-            panes[2].text.as_ref().unwrap().lines[0].spans[0]
+            panes[2].text().unwrap().lines[0].spans[0]
                 .text
                 .contains("Lua")
         );
@@ -263,7 +260,7 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         app.notify("updated emergency notice".into());
         let refreshed = runtime.compose(&mut app, 100, 12);
         assert_eq!(
-            refreshed[2].text.as_ref().unwrap().lines[0].spans[0].text,
+            refreshed[2].text().unwrap().lines[0].spans[0].text,
             "updated emergency notice"
         );
         run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
@@ -363,7 +360,7 @@ fn conceal_remeasures_a_modal_input_when_the_cursor_enters_a_range() {
                 naive_ui::EffectiveMode::Normal,
                 &mut |_| None,
             );
-            let pane = panes.iter().find(|pane| pane.input.is_some()).unwrap();
+            let pane = panes.iter().find(|pane| pane.input().is_some()).unwrap();
             assert_eq!(pane.bounds.width, input_width);
             pane.bounds.height
         };
@@ -396,8 +393,7 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
         .iter()
         .find(|p| p.id == prompt)
         .unwrap()
-        .input
-        .as_ref()
+        .input()
         .unwrap();
     assert!(!view.border);
     assert!(view.footer.is_some());
@@ -1057,7 +1053,7 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     full.height += rt
         .compose(&mut app, 202, 45)
         .iter()
-        .find(|p| p.input.is_some())
+        .find(|p| p.input().is_some())
         .unwrap()
         .bounds
         .height;
@@ -1157,7 +1153,7 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
     let footer = |rt: &mut Runtime, app: &mut App| {
         rt.compose(app, 50, 10)
             .iter()
-            .find_map(|p| p.text.as_ref())
+            .find_map(|p| p.text())
             .unwrap()
             .lines[0]
             .spans[0]
@@ -1217,8 +1213,7 @@ fn render_item(mut rt: Runtime, item: naive_client::Item, width: u16) -> String 
         )),
     );
     rt.compose(&mut app, width, 24)[0]
-        .document
-        .as_ref()
+        .document()
         .unwrap()
         .rows
         .iter()
@@ -1681,9 +1676,9 @@ fn list_keys_are_local_and_can_move_the_cursor_by_id() {
     app.open("/a".into());
     let panes = runtime.compose(&mut app, 100, 16);
     let (chat, panel) = (panes[0].id, panes[1].id);
-    let first = &panes[1].document.as_ref().unwrap().rows[0];
+    let first = &panes[1].document().unwrap().rows[0];
     assert_eq!(first.line.background.as_deref(), Some("diff.added"));
-    let next = panes[1].document.as_ref().unwrap().rows[1].key.clone();
+    let next = panes[1].document().unwrap().rows[1].key.clone();
     let first = first.key.clone();
     run(
         &mut runtime,
@@ -1750,8 +1745,7 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
                 .iter()
                 .find(|p| p.id == app.panel())
                 .unwrap()
-                .document
-                .as_ref()
+                .document()
                 .unwrap(),
         )
         .unwrap()
@@ -1862,7 +1856,7 @@ fn terminal_tab_exit(floating: bool, bundled: bool) {
     assert!(
         panes
             .iter()
-            .any(|pane| pane.id == list && pane.document.is_some())
+            .any(|pane| pane.id == list && pane.document().is_some())
     );
     assert_eq!(app.panel(), list);
     assert_eq!(app.mode(), Mode::Normal);
@@ -2650,10 +2644,7 @@ fn a_deferred_document_replacement_refreshes_the_same_reader() {
     assert!(runtime.update(&mut app, Msg::Timer).redraw);
     let next = &runtime.compose(&mut app, 80, 20)[0];
     assert_eq!(panel, next.id);
-    assert_eq!(
-        next.document.as_ref().unwrap().rows[0].line.spans[0].text,
-        "Ready"
-    );
+    assert_eq!(next.document().unwrap().rows[0].line.spans[0].text, "Ready");
 }
 
 #[test]
@@ -2678,7 +2669,7 @@ fn document_actions_require_the_presented_revision_and_reader() {
     let mut app = App::default();
     let first = &runtime.compose(&mut app, 80, 20)[0];
     let panel = first.id;
-    let old = first.document.as_ref().unwrap().rows[0].key.clone();
+    let old = first.document().unwrap().rows[0].key.clone();
     runtime.lua.load("stale()").exec().unwrap();
     run(
         &mut runtime,
@@ -2687,7 +2678,7 @@ fn document_actions_require_the_presented_revision_and_reader() {
     );
     assert_eq!(notification(&runtime), None);
     let next = &runtime.compose(&mut app, 70, 20)[0];
-    let fresh = next.document.as_ref().unwrap().rows[0].key.clone();
+    let fresh = next.document().unwrap().rows[0].key.clone();
     run(
         &mut runtime,
         &mut app,
@@ -2814,8 +2805,7 @@ fn media_viewport(keys: &str, height: u16, first: bool) -> Vec<Option<usize>> {
         }
     }
     runtime.compose(&mut app, 40, height)[0]
-        .document
-        .as_ref()
+        .document()
         .unwrap()
         .rows
         .iter()
@@ -2884,7 +2874,7 @@ fn row_motions_cross_media_that_fits_and_page_through_taller_blocks() {
         } else {
             let mut at: String = runtime.lua.globals().get("snapshot").unwrap();
             if at.starts_with("image/") {
-                let rows = &runtime.compose(&mut app, 40, height)[0].document;
+                let rows = runtime.compose(&mut app, 40, height)[0].document();
                 let strips = rows.as_ref().unwrap().rows.iter();
                 let shown: Vec<_> = strips.filter_map(|r| r.geometry.row_index).collect();
                 at = format!("image/{}..{}", shown[0], shown[shown.len() - 1]);
@@ -2935,7 +2925,7 @@ fn media_column_limit_matches_thumbnail_strips() {
     let mut app = App::default();
     for (width, height) in [(120, 5), (32, 3)] {
         let panes = runtime.compose(&mut app, width, 12);
-        let rows = &panes[0].document.as_ref().unwrap().rows;
+        let rows = &panes[0].document().unwrap().rows;
         assert_eq!(rows.len(), height);
         for (i, row) in rows.iter().enumerate() {
             let strip = &row.line.graphics[0].1;
@@ -2961,7 +2951,7 @@ fn document_cell_changes_remeasure_media_without_rewrapping_text() {
         let mut hits = vec![];
         let mut expected = vec![];
         for ((pane, count), key) in panes.iter().zip(counts).zip(["a", "b"]) {
-            let rows = &pane.document.as_ref().unwrap().rows;
+            let rows = &pane.document().unwrap().rows;
             assert_eq!(rows.len(), count + 2);
             for (i, row) in rows[1..=count].iter().enumerate() {
                 let g = &row.geometry;
@@ -3111,7 +3101,7 @@ fn a_later_strip_moves_to_the_last_one_when_its_image_shrinks() {
         }
         let cursor = app.panels.get(panel).unwrap().list.as_ref().unwrap();
         let cursor = cursor.cursor.clone().unwrap();
-        let rows = &panes[0].document.as_ref().unwrap().rows;
+        let rows = &panes[0].document().unwrap().rows;
         let at = rows.iter().find(|r| r.key == cursor).unwrap();
         let shown: Vec<_> = rows
             .iter()
@@ -3253,7 +3243,7 @@ fn document_stream_keeps_untouched_items_and_both_readers() {
         run(&mut runtime, &mut app, command);
         let panes = runtime.compose(&mut app, 123, 20);
         let elapsed = now.elapsed();
-        let a = panes[0].document.as_ref().unwrap();
+        let a = panes[0].document().unwrap();
         let last = a.rows.last().unwrap();
         assert_eq!(last.geometry.generation, a.generation);
 
@@ -3263,7 +3253,7 @@ fn document_stream_keeps_untouched_items_and_both_readers() {
         if ch == 'Z' {
             let n = samples.len();
             assert_eq!(last.geometry.revision, n as u64 + 2);
-            let read = panes[1].document.as_ref().unwrap();
+            let read = panes[1].document().unwrap();
             assert!(
                 read.rows
                     .iter()
@@ -3336,10 +3326,7 @@ fn document_patch_is_atomic_and_moves_reuse_layout() {
             .push_for(&app, ch, |_| panic!("expected mapping"))
             .unwrap();
         run(&mut runtime, &mut app, command);
-        let view = runtime.compose(&mut app, 80, 8)[0]
-            .document
-            .as_ref()
-            .unwrap();
+        let view = runtime.compose(&mut app, 80, 8)[0].document().unwrap();
         if matches!(ch, 'X' | 'R') {
             WRAPS.with_borrow(|w| assert!(w.is_empty()));
             continue;
@@ -3394,7 +3381,7 @@ fn document_callbacks_refresh_sibling_text_after_handling_selecting_and_operatin
     let panel = runtime
         .compose(&mut app, 80, 10)
         .iter()
-        .find(|p| p.document.is_some())
+        .find(|p| p.document().is_some())
         .unwrap()
         .id;
     run(&mut runtime, &mut app, Command::FocusPanel(panel));
@@ -3410,7 +3397,7 @@ fn document_callbacks_refresh_sibling_text_after_handling_selecting_and_operatin
         }
         let panes = runtime.compose(&mut app, 80, 10);
         labels.push(
-            panes.iter().find_map(|p| p.text.as_ref()).unwrap().lines[0].spans[0]
+            panes.iter().find_map(|p| p.text()).unwrap().lines[0].spans[0]
                 .text
                 .clone(),
         );
@@ -3420,7 +3407,7 @@ fn document_callbacks_refresh_sibling_text_after_handling_selecting_and_operatin
         runtime
             .compose(&mut app, 80, 10)
             .iter()
-            .find_map(|p| p.document.as_ref())
+            .find_map(|p| p.document())
             .unwrap()
             .rows[0]
             .selection,
@@ -3453,7 +3440,7 @@ fn document_row_tracks_wrapping_and_viewport_bounds() {
         let bounds = runtime
             .compose(&mut app, width, 10)
             .iter()
-            .find(|p| p.document.is_some())
+            .find(|p| p.document().is_some())
             .unwrap()
             .bounds;
         let row: (u16, u16, u16) = runtime
@@ -3510,10 +3497,7 @@ fn document_wheel_only_pauses_follow_when_the_viewport_moves() {
             .push_for(&app, 'X', |_| panic!())
             .unwrap();
         run(&mut runtime, &mut app, cmd);
-        let view = runtime.compose(&mut app, 80, 8)[0]
-            .document
-            .as_ref()
-            .unwrap();
+        let view = runtime.compose(&mut app, 80, 8)[0].document().unwrap();
         let tail = view.rows.last().unwrap();
         assert_eq!(&*tail.geometry.item, last);
         assert_eq!(view.selected.as_ref(), Some(&tail.key));
@@ -3596,7 +3580,7 @@ fn document_drags_require_current_source_bytes_even_before_repaint() {
     let mut app = App::default();
     let pane = &runtime.compose(&mut app, 40, 12)[0];
     let panel = pane.id;
-    let row = &pane.document.as_ref().unwrap().rows[0].geometry;
+    let row = &pane.document().unwrap().rows[0].geometry;
     let point = |byte| DocumentPoint {
         item: "item".into(),
         line: "title".into(),
@@ -3628,7 +3612,7 @@ fn document_drags_require_current_source_bytes_even_before_repaint() {
     assert_eq!(notification(&runtime), None);
     let pane = &runtime.compose(&mut app, 40, 12)[0];
     assert!(!app.visual_selection());
-    let fresh = drag(&pane.document.as_ref().unwrap().rows[0].geometry, 4);
+    let fresh = drag(&pane.document().unwrap().rows[0].geometry, 4);
     run(&mut runtime, &mut app, fresh);
     runtime.compose(&mut app, 40, 12);
     assert!(!app.visual_selection());
@@ -4249,8 +4233,7 @@ fn mode_and_notice_follow_the_frame_without_rebuilding_the_root() {
         rt.compose(app, 80, 12)
             .last()
             .unwrap()
-            .text
-            .as_ref()
+            .text()
             .unwrap()
             .lines[0]
             .spans[0]

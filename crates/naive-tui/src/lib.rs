@@ -68,32 +68,92 @@ struct SharedTitle {
 
 type Child = std::rc::Rc<std::cell::RefCell<terminal::Terminal>>;
 
-pub struct Tui {
-    pub appearance: Appearance,
-    screen: screen::Screen,
-    inputs: mpsc::Receiver<Input>,
-    deferred: VecDeque<Event>,
-    insert: Option<insert::Pending>,
-    /// Read while looking for more steps of the wheel.
-    next_input: Option<Input>,
-    hits: Hits,
+#[derive(Default)]
+struct Terminals {
     children: HashMap<ResourceId, Child>,
     attaching: HashMap<ResourceId, Vec<Event>>,
-    terminal_scroll: HashMap<ResourceId, u64>,
-    terminal_titles: HashMap<ResourceId, SharedTitle>,
-    /// The terminal where a mouse button went down.
+    scroll: HashMap<ResourceId, u64>,
+    titles: HashMap<ResourceId, SharedTitle>,
+    poll_at: Option<Instant>,
+    polled: Vec<ResourceId>,
+    polls: tokio::task::JoinSet<Vec<(ResourceId, Option<String>)>>,
+}
+
+impl Terminals {
+    async fn title_changed(&mut self, visible: &[ResourceId]) {
+        loop {
+            if self.polls.is_empty() {
+                if let Some(at) = self.poll_at
+                    && self.polled == visible
+                {
+                    sleep_until(at).await;
+                } else {
+                    self.polled.clear();
+                    self.polled.extend_from_slice(visible);
+                }
+                let hosts: Vec<_> = visible
+                    .iter()
+                    .filter_map(|id| Some((*id, self.children.get(id)?.borrow().local_host()?)))
+                    .collect();
+                self.poll_at = Some(Instant::now() + Duration::from_secs(1));
+                self.polls.spawn_blocking(move || {
+                    hosts
+                        .into_iter()
+                        .filter_map(|(id, host)| Some((id, host.upgrade()?.foreground_process())))
+                        .collect()
+                });
+            }
+            let Some(Ok(titles)) = self.polls.join_next().await else {
+                continue;
+            };
+            let mut changed = false;
+            for (id, process) in titles {
+                let Some(child) = self.children.get(&id) else {
+                    continue;
+                };
+                let child = child.borrow();
+                let osc = child.osc_title();
+                let title = self.titles.entry(id).or_default();
+                changed |= visible.contains(&id)
+                    && title.process.as_deref().unwrap_or(osc) != process.as_deref().unwrap_or(osc);
+                title.process = process;
+            }
+            if changed {
+                return;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct PointerState {
     dragging: Option<naive_client::PanelId>,
     divider: Option<naive_client::Divider>,
-    /// A click or a selection in progress.
     press: Option<selection::Gesture>,
-    /// Whether the window of whoever uses this workspace is active.
-    focused: bool,
+}
+
+#[derive(Default)]
+struct InputState {
+    deferred: VecDeque<Event>,
+    insert: Option<insert::Pending>,
+    next_input: Option<Input>,
     pending: PendingKeys,
     float_keys: float::Pending,
     preview_at: Option<Instant>,
     repeat_until: Option<Instant>,
+}
+
+pub struct Tui {
+    pub appearance: Appearance,
+    screen: screen::Screen,
+    inputs: mpsc::Receiver<Input>,
+    input: InputState,
+    hits: Hits,
+    terminals: Terminals,
+    pointer: PointerState,
+    focused: bool,
     last_fill: Option<(SessionId, u64)>,
-    prefetch: Option<(naive_client::SessionId, Instant)>,
+    prefetch: Option<(SessionId, Instant)>,
     editors: Editors,
 }
 
@@ -103,22 +163,11 @@ impl Tui {
             appearance: Appearance::default(),
             screen: screen::Screen::new(),
             inputs,
-            deferred: VecDeque::new(),
-            insert: None,
-            next_input: None,
+            input: InputState::default(),
             hits: Hits::default(),
-            children: HashMap::new(),
-            attaching: HashMap::new(),
-            terminal_scroll: HashMap::new(),
-            terminal_titles: HashMap::new(),
-            dragging: None,
-            divider: None,
-            press: None,
+            terminals: Terminals::default(),
+            pointer: PointerState::default(),
             focused: true,
-            pending: PendingKeys::default(),
-            float_keys: float::Pending::default(),
-            preview_at: None,
-            repeat_until: None,
             last_fill: None,
             prefetch: None,
             editors: Editors::default(),
@@ -183,7 +232,9 @@ impl Tui {
             }
         };
         let resource = app.terminals()[0].resource;
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.children.entry(resource) {
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            self.terminals.children.entry(resource)
+        {
             let ResourceId::Terminal(id) = resource else {
                 unreachable!()
             };
@@ -217,7 +268,7 @@ impl Tui {
     pub fn terminal_process(&mut self, app: &mut App, id: u64, title: String) {
         let resource = ResourceId::Terminal(id);
         let name = (!title.is_empty()).then_some(title);
-        self.terminal_titles.entry(resource).or_default().process = name.clone();
+        self.terminals.titles.entry(resource).or_default().process = name.clone();
         app.set_foreground(
             resource,
             naive_client::Foreground::new(move || name.clone()),
@@ -225,36 +276,40 @@ impl Tui {
     }
     pub fn awaiting_terminal(&self, app: &App) -> bool {
         Self::captured(app).is_some_and(|id| {
-            !self.children.contains_key(&id)
+            !self.terminals.children.contains_key(&id)
                 && app
                     .window_terminal(app.panel())
                     .is_some_and(|t| t.spec.host.is_none())
         })
     }
     pub fn begin_terminal_attach(&mut self, id: u64) {
-        self.attaching.insert(ResourceId::Terminal(id), Vec::new());
+        self.terminals
+            .attaching
+            .insert(ResourceId::Terminal(id), Vec::new());
     }
     pub fn terminal_attached(&self, id: u64) -> bool {
-        self.children.contains_key(&ResourceId::Terminal(id))
+        self.terminals
+            .children
+            .contains_key(&ResourceId::Terminal(id))
     }
 
     pub fn close_terminal(&self, id: u64) {
-        if let Some(child) = self.children.get(&ResourceId::Terminal(id)) {
+        if let Some(child) = self.terminals.children.get(&ResourceId::Terminal(id)) {
             child.borrow().close();
         }
     }
 
     pub fn detach_terminal(&mut self, id: u64) {
         let resource = ResourceId::Terminal(id);
-        self.attaching.remove(&resource);
-        if let Some(child) = self.children.remove(&resource) {
+        self.terminals.attaching.remove(&resource);
+        if let Some(child) = self.terminals.children.remove(&resource) {
             let child = child.borrow();
-            let title = self.terminal_titles.entry(resource).or_default();
+            let title = self.terminals.titles.entry(resource).or_default();
             child.osc_title().clone_into(&mut title.detached_osc);
             if let Some(offset) = child.viewport_offset() {
-                self.terminal_scroll.insert(resource, offset);
+                self.terminals.scroll.insert(resource, offset);
             } else {
-                self.terminal_scroll.remove(&resource);
+                self.terminals.scroll.remove(&resource);
             }
         }
     }
@@ -270,13 +325,17 @@ impl Tui {
         bytes: &[u8],
     ) -> std::io::Result<()> {
         let resource = ResourceId::Terminal(id);
-        let input = self.attaching.remove(&resource).unwrap_or_default();
+        let input = self
+            .terminals
+            .attaching
+            .remove(&resource)
+            .unwrap_or_default();
         let mut child = terminal::Terminal::shared(id, size, tx, bytes)?;
-        if let Some(title) = self.terminal_titles.get_mut(&resource) {
+        if let Some(title) = self.terminals.titles.get_mut(&resource) {
             title.detached_osc.clear();
         }
-        let saved = self.terminal_scroll.remove(&resource);
-        if let Some(old) = self.children.get(&resource) {
+        let saved = self.terminals.scroll.remove(&resource);
+        if let Some(old) = self.terminals.children.get(&resource) {
             child.resume_view(&old.borrow());
         } else if let Some(offset) = saved {
             child.restore_viewport(offset);
@@ -284,11 +343,13 @@ impl Tui {
         for event in input {
             child.input(&event);
         }
-        self.children.insert(resource, child.bind(app, resource));
+        self.terminals
+            .children
+            .insert(resource, child.bind(app, resource));
         Ok(())
     }
     pub fn resize_terminal(&mut self, id: u64, size: naive_pty::PtySize) -> std::io::Result<()> {
-        if let Some(child) = self.children.get_mut(&ResourceId::Terminal(id)) {
+        if let Some(child) = self.terminals.children.get_mut(&ResourceId::Terminal(id)) {
             child.borrow_mut().resize_grid(size)?;
         }
         Ok(())
@@ -300,17 +361,17 @@ impl Tui {
         let resource = ResourceId::Terminal(output.id);
         let active = app.terminal_visible(resource);
         if output.bytes.is_empty() {
-            self.attaching.remove(&resource);
-            self.children.remove(&resource);
-            self.terminal_scroll.remove(&resource);
-            self.terminal_titles.remove(&resource);
+            self.terminals.attaching.remove(&resource);
+            self.terminals.children.remove(&resource);
+            self.terminals.scroll.remove(&resource);
+            self.terminals.titles.remove(&resource);
             app.terminal_exited(resource);
             if active {
                 app.notify("Terminal closed".into());
             }
             return true;
         }
-        if let Some(child) = self.children.get_mut(&resource) {
+        if let Some(child) = self.terminals.children.get_mut(&resource) {
             let mut child = child.borrow_mut();
             child.process(&output.bytes, active);
             return active || child.screen_read;
@@ -321,7 +382,7 @@ impl Tui {
     /// Bells and notifications from programs since the last call.
     pub fn terminal_events(&mut self, app: &App) -> Vec<TerminalEvent> {
         let mut events = Vec::new();
-        for (resource, child) in &mut self.children {
+        for (resource, child) in &mut self.terminals.children {
             let mut child = child.borrow_mut();
             events.extend(child.take_alerts().into_iter().map(|alert| TerminalEvent {
                 terminal: *resource,
@@ -346,34 +407,34 @@ impl Tui {
 
     fn focus_terminals(&mut self, app: &App) {
         let captured = Self::captured(app).filter(|_| self.focused && self.is_attached());
-        for (resource, child) in &mut self.children {
+        for (resource, child) in &mut self.terminals.children {
             child.borrow_mut().focus(captured == Some(*resource));
         }
     }
 
     fn reset_input(&mut self) {
         self.cancel_prefix();
-        self.repeat_until = None;
-        self.press = None;
-        self.divider = None;
-        self.dragging = None;
+        self.input.repeat_until = None;
+        self.pointer.press = None;
+        self.pointer.divider = None;
+        self.pointer.dragging = None;
     }
 
     fn cancel_prefix(&mut self) {
-        self.pending.clear();
-        self.preview_at = None;
+        self.input.pending.clear();
+        self.input.preview_at = None;
     }
 
     fn update_preview(&mut self, previous: usize) -> bool {
-        let current = self.pending.prefix().len();
+        let current = self.input.pending.prefix().len();
         if current == 0 {
-            self.preview_at = None;
+            self.input.preview_at = None;
             return self.hits.prefix_visible;
         }
         if previous == 0 && !self.appearance.key_preview_delay.is_zero() {
-            self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
+            self.input.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
         }
-        current != previous && self.preview_at.is_none()
+        current != previous && self.input.preview_at.is_none()
     }
 
     fn repeat_input(&mut self, app: &App, event: &Event) -> Option<Binding> {
@@ -383,10 +444,12 @@ impl Tui {
             _ => {}
         }
         let repeating = self
+            .input
             .repeat_until
             .take()
             .is_some_and(|end| Instant::now() < end);
-        let first = self.pending.is_global() && self.pending.prefix().chars().count() == 1;
+        let first =
+            self.input.pending.is_global() && self.input.pending.prefix().chars().count() == 1;
         if !repeating && !first {
             return None;
         }
@@ -401,7 +464,7 @@ impl Tui {
         }
         let (binding, ms) = app.keymap.repeatable(ch)?;
         self.cancel_prefix();
-        self.repeat_until = Some(Instant::now() + Duration::from_millis(ms.into()));
+        self.input.repeat_until = Some(Instant::now() + Duration::from_millis(ms.into()));
         Some(binding)
     }
 
@@ -412,11 +475,13 @@ impl Tui {
         let key = match event {
             Event::Key(key) if key.kind == KeyEventKind::Release => return Consumed,
             Event::Key(key) => key,
-            Event::Mouse(m) if self.pending.is_global() && m.kind == MouseEventKind::Moved => {
+            Event::Mouse(m)
+                if self.input.pending.is_global() && m.kind == MouseEventKind::Moved =>
+            {
                 return Consumed;
             }
             _ => {
-                if self.pending.is_global() {
+                if self.input.pending.is_global() {
                     self.cancel_prefix();
                 }
                 return Forward;
@@ -424,22 +489,22 @@ impl Tui {
         };
         let chord = key.modifiers == KeyModifiers::CONTROL
             && matches!(key.code, KeyCode::Char(c) if Some(c) == app.keymap.prefix);
-        let ch = if !self.pending.is_global() {
+        let ch = if !self.input.pending.is_global() {
             if !chord {
                 return Forward;
             }
             self.cancel_prefix();
-            self.float_keys = float::Pending::default();
-            for child in self.children.values_mut() {
+            self.input.float_keys = float::Pending::default();
+            for child in self.terminals.children.values_mut() {
                 child.borrow_mut().reset_prefix();
             }
-            self.pending.start_global(&app.keymap);
+            self.input.pending.start_global(&app.keymap);
             return if self.update_preview(0) {
                 Redraw
             } else {
                 Consumed
             };
-        } else if chord && self.pending.prefix().chars().count() == 1 {
+        } else if chord && self.input.pending.prefix().chars().count() == 1 {
             self.cancel_prefix();
             return Forward;
         } else if let KeyCode::Char(ch) = key.code
@@ -451,8 +516,8 @@ impl Tui {
             return Consumed;
         };
 
-        let previous = self.pending.prefix().len();
-        let binding = self.pending.push(&app.keymap, ch);
+        let previous = self.input.pending.prefix().len();
+        let binding = self.input.pending.push(&app.keymap, ch);
         let redraw = self.update_preview(previous);
         match binding {
             Some(action) => Run(action),
@@ -463,12 +528,12 @@ impl Tui {
 
     pub fn prune_terminals(&mut self, app: &App) {
         let live = |resource: &ResourceId| {
-            self.children.contains_key(resource)
-                || self.attaching.contains_key(resource)
+            self.terminals.children.contains_key(resource)
+                || self.terminals.attaching.contains_key(resource)
                 || app.terminals().iter().any(|t| t.resource == *resource)
         };
-        self.terminal_titles.retain(|id, _| live(id));
-        self.terminal_scroll.retain(|id, _| live(id));
+        self.terminals.titles.retain(|id, _| live(id));
+        self.terminals.scroll.retain(|id, _| live(id));
     }
 
     pub fn draw(&mut self, app: &mut App, workspace: &mut impl naive_ui::Workspace) {
@@ -477,11 +542,13 @@ impl Tui {
         workspace.set_focus(app, self.is_attached().then_some(self.focused));
         if self.screen.is_empty() {
             self.reset_input();
+            self.hits.local_titles.clear();
             self.hits.prefix_visible = false;
             self.focus_terminals(app);
             return;
         }
-        if !self.pending.is_global() && (app.mode() != Mode::Normal || app.float().is_some()) {
+        if !self.input.pending.is_global() && (app.mode() != Mode::Normal || app.float().is_some())
+        {
             self.cancel_prefix();
             self.hits.prefix_visible = false;
         }
@@ -489,7 +556,7 @@ impl Tui {
         workspace.set_cell(cell);
         let shared = self.screen.shares_cells();
         let has_graphics = self.screen.has_graphics();
-        for child in self.children.values_mut() {
+        for child in self.terminals.children.values_mut() {
             let mut child = child.borrow_mut();
             child.screen_read = false;
             child.set_cell(cell, shared);
@@ -502,41 +569,43 @@ impl Tui {
                 view::Options {
                     appearance: self.appearance,
                     document_drag: self
+                        .pointer
                         .press
                         .as_ref()
                         .and_then(selection::Gesture::active_document),
                 },
                 workspace,
-                &mut self.children,
-                &self.terminal_titles,
+                &mut self.terminals.children,
+                &self.terminals.titles,
             );
-            self.pending.cancel_unfocused(app.panel());
-            self.editors.cancel_unfocused(app, self.hits.vim);
-            if self.press.is_some()
+            self.input.pending.cancel_unfocused(app.panel());
+            self.editors.cancel_unfocused(app, &self.hits.vim);
+            if self.pointer.press.is_some()
                 && let Some(dialog) = &mut self.hits.dialog
                 && let [strip] = dialog.graphics.as_mut_slice()
             {
                 strip.flush_samples(frame.buffer_mut());
             }
-            self.press.take_if(|press| !press.valid(&self.hits));
-            if let Some(press) = &self.press {
+            self.pointer.press.take_if(|press| !press.valid(&self.hits));
+            if let Some(press) = &self.pointer.press {
                 press.draw(
                     &self.hits,
                     frame.buffer_mut(),
                     &palette::Palette(workspace.theme()),
                 );
             }
-            let draft = self.hits.vim == Some(app.panel());
+            let draft = self.hits.vim.contains(&app.panel());
             let text_hint = if draft {
                 self.editors
                     .vim(app)
                     .and_then(|v| v.hint().map(|(p, o)| (p, o, v.visual())))
             } else {
-                self.pending
+                self.input
+                    .pending
                     .hint()
                     .map(|(p, o)| (p, o, app.visual_selection()))
             };
-            let prefix = if self.preview_at.is_some() {
+            let prefix = if self.input.preview_at.is_some() {
                 None
             } else if let Some((prefix, o, x)) = &text_hint {
                 (!prefix.is_empty()).then_some(naive_ui::KeyPreview {
@@ -550,10 +619,10 @@ impl Tui {
                         "n"
                     }),
                 })
-            } else if !self.pending.prefix().is_empty() {
+            } else if !self.input.pending.prefix().is_empty() {
                 Some(naive_ui::KeyPreview {
-                    prefix: self.pending.prefix(),
-                    global: self.pending.is_global(),
+                    prefix: self.input.pending.prefix(),
+                    global: self.input.pending.is_global(),
                     text_mode: None,
                 })
             } else {
@@ -603,7 +672,7 @@ impl Tui {
             }
         });
         let captured = Self::captured(app);
-        for (resource, child) in &mut self.children {
+        for (resource, child) in &mut self.terminals.children {
             if captured != Some(*resource) {
                 child.borrow_mut().reset_prefix();
             }
@@ -624,12 +693,12 @@ impl Tui {
     fn wheel(&mut self, event: &Event) -> Option<Command> {
         let commands = self.hits.wheel(event)?;
         let mut steps = 1;
-        while steps < commands.len() && self.next_input.is_none() {
+        while steps < commands.len() && self.input.next_input.is_none() {
             match self.inputs.try_recv() {
                 Ok(Input::Event(id, next)) if next == *event && self.screen.is_latest(id) => {
                     steps += 1;
                 }
-                Ok(other) => self.next_input = Some(other),
+                Ok(other) => self.input.next_input = Some(other),
                 Err(_) => break,
             }
         }
@@ -653,7 +722,7 @@ impl Tui {
         if app.float().is_none()
             && let Some(divider) = app.divider_at(point.x, point.y)
         {
-            self.divider = Some(divider);
+            self.pointer.divider = Some(divider);
             return true;
         }
         let Some(region) = self.hits.text_region(point) else {
@@ -662,7 +731,7 @@ impl Tui {
         let dialog = self.hits.dialog.is_some();
         let captured =
             Self::captured(app).filter(|_| self.hits.panel_at(point) == Some(app.panel()));
-        if let Some(child) = captured.and_then(|resource| self.children.get(&resource))
+        if let Some(child) = captured.and_then(|resource| self.terminals.children.get(&resource))
             && child.borrow().tracks_mouse()
         {
             return false;
@@ -670,15 +739,15 @@ impl Tui {
         let mut click = if dialog || captured.is_some() {
             None
         } else {
-            if self.hits.vim == Some(app.panel())
+            if self.hits.vim.contains(&app.panel())
                 && let Some(editor) = self.editors.vim(app)
             {
-                editor.handle(app, &self.hits, event);
+                editor.cancel();
             }
-            input::command(app, &self.hits, &mut self.pending, event)
+            input::command(app, &self.hits, &mut self.input.pending, event)
         };
         if let Some(gesture) = selection::Gesture::document(&self.hits, point, region, &mut click) {
-            self.press = Some(gesture);
+            self.pointer.press = Some(gesture);
             return true;
         }
         let pictures = self.screen.pictures();
@@ -686,7 +755,7 @@ impl Tui {
         let lines = if dialog { &[][..] } else { &self.hits.lines };
         let mut press = selection::Press::new(point, region, click, picture.buffer(), lines);
         press.uncover(&self.hits.passive);
-        self.press = Some(selection::Gesture::Screen(press));
+        self.pointer.press = Some(selection::Gesture::Screen(press));
         !dialog
     }
 
@@ -695,7 +764,7 @@ impl Tui {
         match self.next_input_command(app).await {
             Some(Command::ScrollTerminal(id, scroll)) => {
                 if let Some(live) = app.window_terminal(id)
-                    && let Some(child) = self.children.get_mut(&live.resource)
+                    && let Some(child) = self.terminals.children.get_mut(&live.resource)
                 {
                     child.borrow_mut().scroll(scroll);
                 }
@@ -731,15 +800,16 @@ impl Tui {
         }
     }
 
-    fn take_pending_work(&mut self, app: &App) -> Dispatch {
+    fn take_pending_work(&mut self, app: &mut App) -> Dispatch {
         if app.mode() == Mode::Normal && app.float().is_none() {
-            if let Some(ch) = self.pending.queued() {
+            if let Some(ch) = self.input.pending.queued() {
                 return Dispatch::Return(
-                    self.pending
+                    self.input
+                        .pending
                         .push_for(app, ch, |b| input::binding_command(app, &self.hits, b)),
                 );
             }
-            if self.hits.vim == Some(app.panel())
+            if self.hits.vim.contains(&app.panel())
                 && let Some(editor) = self.editors.vim(app)
                 && let Some(ch) = editor.queued()
             {
@@ -751,7 +821,7 @@ impl Tui {
             }
         }
         if self.hits.prefix_visible
-            && self.pending.prefix().is_empty()
+            && self.input.pending.prefix().is_empty()
             && !self.editors.vim(app).is_some_and(|v| v.hint().is_some())
         {
             return Dispatch::Return(None);
@@ -779,10 +849,10 @@ impl Tui {
         if deadline.is_some_and(|at| at <= Instant::now()) {
             return EventStep::Return(self.flush_insert(app));
         }
-        if let Some(event) = self.deferred.pop_front() {
+        if let Some(event) = self.input.deferred.pop_front() {
             return EventStep::Event(event);
         }
-        let input = if let Some(input) = self.next_input.take() {
+        let input = if let Some(input) = self.input.next_input.take() {
             input
         } else {
             tokio::select! {
@@ -791,14 +861,13 @@ impl Tui {
                     Some(input) => input,
                     None => pending().await,
                 },
+                _ = self.terminals.title_changed(&self.hits.local_titles), if !self.hits.local_titles.is_empty() => return EventStep::Return(None),
                 _ = sleep_until(deadline.unwrap_or_else(Instant::now)),
                     if deadline.is_some() => return EventStep::Return(self.flush_insert(app)),
                 _ = sleep_until(self.prefetch.map_or_else(Instant::now, |(_, at)| at)),
                     if self.prefetch.is_some() =>
                 {
-                    return EventStep::Return(Some(Command::Prefetch(
-                        self.prefetch.take().unwrap().0,
-                    )));
+                    return EventStep::Return(self.prefetch.take().map(|(id,_)| Command::Prefetch(id)));
                 }
                 _ = sleep_until(self.hits.redraw_at.unwrap_or_else(Instant::now)),
                     if self.hits.redraw_at.is_some() =>
@@ -806,18 +875,18 @@ impl Tui {
                     self.hits.redraw_at = None;
                     return EventStep::Return(None);
                 }
-                _ = sleep_until(self.preview_at.unwrap_or_else(Instant::now)),
-                    if self.preview_at.is_some() =>
+                _ = sleep_until(self.input.preview_at.unwrap_or_else(Instant::now)),
+                    if self.input.preview_at.is_some() =>
                 {
-                    self.preview_at = None;
+                    self.input.preview_at = None;
                     return EventStep::Return(None);
                 }
             }
         };
-        if self.insert.is_some()
+        if self.input.insert.is_some()
             && !matches!(&input, Input::Event(id, _) if self.screen.is_latest(*id))
         {
-            self.next_input = Some(input);
+            self.input.next_input = Some(input);
             return EventStep::Return(self.flush_insert(app));
         }
         match input {
@@ -860,7 +929,7 @@ impl Tui {
                         .is_some_and(|dialog| dialog.has_image);
                 match (event, resized || remeasure) {
                     (event, true) => {
-                        self.deferred.extend(event);
+                        self.input.deferred.extend(event);
                         EventStep::Return(None)
                     }
                     (Some(event), false) => EventStep::Event(event),
@@ -898,12 +967,12 @@ impl Tui {
     }
 
     fn handle_drag_or_selection(&mut self, app: &App, event: &Event) -> Dispatch {
-        if let Some(divider) = self.divider.take()
+        if let Some(divider) = self.pointer.divider.take()
             && app.float().is_none()
         {
             match event {
                 Event::Mouse(m) if m.kind == MouseEventKind::Drag(MouseButton::Left) => {
-                    self.divider = Some(divider);
+                    self.pointer.divider = Some(divider);
                     return Dispatch::Return(Some(Command::Window(
                         naive_client::WindowAction::DragDivider(divider, m.column, m.row),
                     )));
@@ -912,23 +981,23 @@ impl Tui {
                     return Dispatch::Continue;
                 }
                 Event::Key(k) if k.kind == KeyEventKind::Release => {
-                    self.divider = Some(divider);
+                    self.pointer.divider = Some(divider);
                 }
                 _ => {}
             }
         }
-        if let Some(mut press) = self.press.take() {
+        if let Some(mut press) = self.pointer.press.take() {
             use selection::Follow;
             match press.follow(event, &self.hits) {
                 Follow::Dismiss => return Dispatch::Return(None),
-                Follow::Forward => self.press = Some(press),
+                Follow::Forward => self.pointer.press = Some(press),
                 Follow::Cancel => self.hits.redraw_after(Duration::ZERO),
                 Follow::Consumed => {
-                    self.press = Some(press);
+                    self.pointer.press = Some(press);
                     return Dispatch::Continue;
                 }
                 Follow::Redraw => {
-                    self.press = Some(press);
+                    self.pointer.press = Some(press);
                     return Dispatch::Return(None);
                 }
                 Follow::Run(command) => return Dispatch::Return(Some(command)),
@@ -940,7 +1009,7 @@ impl Tui {
     fn handle_focus_and_shortcuts(&mut self, app: &App, event: &mut Event) -> Dispatch {
         match *event {
             Event::FocusGained | Event::FocusLost => {
-                self.repeat_until = None;
+                self.input.repeat_until = None;
                 self.focused = *event == Event::FocusGained;
                 self.focus_terminals(app);
                 return Dispatch::Return(None);
@@ -968,7 +1037,7 @@ impl Tui {
             && key.modifiers.is_empty() && key.kind != KeyEventKind::Release)
         {
             self.cancel_prefix();
-            for child in self.children.values_mut() {
+            for child in self.terminals.children.values_mut() {
                 child.borrow_mut().reset_prefix();
             }
             return Dispatch::Return(Some(Command::ToggleTerminal));
@@ -987,12 +1056,12 @@ impl Tui {
             if app.float().is_none()
                 && let Some(command) = self.hits.passive_mouse(*mouse)
             {
-                if self.pending.busy() {
+                if self.input.pending.busy() {
                     self.cancel_prefix();
                 }
                 return Dispatch::Return(Some(command));
             }
-            if self.pending.busy() && mouse.kind != MouseEventKind::Moved {
+            if self.input.pending.busy() && mouse.kind != MouseEventKind::Moved {
                 self.cancel_prefix();
                 return Dispatch::Return(None);
             }
@@ -1010,7 +1079,7 @@ impl Tui {
             &app.keymap,
             float,
             dialog,
-            &mut self.float_keys,
+            &mut self.input.float_keys,
             &mut self.editors,
             event,
         ) {
@@ -1042,13 +1111,13 @@ impl Tui {
         }
         if let Some(live) = self
             .hits
-            .terminal_event(app, &mut event, &mut self.dragging)
+            .terminal_event(app, &mut event, &mut self.pointer.dragging)
             .and_then(|id| app.window_terminal(id))
         {
             self.cancel_prefix();
-            let Some(child) = self.children.get_mut(&live.resource) else {
+            let Some(child) = self.terminals.children.get_mut(&live.resource) else {
                 if live.spec.host.is_some() {
-                    if let Some(input) = self.attaching.get_mut(&live.resource)
+                    if let Some(input) = self.terminals.attaching.get_mut(&live.resource)
                         && matches!(event, Event::Key(_) | Event::Paste(_))
                     {
                         input.push(event);
@@ -1066,7 +1135,7 @@ impl Tui {
         EventStep::Event(event)
     }
 
-    fn handle_editor_or_keymap(&mut self, app: &App, mut event: Event) -> Dispatch {
+    fn handle_editor_or_keymap(&mut self, app: &mut App, mut event: Event) -> Dispatch {
         if let Event::Key(key) = &event
             && key.kind != KeyEventKind::Release
             && key.modifiers.is_empty()
@@ -1087,30 +1156,30 @@ impl Tui {
             && key.modifiers == KeyModifiers::CONTROL
             && (app.mode() == Mode::Insert
                 || app.visual_selection()
-                || self.pending.busy()
-                || (self.hits.vim == Some(app.panel())
+                || self.input.pending.busy()
+                || (self.hits.vim.contains(&app.panel())
                     && self.editors.vim(app).is_some_and(|editor| editor.busy())))
         {
             key.code = KeyCode::Esc;
             key.modifiers = KeyModifiers::NONE;
         }
-        if self.hits.vim == Some(app.panel())
-            && self.pending.prefix().is_empty()
+        if self.hits.vim.contains(&app.panel())
+            && self.input.pending.prefix().is_empty()
             && let Some(editor) = self.editors.vim(app)
             && let Some(edit) = editor.handle(app, &self.hits, &event)
         {
             if editor.hint().is_some() && !self.appearance.key_preview_delay.is_zero() {
-                self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
+                self.input.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
             } else {
-                self.preview_at = None;
+                self.input.preview_at = None;
             }
             return Dispatch::Return(match edit {
                 Edit::Changed(cmd) => Some(cmd),
                 Edit::Cursor => None,
             });
         }
-        let previous = self.pending.prefix().len();
-        let cmd = input::command(app, &self.hits, &mut self.pending, &event);
+        let previous = self.input.pending.prefix().len();
+        let cmd = input::command(app, &self.hits, &mut self.input.pending, &event);
         let cmd = self.wheel(&event).or(cmd);
         if self.update_preview(previous) || cmd.is_some() {
             return Dispatch::Return(cmd);
@@ -1208,9 +1277,7 @@ mod prefetch_tests {
                     width,
                     height: 1.min(height),
                 },
-                input: None,
-                document: None,
-                text: Some(naive_ui::StyledText {
+                content: naive_ui::PaneContent::Text(naive_ui::StyledText {
                     lines: vec![naive_ui::Line {
                         spans: vec![naive_ui::Span {
                             text: label,
@@ -1293,7 +1360,7 @@ mod prefetch_tests {
         fn label(&mut self, app: &mut App, tui: &mut Tui) -> &str {
             tui.draw(app, self);
             assert!(tui.hits.redraw_at.is_none());
-            &self.panes[0].text.as_ref().unwrap().lines[0].spans[0].text
+            &self.panes[0].text().unwrap().lines[0].spans[0].text
         }
     }
 
@@ -1373,7 +1440,7 @@ mod prefetch_tests {
     }
 
     #[tokio::test]
-    async fn title_queries_only_schedule_redraw_for_local_terminals() {
+    async fn local_title_queries_wake_only_when_the_displayed_title_changes() {
         let (mut app, mut tui, mut layout) = shared_terminal().await;
         layout.resource = ResourceId::Conversation(app.current().unwrap().id);
         tui.draw(&mut app, &mut layout);
@@ -1389,7 +1456,7 @@ mod prefetch_tests {
             TerminalSpec {
                 host: None,
                 cwd: std::env::temp_dir(),
-                argv: vec!["sh".into(), "-c".into(), "sleep 5".into()],
+                argv: vec!["sleep".into(), "5".into()],
             },
             naive_client::TerminalPlacement::Reuse,
             None,
@@ -1403,7 +1470,28 @@ mod prefetch_tests {
             .unwrap();
         layout.resource = local;
         tui.draw(&mut app, &mut layout);
-        assert!(tui.hits.redraw_at.is_some());
+        assert!(tui.hits.redraw_at.is_none());
+        assert_eq!(tui.hits.local_titles, [local]);
+        tui.terminals.poll_at = Some(Instant::now() + Duration::from_secs(30));
+        tui.terminals.titles.entry(local).or_default().process = Some("previous".into());
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            tui.terminals.title_changed(&[local]),
+        )
+        .await
+        .unwrap();
+        assert_ne!(
+            tui.terminals.titles[&local].process.as_deref(),
+            Some("previous")
+        );
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(1100),
+                tui.terminals.title_changed(&[local])
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1471,7 +1559,7 @@ mod prefetch_tests {
         .await
         .unwrap();
         assert_eq!(app.terminal_windows().count(), 0);
-        assert!(tui.children.is_empty());
+        assert!(tui.terminals.children.is_empty());
         tui.close_terminal(id);
     }
 
@@ -1481,23 +1569,23 @@ mod prefetch_tests {
         let live = ResourceId::Terminal(7);
         let stale = ResourceId::Terminal(999);
         tui.terminal_process(&mut app, 7, "vim".into());
-        tui.terminal_scroll.insert(live, 12);
+        tui.terminals.scroll.insert(live, 12);
         tui.detach_terminal(7);
-        tui.terminal_titles.insert(
+        tui.terminals.titles.insert(
             stale,
             SharedTitle {
                 process: Some("gone".into()),
                 detached_osc: "old".into(),
             },
         );
-        tui.terminal_scroll.insert(stale, 5);
+        tui.terminals.scroll.insert(stale, 5);
         tui.prune_terminals(&app);
-        assert!(tui.terminal_titles.contains_key(&live));
-        assert!(!tui.terminal_titles.contains_key(&stale));
-        assert!(!tui.terminal_scroll.contains_key(&stale));
+        assert!(tui.terminals.titles.contains_key(&live));
+        assert!(!tui.terminals.titles.contains_key(&stale));
+        assert!(!tui.terminals.scroll.contains_key(&stale));
         app.terminal_exited(live);
         tui.prune_terminals(&app);
-        assert!(!tui.terminal_titles.contains_key(&live));
-        assert!(!tui.terminal_scroll.contains_key(&live));
+        assert!(!tui.terminals.titles.contains_key(&live));
+        assert!(!tui.terminals.scroll.contains_key(&live));
     }
 }

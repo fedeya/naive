@@ -178,7 +178,7 @@
 ---@field key string
 ---@field title? string
 ---@field max_rows? integer Grow a modal draft in a column up to this many content rows.
----@field vim? boolean Enable modal multiline editing for a draft.
+---@field vim? boolean Enable modal multiline editing for a local field or a bound draft.
 ---@field buffer? Naive.Draft Mutually exclusive with initial.
 ---@field initial? string
 ---@field placeholder? string
@@ -193,7 +193,7 @@
 ---@field badge? Naive.Span
 ---@field hint? string
 ---@field insert_keys? table<string, fun(text: string)>
----@field conceal? fun(text: string): {start: integer, finish: integer, text?: string}[]? Display replacements with zero-based, end-exclusive byte offsets.
+---@field conceal? fun(text: string): {start: integer, finish: integer, text?: string}[]? Modal drafts only. Display replacements with zero-based, end-exclusive byte offsets.
 ---@field on_submit fun(text: string): "consume"? Return "consume" to clear a handled draft.
 
 ---@class Naive.PaneBounds

@@ -10,7 +10,7 @@ use ratatui::{
     buffer::Buffer,
     layout::{Margin, Position, Rect},
     style::{Style, Stylize},
-    widgets::{Block, BorderType, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Clear, Paragraph},
 };
 
 use crate::{
@@ -228,62 +228,37 @@ pub fn draw(
                 if *wrap {
                     let height = usize::from(area.height);
                     let offset = usize::from(*offset);
+                    let mut rows = Vec::new();
+                    for n in 0..lines.len() {
+                        let line = &lines[if *from_end { lines.len() - 1 - n } else { n }];
+                        let mut wrapped = naive_ui::wrap_spans(&line.spans, area.width.into());
+                        if *from_end {
+                            wrapped.reverse();
+                        }
+                        rows.extend(wrapped.into_iter().map(|row| (line, row)));
+                        if rows.len() >= offset + height {
+                            break;
+                        }
+                    }
                     if *from_end {
-                        let target = offset.saturating_add(height);
-                        let mut total = 0usize;
-                        let mut slice = Vec::new();
-                        for line in lines.iter().rev() {
-                            let rendered = styled(palette, line);
-                            let count = Paragraph::new(rendered.clone())
-                                .wrap(Wrap { trim: false })
-                                .line_count(area.width);
-                            slice.push(rendered);
-                            total += count;
-                            if total >= target {
-                                break;
-                            }
-                        }
-                        slice.reverse();
-                        let last = total.saturating_sub(height);
-                        let top = last - offset.min(last);
-                        let top = u16::try_from(top).unwrap_or(u16::MAX);
-                        frame.render_widget(
-                            Paragraph::new(slice)
-                                .wrap(Wrap { trim: false })
-                                .scroll((top, 0)),
-                            area,
-                        );
+                        rows.reverse();
+                    }
+                    let last = rows.len().saturating_sub(height);
+                    let start = if *from_end {
+                        last.saturating_sub(offset)
                     } else {
-                        let target = offset.saturating_add(height);
-                        let mut total = 0usize;
-                        let mut counts = Vec::new();
-                        let mut rendered = Vec::new();
-                        for line in lines {
-                            let item = styled(palette, line);
-                            let count = Paragraph::new(item.clone())
-                                .wrap(Wrap { trim: false })
-                                .line_count(area.width);
-                            counts.push(count);
-                            rendered.push(item);
-                            total += count;
-                            if total >= target {
-                                break;
-                            }
+                        offset.min(last)
+                    };
+                    for ((line, spans), area) in rows.into_iter().skip(start).zip(area.rows()) {
+                        let mut rendered = ratatui::text::Line::from_iter(spans.into_iter().map(
+                            |(span, text)| {
+                                ratatui::text::Span::styled(text, palette.span(span).style)
+                            },
+                        ));
+                        if let Some(bg) = background(line) {
+                            rendered = rendered.bg(bg);
                         }
-                        let last = total.saturating_sub(height);
-                        let mut skip = offset.min(last);
-                        let mut start = 0usize;
-                        while start < counts.len() && skip >= counts[start] {
-                            skip -= counts[start];
-                            start += 1;
-                        }
-                        let top = u16::try_from(skip).unwrap_or(u16::MAX);
-                        frame.render_widget(
-                            Paragraph::new(rendered.split_off(start))
-                                .wrap(Wrap { trim: false })
-                                .scroll((top, 0)),
-                            area,
-                        );
+                        frame.render_widget(rendered, area);
                     }
                 } else {
                     let start = usize::from(*offset).min(lines.len());
