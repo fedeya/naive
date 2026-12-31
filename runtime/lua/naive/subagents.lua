@@ -226,7 +226,9 @@ function M.pick()
     scope:close()
     if entry then open(parent, entry) end
   end)
+  local revision = naive.sessions.revision(parent)
   local function refresh(event)
+    if scope.closed then return end
     if not ui.is_open(picker.float) then return scope:close() end
     if naive.windows.session() ~= parent then
       scope:close()
@@ -234,6 +236,9 @@ function M.pick()
     end
     local session = event and event.session
     if session and session.id ~= parent and session.parent ~= parent then return end
+    local current = naive.sessions.revision(parent)
+    if not event and current == revision then return end
+    revision = current
     local selected = picker:current()
     picker:load(M.list(parent))
     if selected then
@@ -241,6 +246,11 @@ function M.pick()
         if match.item.key == selected.key then picker:select(i) break end
       end
     end
+  end
+  local request = ui.loader(function() refresh() end)
+  picker.float.render = function(ctx)
+    if naive.sessions.revision(parent) ~= revision then request(parent) end
+    return picker:render(ctx)
   end
   local events = naive.sessions.events
   for _, stream in ipairs { events.created, events.started, events.finished, events.synced, events.request, events.deleted } do

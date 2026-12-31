@@ -103,3 +103,31 @@ t.it("refreshes subagents on session events and releases the picker on close", f
   t.eq(2, calls)
   t.eq(parent, app:current().id)
 end)
+
+t.it("coalesces transcript revisions and drops refreshes queued before close", function(app)
+  app:restore { { title = "Root" } }
+  local revision, loads = 1, 0
+  local sessions <close> = t.stub(naive.sessions, {
+    revision = function() return revision end,
+  })
+  local list <close> = t.stub(agents, {
+    list = function()
+      loads = loads + 1
+      return { { key = "task", title = "Task " .. revision, status = "running" } }
+    end,
+  })
+  app:feed("gas")
+  app:dialog()
+  revision = 2
+  app:dialog()
+  revision = 3
+  app:dialog()
+  for _ = 1, 12 do app:timers() end
+  assert(app:dialog().rows[1]:find("Task 3"))
+  t.eq(2, loads)
+  revision = 4
+  app:dialog()
+  app:close()
+  for _ = 1, 12 do app:timers() end
+  t.eq(2, loads)
+end)
