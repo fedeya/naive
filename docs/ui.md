@@ -2783,6 +2783,8 @@ The [status line](../runtime/lua/naive/statusline.lua) is a single row of clicka
 
 Linked PRs share a status label, as in `#361, #372 open · #400, #421, #422 merged`. Click any number to open that PR. Conflicts appear first, followed by open PRs. As space shrinks, merged and closed groups collapse to counts. A `+N` shows how many more PRs are hidden. Click a count to open the remaining PR or choose from a list.
 
+The `statusline.pr.open`, `statusline.pr.merged`, `statusline.pr.closed`, `statusline.pr.linked` and `statusline.pr.conflicts` highlights color the numbers and their shared label. Counts use the same highlight as the group they summarize. The `+N` indicator uses `statusline.pr.more`. Override these groups in a colorscheme to customize the status line independently of the rest of the theme.
+
 Click the activity indicator to open sessions or pending requests. The composer shows the agent and its options. The default layout uses one global status line for the focused conversation, including in splits. Terminal tabs and zoomed terminals pass `"workspace"` as the second argument. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout.
 
 ### Compose the status line

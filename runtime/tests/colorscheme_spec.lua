@@ -109,7 +109,19 @@ t.it("shows selected text on every background it can have", function()
   end
 end)
 
-t.it("keeps active and inactive tabs readable in every scheme", function()
+t.it("uses the theme's semantic colors for PR states when they have enough contrast", function()
+  naive.colorscheme("naive")
+  for state, group in pairs({
+    open = "success", merged = "special", closed = "error", linked = "info", conflicts = "warning", more = "muted",
+  }) do
+    t.eq(hl.get(group).fg, hl.get("statusline.pr." .. state).fg)
+  end
+  naive.colorscheme("paper", { overrides = { ["statusline.pr.open"] = { fg = "#124623" } } })
+  t.eq("#124623", hl.get("statusline.pr.open").fg)
+  assert(hl.get("success").fg ~= "#124623")
+end)
+
+t.it("keeps tabs, PR statuses and syntax readable in every scheme", function()
   local rgb = require("naive.ui.color").rgb
   local function linear(channel)
     local value = channel / 255
@@ -128,6 +140,12 @@ t.it("keeps active and inactive tabs readable in every scheme", function()
       local a, b = luminance(style.fg), luminance(style.bg or hl.get("panel").bg)
       local ratio = (math.max(a, b) + 0.05) / (math.min(a, b) + 0.05)
       assert(ratio >= 4.5, ("%s %s contrast %.2f"):format(name, group, ratio))
+    end
+    local background = luminance(hl.get("statusline.git").bg)
+    for _, state in ipairs({ "open", "merged", "closed", "linked", "conflicts", "more" }) do
+      local fg = luminance(hl.get("statusline.pr." .. state).fg)
+      local ratio = (math.max(fg, background) + 0.05) / (math.min(fg, background) + 0.05)
+      assert(ratio >= 4.5, ("%s PR %s contrast %.2f"):format(name, state, ratio))
     end
     for _, group in ipairs({ "syntax.variable", "syntax.operator", "syntax.punctuation" }) do
       local style = assert(hl.get(group), ("%s missing %s"):format(name, group))

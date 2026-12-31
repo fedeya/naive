@@ -54,14 +54,21 @@ function M.git(ctx)
   return { full, { branch, ahead }, { branch } }
 end
 
+local pr_order = { conflicts = 1, open = 2, linked = 3, merged = 4, closed = 5 }
+
+local function pr_state(entry)
+  return entry.conflicting and "conflicts" or entry.state
+end
+
 local function pr_number(entry, label)
-  return link(label, entry.conflicting and "warning" or "special", function()
+  local state = pr_state(entry)
+  return link(label, pr_order[state] and "statusline.pr." .. state or "special", function()
     require("naive.links").open(entry.url)
   end)
 end
 
-local function pr_count(label, get_items)
-  return link(label, "special", function()
+local function pr_count(label, state, get_items)
+  return link(label, "statusline.pr." .. state, function()
     local items = get_items()
     local links = require("naive.links")
     if #items == 1 then return links.open(items[1].url) end
@@ -77,8 +84,6 @@ local function pr_count(label, get_items)
   end)
 end
 
-local pr_order = { conflicts = 1, open = 2, linked = 3, merged = 4, closed = 5 }
-
 function M.prs(ctx)
   if not ctx.session then return end
   local entries = github.pull_requests(ctx.session)
@@ -86,7 +91,7 @@ function M.prs(ctx)
   if #entries == 1 then return { pr_number(entries[1], entries[1].label) } end
   local groups, order = {}, {}
   for _, entry in ipairs(entries) do
-    local state = entry.conflicting and "conflicts" or entry.state
+    local state = pr_state(entry)
     if not groups[state] then
       groups[state] = {}
       order[#order + 1] = state
@@ -97,7 +102,7 @@ function M.prs(ctx)
 
   local first = groups[order[1]]
   local function overflow(shown)
-    return pr_count(" +" .. (#entries - shown), function()
+    return pr_count(" +" .. (#entries - shown), "more", function()
       local items = table.move(first, shown + 1, #first, 1, {})
       for i = 2, #order do
         local group = groups[order[i]]
@@ -115,7 +120,7 @@ function M.prs(ctx)
       local group = groups[state]
       if index > 1 then spans[#spans + 1] = ui.span(" · ", "muted") end
       if compact and #group > 1 and (state == "merged" or state == "closed") then
-        spans[#spans + 1] = pr_count(#group .. " " .. state, function() return group end)
+        spans[#spans + 1] = pr_count(#group .. " " .. state, state, function() return group end)
       else
         if ctx.width and #group * 2 > ctx.width then return end
         for i, entry in ipairs(group) do

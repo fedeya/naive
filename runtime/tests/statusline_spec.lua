@@ -277,6 +277,35 @@ t.it("lists clickable PR numbers once per status and keeps open numbers when spa
   t.eq(" #361 open +4 ", draw(node, 15))
 end)
 
+t.it("colors PR numbers and collapsed groups by status", function()
+  local git = mock_git()
+  git.setup({ left = { "prs" }, center = {}, right = {} })
+  local ctx = context()
+  local url = "https://github.com/demo/app/pull/"
+  ctx.session.links = {}
+  for i, state in ipairs({ "open", "open", "linked", "merged", "merged", "closed", "closed" }) do
+    ctx.session.links[url .. i] = state
+  end
+  local node = git.render(ctx)
+  local function styles(width)
+    local _, spans = draw(node, width)
+    local result = {}
+    for _, span in ipairs(spans) do
+      if span.on_click then result[span.text] = span.style end
+    end
+    return result
+  end
+  t.eq({
+    ["#1"] = "statusline.pr.open", ["#2 open"] = "statusline.pr.open", ["#3 linked"] = "statusline.pr.linked",
+    ["#4"] = "statusline.pr.merged", ["#5 merged"] = "statusline.pr.merged", ["#6"] = "statusline.pr.closed", ["#7 closed"] = "statusline.pr.closed",
+  }, styles(80))
+  t.eq({
+    ["#1"] = "statusline.pr.open", ["#2 open"] = "statusline.pr.open", ["#3 linked"] = "statusline.pr.linked",
+    ["2 merged"] = "statusline.pr.merged", ["2 closed"] = "statusline.pr.closed",
+  }, styles(52))
+  t.eq({ ["#1 open"] = "statusline.pr.open", [" +6"] = "statusline.pr.more" }, styles(14))
+end)
+
 t.it("groups linked PRs by status and opens the chosen link at either width", function()
   local git = mock_git()
   git.setup({ left = { "prs" }, center = {}, right = {} })
@@ -296,7 +325,7 @@ t.it("groups linked PRs by status and opens the chosen link at either width", fu
   local node = git.render(ctx)
   local text, spans = draw(node, 80)
   t.eq(" #2 conflicts · #1 open · 250 merged ", text)
-  t.eq("warning", spans[2].style)
+  t.eq("statusline.pr.conflicts", spans[2].style)
   spans[6].on_click()
   t.eq(250, #choices)
   choose(nil)
@@ -307,7 +336,7 @@ t.it("groups linked PRs by status and opens the chosen link at either width", fu
   t.eq(url .. "349", opened)
   local compact, small = draw(node, 10)
   t.eq(" #2 +251 ", compact)
-  t.eq("warning", small[2].style)
+  t.eq("statusline.pr.conflicts", small[2].style)
   small[3].on_click()
   t.eq(251, #choices)
   choose(choices[1])

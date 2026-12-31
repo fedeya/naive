@@ -1,4 +1,27 @@
-local blend = require("naive.ui.color").blend
+local color = require("naive.ui.color")
+local blend = color.blend
+
+local function luminance(hex)
+  local function linear(value)
+    value = value / 255
+    if value <= 0.04045 then return value / 12.92 end
+    return ((value + 0.055) / 1.055) ^ 2.4
+  end
+  local r, g, b = color.rgb(hex)
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+end
+
+local function readable(fg, background, light)
+  local target = light and "#000000" or "#ffffff"
+  for step = 0, 9 do
+    local candidate = step == 0 and fg or blend(target, fg, step / 10)
+    local value = luminance(candidate)
+    if (math.max(value, background) + 0.05) >= 4.5 * (math.min(value, background) + 0.05) then
+      return candidate
+    end
+  end
+  return target
+end
 
 return function(c, light)
   local groups = {}
@@ -50,6 +73,12 @@ return function(c, light)
   groups["syntax.section"] = { fg = "special", bold = true }
   groups["syntax.comment"] = { fg = "muted", italic = true }
   groups["statusline.git"] = { fg = "accent", bg = "surface" }
+  local surface = luminance(c.surface)
+  for state, fg in pairs({
+    open = c.success, merged = c.special, closed = c.error, linked = c.info, conflicts = c.warning, more = c.muted,
+  }) do
+    groups["statusline.pr." .. state] = { fg = readable(fg, surface, light) }
+  end
   for name, target in pairs({
     line = "border", removed = "error", selected = "selection",
     normal = "info", insert = "accent", visual = "special", terminal = "warning",
