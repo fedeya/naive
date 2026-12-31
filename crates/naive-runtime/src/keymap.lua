@@ -1,12 +1,11 @@
----@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"t"|"x"|"o", expr: boolean, repeat_ms?: integer, object?: boolean, scope?: Naive.Scope }
+---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"t"|"x"|"o", expr: boolean, repeat_ms?: integer, object?: boolean }
 ---@class Naive.KeyBatch
 ---@field edits? Naive.KeyEdit[]
-local leader, timeout, named_binding = ...
+local leader, timeout, named_binding, host = ...
+host.hints = {}
 local settings = { mapleader = leader, default_tab = "agent", prefix = "<C-a>", insert_timeout = timeout }
 ---@type Naive.KeyBatch?
 local startup = {}
----@type Naive.Lent
-local host
 local motions, primitive = {}, {}
 for _, name in ipairs({"down","up","row_down","row_up","left","right","word","back","first","last"}) do
     local function motion() error("pass naive.motions." .. name .. " to naive.keymap.set") end
@@ -20,7 +19,7 @@ local version = 0
 local function map(mode, keys, command, opts)
     opts = opts or {}
     assert(not (opts.buffer and opts.default), "choose buffer or default")
-    assert(not (opts.scope and (opts.buffer or opts.default)), "scope is for legacy mappings only")
+    assert(opts.scope == nil, "opts.scope has been removed")
     local modes = type(mode) == "table" and mode or { mode }
     assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
     local action = type(command) == "string" and command:match("^<Cmd>(.-)<CR>$")
@@ -42,12 +41,9 @@ local function map(mode, keys, command, opts)
             end
         end
     end
-    if opts.buffer then return naive.buffers._map(mode, keys, command, opts, primitive[command]) end
+    if opts.buffer then return assert(host and host.map_buffer, "buffers are unavailable")(mode, keys, command, opts, primitive[command]) end
     local batch = startup or assert(host.pending(), "set keymaps in init.lua or an action callback")
     assert(#modes > 0, "expected at least one mode")
-    local scope = opts and opts.scope
-    assert(not scope or scope == "draft",
-           "expected draft scope")
     local expr = opts and opts.expr == true or false
     assert(not expr or type(command) == "function", "expr mappings require a function")
 
@@ -62,7 +58,6 @@ local function map(mode, keys, command, opts)
         if name == "v" then name = "x" end
         assert(name == "n" or name == "i" or name == "t" or name == "x" or name == "o", "expected n, i, t, v, x or o mode")
         assert(not expr or name ~= "i", "insert mode does not support expr")
-        assert(not scope or name == "x" or name == "o", "scope requires a visual or operator mapping")
         if name == "x" or name == "o" then
             assert(not (keys:find("%c") or keys:find("<prefix>")), "expected printable keys")
         end
@@ -79,7 +74,7 @@ local function map(mode, keys, command, opts)
         version = version + 1
         table.insert(batch.edits, { keys, rhs, opts.desc, mode = name, version = version, default = opts.default,
             motion = primitive[command], remap = opts.remap,
-            expr = expr, repeat_ms = repeat_ms, scope = scope, object = seen.o and (name == "x" or name == "o") })
+            expr = expr, repeat_ms = repeat_ms, object = seen.o and (name == "x" or name == "o") })
     end
 end
 naive = { g = settings, motions = motions, keymap = {
@@ -110,12 +105,11 @@ local function resolve(edits)
     end
 end
 
+host.resolve_keys = resolve
+
 return settings, function(lent)
     assert(settings.default_tab == "agent" or settings.default_tab == "shell",
         "naive.g.default_tab must be 'agent' or 'shell'")
-    host = lent
-    host.hints = {}
-    host.resolve_keys = resolve
     if lent.finish_buffers then lent.finish_buffers() end
     local edits = assert(startup).edits or {}
     startup = nil

@@ -465,7 +465,7 @@ impl UserData for TestApp {
                 .app
                 .panels
                 .iter()
-                .find(|(_, p)| p.passive && p.key.as_deref() == Some(&key))
+                .find(|(_, p)| p.passive && p.local_key() == Some(&key))
                 .map(|(id, _)| id)
                 .ok_or_else(|| Error::runtime(format!("missing text: {key}")))?;
             this.dispatch(Command::Activate(panel, Some(ItemId::Integer(index - 1))))
@@ -498,7 +498,7 @@ impl UserData for TestApp {
                 .app
                 .panels
                 .get(this.app.panel())
-                .and_then(|p| p.key.clone()))
+                .and_then(|p| p.key.as_ref().map(ToString::to_string)))
         });
         methods.add_method_mut("list_ids", |lua, this, key: String| {
             let panes = this.runtime.compose(&mut this.app, 100, 24);
@@ -525,6 +525,7 @@ fn load_spec(path: &Path) -> Result<(TestApp, Table)> {
     ))?;
     let lua = &config.runtime.lua;
     let suite: Table = lua.globals().get::<Function>("require")?.call("test")?;
+    suite.set("host", &config.runtime.lent)?;
     let mut app = App::default();
     config.runtime.bind_hooks(&mut app);
     app.keymap = config.keymap;

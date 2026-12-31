@@ -1,3 +1,4 @@
-naive.keymap.set("x", "gx", function(text, kind)
-  naive.notify(kind .. " " .. text:gsub("\n", "|"))
-end, { scope = "draft" })
+naive.registers.yank:on(function(event)
+  naive.notify(event.kind .. " " .. event.text:gsub("\n", "|"))
+end)
+naive.keymap.set("x", "gx", "y")

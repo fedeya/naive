@@ -1744,10 +1744,14 @@ do
     tree.zoomed, tree.home = "tab:1", "tab:2"
     local original = naive.tabs.tree()
     naive.tabs.restore(session.id, tree)
-    local data = assert(naive.resources._pack())
-    naive.tabs.restore(session.id, original)
-    naive.resources._unpack(data)
+    saved_original = original
   ]])
+  local data = assert(app:pack_restart())
+  app:lua([[
+    local session = naive.sessions.list({active=true})[1]
+    naive.tabs.restore(session.id, saved_original)
+  ]])
+  app:unpack_restart(data)
   app:wait(60)
   app:lua([[
     local tree = naive.tabs.tree()

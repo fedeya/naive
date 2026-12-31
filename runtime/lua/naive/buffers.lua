@@ -126,7 +126,7 @@ return function(lent, entry_for)
     return buffer
   end
 
-  function api._map(mode, keys, callback, opts, motion)
+  function lent.map_buffer(mode, keys, callback, opts, motion)
     lent.outside_render("changing buffer mappings")
     local data = model(opts.buffer)
     assert(not opts.expr or type(callback) == "function", "expr mappings require a function")

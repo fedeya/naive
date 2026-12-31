@@ -246,7 +246,12 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         assert_eq!(panes.len(), 3);
         assert_eq!(panes[0].id, app.panels.transcript());
         assert_eq!(panes[1].id, app.panels.prompt());
-        assert_eq!(panes[2].id, app.panels.statusline());
+        assert!(!app.panels.focusable(panes[2].id));
+        assert!(
+            panes[2].text.as_ref().unwrap().lines[0].spans[0]
+                .text
+                .contains("Lua")
+        );
         assert!(app.notice().unwrap().contains("Lua"));
         assert_eq!(
             app.notice().unwrap().contains("duplicate item ID"),
@@ -649,7 +654,7 @@ fn invalid_resources_and_keys_fail_into_the_native_layout() {
         "return ui.row {w,w}",
         "w.render = function() return ui.text('missing') end return w",
         "w.render = function(win) return ui.row {win:view(),win:view()} end return w",
-        "w.render = function(win) return ui.row {win:view(),ui.surface(ctx.surfaces.header)} end return w",
+        "w.render = function(win) return ui.row {win:view(),ui.surface(ctx.surfaces.prompt)} end return w",
         "return ui.windows {resource=ctx.session.conversation}",
     ] {
         let mut rt = parse(&format!(
@@ -934,15 +939,23 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
         local visible = true
         local tree = require("naive.panes").new("tool")
         local W = naive.windows
-        W.handles_split(function(key, candidate)
-          return tree:get(key) ~= nil and (not candidate or tree:get(candidate) ~= nil)
+        W.before_split:add(function(event)
+          if tree:get(event.key) ~= nil and (not event.candidate or tree:get(event.candidate) ~= nil) then
+            event.handled = true
+          end
         end)
-        W.on_open(function(_, key, _, target, direction)
-          if target then tree:adopt(key, target, direction) end
+        W.open_group:add(function(event)
+          if event.target then
+            tree:adopt(event.key, event.target, event.direction)
+            event.cancelled = true
+          end
         end)
-        W.on_close(function(_, key) if tree:get(key) then
-            tree:forget(key, function(split) naive.defer(0, function() W.release_split(split) end) end)
-          end end)
+        W.close_group:add(function(event)
+          if tree:get(event.key) then
+            tree:forget(event.key, function(split) naive.defer(0, function() W.release_split(split) end) end)
+            event.cancelled = true
+          end
+        end)
         naive.keymap.set("n", "Q", function() visible = not visible end)
         naive.keymap.set("n", "Z", function() tree:zoom() end)
         ui.root(function(ctx)
@@ -2276,7 +2289,7 @@ fn check_report_restart(replace_home: bool) {
             return { split = "right", state = { label = label } }
           end,
         })
-        naive.on_restart(function(data) payload = data end)
+        naive.restarted:on(function(data) payload = data end)
         naive.keymap.set("n", "<leader>T", function()
           local report = naive.resources.get_or_create { uri = "tests://suite" }
           local state = { label = "Reopened", secret = "omit-me" }
@@ -3122,7 +3135,7 @@ fn render_rejects_effects_even_through_saved_functions_and_recovers() {
         "naive.scope('broken'):on(naive.sessions.events.created, print)",
         "stat('/tmp')",
         "io.open('/tmp')",
-        "naive.sessions.on_enter(print)",
+        "naive.sessions.before_enter:add(print)",
         "naive.ui.loader(print)",
         "naive.cancel_timer(print)",
         "naive.system({'echo'})",
@@ -4206,7 +4219,7 @@ fn mode_and_notice_follow_the_frame_without_rebuilding_the_root() {
         local ui = naive.ui
         layouts = 0
         ui.root(function(ctx)
-          assert(ctx.surfaces.mode == nil and ctx.surfaces.statusline == nil)
+          assert(ctx.surfaces.mode == nil and ctx.surfaces.statusline == nil and ctx.surfaces.header == nil)
           layouts = layouts + 1
           initial = naive.mode() .. "/" .. (naive.notice() or "")
           return ui.column {

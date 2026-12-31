@@ -347,14 +347,6 @@ Set `naive.g.inactive_dim` in `init.lua` to a number from `0` (off) to `1` (stro
 naive.g.inactive_dim = 0.2
 ```
 
-### Text panels
-
-Add a [text panel](ui.md#text-panels-available-today) in `init.lua`. At 98 columns or wider, press `Ctrl-l` from the transcript to focus it.
-
-```lua
-naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
-```
-
 ### Choose an agent
 
 New sessions use Codex. Between turns, press `gag` or type `:agent` to choose Claude Code, [OpenCode](backends.md#opencode), [Antigravity](backends.md#antigravity) or another registered agent. The composer shows the selected agent. After you send, the spinner shows `Handing off…` until the new agent accepts the prompt. The transcript then marks the switch, for example `Codex → Claude`. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**

@@ -127,16 +127,16 @@ t.describe("Event listeners", function()
     end
     sounds.request = { "player", "/my sounds/input.wav" }
     sounds.completed = false
-    naive._route("session.request", { session = { id = 1 }, request_id = "approve" })
-    naive._route("session.finish", { session = { id = 1 }, outcome = "completed" })
+    t.host.route("session.request", { session = { id = 1 }, request_id = "approve" })
+    t.host.route("session.finish", { session = { id = 1 }, outcome = "completed" })
     drain()
     t.eq({ { "player", "/my sounds/input.wav" } }, commands)
 
     sounds.request = false
     sounds.completed = { "player", "done.wav" }
-    naive._route("session.request", { session = { id = 2 }, request_id = "approve" })
+    t.host.route("session.request", { session = { id = 2 }, request_id = "approve" })
     for _, outcome in ipairs({ "interrupted", "failed", "completed" }) do
-      naive._route("session.finish", { session = { id = 2 }, outcome = outcome })
+      t.host.route("session.finish", { session = { id = 2 }, outcome = outcome })
     end
     drain()
     t.eq(2, #commands)
@@ -147,7 +147,7 @@ t.describe("Event listeners", function()
     naive.scope("claude_moves", { clear = true }):close()
     naive.scope("recap", { clear = true }):close()
     naive.scope("session_state", { clear = true }):close()
-    naive._route("session.finish", { session = { id = 2 }, outcome = "completed" })
+    t.host.route("session.finish", { session = { id = 2 }, outcome = "completed" })
     t.eq(0, #queue)
   end)
 end)
@@ -214,8 +214,8 @@ t.it("keeps readiness available to late scopes without replaying impulses", func
   local calls = {}
   local sessions <close> = t.stub(naive.sessions, { list = t.session_list({}) })
   naive.scope("backfill", { clear = true }):close()
-  naive._route("workspace.start")
-  naive._route("storage.ready")
+  t.host.route("workspace.start")
+  t.host.route("storage.ready")
   naive.workspace.daemon_ready:set(true)
   local pulse = naive.stream.new({ deferred = true })
   pulse:emit("missed")
@@ -227,7 +227,7 @@ t.it("keeps readiness available to late scopes without replaying impulses", func
   scope:watch(naive.workspace.started, observe, { immediate = true })
   scope:watch(naive.workspace.storage_ready, observe, { immediate = true })
   scope:watch(naive.workspace.daemon_ready, observe, { immediate = true })
-  naive._route("workspace.start")
+  t.host.route("workspace.start")
   drain()
   t.eq({ true, true, true }, calls)
   scope:close()

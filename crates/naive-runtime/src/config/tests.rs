@@ -132,9 +132,15 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     let defaults = defaults.keymap;
     assert_eq!(defaults.control('^'), Some(Binding::Alternate));
     assert_eq!(pending.push(&defaults, ' '), None);
-    assert_eq!(pending.push(&defaults, 'n'), Some(Binding::NewSession));
+    assert!(matches!(
+        pending.push(&defaults, 'n'),
+        Some(Binding::Callback(_))
+    ));
     pending.start_global(&defaults);
-    assert_eq!(pending.push(&defaults, 'p'), Some(Binding::Pick));
+    assert!(matches!(
+        pending.push(&defaults, 'p'),
+        Some(Binding::Callback(_))
+    ));
     fs::write(
         &file,
         r#"
@@ -196,38 +202,15 @@ fn text_expressions_leave_workspace_bindings_to_their_own_modes() {
 }
 
 #[test]
-fn replacing_draft_targets_retires_callbacks_in_both_modes() {
-    use naive_client::modal::{Mode, Shape, Surface, Target};
-
-    let config = parse(
+fn removed_draft_scope_option_is_rejected() {
+    let err = parse(
         r#"
-        local map = naive.keymap.set
-        local modes = {"x","o"}
-        for _, key in ipairs({"J","K","L","M"}) do
-            map(modes, key, function() return 1,1 end,{scope="draft"})
-        end
-        map(modes, "J", "w")
-        map(modes, "K", function() return "w" end, {expr=true})
-        map(modes, "L", naive.motions.right)
+        naive.keymap.set("x", "J", function() return 1, 1 end, { scope = "draft" })
         "#,
     )
-    .unwrap();
-    let modal = config.keymap.modal.unwrap();
-    {
-        let surface = Surface::Draft { empty: false };
-        for (mode, prefix) in [(Mode::Normal, "y"), (Mode::Visual(Shape::Line), "")] {
-            let mapped = |key| {
-                modal
-                    .parse(surface, &format!("{prefix}{key}"), mode)
-                    .unwrap()
-                    .is_some_and(|cmd| matches!(cmd.target, Target::Mapping(_)))
-            };
-            assert!(mapped('M'));
-            for key in ['J', 'K', 'L'] {
-                assert!(!mapped(key), "{surface:?} {mode:?} {key}");
-            }
-        }
-    }
+    .err()
+    .expect("scope option must be rejected");
+    assert!(err.to_string().contains("opts.scope"));
 }
 
 #[test]
@@ -421,27 +404,6 @@ fn failed_actions_and_invalid_batches_preserve_live_bindings() {
 }
 
 #[test]
-fn lua_panels_get_distinct_ids_even_when_their_content_matches() {
-    let config = parse(
-        r#"
-        local spec = { title = "Notes", text = "One\nTwo" }
-        local a = naive.ui.panel(spec)
-        local b = naive.ui.panel(spec)
-        assert(type(a) == "number" and a ~= b)
-    "#,
-    )
-    .unwrap();
-    let panels: Vec<_> = config
-        .panels
-        .iter()
-        .filter(|(_, p)| p.title == "Notes")
-        .collect();
-    assert_eq!(panels.len(), 2);
-    assert_ne!(panels[0].0, panels[1].0);
-    assert_eq!(panels[0].1.lines.as_ref().unwrap(), &["One", "Two"]);
-}
-
-#[test]
 fn bad_config_reports_the_init_file_before_raw_mode() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("init.lua");
@@ -462,8 +424,6 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
         r#"naive.keymap.set("i", "", "<Esc>")"#,
         r#"naive.g.insert_timeout = -1"#,
         r#"naive.g.titles = "yes""#,
-        r#"naive.ui.panel { title = "Bad\ntitle", text = "" }"#,
-        r#"naive.ui.panel { title = "Missing text" }"#,
         "not valid lua",
     ] {
         fs::write(&file, bad).unwrap();
@@ -723,7 +683,7 @@ fn lua_errors_do_not_apply_pending_opens_or_break_the_next_callback() {
             naive.projects.open("/never")
             error("bad plugin")
           end
-          naive.ui.panel({title = "OK", text = "works"})
+          recovered = true
           naive.notify("recovered")
         end)
     "#,
@@ -738,7 +698,7 @@ fn lua_errors_do_not_apply_pending_opens_or_break_the_next_callback() {
     assert!(app.notice().unwrap().contains("bad plugin"));
     run(runtime, &mut app, Command::Callback(id));
     assert_eq!(notification(runtime).as_deref(), Some("recovered"));
-    assert!(app.panels.iter().any(|(_, p)| p.title == "OK"));
+    assert!(runtime.lua.globals().get::<bool>("recovered").unwrap());
 }
 
 #[test]

@@ -20,9 +20,7 @@ pub enum WindowAction {
 
 /// Drag targets keep their identity across redraws, independently of focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Divider {
-    Layout(WindowId),
-}
+pub struct Divider(WindowId);
 
 pub struct WindowLeaf<'a> {
     pub group: &'a str,
@@ -274,7 +272,12 @@ impl App {
         }
         .clamp(min, max);
         let parts = area.split(horizontal, cut);
-        let id = self.panels.text(&key, String::new(), None, false);
+        let id = self.panels.text(
+            crate::PanelKey::global(key.as_str()),
+            String::new(),
+            None,
+            false,
+        );
         self.view.windows.layout.push(LayoutSplit {
             initial,
             slot,
@@ -392,7 +395,7 @@ impl App {
             .layout
             .iter()
             .find(|s| s.slot.layer == layer && s.divider.contains(x, y))
-            .map(|split| Divider::Layout(split.id))
+            .map(|split| Divider(split.id))
     }
 
     fn resize_cells(&mut self, direction: Direction, cells: u16) -> Result<(), &'static str> {
@@ -426,7 +429,7 @@ impl App {
         use WindowAction::*;
         match action {
             ResizeCells(direction, cells) => self.resize_cells(direction, cells),
-            DragDivider(Divider::Layout(id), x, y) => {
+            DragDivider(Divider(id), x, y) => {
                 if let Some(s) = self.view.windows.layout.iter().find(|s| s.id == id) {
                     self.view
                         .windows

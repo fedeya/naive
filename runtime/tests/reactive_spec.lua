@@ -272,12 +272,12 @@ t.it("isolates session state across hosts and publishes current readiness", func
   naive.scope("jumplist", { clear = true }):close()
   naive.scope("moves", { clear = true }):close()
   local clock <close> = t.stub(naive, { defer = function(_, callback) callback() end })
-  naive._route("session.enter", { session = s })
+  t.host.route("session.enter", { session = s })
   naive.sessions.events.directory_requested:emit({ session = s, cwd = "/new" })
   t.eq("/new", item:get().cwd)
   t.eq("/other", other:get().cwd)
   t.eq(s.id, naive.workspace.active_session:get())
-  naive._route("backend.options", { backend = "demo" })
+  t.host.route("backend.options", { backend = "demo" })
   assert(naive.backends.options_ready:get().demo)
   assert(naive.bridge.connected:get())
 end)
@@ -525,7 +525,7 @@ t.it("updates requests and background without resetting revisions or mixing UUID
   naive.sessions.events.request:emit({ session = s, request_id = "approve" })
   t.eq({ "needs_input", revision }, { live:get().status, live:get().revision })
   s.background = 3
-  naive._route("session.background", { session = s })
+  t.host.route("session.background", { session = s })
   t.eq({ 3, revision }, { live:get().background, live:get().revision })
   local replacement = assert(app:current())
   replacement.uuid = "replacement"

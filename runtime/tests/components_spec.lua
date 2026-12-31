@@ -90,3 +90,75 @@ t.it("lets plugins nest a vertical workspace split outside a window group", func
   t.eq({ x = 21, y = 0, width = 79, height = 12 }, panes[2].bounds)
   t.eq({ x = 21, y = 13, width = 79, height = 11 }, panes[3].bounds)
 end)
+
+t.it("renders the Lua header with brand, directory truncation and project picker click", function()
+  local header = require("naive.components.header")
+  local pickers = require("naive.pickers")
+  local picked = 0
+  local stub_pickers <close> = t.stub(pickers, {
+    projects = function() picked = picked + 1 end,
+  })
+  local panel = nil
+  local stub_panels <close> = t.stub(naive.panels, {
+    current = function() return panel end,
+  })
+
+  local function draw(ctx, width)
+    local node = header(ctx)
+    t.eq("text", node.kind)
+    t.eq(1, node.height)
+    local lines = node.text(width, 1)
+    t.eq("panel", lines[1].background)
+    local out = {}
+    for _, span in ipairs(lines[1]) do
+      out[#out + 1] = span.text
+    end
+    return table.concat(out), lines[1]
+  end
+
+  local home_text, home_line = draw({ terminals = {} }, 30)
+  t.eq("  naive  Home                 ", home_text)
+  t.eq("accent", home_line[1].style)
+  home_line[1].on_click()
+  home_line[#home_line].on_click()
+  t.eq(2, picked)
+
+  local short_text, short_line = draw({ session = { cwd = "/very/long/project/directory" }, terminals = {} }, 20)
+  t.eq(20, naive.str.width(short_text))
+  t.eq("…", short_line[3].text)
+  t.eq("muted", short_line[3].style)
+  t.eq("/directory", short_line[4].text)
+
+  panel = { title = "Terminal", terminal_id = 7 }
+  local term_text = draw({
+    session = { cwd = "/session/dir" },
+    terminals = { { id = 7, cwd = "/term/cwd" } },
+  }, 30)
+  assert(term_text:find("/term/cwd", 1, true), term_text)
+end)
+
+t.it("seals private host internals off public naive tables", function()
+  local tables = {
+    naive = naive,
+    ui = naive.ui,
+    highlight = naive.ui.highlight,
+    bridge = naive.bridge,
+    hosts = naive.hosts,
+    resources = naive.resources,
+    buffers = naive.buffers,
+    state = naive.state,
+    workspace = naive.workspace,
+    commands = naive.commands,
+  }
+  for name, tbl in pairs(tables) do
+    for key in pairs(tbl) do
+      if type(key) == "string" then
+        assert(key:sub(1, 1) ~= "_", name .. "." .. key .. " should not be public")
+      end
+    end
+  end
+  t.eq(nil, naive.ui.panel)
+  t.eq(nil, naive.sessions.on_finish)
+  t.eq(nil, naive.sessions.on_request)
+  t.eq(nil, naive.on_restart)
+end)

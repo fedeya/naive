@@ -186,7 +186,7 @@ pub struct StyledText {
     pub clickable: Vec<bool>,
     pub redraw_after: Option<std::time::Duration>,
     /// The key of the view that this text dims with, such as the list below a heading.
-    pub dim_with: Option<String>,
+    pub dim_with: Option<naive_client::PanelKey>,
 }
 
 #[derive(Clone)]

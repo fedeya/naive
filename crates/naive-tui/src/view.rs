@@ -3,10 +3,7 @@ use naive_ui::{InputView, Workspace};
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{
-        Constraint::{Fill, Length},
-        Layout, Margin, Position, Rect,
-    },
+    layout::{Margin, Position, Rect},
     style::{Color, Stylize},
     text::Line,
     widgets::{Block, Paragraph},
@@ -110,30 +107,6 @@ fn draw_dialog(
     ))
 }
 
-fn focused_directory(app: &App) -> Option<&std::path::Path> {
-    app.focused_terminal()
-        .map(|term| term.spec.cwd.as_path())
-        .or_else(|| app.current().map(|session| session.directory.as_path()))
-}
-
-fn header_line(palette: &Palette, frame: &mut Frame, app: &App, header: Rect) {
-    let heading = match focused_directory(app) {
-        Some(directory) => directory.to_string_lossy(),
-        None => "Home".into(),
-    };
-    let brand = "  naive".fg(palette.fg("accent")).bold();
-    let [label, title] =
-        Layout::horizontal([Length(brand.width() as u16 + 2), Fill(1)]).areas(header);
-    frame.render_widget(Block::new().bg(palette.bg("panel")), header);
-    frame.render_widget(brand, label);
-    path_line(
-        palette,
-        frame,
-        Line::from(heading).fg(palette.fg("text")),
-        title,
-    );
-}
-
 fn blend_scaled(color: Color, target: Color, scale: u16) -> Color {
     let (Color::Rgb(r, g, b), Color::Rgb(tr, tg, tb)) = (color, target) else {
         return color;
@@ -224,15 +197,6 @@ fn dim_inactive(
             }
             cell.bg = blend_scaled(cell.bg, target, bg_scale);
         }
-    }
-}
-
-fn path_line(palette: &Palette, frame: &mut Frame, line: Line, area: Rect) {
-    if line.width() > usize::from(area.width) {
-        frame.render_widget(line.right_aligned(), area);
-        frame.render_widget("…".fg(palette.fg("muted")), area);
-    } else {
-        frame.render_widget(line, area);
     }
 }
 
@@ -464,26 +428,8 @@ fn draw_layer<'a>(
             bounds.width,
             bounds.height,
         );
-        if id == app.panels.header() {
-            header_line(palette, frame, app, area);
-            hits.targets.push((area, Command::Pick));
-            continue;
-        }
         if let Some(text) = &pane.text {
             styled_text(frame, palette, hits, id, area, text);
-            continue;
-        }
-        if id == app.panels.statusline() {
-            let notice = app
-                .notice()
-                .unwrap_or_default()
-                .replace(char::is_control, " ");
-            frame.render_widget(
-                Paragraph::new(notice)
-                    .fg(palette.fg("text"))
-                    .bg(palette.bg("panel")),
-                area,
-            );
             continue;
         }
         hits.panels.push((id, area));

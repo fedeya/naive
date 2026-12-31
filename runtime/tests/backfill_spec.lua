@@ -28,7 +28,7 @@ t.it("gives every available session a page before retrying missing Claude transc
     done(nil, "Missing JSONL")
   end
 
-  naive._route("storage.ready", {})
+  t.host.route("storage.ready", {})
   t.eq(0, delay)
   timer()
   for i = 1, 33 do

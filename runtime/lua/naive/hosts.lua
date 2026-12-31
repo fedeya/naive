@@ -1,3 +1,4 @@
+return function(lent)
 ---@class Naive.MountedHost
 ---@field name? string Use it to route calls. Nil for the primary.
 ---@field label string
@@ -25,7 +26,7 @@ function M.list()
   return list
 end
 
-function M._providers(name, names)
+local function providers(name, names)
   local catalog = catalogs[name] or {}
   for _, backend in ipairs(names) do
     catalog[backend] = true
@@ -33,7 +34,7 @@ function M._providers(name, names)
   catalogs[name] = catalog
 end
 
-function M._backends(name)
+local function backends(name)
   local result = {}
   for backend in pairs(catalogs[name] or {}) do
     table.insert(result, backend)
@@ -42,9 +43,11 @@ function M._backends(name)
   return result
 end
 
-function M._connected(name)
+local function connected(name)
   return mounted[name] ~= nil
 end
+
+local changed
 
 function M.connect(opts, done)
   assert(naive.role == "client", "open Naive without --standalone to mount another computer")
@@ -58,7 +61,7 @@ function M.connect(opts, done)
   assert(type(opts.key) == "string", "expected a pinned key")
   if not utf8.len(opts.key) then
     pending[name] = done or true
-    M._changed(name, nil, "Invalid pinned key")
+    changed(name, nil, "Invalid pinned key")
     return
   end
   local target = require("naive.remote.route")(opts, "host")
@@ -72,7 +75,7 @@ function M.disconnect(name)
   requests[#requests + 1] = { name = name }
 end
 
-function M._drain()
+local function drain()
   if #requests == 0 then
     return requests
   end
@@ -87,13 +90,13 @@ function M.last_error(name)
   return errors[name]
 end
 
-function M._changed(name, label, reason)
+function changed(name, label, reason)
   if not label then
     catalogs[name] = nil
   end
   local done = pending[name]
   mounted[name], pending[name] = label, nil
-  naive.bridge._host(name, label ~= nil)
+  lent.bridge.host(name, label ~= nil)
   naive.defer(0, function()
     local online = {}
     for host in pairs(connections:get()) do online[host] = true end
@@ -107,4 +110,13 @@ function M._changed(name, label, reason)
   end, true)
 end
 
+lent.hosts = {
+  providers = providers,
+  backends = backends,
+  connected = connected,
+  drain = drain,
+  changed = changed,
+}
+
 return M
+end

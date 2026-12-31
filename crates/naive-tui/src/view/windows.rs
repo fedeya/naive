@@ -255,11 +255,21 @@ fn optional_header_owns_the_project_without_duplicating_it() {
     let (hits, lines) = screen.render(100);
     assert!(lines[0].contains("naive  /project"));
     assert_eq!(lines.last().unwrap().trim(), "NORMAL");
-    assert!(
-        hits.targets
-            .iter()
-            .any(|(area, cmd)| matches!(cmd, Command::Pick) && area.y == 0)
-    );
+    let open = input::command(
+        &screen.app,
+        &hits,
+        &mut PendingKeys::default(),
+        &Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 10,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }),
+    )
+    .unwrap();
+    assert!(matches!(open, Command::Activate(..)));
+    screen.runtime.update(&mut screen.app, Msg::Command(open));
+    assert!(screen.app.float().is_some());
 }
 
 #[test]

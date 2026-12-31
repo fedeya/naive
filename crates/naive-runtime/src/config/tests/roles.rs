@@ -114,15 +114,23 @@ impl Pair {
 
     fn connect(&mut self) {
         for side in [&mut self.daemon, &mut self.client] {
-            side.lua(
-                r#"
+            let bridge: Table = side.runtime.lent.get("bridge").unwrap();
+            let attach: Function = bridge.get("attach").unwrap();
+            let peer: Function = bridge.get("peer").unwrap();
+            side.runtime
+                .lua
+                .load(
+                    r#"
+                local attach, peer = ...
                 sent = {}
-                receive = naive.bridge._attach(function(message, peer)
-                  sent[#sent + 1] = naive.json.encode({ message = message, peer = peer })
+                receive = attach(function(message, target)
+                  sent[#sent + 1] = naive.json.encode({ message = message, peer = target })
                 end)
-                if naive.role == "daemon" then naive.bridge._peer("client-1", true) end
+                if naive.role == "daemon" then peer("client-1", true) end
                 "#,
-            );
+                )
+                .call::<()>((attach, peer))
+                .unwrap();
         }
         self.settle();
     }
@@ -247,14 +255,32 @@ fn a_call_for_the_other_side_names_the_role_and_the_wrapper() {
         ),
         (
             Role::Daemon,
-            "naive.ui.prompt({})",
-            "naive.ui.prompt",
+            "naive.terminals.close()",
+            "naive.terminals.close",
             "on_client",
         ),
         (
             Role::Daemon,
-            "naive.ui.picker({})",
-            "naive.ui.picker",
+            "naive.terminals.text()",
+            "naive.terminals.text",
+            "on_client",
+        ),
+        (
+            Role::Daemon,
+            "naive.terminals.list()",
+            "naive.terminals.list",
+            "on_client",
+        ),
+        (
+            Role::Daemon,
+            "naive.locations.mark()",
+            "naive.locations",
+            "on_client",
+        ),
+        (
+            Role::Daemon,
+            "naive.statusline.render({})",
+            "naive.statusline",
             "on_client",
         ),
         (
@@ -441,9 +467,17 @@ fn a_lost_connection_fails_calls_and_a_new_one_reloads_shared_state() {
         fails("only the daemon writes", state.set, "old", 2)
         naive.bridge.call("demo.never", nil, function(_, reason) lost = reason end)
         sent = {}
-        naive.bridge._attach(nil)
         "#,
     );
+    pair.client
+        .runtime
+        .lent
+        .get::<Table>("bridge")
+        .unwrap()
+        .get::<Function>("attach")
+        .unwrap()
+        .call::<()>(mlua::Value::Nil)
+        .unwrap();
     pair.daemon
         .lua(r#"state.set("old", nil) state.set("kept", 2) sent = {}"#);
     pair.settle();
@@ -477,12 +511,26 @@ fn a_call_that_failed_with_its_connection_is_never_sent() {
         function ask(name)
           naive.bridge.call("demo.run", name, function(_, reason) reasons[name] = reason or "answered" end)
         end
-        naive.bridge._attach(nil)
-        ask("offline")
-        naive.bridge.emit("demo.event", "offline event")
-        naive.bridge._attach(nil)
         "#,
     );
+    let detach = |side: &Side| {
+        side.runtime
+            .lent
+            .get::<Table>("bridge")
+            .unwrap()
+            .get::<Function>("attach")
+            .unwrap()
+            .call::<()>(mlua::Value::Nil)
+            .unwrap();
+    };
+    detach(&pair.client);
+    pair.client.lua(
+        r#"
+        ask("offline")
+        naive.bridge.emit("demo.event", "offline event")
+        "#,
+    );
+    detach(&pair.client);
     pair.settle();
     pair.client
         .lua(r#"eq({ offline = "The connection was lost" }, reasons)"#);
@@ -508,7 +556,15 @@ fn a_client_queues_calls_only_until_its_first_connection() {
 
     pair.client = Side::new("", Role::Client);
     pair.client.lua(ask);
-    pair.client.lua("naive.bridge._attach(nil)");
+    pair.client
+        .runtime
+        .lent
+        .get::<Table>("bridge")
+        .unwrap()
+        .get::<Function>("attach")
+        .unwrap()
+        .call::<()>(mlua::Value::Nil)
+        .unwrap();
     pair.connect();
     pair.client
         .lua(r#"eq(nil, early[1]) eq("The connection was lost", early[2])"#);

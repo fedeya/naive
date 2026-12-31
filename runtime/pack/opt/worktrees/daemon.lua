@@ -50,7 +50,7 @@ local function snapshot(root)
     writable[s.id] = true
   end
   local pending = idle.pending(sessions)
-  local terminals = naive.terminals.list()
+  local terminals = naive.role == "daemon" and {} or naive.terminals.list()
   return function(row)
     if row.locked then
       return "Locked"
