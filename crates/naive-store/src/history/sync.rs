@@ -319,7 +319,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
-        let at = now() * 1000;
+        let at = now_millis() * 1000;
         let activity: i64 = if turns.is_empty() {
             0
         } else {

@@ -6,6 +6,7 @@ local schedules = require("naive.schedules")
 local organize = require("naive.sessions")
 local projects = require("naive.projects")
 local rows = require("naive.session_rows")
+local branches = require("naive.components.sidebar_branches")
 local terminals = require("naive.terminals")
 
 ---@param list Naive.SidebarFilter[]
@@ -24,10 +25,8 @@ end
 
 ---@param session Naive.Session
 ---@param count? integer
----@param show_project boolean
----@param dupes table<string, boolean>
 ---@return Naive.Span[]
-local function details(session, count, show_project, dupes)
+local function details(session, count)
   local spans = {}
   local function push(text, style, priority)
     local span = ui.span((#spans > 0 and " " or "") .. text, style)
@@ -47,12 +46,6 @@ local function details(session, count, show_project, dupes)
   local waits = schedules.label(session)
   if waits ~= "" then push(waits, "sidebar.detail") end
   if count and count > 0 then push(">_ " .. count, "sidebar.detail") end
-  if show_project then
-    local _, label = organize.group(session)
-    local tag = rows.project_tag(session, dupes[label])
-    if #spans > 0 then tag.text = " " .. tag.text end
-    spans[#spans + 1] = tag
-  end
   return spans
 end
 
@@ -87,8 +80,9 @@ return function(ctx)
   local counts = terminals.counts(ctx)
   local filter = plan.filter
   local show_project = not filter and #plan.projects > 1
-  local dupes = show_project and duplicate_labels(plan.projects) or {}
+  local dupes = show_project and duplicate_labels(plan.projects) or nil
 
+  local checkouts = not show_project and branches(filter or plan.projects[1]) or nil
   local list = { filter = filter, projects = plan.projects }
   for _, section in ipairs(plan.sections) do
     local folded = section.target and organize.folded(section.target)
@@ -100,11 +94,12 @@ return function(ctx)
       if session.active or not folded then
         local count = counts[session.id]
         local row = rows.session(session, {
-          right = details(session, count, show_project, dupes),
+          right = details(session, count),
+          branches = checkouts,
+          project_labels = dupes,
           sessions = ctx.sessions,
         })
-        row.min_text = count and count > 0 and #row.right == 1 and 4 or 12
-        row.project = organize.located(session)
+        if count and count > 0 and #row.right == 1 then row.min_text = 4 end
         list[#list + 1] = row
       end
     end
@@ -122,6 +117,13 @@ return function(ctx)
       pickers.new_session()
     end
   end
+  local divider
+  if ctx.height >= 8 then
+    divider = ui.text(function(width)
+      local line = ui.span(" " .. string.rep("─", width - 2), "line")
+      return { { line, background = "panel" } }
+    end, { height = 1, dim_with = reader })
+  end
   return ui.column {
     ui.row {
       ui.text(function()
@@ -137,6 +139,7 @@ return function(ctx)
       ui.text({ { button, background = "panel" } }, { width = 3, dim_with = reader }),
       height = 1,
     },
+    divider,
     document,
   }
 end

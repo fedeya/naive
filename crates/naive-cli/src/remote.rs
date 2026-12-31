@@ -115,6 +115,7 @@ async fn resolve(
             }
             let timer = runtime.next_timer().map(Instant::from_std);
             let msg = tokio::select! {
+                msg = runtime.worker_ready() => msg,
                 (id, event) = processes.next() => Msg::Process(id, event),
                 (id, event) = sockets.next() => Msg::Net(id, event),
                 _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => Msg::Timer,
@@ -167,6 +168,43 @@ async fn attach(source: Source, host: String) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pending_worker_resumes_a_custom_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("init.lua");
+        std::fs::write(
+            &config,
+            r#"
+            local remote = require("naive.remote")
+            remote.computers = function()
+                return {{name = "test", transport = "indexed", address = ROOT, key = "test"}}
+            end
+            remote.register("indexed", {
+                share = function() end,
+                connect = function(address)
+                    local search = naive.fs.index(address)
+                    assert(search("init", 1)[1] == "init.lua")
+                    return { tcp = "127.0.0.1:4281" }
+                end,
+            })
+            "#
+            .replace("ROOT", &serde_json::to_string(dir.path()).unwrap()),
+        )
+        .unwrap();
+        let mut runtime = Source::Explicit(config)
+            .load_scoped(Role::Client, true)
+            .unwrap()
+            .runtime;
+        let target = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            resolve(&mut runtime, "test".into()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(target.name, "test");
+    }
 
     #[test]
     #[should_panic(expected = "client panic")]

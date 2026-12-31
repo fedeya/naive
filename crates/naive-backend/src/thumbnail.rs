@@ -341,7 +341,7 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Poll for admission and completion from the same suspendable Lua action.
+/// Wake the same suspendable action on admission and completion.
 /// Build the worker closure only after reserving space, so waiting for a slot
 /// never copies a Lua byte string or creates a second queue of jobs.
 fn enqueue<I: Send + 'static, T: Send + 'static>(
@@ -362,40 +362,39 @@ fn enqueue<I: Send + 'static, T: Send + 'static>(
             .map_err(mlua::Error::external)?;
         lua.set_app_data(send);
     }
-    let mut prepare = Some(prepare);
-    let mut result = None;
-    lua.create_function_mut(move |lua, cancel: bool| {
-        if cancel {
-            prepare.take();
-            result.take();
-            return Ok((true, None));
-        }
-        if prepare.is_some() {
-            let queue = lua.app_data_ref::<mpsc::Sender<Job>>().unwrap();
-            let slot = match queue.try_reserve() {
-                Ok(slot) => slot,
-                Err(mpsc::error::TrySendError::Full(_)) => return Ok((false, None)),
-                Err(mpsc::error::TrySendError::Closed(_)) => return Ok((true, None)),
+    let queue = lua.app_data_ref::<mpsc::Sender<Job>>().unwrap().clone();
+    let mut job = Some(Box::pin(async move {
+        let slot = queue.reserve().await.ok()?;
+        let input = prepare();
+        let (tx, rx) = oneshot::channel();
+        slot.send(Box::new(move || {
+            if !tx.is_closed() {
+                let _ = tx.send(work(input));
+            }
+        }));
+        rx.await.ok().flatten()
+    }));
+    lua.create_function_mut(
+        move |lua, (cancel, wake): (bool, Option<mlua::AnyUserData>)| {
+            if cancel {
+                job.take();
+            }
+            let Some(future) = &mut job else {
+                return Ok((true, None));
             };
-            let input = prepare.take().unwrap()();
-            let (tx, rx) = oneshot::channel();
-            slot.send(Box::new(move || {
-                if !tx.is_closed() {
-                    let _ = tx.send(work(input));
-                }
-            }));
-            result = Some(rx);
-            return Ok((false, None));
-        }
-        let Some(rx) = &mut result else {
-            return Ok((true, None));
-        };
-        match rx.try_recv() {
-            Ok(Some(value)) => Ok((true, Some(finish(lua, value)?))),
-            Err(oneshot::error::TryRecvError::Empty) => Ok((false, None)),
-            _ => Ok((true, None)),
-        }
-    })
+            let wake = wake
+                .as_ref()
+                .map(|w| w.borrow::<std::task::Waker>())
+                .transpose()?;
+            let mut cx =
+                std::task::Context::from_waker(wake.as_deref().unwrap_or(std::task::Waker::noop()));
+            let std::task::Poll::Ready(value) = future.as_mut().poll(&mut cx) else {
+                return Ok((false, None));
+            };
+            job.take();
+            Ok((true, value.map(|value| finish(lua, value)).transpose()?))
+        },
+    )
 }
 
 pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
@@ -1115,13 +1114,14 @@ mod tests {
         assert!(jobs.try_recv().is_err());
 
         let queue = lua.app_data_ref::<mpsc::Sender<Job>>().unwrap();
-        for _ in 0..4 {
+        assert_eq!(queue.capacity(), 3);
+        for _ in 0..3 {
             queue.try_send(Box::new(|| {})).unwrap();
         }
         drop(queue);
         let original = original_image(&lua, preview)?;
         pending(&original)?;
-        for _ in 0..4 {
+        for _ in 0..3 {
             jobs.try_recv().unwrap()();
         }
         pending(&invalid)?;

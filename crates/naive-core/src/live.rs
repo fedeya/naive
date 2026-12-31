@@ -150,7 +150,7 @@ impl Session {
                 activity: Some(self.activity),
                 provider: self.provider_or(default).into(),
                 conversation: (turn.status == Status::Running)
-                    .then(|| self.conversation.clone())
+                    .then(|| self.meta.conversation.clone())
                     .flatten(),
                 turn: turn.clone(),
                 outcome: None,
@@ -432,7 +432,7 @@ impl Session {
         self.turns.push(turn);
         self.revision += 1;
         if let Some(reference) = conversation {
-            let known = self.conversation.as_ref() == Some(&reference);
+            let known = self.meta.conversation.as_ref() == Some(&reference);
             let updated_at = self.updated_at;
             let (started, started_at) = self
                 .turns
@@ -916,8 +916,8 @@ mod tests {
             result: Err("Not saved yet".into()),
         });
         let session = ws.get(id).unwrap();
-        assert_eq!(session.history, History::Ready);
-        assert!(session.active_turn().is_some() && session.older_failed);
+        assert_eq!(session.pagination.history, History::Ready);
+        assert!(session.active_turn().is_some() && session.pagination.older_failed);
     }
 
     #[test]
@@ -951,7 +951,7 @@ mod tests {
             ["Before", "Fix it"]
         );
         assert_eq!(s.active_turn().unwrap().id, run);
-        assert!(!s.older_failed);
+        assert!(!s.pagination.older_failed);
     }
 
     #[test]
@@ -1007,8 +1007,8 @@ mod tests {
         let (mut ws, id) = restored("Fix it", None);
         ws.adopt(id, live).unwrap();
         let session = ws.get(id).unwrap();
-        assert_eq!(session.conversation, Some(reference()));
-        assert_eq!(session.title.as_deref(), Some("Fix it"));
+        assert_eq!(session.meta.conversation, Some(reference()));
+        assert_eq!(session.meta.title.as_deref(), Some("Fix it"));
         assert_eq!(session.draft, "");
     }
 

@@ -233,8 +233,8 @@ fn idle(s: &Session, loads: &Loads) -> bool {
     !s.busy()
         && !s.queued()
         && s.host.is_none()
-        && !s.loading_older
-        && s.history != History::Loading
+        && !s.pagination.loading_older
+        && s.pagination.history != History::Loading
         && !loads.pending.contains_key(&s.id)
         && !loads.previews.contains_key(&s.id)
 }

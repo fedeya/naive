@@ -130,7 +130,6 @@ fn parse_scoped(
     ))?;
     let mut runtime = Runtime::load_scoped(lua.clone(), role, remote, lent)?;
     naive_backend::Registry::install(&lua)?;
-    let bundled = settings.get::<String>("backend")?;
     lua.load("require('naive.roles').install_backends()")
         .exec()?;
     lua.set_app_data(Panels::default());
@@ -197,15 +196,7 @@ fn parse_scoped(
         }
         appearance.inactive_dim = dim;
     }
-    let chosen = settings.get::<mlua::Value>("backend")?;
-    if !role.has_daemon() {
-        settings.set("backend", bundled)?;
-    }
-    let mut backends = naive_backend::Registry::finish(&lua)?;
-    if !role.has_daemon() {
-        backends.default = lua.unpack(chosen.clone())?;
-        settings.set("backend", chosen)?;
-    }
+    let backends = naive_backend::Registry::finish(&lua, role.has_daemon())?;
     Ok(Config {
         backends,
         runtime,

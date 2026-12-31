@@ -11,12 +11,12 @@ impl Runtime {
         app: &mut App,
         token: u64,
         result: Result<SessionId, String>,
-    ) -> mlua::Result<Effect> {
+    ) -> mlua::Result<()> {
         let Some(done) = self.launching.remove(&token) else {
             if let Err(reason) = result {
                 app.notify(reason);
             }
-            return Ok(Effect::None);
+            return Ok(());
         };
         match result {
             Ok(id) => {
@@ -35,14 +35,14 @@ impl Runtime {
         app: &mut App,
         token: u64,
         failure: Option<String>,
-    ) -> mlua::Result<Effect> {
+    ) -> mlua::Result<()> {
         match (self.moving.remove(&token), failure) {
             (Some(done), failure) => self.call(app, done, (failure.is_none(), failure)),
             (None, Some(reason)) => {
                 app.notify(format!("Could not move session · {reason}"));
-                Ok(Effect::None)
+                Ok(())
             }
-            (None, None) => Ok(Effect::None),
+            (None, None) => Ok(()),
         }
     }
 
@@ -51,16 +51,20 @@ impl Runtime {
         app: &mut App,
         hook: &str,
         args: impl IntoLuaMulti,
-    ) -> mlua::Result<Effect> {
-        let Some(callback) = self.checkouts.get::<Option<Function>>(hook)? else {
-            return Ok(Effect::None);
+    ) -> mlua::Result<()> {
+        let Some(callback) = self
+            .hooks
+            .get::<Table>("checkout")?
+            .get::<Option<Function>>(hook)?
+        else {
+            return Ok(());
         };
         self.call(app, callback, args)
     }
 
-    pub fn prepare(&mut self, app: &mut App, id: SessionId) -> mlua::Result<Effect> {
+    pub fn prepare(&mut self, app: &mut App, id: SessionId) -> mlua::Result<()> {
         let project = app.sessions()[id.index()].project().to_owned();
-        let callback = self.checkouts.get("prepare")?;
+        let callback = self.hooks.get::<Table>("checkout")?.get("prepare")?;
         self.call(app, callback, (id.index() + 1, project))
     }
     /// Returns the arguments for the creation callback.
@@ -93,13 +97,13 @@ impl Runtime {
                     crate::workspace::session_item(&self.lua, app, session, &app.label(session))?;
                 ((Some(item), None), effect)
             }
-            Err(reason) => ((None, Some(reason)), Effect::None),
+            Err(reason) => ((None, Some(session_error(reason))), Effect::None),
         })
     }
 
     /// The host resolves the directory first. Only a session that asks for
     /// nothing but focus gives way to further input.
-    pub(super) fn create_session(&mut self, app: &mut App, open: &Table) -> mlua::Result<Effect> {
+    pub(super) fn create_session(&mut self, app: &mut App, open: &Table) -> mlua::Result<()> {
         let backend = open.get::<Option<String>>("backend")?;
         let new = naive_client::NewSession {
             host: open.get("host")?,
@@ -125,7 +129,8 @@ impl Runtime {
         };
         let path = open.get("path")?;
         if !open.get::<bool>("launch")? {
-            return Ok(app.resolve(path, OpenIntent::Create(new)));
+            self.emit(app.resolve(path, OpenIntent::Create(new)));
+            return Ok(());
         }
         let done = open.get::<Option<Function>>("done")?;
         match (app.launch(path, new), done) {
@@ -133,12 +138,13 @@ impl Runtime {
                 if let Some(done) = done {
                     self.launching.insert(token, done);
                 }
-                Ok(effect)
+                self.emit(effect);
+                Ok(())
             }
             (Err(reason), Some(done)) => self.call(app, done, (mlua::Value::Nil, reason)),
             (Err(reason), None) => {
                 app.notify(reason);
-                Ok(Effect::None)
+                Ok(())
             }
         }
     }
@@ -181,4 +187,13 @@ pub(crate) fn session_id(app: &App, id: usize) -> mlua::Result<SessionId> {
         .filter(|session| !session.deleted)
         .map(|session| session.id)
         .ok_or_else(|| mlua::Error::runtime("Unknown session"))
+}
+
+pub(super) fn session_error(error: naive_client::SessionError) -> String {
+    use naive_client::SessionError::*;
+    match error{
+ PendingCheckout=>"Prepare the working directory first or use :here".into(),
+ DaemonRequired=>"naive.sessions.place is only available in the daemon (current role: client); wrap in naive.on_daemon(...)".into(),
+ Other(reason)=>reason,
+ }
 }

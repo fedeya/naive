@@ -48,7 +48,7 @@ pub(crate) fn tool_run(app: &App, id: SessionId) -> Option<RunId> {
         return Some(turn.id);
     }
     let run = session.background_run()?;
-    let conversation = session.conversation.as_ref()?;
+    let conversation = session.meta.conversation.as_ref()?;
     (session.summary.result == Some(LastResult::Completed)
         && conversation.provider == app.backend(id)
         && !session.queued())
@@ -340,7 +340,7 @@ mod tests {
         rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
         rt.update(&mut app, naive_client::Msg::Wake);
         assert!(rx.try_recv().unwrap().unwrap_err().contains("only read"));
-        assert!(app.current().unwrap().links.is_empty());
+        assert!(app.current().unwrap().meta.links.is_empty());
     }
 
     #[test]
@@ -366,6 +366,6 @@ mod tests {
         app.dispatch(Command::Submit);
         app.open("/two".into());
         assert!(rt.call_tool(&mut app, id, "bad", json!({})).is_err());
-        assert!(app.sessions().iter().all(|s| s.links.is_empty()));
+        assert!(app.sessions().iter().all(|s| s.meta.links.is_empty()));
     }
 }

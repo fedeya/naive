@@ -37,9 +37,9 @@ end
 ---@param sessions table[]
 ---@param active integer
 local function sidebar(app, sessions, active)
-  local ctx = { sessions = sessions, active = active, width = 40 }
+  local ctx = { sessions = sessions, active = active, width = 40, height = 24 }
   naive.ui.root(function() return require("naive.components.sidebar")(ctx) end)
-  local heading, _, list = table.unpack(app:panes(40, 24))
+  local heading, _, _, list = table.unpack(app:panes(40, 24))
   assert(list.key == "sessions" and list.bounds.width == 40)
   local lines = {}
   for i, row in ipairs(list.rows) do
@@ -82,7 +82,7 @@ end
 t.describe("Sidebar", function()
   t.it("stays flat without project tags when there is only one project", function(app)
     local lines, heading = sidebar(app, { session(1, nil, { active = true }), session(2) }, 1)
-    t.eq({ 2, 1 }, ids(lines))
+    t.eq({ 2, 2, 1, 1 }, ids(lines))
     t.eq("  Sessions  2", heading)
     for _, line in ipairs(lines) do
       assert(not line[2]:find("work", 1, true), line[2])
@@ -97,17 +97,17 @@ t.describe("Sidebar", function()
       session(3, "studio", { unread = true }),
     }
     local lines, heading = sidebar(app, sessions, 1)
-    t.eq({ 2, 3, 1 }, ids(lines))
-    assert(lines[1][2]:find("@studio", 1, true), lines[1][2])
+    t.eq({ 2, 2, 3, 3, 1, 1 }, ids(lines))
+    assert(lines[4][2]:find("@studio", 1, true), lines[4][2])
     assert(lines[2][2]:find("@studio", 1, true), lines[2][2])
-    assert(lines[3][2]:find("work", 1, true) and not lines[3][2]:find("@studio", 1, true), lines[3][2])
+    assert(lines[6][2]:find("work", 1, true) and not lines[6][2]:find("@studio", 1, true), lines[6][2])
     t.eq("  Sessions  3", heading)
   end)
 
   t.it("stays flat while a mounted computer has no sessions yet", function(app)
     app:mount("studio")
     t.eq(
-      { 1 },
+      { 1, 1 },
       ids((sidebar(app, { session(1, nil, { active = true }) }, 1)))
     )
   end)
@@ -135,7 +135,7 @@ t.describe("Sidebar", function()
     app:feed("[s")
     t.eq(nil, app:current().host)
     app:feed("]p")
-    t.eq({ remote }, app:list_ids("sessions"))
+    t.eq({ remote, remote }, app:list_ids("sessions"))
   end)
 end)
 
@@ -146,11 +146,11 @@ t.it("clears a remote project filter once that project has no open sessions", fu
   act(app, function()
     require("naive.sessions").root("studio:work")
   end)
-  t.eq({ remote }, app:list_ids("sessions"))
+  t.eq({ remote, remote }, app:list_ids("sessions"))
   act(app, function()
     naive.sessions.set_stage(remote, "settled")
   end)
-  t.eq({ 2, 1 }, app:list_ids("sessions"))
+  t.eq({ 2, 2, 1, 1 }, app:list_ids("sessions"))
 end)
 
 t.describe("Status line", function()

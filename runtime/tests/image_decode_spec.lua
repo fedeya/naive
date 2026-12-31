@@ -1,17 +1,9 @@
 local t = require("test")
 local tasks = naive.task
-local action, timers
+local action
 naive.keymap.set("n", "P", function()
   action()
 end)
-naive.keymap.set("n", "T", function()
-  local ready = timers
-  timers = {}
-  for _, done in ipairs(ready) do
-    done()
-  end
-end)
-
 local gif = "GIF89a\1\0\1\0\128\0\0\0\0\0\255\255\255,\0\0\0\0\1\0\1\0\0\2\2D\1\0;"
 local animated_gif = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\255"
   .. "\33\255\11NETSCAPE2.0\3\1\0\0\0"
@@ -58,9 +50,10 @@ t.it("decodes animated gif frames with delays and releases them", function(app)
 end)
 
 t.it("finishes concurrent previews and originals after cancellation and bad input", function(app)
-  timers = {}
-  naive.defer = function(_, done)
-    timers[#timers + 1] = done
+  local defer = naive.defer
+  naive.defer = function(ms, ...)
+    assert(ms ~= 10, "worker scheduled a polling timer")
+    return defer(ms, ...)
   end
   local completed, cancelled = 0, false
   action = function()
@@ -90,14 +83,9 @@ t.it("finishes concurrent previews and originals after cancellation and bad inpu
   end
   app:feed("P")
   t.eq(0, completed)
-  for _ = 1, 1000 do
-    if #timers == 0 then
-      break
-    end
-    app:feed("T")
-  end
+  app:workers()
+  naive.defer = defer
   t.eq("finished", app:notice())
   t.eq(8, completed)
   t.eq(false, cancelled)
-  t.eq(0, #timers)
 end)

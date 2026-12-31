@@ -19,10 +19,6 @@ local labels = {
   ["panels.up"] = "Focus up",
   ["panels.down"] = "Focus down",
   ["sessions.alternate"] = "Last session",
-  ["sessions.previous"] = "Previous session",
-  ["sessions.next"] = "Next session",
-  ["sessions.new"] = "New session",
-  ["projects.pick"] = "Switch project",
 }
 
 ---@param keys string

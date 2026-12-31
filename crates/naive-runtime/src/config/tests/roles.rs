@@ -15,7 +15,7 @@ const INIT: &str = r#"
     naive.pack.add("naive.epic", { item_chars = 120 })
     naive.pack.add("naive.worktrees")
     naive.keymap.set("n", "<leader>x", naive.windows.zoom)
-    naive.keymap.set("n", "<leader>f", "<Cmd>projects.pick<CR>")
+    naive.keymap.set("n", "<leader>f", "<Cmd>normal<CR>")
     naive.keymap.set("n", "Z", "V")
     naive.keymap.set({"n","x"}, "m", function(ctx) return ctx:operator(function() end) end)
     naive.commands.add("hello", function() naive.notify("Hello") end, { desc = "Greet" })
@@ -196,7 +196,7 @@ fn one_init_file_loads_in_every_role() {
         });
         side.lua("close_float()");
         side.lua("assert(require('naive.epic').is_enabled() and require('naive.worktrees').is_enabled())");
-        let hint = side.app.keymap.hint(Binding::Pick);
+        let hint = side.app.keymap.hint(Binding::Normal);
         assert_eq!(hint == Some(",f"), role.has_client(), "{hint:?}");
     }
 }
@@ -1327,4 +1327,106 @@ fn client_lua_actions_record_workspace_edits_in_order() {
             },
         ]
     );
+}
+
+#[test]
+fn plugins_can_replace_session_pickers_and_checkout_setup() {
+    let mut side = Side::new(
+        r#"
+        ran = {}
+        naive.sessions.set_pickers({
+            projects = function() ran[#ran+1] = "projects" end,
+            new_session = function() ran[#ran+1] = "new" end,
+        })
+        naive.sessions.set_checkout({
+            created = function(id, terminal) ran[#ran+1] = {id, terminal} end,
+            on_submit = naive.sessions.prepare,
+            prepare = function(id, path)
+                ran[#ran+1] = path
+                naive.sessions.place(id, {cwd = path .. "/sandbox"})
+            end,
+        })
+    "#,
+        Role::Combined,
+    );
+    run(&mut side.runtime, &mut side.app, Command::Pick);
+    run(&mut side.runtime, &mut side.app, Command::Insert);
+    let new = naive_client::NewSession {
+        prompt: Some("go".into()),
+        prepare: true,
+        ..Default::default()
+    };
+    let (token, _) = side.app.launch("/work".into(), new).unwrap();
+    let update = side
+        .runtime
+        .update(&mut side.app, Msg::Resolved(token, Ok("/work".into())));
+    side.check();
+    side.lua(r#"eq({"projects","new",{1,false},"/work"},ran)"#);
+    assert!(
+        update
+            .effects
+            .iter()
+            .any(|e| matches!(e,Effect::Open(_,path) if path == Path::new("/work/sandbox")))
+    );
+}
+
+#[test]
+fn daemon_checkout_cleanup_restores_the_previous_provider() {
+    let mut side = Side::new(
+        r#"
+        local function provider(name)
+            return {
+                on_submit = naive.sessions.prepare,
+                prepare = function(id, path)
+                    naive.sessions.place(id, { cwd = path .. "/" .. name })
+                end,
+            }
+        end
+        naive.sessions.set_checkout(provider("base"))
+        scope = naive.scope()
+        local remove = naive.sessions.set_checkout(provider("temporary"))
+        assert(type(remove) == "function")
+        scope:defer(remove)
+        "#,
+        Role::Daemon,
+    );
+    for expected in ["/work/temporary", "/work/base"] {
+        let new = naive_client::NewSession {
+            prompt: Some("go".into()),
+            prepare: true,
+            ..Default::default()
+        };
+        let (token, _) = side.app.launch("/work".into(), new).unwrap();
+        let update = side
+            .runtime
+            .update(&mut side.app, Msg::Resolved(token, Ok("/work".into())));
+        side.check();
+        assert!(
+            update.effects.iter().any(
+                |effect| matches!(effect, Effect::Open(_, path) if path == Path::new(expected))
+            )
+        );
+        side.lua("scope:close()");
+    }
+}
+
+#[test]
+fn closing_picker_scopes_out_of_order_skips_removed_providers() {
+    let mut side = Side::new(
+        r#"
+        local function register(label)
+            local function pick() picked = label end
+            return naive.sessions.set_pickers({projects = pick, new_session = pick})
+        end
+        register("base")
+        remove_older = register("older")
+        remove_newer = register("newer")
+        remove_older()
+        "#,
+        Role::Client,
+    );
+    run(&mut side.runtime, &mut side.app, Command::Pick);
+    side.lua(r#"eq("newer", picked) remove_newer() remove_older()"#);
+    run(&mut side.runtime, &mut side.app, Command::Insert);
+    side.lua(r#"eq("base", picked)"#);
 }

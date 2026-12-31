@@ -136,7 +136,7 @@ impl Registry {
         .exec()
     }
 
-    pub fn finish(lua: &Lua) -> Result<Self> {
+    pub fn finish(lua: &Lua, has_daemon: bool) -> Result<Self> {
         let default = lua
             .globals()
             .get::<Table>("naive")?
@@ -164,7 +164,7 @@ impl Registry {
                 )
             })
             .collect::<HashMap<_, _>>();
-        if !providers.contains_key(&default) {
+        if has_daemon && !providers.contains_key(&default) {
             return Err(mlua::Error::runtime(format!(
                 "Unknown default backend · {default}"
             )));

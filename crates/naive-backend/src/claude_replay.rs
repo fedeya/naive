@@ -349,6 +349,7 @@ fn a_turn_streams_text_and_tools_and_ignores_other_turns() {
         .workspace
         .get(agent.session)
         .unwrap()
+        .meta
         .conversation
         .clone();
     assert_eq!(conversation.unwrap().native_id, CONVERSATION);

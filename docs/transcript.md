@@ -195,7 +195,7 @@ naive.transcript.render = {
 
 Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, invalid row, duplicate key or invalid item reference shows a diagnostic and the original turn. Summaries and preformatted spans replace line breaks with spaces and omit click actions. If a lazy body fails to render, its warning appears inside the fold.
 
-Keep the function stable across layout renders. Each named view uses a separate `history/<view>` buffer on the conversation resource. Readers sharing a projection use the widest available width for shared summaries and wrap at their own widths. Custom render functions get a versioned key. Call `naive.transcript.invalidate()` when changing a captured value. The editable draft keeps its own text store and undo history.
+Keep the function stable across layout renders. Each named view uses a separate `history/<view>` buffer on the conversation resource. Readers sharing a projection use the widest available width for shared summaries and wrap at their own widths. Custom render functions get a versioned key. `local version, custom = naive.transcript.version(render)` returns a client-local integer that stays stable for that function until invalidation. The second result is false only for the built-in full renderer. Call `naive.transcript.invalidate()` when changing a captured value. The editable draft keeps its own text store and undo history.
 
 ## What the clients do
 

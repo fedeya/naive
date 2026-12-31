@@ -166,3 +166,34 @@ app:lua("assert(jobs:patch(jobs.revision, { removed = { 'd' } }))")
 moved("c")
 app:lua("shown = false; naive.ui.redraw()")
 moved("gone")
+
+local virtual = naive.headless.new { width = 64, height = 12 }
+virtual:open("/work/project")
+virtual:feed("<Esc>")
+virtual:lua([[
+  local ui = naive.ui
+  local resource = naive.resources.create { title = "Results", render = function() end }
+  results = naive.buffers.get_or_create(resource, "results")
+  results:replace {
+    { id = "a", lines = { { id = "title", text = "First" } },
+      virt_lines = { { ui.span("src/", "muted"), ui.span("parser.lua") }, { ui.span("Line 12") } } },
+    { id = "b", lines = { { id = "title", text = "Second" } }, virt_lines_above = true,
+      virt_lines = { { ui.span("src/input.lua") }, { ui.span("Line 24") } } },
+  }
+  naive.keymap.set("n", "<CR>", function(ctx) activated = ctx.target.item end, { buffer = results, target = "item" })
+  ui.root(function()
+    return ui.document { key = "results", buffer = results, cursorline = "sidebar.selected", activate_on_click = true }
+  end)
+]])
+local screen = virtual:screen()
+assert(screen:find("First[^\n]*\nsrc/parser.lua[^\n]*\nLine 12[^\n]*\nsrc/input.lua[^\n]*\nLine 24[^\n]*\nSecond"), screen)
+for _, click in ipairs { { 2, "a" }, { 3, "b" }, { 1, "a" }, { 4, "b" } } do
+  virtual:click(2, click[1])
+  virtual:lua(("assert(activated == %q and naive.ui.document_state('results').cursor.item == activated)"):format(click[2]))
+end
+virtual:feed("kyy")
+virtual:lua("assert(naive.registers.get().text == 'First')")
+virtual:feed("jyy")
+virtual:lua("assert(naive.registers.get().text == 'Second')")
+virtual:feed("ggVGy")
+virtual:lua("assert(naive.registers.get().text == 'First\\nSecond')")

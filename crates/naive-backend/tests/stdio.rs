@@ -45,7 +45,7 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
     lua.load("naive.backends.register('localtest', 'local')")
         .exec()
         .unwrap();
-    let (mut host, mut events) = Host::new(Registry::finish(&lua).unwrap());
+    let (mut host, mut events) = Host::new(Registry::finish(&lua, true).unwrap());
     let mut ws = Workspace::default();
     let id = ws.open(dir.path().into());
     ws.set_draft(id, "Hello".into());
@@ -84,7 +84,10 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
     .unwrap();
     assert_eq!(options[0].choices[0].id, "stub");
     let session = ws.get(id).unwrap();
-    assert_eq!(session.conversation.as_ref().unwrap().provider, "localtest");
+    assert_eq!(
+        session.meta.conversation.as_ref().unwrap().provider,
+        "localtest"
+    );
     let turn = session.latest().unwrap();
     assert_eq!(turn.status, Status::Finished(Outcome::Completed));
     assert_eq!(turn.items[0].text, "streamed");
@@ -99,7 +102,7 @@ async fn unknown_and_mismatched_providers_never_receive_saved_threads() {
     let lua = mlua::Lua::new();
     lua.load("naive = { g = {} }").exec().unwrap();
     Registry::install(&lua).unwrap();
-    let (mut host, mut events) = Host::new(Registry::finish(&lua).unwrap());
+    let (mut host, mut events) = Host::new(Registry::finish(&lua, true).unwrap());
     let mut ws = Workspace::default();
     let session = ws.restore(
         "/work".into(),
@@ -125,7 +128,7 @@ async fn unknown_and_mismatched_providers_never_receive_saved_threads() {
         ));
         assert!(ws.apply(*event));
         assert!(matches!(
-            ws.get(session).unwrap().history,
+            ws.get(session).unwrap().pagination.history,
             History::Failed(_)
         ));
         assert_eq!(ws.get(session).unwrap().draft, "draft");
@@ -195,7 +198,7 @@ async fn worker_timers_fire_cancel_and_stop_on_shutdown() {
     lua.load("naive.backends.register('timers', 'timer_mod')")
         .exec()
         .unwrap();
-    let (mut host, mut events) = Host::new(Registry::finish(&lua).unwrap());
+    let (mut host, mut events) = Host::new(Registry::finish(&lua, true).unwrap());
     let mut ws = Workspace::default();
     let s1 = ws.open(dir.path().into());
     ws.set_draft(s1, "fire".into());
@@ -295,7 +298,7 @@ async fn json_rpc_child_shutdown_terminates_grandchildren() {
     lua.load("naive.backends.register('group_test', 'group_mod')")
         .exec()
         .unwrap();
-    let (mut host, mut events) = Host::new(Registry::finish(&lua).unwrap());
+    let (mut host, mut events) = Host::new(Registry::finish(&lua, true).unwrap());
     let mut ws = Workspace::default();
     let s = ws.open(dir.path().into());
     ws.set_draft(s, "go".into());
@@ -394,7 +397,7 @@ async fn codex_retry_uses_worker_timer_without_spawning_sleep() {
     lua.load("naive.backends.register('codexretry', 'codex_retry')")
         .exec()
         .unwrap();
-    let (mut host, mut events) = Host::new(Registry::finish(&lua).unwrap());
+    let (mut host, mut events) = Host::new(Registry::finish(&lua, true).unwrap());
     let mut ws = Workspace::default();
     let id = ws.restore(
         dir.path().into(),

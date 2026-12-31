@@ -350,7 +350,7 @@ impl Runtime {
                 let Some(panel) = id.and_then(|id| panels.get(id)) else {
                     return Ok(None);
                 };
-                let Some(list) = &panel.list else {
+                let Some(list) = &panel.list() else {
                     return Ok(None);
                 };
                 let item = lua.create_table()?;
@@ -507,6 +507,7 @@ impl Runtime {
         modal.lent.replace(Some(lent.clone()));
         crate::document::install(&lua, &lent, modal.clone())?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
+        let workers = super::io::workers(&lua, &lent)?;
         let (run, session_event, hooks) = lua
             .load(include_str!("../runtime.lua"))
             .set_name("naive.runtime")
@@ -534,11 +535,6 @@ impl Runtime {
                     .eval::<Table>()?,
             )?;
         }
-        let checkouts = lua.load("return require('naive.checkouts')").eval()?;
-        let pickers = role
-            .has_client()
-            .then(|| lua.load("return require('naive.pickers')").eval())
-            .transpose()?;
         if role.has_daemon() {
             lua.load("require('naive.defaults.instructions')").exec()?;
             lua.load("require('naive.defaults.tools')").exec()?;
@@ -564,8 +560,6 @@ impl Runtime {
             run,
             session_event,
             hooks,
-            pickers,
-            checkouts,
             callbacks: HashMap::new(),
             next_callback: 0,
             float: None,
@@ -583,7 +577,8 @@ impl Runtime {
             sockets: Vec::new(),
             requested: vec![],
             clipboard: None,
-            deferred: VecDeque::new(),
+            workers,
+            effects: Vec::new(),
             children: VecDeque::new(),
             waits: vec![],
             loads: vec![],
@@ -594,13 +589,6 @@ impl Runtime {
 
     pub fn role(&self) -> Role {
         self.role
-    }
-
-    pub(super) fn picker(&self, name: &str) -> mlua::Result<Function> {
-        self.pickers
-            .as_ref()
-            .ok_or_else(|| mlua::Error::runtime("Pickers are only available in a client"))?
-            .get(name)
     }
 
     pub fn storage_ready(&self) -> mlua::Result<()> {

@@ -59,20 +59,20 @@ impl Runtime {
         panel: naive_client::PanelId,
         callback: Function,
         args: impl IntoLuaMulti,
-    ) -> mlua::Result<Effect> {
+    ) -> mlua::Result<()> {
         let pending = self.invoke(app, callback, false, args)?;
         let target = pending
             .get::<Option<Value>>("value")?
             .map(crate::workspace::item_key)
             .transpose()?;
-        let effect = self.apply(app, pending)?;
+        self.apply(app, pending)?;
         if let Some(target) = target
             && app.panel_available(panel)
         {
             app.dispatch(Command::FocusPanel(panel));
             app.panels.select(panel, Some(target));
         }
-        Ok(effect)
+        Ok(())
     }
 
     pub(super) fn call(
@@ -80,12 +80,12 @@ impl Runtime {
         app: &mut App,
         callback: Function,
         args: impl IntoLuaMulti,
-    ) -> mlua::Result<Effect> {
+    ) -> mlua::Result<()> {
         let pending = self.invoke(app, callback, false, args)?;
         self.apply(app, pending)
     }
 
-    pub(super) fn apply(&mut self, app: &mut App, pending: Table) -> mlua::Result<Effect> {
+    pub(super) fn apply(&mut self, app: &mut App, pending: Table) -> mlua::Result<()> {
         let float = pending.get::<Option<Table>>("float")?;
         let discover = pending.get::<Option<Vec<Table>>>("discover")?;
         let open = pending.get::<Option<Table>>("open")?;
@@ -94,6 +94,54 @@ impl Runtime {
         let window = pending.get::<Option<Table>>("window")?;
         let options = pending.get::<Option<Vec<Table>>>("options")?;
         let backend = pending.get::<Option<Table>>("backend")?;
+        let opens_view = open.is_some() || discover.is_some() || float.is_some();
+        let navigates = focus.is_some() || opens_view;
+        let response = pending.get::<Option<Table>>("response")?;
+        if options.is_some()
+            && (window.is_some()
+                || draft.is_some()
+                || focus.is_some()
+                || open.is_some()
+                || discover.is_some()
+                || response.is_some())
+        {
+            return Err(mlua::Error::runtime(
+                "Session options must change on their own",
+            ));
+        }
+        if response.is_some() && (window.is_some() || draft.is_some() || navigates) {
+            return Err(mlua::Error::runtime(
+                "A request response must run on its own",
+            ));
+        }
+        if window.is_some() && (draft.is_some() || navigates) {
+            return Err(mlua::Error::runtime("A window action must run on its own"));
+        }
+        if draft.is_some() && navigates {
+            return Err(mlua::Error::runtime(
+                "Cannot edit or submit a draft and navigate together",
+            ));
+        }
+        if focus.is_some() && opens_view {
+            return Err(mlua::Error::runtime(
+                "Cannot focus a session and open another view together",
+            ));
+        }
+        if pending.contains_key("place")? && opens_view {
+            return Err(mlua::Error::runtime(
+                "Cannot place a session and open another view together",
+            ));
+        }
+        if pending.contains_key("move")? && opens_view {
+            return Err(mlua::Error::runtime(
+                "Cannot move a session and open another view together",
+            ));
+        }
+        if open.is_some() && (float.is_some() || discover.is_some()) {
+            return Err(mlua::Error::runtime(
+                "Cannot open a directory and a dialog together",
+            ));
+        }
         let float = float.map(|spec| FloatSpec::parse(&spec)).transpose()?;
         let load = pending
             .get::<Option<Table>>("load")?
@@ -163,22 +211,24 @@ impl Runtime {
         if let Some(text) = pending.get("clipboard")? {
             self.clipboard = Some(text);
         }
-        let mut acted = true;
+        let mut acted = false;
         if pending.contains_key("close")? {
             self.scene.refresh();
             app.close_float();
         }
         if let Some(opts) = pending.get::<Option<Table>>("restart")? {
-            return Ok(Effect::Restart {
+            self.emit(Effect::Restart {
                 force: matches!(
                     opts.get::<mlua::Value>("force")?,
                     mlua::Value::Boolean(true)
                 ),
                 data: opts.get("data")?,
             });
+            return Ok(());
         }
         if pending.contains_key("quit")? {
-            return Ok(app.dispatch(Command::Quit));
+            self.emit(app.dispatch(Command::Quit));
+            return Ok(());
         }
         let promote = pending.get::<Option<usize>>("promote")?;
         let organized = promote.is_some()
@@ -192,16 +242,16 @@ impl Runtime {
         if let Some(id) = promote
             && !app.promote(session_id(app, id)?)
         {
-            return Ok(Effect::None);
+            return Ok(());
         }
         for (id, key, state) in links {
             if !app.set_link(id, key, state) {
-                return Ok(Effect::None);
+                return Ok(());
             }
         }
         for (id, stage) in stages {
             if !app.set_stage(id, stage) {
-                return Ok(Effect::None);
+                return Ok(());
             }
         }
         for (id, title) in titles {
@@ -209,7 +259,7 @@ impl Runtime {
                 continue;
             };
             if !app.set_title(id, title) {
-                return Ok(Effect::None);
+                return Ok(());
             }
         }
         let opened = app.current().is_some();
@@ -225,7 +275,10 @@ impl Runtime {
             if let Some(notice) = notice {
                 app.notify(notice);
             }
-            return Ok(effect);
+            self.emit(effect);
+            if refused {
+                return Ok(());
+            }
         }
         if let Some(releases) = pending.get::<Option<Table>>("releases")? {
             for release in releases.sequence_values::<Table>() {
@@ -246,12 +299,15 @@ impl Runtime {
         if let Some(name) = pending.get::<Option<String>>("panel")?
             && let Some(command) = app.navigate(direction(&name)?)
         {
-            app.dispatch(command);
+            self.emit(app.dispatch(command));
             self.scene.refresh();
         }
-        let effect = if pending.get::<bool>("edit")? {
-            app.edit_session()
-        } else if let Some(spec) = backend {
+        if pending.get::<bool>("edit")? {
+            acted = true;
+            self.emit(app.edit_session());
+        }
+        if let Some(spec) = backend {
+            acted = true;
             let session = session_id(app, spec.get("id")?)?;
             let from: String = spec.get("from")?;
             if app.current().map(|s| s.id) != Some(session) || app.backend(session) != from {
@@ -268,19 +324,10 @@ impl Runtime {
             if app.backend(session) != from {
                 self.emit_session(app, session, SessionEvent::BackendChanged(&from));
             }
-            effect
-        } else if let Some(choices) = options {
-            if window.is_some()
-                || draft.is_some()
-                || focus.is_some()
-                || open.is_some()
-                || discover.is_some()
-                || pending.contains_key("response")?
-            {
-                return Err(mlua::Error::runtime(
-                    "Session options must change on their own",
-                ));
-            }
+            self.emit(effect);
+        }
+        if let Some(choices) = options {
+            acted = true;
             let session = app
                 .current()
                 .ok_or_else(|| mlua::Error::runtime("Open a session first"))?
@@ -290,30 +337,22 @@ impl Runtime {
                 .map(|spec| Ok((spec.get("id")?, spec.get("value")?)))
                 .collect::<mlua::Result<Vec<_>>>()?;
             for (option, value) in choices {
-                app.dispatch(Command::SetOption {
+                self.emit(app.dispatch(Command::SetOption {
                     session,
                     option,
                     value,
-                });
+                }));
             }
-            Effect::None
-        } else if let Some(spec) = pending.get::<Option<Table>>("interrupt")? {
-            app.dispatch(Command::Interrupt(naive_client::RunId {
+        }
+        if let Some(spec) = pending.get::<Option<Table>>("interrupt")? {
+            acted = true;
+            self.emit(app.dispatch(Command::Interrupt(naive_client::RunId {
                 session: session_id(app, spec.get("id")?)?,
                 index: spec.get("index")?,
-            }))
-        } else if let Some(spec) = pending.get::<Option<Table>>("response")? {
-            if window.is_some()
-                || draft.is_some()
-                || focus.is_some()
-                || open.is_some()
-                || float.is_some()
-                || discover.is_some()
-            {
-                return Err(mlua::Error::runtime(
-                    "A request response must run on its own",
-                ));
-            }
+            })));
+        }
+        if let Some(spec) = response {
+            acted = true;
             let handle = spec.get::<mlua::AnyUserData>("handle")?;
             let target = handle.borrow::<RequestTarget>()?;
             let response = Response {
@@ -322,142 +361,45 @@ impl Runtime {
                 action: spec.get("action")?,
                 text: spec.get("text")?,
             };
-            app.dispatch(Command::Respond(response))
-        } else if let Some(spec) = window {
-            if draft.is_some()
-                || focus.is_some()
-                || open.is_some()
-                || float.is_some()
-                || discover.is_some()
-            {
-                return Err(mlua::Error::runtime("A window action must run on its own"));
-            }
-            let action = spec.get::<String>("action")?;
-            if action == "set_resource" {
-                let resource = spec
-                    .get::<mlua::AnyUserData>("resource")?
-                    .borrow::<Resource>()?
-                    .id;
-                let id = app
-                    .set_window_resource(spec.get("id")?, resource)
-                    .map_err(mlua::Error::runtime)?;
-                if let Some(mounted) = spec.get::<Option<Function>>("mounted")? {
-                    mounted.call::<()>(id.get())?;
-                }
-                if let naive_client::ResourceId::Conversation(session) = resource {
-                    app.connect_agent(session)
-                } else {
-                    Effect::None
-                }
-            } else if action == "focus_window" {
-                app.focus_window(spec.get("id")?)
-                    .map_err(mlua::Error::runtime)?;
-                Effect::None
-            } else if action == "follow" {
-                let target = spec.get::<mlua::AnyUserData>("target")?;
-                let (window, session) = *target.borrow::<(naive_client::PanelId, SessionId)>()?;
-                if self.scene.visible_panels().any(|id| id == window) {
-                    app.dispatch(Command::Read {
-                        window,
-                        session,
-                        anchor: None,
-                    })
-                } else {
-                    Effect::None
-                }
-            } else {
-                app.dispatch(Command::Window(match action.as_str() {
-                    "resize" => WindowAction::Resize(spec.get("amount")?),
-                    "resize_cells" => WindowAction::ResizeCells(
-                        direction(&spec.get::<String>("direction")?)?,
-                        spec.get("amount")?,
-                    ),
-                    _ => return Err(mlua::Error::runtime("Unknown window action")),
-                }))
-            }
-        } else if let Some(draft) = draft {
-            if focus.is_some() || open.is_some() || float.is_some() || discover.is_some() {
-                return Err(mlua::Error::runtime(
-                    "Cannot edit or submit a draft and navigate together",
-                ));
-            }
-            let id = draft.get::<usize>("id")?;
-            let origin = match draft.get::<Option<Table>>("origin")? {
-                Some(origin) => Some(naive_client::Origin(
-                    self.lua.from_value(mlua::Value::Table(origin))?,
-                )),
-                None => None,
-            };
-            if let Some(text) = draft.get::<Option<String>>("follow_up")? {
-                let effect = app.follow_up(session_id(app, id)?, text, origin);
-                if effect == Effect::None {
-                    return Err(mlua::Error::runtime(
-                        "Cannot send follow-up to this session",
-                    ));
-                }
-                effect
-            } else if let Some(text) = draft.get::<Option<String>>("steer")? {
-                let effect = app.steer(session_id(app, id)?, text, origin);
-                if effect == Effect::None {
-                    return Err(mlua::Error::runtime("Cannot add to this session's turn"));
-                }
-                effect
-            } else {
-                let session = app
-                    .current()
-                    .filter(|s| s.id.index() + 1 == id)
-                    .ok_or_else(|| mlua::Error::runtime("Draft requires the active session"))?
-                    .id;
-                if draft.get::<bool>("submit")? {
-                    app.dispatch(Command::SubmitDraft(session))
-                } else {
-                    let multiline = self.scene.modal_input(app.panels.prompt());
-                    let text = draft.get::<String>("text")?.replace("\r\n", "\n").replace(
-                        |c: char| c.is_control() && !(multiline && matches!(c, '\n' | '\t')),
-                        " ",
-                    );
-                    if multiline && draft.get::<bool>("undo")? {
-                        app.edit_draft(session, text)
-                    } else {
-                        app.dispatch(Command::SetDraft { session, text })
-                    }
-                }
-            }
-        } else if let Some(id) = focus {
-            if open.is_some() || float.is_some() || discover.is_some() {
-                return Err(mlua::Error::runtime(
-                    "Cannot focus a session and open another view together",
-                ));
-            }
-            if pending.get::<bool>("follow")? {
+            self.emit(app.dispatch(Command::Respond(response)));
+        }
+        if let Some(spec) = window {
+            acted = true;
+            self.apply_window(app, spec)?;
+        }
+        if let Some(draft) = draft {
+            acted = true;
+            self.apply_draft(app, draft)?;
+        }
+        if let Some(id) = focus {
+            acted = true;
+            let effect = if pending.get::<bool>("follow")? {
                 app.focus_live(id)
             } else {
                 app.dispatch(Command::Focus(id))
-            }
-        } else if let Some(id) = pending.get::<Option<usize>>("prepare")? {
+            };
+            self.emit(effect);
+        }
+        if let Some(id) = pending.get::<Option<usize>>("prepare")? {
+            acted = true;
             let id = session_id(app, id)?;
-            if self.role.has_daemon() && app.begin_setup(id) {
-                self.prepare(app, id).unwrap_or_else(|error| {
-                    app.fail_setup(id, error.to_string());
-                    Effect::None
-                })
-            } else {
-                Effect::None
+            if self.role.has_daemon()
+                && app.begin_setup(id)
+                && let Err(error) = self.prepare(app, id)
+            {
+                app.fail_setup(id, error.to_string());
             }
-        } else if let Some(place) = pending.get::<Option<Table>>("place")? {
-            if open.is_some() || float.is_some() || discover.is_some() {
-                return Err(mlua::Error::runtime(
-                    "Cannot place a session and open another view together",
-                ));
-            }
+        }
+        if let Some(place) = pending.get::<Option<Table>>("place")? {
+            acted = true;
             let id = session_id(app, place.get("id")?)?;
-            app.place(id, place.get("cwd")?, project_path(&place)?)
-        } else if let Some(to) = pending.get::<Option<Table>>("move")? {
-            if open.is_some() || float.is_some() || discover.is_some() {
-                return Err(mlua::Error::runtime(
-                    "Cannot move a session and open another view together",
-                ));
-            }
+            let effect = app
+                .place(id, place.get("cwd")?, project_path(&place)?)
+                .map_err(|e| mlua::Error::runtime(super::sessions::session_error(e)))?;
+            self.emit(effect);
+        }
+        if let Some(to) = pending.get::<Option<Table>>("move")? {
+            acted = true;
             let id = session_id(app, to.get("id")?)?;
             let project = move_project(&to)?;
             let done = to.get::<Option<Function>>("done")?;
@@ -469,85 +411,18 @@ impl Runtime {
                     if let Some(done) = done {
                         self.moving.insert(token, done);
                     }
-                    effect
+                    self.emit(effect);
                 }
                 (Err(reason), Some(done)) => self.call(app, done, (false, reason))?,
                 (Err(reason), None) => {
                     app.notify(format!("Could not move session · {reason}"));
-                    Effect::None
                 }
             }
-        } else if let Some(open) = open {
-            if float.is_some() || discover.is_some() {
-                return Err(mlua::Error::runtime(
-                    "Cannot open a directory and a dialog together",
-                ));
-            }
-            if let Some(handle) = open.get::<Option<mlua::AnyUserData>>("resource")? {
-                let id = handle.borrow::<Resource>()?.id;
-                let terminal = app
-                    .terminals()
-                    .iter()
-                    .find(|t| t.resource == id)
-                    .ok_or_else(|| mlua::Error::runtime("Terminal has exited"))?;
-                let split = open
-                    .get::<Option<String>>("split")?
-                    .map(|direction| TerminalSplit {
-                        target: app.panels.owner(app.panel()),
-                        side_by_side: direction == "right",
-                    });
-                Effect::Terminal(terminal.spec.clone(), TerminalPlacement::Resume(id, split))
-            } else if open.contains_key("inherit")? {
-                let (result, effect) = self.create_child(app, &open)?;
-                match open.get::<Option<Function>>("done")? {
-                    Some(done) => {
-                        self.deferred.push_back(effect);
-                        self.call(app, done, result)?
-                    }
-                    None => {
-                        if let Some(reason) = result.1 {
-                            app.notify(reason);
-                        }
-                        effect
-                    }
-                }
-            } else if open.contains_key("create")? {
-                self.create_session(app, &open)?
-            } else {
-                let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {
-                    validate_terminal(&argv)?;
-                    let placement = if open.get::<bool>("window")? {
-                        TerminalPlacement::Window
-                    } else if let Some(direction) = open.get::<Option<String>>("split")? {
-                        let fresh = open.get::<bool>("fresh")?;
-                        let focused = app.panels.owner(app.panel());
-                        let target = if fresh && app.panels.window(focused).is_none() {
-                            app.panels.transcript()
-                        } else {
-                            focused
-                        };
-                        let split = TerminalSplit {
-                            target,
-                            side_by_side: direction == "right",
-                        };
-                        if fresh {
-                            TerminalPlacement::NewSplit(split)
-                        } else {
-                            TerminalPlacement::Split(split)
-                        }
-                    } else {
-                        TerminalPlacement::Reuse
-                    };
-                    OpenIntent::Terminal(argv, placement)
-                } else {
-                    OpenIntent::Resume
-                };
-                app.resolve_on_host(open.get("path")?, intent, open.get("host")?)
-            }
-        } else {
-            acted = false;
-            Effect::None
-        };
+        }
+        if let Some(open) = open {
+            acted = true;
+            self.apply_open(app, open)?;
+        }
         if let Some(cursor) = pending.get::<Option<Table>>("list_cursor")?
             && let Some(panel) = app.panels.list_id(&naive_client::PanelKey::parse(
                 &cursor.get::<String>("list")?,
@@ -577,8 +452,7 @@ impl Runtime {
             });
         }
         if let Some(connect) = pending.get::<Option<Table>>("connect")? {
-            self.deferred
-                .push_back(Effect::Connect(connect.get("name")?, connect.get("host")?));
+            self.emit(Effect::Connect(connect.get("name")?, connect.get("host")?));
         }
         if let Some(scans) = discover {
             for spec in scans {
@@ -591,7 +465,7 @@ impl Runtime {
                     self.discovery = Some(done);
                     app.discover()
                 };
-                self.enqueue(scan);
+                self.emit(scan);
             }
         }
         if let Some(spec) = pending.get::<Option<Table>>("search")? {
@@ -617,11 +491,10 @@ impl Runtime {
                 } else {
                     "History backfill is busy"
                 };
-                let reply = self.call(app, done, (Value::Nil, reason))?;
-                self.enqueue(reply);
+                self.call(app, done, (Value::Nil, reason))?;
             } else {
                 self.backfill = Some(done);
-                self.enqueue(Effect::Backfill(id));
+                self.emit(Effect::Backfill(id));
             }
         }
         if let Some(spec) = pending.get::<Option<Table>>("sync")? {
@@ -635,17 +508,15 @@ impl Runtime {
                 }
             });
             if let Err(reason) = check {
-                let reply = self.call(app, done, (Value::Nil, reason))?;
-                self.enqueue(reply);
+                self.call(app, done, (Value::Nil, reason))?;
             } else {
                 self.syncing.insert(id, done);
-                self.enqueue(Effect::Sync(id));
+                self.emit(Effect::Sync(id));
             }
         }
-        let effect = match load {
-            Some(load) => self.queue_history(app, load, None, effect),
-            None => effect,
-        };
+        if let Some(load) = load {
+            self.queue_history(app, load, None);
+        }
         for (request, callbacks) in processes {
             if let ProcessRequest::Start(id, _) = request {
                 self.processes.insert(id, callbacks);
@@ -654,10 +525,167 @@ impl Runtime {
         }
         if let Some(ids) = pending.get::<Option<Vec<u64>>>("close_terminals")? {
             for id in ids {
-                self.enqueue(Effect::CloseTerminal(id));
+                self.emit(Effect::CloseTerminal(id));
             }
         }
         self.sockets.extend(sockets);
-        Ok(effect)
+        Ok(())
+    }
+
+    fn apply_window(&mut self, app: &mut App, spec: Table) -> mlua::Result<()> {
+        let action = spec.get::<String>("action")?;
+        let effect = if action == "set_resource" {
+            let resource = spec
+                .get::<mlua::AnyUserData>("resource")?
+                .borrow::<Resource>()?
+                .id;
+            let id = app
+                .set_window_resource(spec.get("id")?, resource)
+                .map_err(crate::workspace::resource_error)?;
+            if let Some(mounted) = spec.get::<Option<Function>>("mounted")? {
+                mounted.call::<()>(id.get())?;
+            }
+            if let naive_client::ResourceId::Conversation(session) = resource {
+                app.connect_agent(session)
+            } else {
+                Effect::None
+            }
+        } else if action == "focus_window" {
+            app.focus_window(spec.get("id")?)
+                .map_err(mlua::Error::runtime)?;
+            Effect::None
+        } else if action == "follow" {
+            let target = spec.get::<mlua::AnyUserData>("target")?;
+            let (window, session) = *target.borrow::<(naive_client::PanelId, SessionId)>()?;
+            if self.scene.visible_panels().any(|id| id == window) {
+                app.dispatch(Command::Read {
+                    window,
+                    session,
+                    anchor: None,
+                })
+            } else {
+                Effect::None
+            }
+        } else {
+            app.dispatch(Command::Window(match action.as_str() {
+                "resize" => WindowAction::Resize(spec.get("amount")?),
+                "resize_cells" => WindowAction::ResizeCells(
+                    direction(&spec.get::<String>("direction")?)?,
+                    spec.get("amount")?,
+                ),
+                _ => return Err(mlua::Error::runtime("Unknown window action")),
+            }))
+        };
+        self.emit(effect);
+        Ok(())
+    }
+
+    fn apply_draft(&mut self, app: &mut App, draft: Table) -> mlua::Result<()> {
+        let id = draft.get::<usize>("id")?;
+        let origin = match draft.get::<Option<Table>>("origin")? {
+            Some(origin) => Some(naive_client::Origin(
+                self.lua.from_value(mlua::Value::Table(origin))?,
+            )),
+            None => None,
+        };
+        let effect = if let Some(text) = draft.get::<Option<String>>("follow_up")? {
+            let effect = app.follow_up(session_id(app, id)?, text, origin);
+            if effect == Effect::None {
+                return Err(mlua::Error::runtime(
+                    "Cannot send follow-up to this session",
+                ));
+            }
+            effect
+        } else if let Some(text) = draft.get::<Option<String>>("steer")? {
+            let effect = app.steer(session_id(app, id)?, text, origin);
+            if effect == Effect::None {
+                return Err(mlua::Error::runtime("Cannot add to this session's turn"));
+            }
+            effect
+        } else {
+            let session = app
+                .current()
+                .filter(|s| s.id.index() + 1 == id)
+                .ok_or_else(|| mlua::Error::runtime("Draft requires the active session"))?
+                .id;
+            if draft.get::<bool>("submit")? {
+                app.dispatch(Command::SubmitDraft(session))
+            } else {
+                let multiline = self.scene.modal_input(app.panels.prompt());
+                let text = draft.get::<String>("text")?.replace("\r\n", "\n").replace(
+                    |c: char| c.is_control() && !(multiline && matches!(c, '\n' | '\t')),
+                    " ",
+                );
+                if multiline && draft.get::<bool>("undo")? {
+                    app.edit_draft(session, text)
+                } else {
+                    app.dispatch(Command::SetDraft { session, text })
+                }
+            }
+        };
+        self.emit(effect);
+        Ok(())
+    }
+
+    fn apply_open(&mut self, app: &mut App, open: Table) -> mlua::Result<()> {
+        if let Some(handle) = open.get::<Option<mlua::AnyUserData>>("resource")? {
+            let id = handle.borrow::<Resource>()?.id;
+            let terminal = app
+                .terminals()
+                .iter()
+                .find(|t| t.resource == id)
+                .ok_or_else(|| mlua::Error::runtime("Terminal has exited"))?;
+            let split = open
+                .get::<Option<String>>("split")?
+                .map(|direction| TerminalSplit {
+                    target: app.panels.owner(app.panel()),
+                    side_by_side: direction == "right",
+                });
+            self.emit(Effect::Terminal(
+                terminal.spec.clone(),
+                TerminalPlacement::Resume(id, split),
+            ));
+        } else if open.contains_key("inherit")? {
+            let (result, effect) = self.create_child(app, &open)?;
+            self.emit(effect);
+            if let Some(done) = open.get::<Option<Function>>("done")? {
+                self.call(app, done, result)?;
+            } else if let Some(reason) = result.1 {
+                app.notify(reason);
+            }
+        } else if open.contains_key("create")? {
+            self.create_session(app, &open)?
+        } else {
+            let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {
+                validate_terminal(&argv)?;
+                let placement = if open.get::<bool>("window")? {
+                    TerminalPlacement::Window
+                } else if let Some(direction) = open.get::<Option<String>>("split")? {
+                    let fresh = open.get::<bool>("fresh")?;
+                    let focused = app.panels.owner(app.panel());
+                    let target = if fresh && app.panels.window(focused).is_none() {
+                        app.panels.transcript()
+                    } else {
+                        focused
+                    };
+                    let split = TerminalSplit {
+                        target,
+                        side_by_side: direction == "right",
+                    };
+                    if fresh {
+                        TerminalPlacement::NewSplit(split)
+                    } else {
+                        TerminalPlacement::Split(split)
+                    }
+                } else {
+                    TerminalPlacement::Reuse
+                };
+                OpenIntent::Terminal(argv, placement)
+            } else {
+                OpenIntent::Resume
+            };
+            self.emit(app.resolve_on_host(open.get("path")?, intent, open.get("host")?));
+        }
+        Ok(())
     }
 }

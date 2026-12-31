@@ -12,7 +12,7 @@ t.describe("Session navigation", function()
   t.it("follows sidebar activity and nesting in both directions", function(app)
     t.one_project()
     app:restore { { updated_at = 10 }, {}, { parent = 1 }, {} }
-    t.eq({ 1, 3, 4, 2 }, app:list_ids("sessions"))
+    t.eq({ 1, 1, 3, 3, 4, 4, 2, 2 }, app:list_ids("sessions"))
     t.eq(4, app:current().id)
 
     for _, step in ipairs { { "[s", 3 }, { "[s", 1 }, { "[s", 2 }, { "]s", 1 }, { "]s", 3 } } do
@@ -25,7 +25,7 @@ t.describe("Session navigation", function()
     t.one_project()
     app:restore { {}, {}, { stage = "settled" } }
     t.eq({ 2, 1 }, t.sessions(app))
-    t.eq({ "section", 3 }, app:list_ids("settled"))
+    t.eq({ "section", 3, 3 }, app:list_ids("settled"))
     app:feed("[s")
     t.eq(1, app:current().id)
     app:feed("]s")
@@ -247,7 +247,7 @@ t.describe("Projects and sections in the sidebar", function()
       return plan
     end
     app:restore { {}, {}, {} }
-    t.eq({ 1, 2, 3 }, app:list_ids("sessions"))
+    t.eq({ 1, 1, 2, 2, 3, 3 }, app:list_ids("sessions"))
     t.eq(3, app:current().id)
     app:feed("]s")
     t.eq(1, app:current().id)
@@ -258,17 +258,17 @@ t.describe("Projects and sections in the sidebar", function()
 
   t.it("filters another project without leaving the session", function(app)
     app:restore { {}, {}, {} }
-    t.eq({ 3, 2, 1 }, app:list_ids("sessions"))
+    t.eq({ 3, 3, 2, 2, 1, 1 }, app:list_ids("sessions"))
     app:feed("[p")
-    t.eq({ 1 }, app:list_ids("sessions"))
+    t.eq({ 1, 1 }, app:list_ids("sessions"))
     t.eq(3, app:current().id)
     app:feed("]s")
     t.eq(1, app:current().id)
-    t.eq({ 1 }, app:list_ids("sessions"))
+    t.eq({ 1, 1 }, app:list_ids("sessions"))
     app:feed("]p")
-    t.eq({ 3 }, app:list_ids("sessions"))
+    t.eq({ 3, 3 }, app:list_ids("sessions"))
     app:feed("]p")
-    t.eq({ 2 }, app:list_ids("sessions"))
+    t.eq({ 2, 2 }, app:list_ids("sessions"))
   end)
 end)
 

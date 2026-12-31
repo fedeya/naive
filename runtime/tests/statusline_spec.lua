@@ -265,7 +265,7 @@ t.it("routes every visible action including each PR and Git statistic", function
   local opened = {}
   local function record(name) opened[#opened + 1] = name end
   require("naive.links").open = record
-  require("naive.windows").diff_right = function() record("diff") end
+  require("naive.defaults.window_actions").diff_right = function() record("diff") end
   for _, name in ipairs({ "projects", "requests", "terminals", "sessions" }) do
     require("naive.pickers")[name] = function() record(name) end
   end

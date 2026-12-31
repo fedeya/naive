@@ -7,7 +7,7 @@ impl App {
                 .projection
                 .workspace
                 .get(id)
-                .is_some_and(|s| s.conversation.is_none() && s.title.is_none())
+                .is_some_and(|s| s.meta.conversation.is_none() && s.meta.title.is_none())
     }
 
     /// Continue a turn that kept running while no client was attached.
@@ -70,7 +70,10 @@ impl App {
     /// Send to an existing conversation without focusing it or consuming its draft.
     pub fn follow_up(&mut self, id: SessionId, text: String, origin: Option<Origin>) -> Effect {
         if self.projection.workspace.get(id).is_none_or(|s| {
-            s.deleted || s.conversation.is_none() || s.busy() || s.history != History::Ready
+            s.deleted
+                || s.meta.conversation.is_none()
+                || s.busy()
+                || s.pagination.history != History::Ready
         }) || self.catalog_for(id).offline.contains_key(self.backend(id))
             || !self.claim(id)
         {

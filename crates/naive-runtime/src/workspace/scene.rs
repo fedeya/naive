@@ -125,25 +125,7 @@ impl Scene {
             | Msg::Terminal(_)
             | Msg::Wake
             | Msg::StorageFailed => {}
-            Msg::Command(Command::ReaderAction(panel, ..)) => {
-                self.reader_dirty =
-                    (!self.rows_dirty || self.reader_dirty == Some(*panel)).then_some(*panel);
-                self.rows_dirty = true;
-            }
-            Msg::Command(Command::ListKey(panel, keys, ..))
-                if matches!(
-                    keys.as_str(),
-                    "j" | "k"
-                        | "<Up>"
-                        | "<Down>"
-                        | "<C-u>"
-                        | "<C-d>"
-                        | "<C-b>"
-                        | "<C-f>"
-                        | "gg"
-                        | "G"
-                ) =>
-            {
+            Msg::Command(Command::ReaderAction(panel, ..) | Command::ListKey(panel, ..)) => {
                 self.reader_dirty =
                     (!self.rows_dirty || self.reader_dirty == Some(*panel)).then_some(*panel);
                 self.rows_dirty = true;
@@ -192,7 +174,7 @@ impl Scene {
         keys: &str,
     ) -> Option<(Function, Option<Table>)> {
         let source = self.sources.iter().find(|s| s.id == panel)?;
-        let cursor = app.panels.get(panel)?.list.as_ref()?.cursor.as_ref();
+        let cursor = app.panels.get(panel)?.list()?.cursor.as_ref();
         source.document.as_ref()?.action(cursor?, Some(keys))
     }
 
@@ -272,7 +254,7 @@ impl Scene {
             .filter(|(id, p)| {
                 *id != app.panels.native_transcript()
                     && p.key.is_none()
-                    && p.view.is_none()
+                    && p.view().is_none()
                     && (*id != app.panels.native_prompt() || app.current().is_some())
             })
             .map(|(id, _)| (id.get(), id))
@@ -381,11 +363,11 @@ impl Scene {
                         .call::<()>(&resource)?;
                     let root = resource.borrow::<Resource>()?.id;
                     if reveal {
-                        app.reveal_resource(&key, root).map_err(Error::runtime)?;
+                        app.reveal_resource(&key, root).map_err(resource_error)?;
                     }
                     let id = app
                         .mount_group(root, key.clone(), title, follow, bounds, slot)
-                        .map_err(Error::runtime)?;
+                        .map_err(resource_error)?;
                     if id == focused {
                         focused_area = Some((bounds, slot.layer()));
                     }
@@ -656,7 +638,7 @@ impl Scene {
     ) -> Result<()> {
         let live = lua.create_table()?;
         for (id, panel) in app.panels.iter() {
-            if let Some(view) = &panel.view {
+            if let Some(view) = &panel.view() {
                 live.raw_set(id.get(), Resource::get(lua, app, view.resource)?)?;
             }
         }
@@ -669,7 +651,7 @@ impl Scene {
         let drawn = lua.create_table()?;
         for id in self.visible_panels() {
             drawn.raw_set(app.panels.owner(id).get(), true)?;
-            let bound = match app.panels.get(id).and_then(|p| p.input.as_ref()) {
+            let bound = match app.panels.get(id).and_then(|p| p.input()) {
                 Some(naive_client::InputBuffer::Draft(s)) => Some(ResourceId::Draft(*s)),
                 _ if id == app.panels.native_prompt() => {
                     app.current().map(|s| ResourceId::Draft(s.id))
@@ -860,4 +842,15 @@ fn turn_error(error: Error) -> naive_ui::StyledText {
         clickable: vec![false],
         ..Default::default()
     }
+}
+
+pub(crate) fn resource_error(error: naive_client::ResourceError) -> mlua::Error {
+    use naive_client::ResourceError::*;
+    mlua::Error::runtime(match error {
+        Draft => "Use ui.input for a draft",
+        TerminalExited => "Terminal has exited",
+        Unavailable => "Session is unavailable",
+        AlreadyVisible => "Terminal already visible",
+        Closed => "Window closed",
+    })
 }

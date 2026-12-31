@@ -485,7 +485,7 @@ fn lua_creates_a_session_on_the_requested_host_after_resolution() {
         .runtime
         .run_action(&mut side.app, "mounted", "create", "")
         .unwrap();
-    let Effect::Open(token, path) = update.effect else {
+    let Effect::Open(token, path) = update.single() else {
         panic!()
     };
     assert_eq!(side.app.open_host(token), Some("studio"));
@@ -576,7 +576,7 @@ fn backend_connections_use_the_active_sessions_catalog() {
             .run_action(&mut side.app, "multi", method, "")
             .unwrap()
             .0
-            .effect
+            .single()
     };
     let remote = Effect::Connect("remote-only".into(), Some("studio".into()));
     assert_eq!(connect(&mut side, "connect"), remote);
@@ -665,17 +665,16 @@ fn simultaneous_project_scans_can_finish_in_reverse_order() {
         .runtime
         .run_action(&mut side.app, "multi", "scans", "")
         .unwrap();
-    let Effect::Discover(local) = update.effect else {
+    let [Effect::Discover(local), Effect::Discover(remote)]: [Effect; 2] =
+        update.effects.try_into().unwrap()
+    else {
         panic!()
     };
     assert!(
         side.runtime
             .next_timer()
-            .is_some_and(|due| due <= std::time::Instant::now())
+            .is_none_or(|due| due > std::time::Instant::now())
     );
-    let Effect::Discover(remote) = side.runtime.update(&mut side.app, Msg::Timer).effect else {
-        panic!()
-    };
     assert_eq!(side.app.scan_host(remote), Some("studio"));
     side.runtime.update(
         &mut side.app,
@@ -712,7 +711,7 @@ fn lua_resumes_the_mounted_project_after_directory_resolution() {
         .runtime
         .run_action(&mut side.app, "multi", "project", "")
         .unwrap();
-    let Effect::Open(token, _) = update.effect else {
+    let Effect::Open(token, _) = update.single() else {
         panic!()
     };
     side.runtime

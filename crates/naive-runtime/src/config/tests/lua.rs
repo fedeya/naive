@@ -1,4 +1,4 @@
-//! Run Lua specs against the bundled configuration without a terminal or workers.
+//! Run Lua specs against the bundled configuration without a terminal.
 use super::*;
 use mlua::{Error, Result, UserData, UserDataMethods};
 use naive_client::{ItemId, ResourceId, TerminalPlacement, TerminalSpec};
@@ -11,25 +11,24 @@ struct TestApp {
 
 impl TestApp {
     fn dispatch(&mut self, command: Command) -> Result<Option<&'static str>> {
-        let effect = run(&mut self.runtime, &mut self.app, command);
+        self.update(Msg::Command(command))
+    }
+
+    fn update(&mut self, msg: Msg) -> Result<Option<&'static str>> {
+        let update = self.runtime.update(&mut self.app, msg);
         self.check_error()?;
-        self.apply(effect)
+        let mut outcome = None;
+        for effect in update.effects {
+            outcome = self.apply(effect)?.or(outcome);
+        }
+        Ok(outcome)
     }
 
     fn apply(&mut self, effect: Effect) -> Result<Option<&'static str>> {
         match effect {
-            Effect::Open(token, path) => {
-                let effect = self
-                    .runtime
-                    .update(&mut self.app, Msg::Resolved(token, Ok(path)))
-                    .effect;
-                self.check_error()?;
-                self.apply(effect)
-            }
+            Effect::Open(token, path) => self.update(Msg::Resolved(token, Ok(path))),
             Effect::Relations(token, _) => {
-                let reply = Msg::Related(token, Err("No local storage".into()));
-                let effect = self.runtime.update(&mut self.app, reply).effect;
-                self.apply(effect)
+                self.update(Msg::Related(token, Err("No local storage".into())))
             }
             Effect::None | Effect::Connect(..) => Ok(None),
             Effect::Terminal(
@@ -113,6 +112,13 @@ impl TestApp {
 
 impl UserData for TestApp {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("workers", |_, this, ()| {
+            while this.runtime.workers_pending() {
+                let msg = this.runtime.wait_worker();
+                this.update(msg)?;
+            }
+            Ok(())
+        });
         methods.add_method_mut("timers", |_, this, ()| {
             this.runtime.update(&mut this.app, Msg::Timer);
             this.check_error()
@@ -228,37 +234,28 @@ impl UserData for TestApp {
             } else {
                 keys.as_str()
             };
-            let expanded = rest.replace("<leader>", &this.app.keymap.leader().to_string());
-            let mut rem = expanded.as_str();
-            while let Some(ch) = rem.chars().next() {
+            let expanded = rest
+                .replace('\t', "<Tab>")
+                .replace("<leader>", &this.app.keymap.leader().to_string());
+            for token in naive_client::parse_keys(&expanded).map_err(Error::runtime)? {
                 if binding.is_some() {
                     return Err(Error::runtime("feed expects one mapping"));
                 }
                 let resolve = |action| match action {
                     Binding::Callback(id) => Some(Command::Callback(id)),
                     Binding::Alternate => Some(Command::Alternate),
-                    Binding::Pick => Some(Command::Pick),
-                    Binding::NewSession => Some(Command::NewSession),
                     Binding::Quit => Some(Command::Quit),
                     _ => None,
                 };
-                if !pending.is_global()
-                    && ch == '<'
-                    && let Some(end) = rem.find('>')
-                    && let Some(ctrl) = Keymap::control_chord(&rem[..=end])
-                {
-                    binding = pending
-                        .push_control(&this.app.keymap, ctrl)
-                        .and_then(resolve);
-                    rem = &rem[end + 1..];
-                } else {
-                    binding = if pending.is_global() {
-                        pending.push(&this.app.keymap, ch).and_then(resolve)
-                    } else {
+                binding = match naive_client::Key::canonical(token) {
+                    naive_client::Key::Char(ch) if !pending.is_global() => {
                         pending.push_for(&this.app, ch, resolve)
-                    };
-                    rem = &rem[ch.len_utf8()..];
-                }
+                    }
+                    naive_client::Key::Ctrl(ch) => {
+                        pending.push_control(&this.app.keymap, ch).and_then(resolve)
+                    }
+                    key => pending.push_key(&this.app.keymap, key).and_then(resolve),
+                };
                 if binding.is_none() && pending.prefix().is_empty() {
                     return Err(Error::runtime(format!("unknown mapping: {keys}")));
                 }
@@ -592,7 +589,7 @@ impl UserData for TestApp {
                     row.set("rows", shown)?;
                 }
                 if let Some(panel) = this.app.panels.get(pane.id) {
-                    row.set("lines", panel.lines.as_deref())?;
+                    row.set("lines", panel.lines())?;
                 }
                 if let Some(input) = pane.input() {
                     row.set("vim", input.vim)?;
@@ -628,7 +625,7 @@ impl UserData for TestApp {
                 .app
                 .panels
                 .iter()
-                .find(|(_, p)| p.local_key() == Some(&key) && p.list.is_some())
+                .find(|(_, p)| p.local_key() == Some(&key) && p.list().is_some())
                 .map(|(id, _)| id)
                 .ok_or_else(|| Error::runtime(format!("missing document: {key}")))?;
             this.dispatch(Command::FocusPanel(panel))?;

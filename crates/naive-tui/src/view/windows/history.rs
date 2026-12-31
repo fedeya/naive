@@ -44,7 +44,7 @@ async fn fill_uses_the_rendered_height_and_stops_when_full() {
 
     let mut app = history(1, Some("older".into()));
     let session = app.current().unwrap().id;
-    let conversation = app.current().unwrap().conversation.clone().unwrap();
+    let conversation = app.current().unwrap().meta.conversation.clone().unwrap();
     let mut ui = Source::Bundled.load().unwrap().runtime;
     let (_tx, rx) = mpsc::channel(1);
     let mut tui = crate::Tui::new(rx);
@@ -119,7 +119,7 @@ fn older_images_fill_the_space_above_the_latest_turn() {
     for height in [14, 50] {
         let mut app = history(1, Some("older".into()));
         let session = app.current().unwrap().id;
-        let conversation = app.current().unwrap().conversation.clone().unwrap();
+        let conversation = app.current().unwrap().meta.conversation.clone().unwrap();
         let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
         let mut ui = Source::Bundled.load().unwrap().runtime;
         let mut draw = |app: &mut App| {

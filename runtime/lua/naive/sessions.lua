@@ -109,8 +109,8 @@ function M.listed(session)
 end
 
 ---@class Naive.Decoration
----@field mark? Naive.Span Shown before the title.
----@field detail? string Shown at the end of the row.
+---@field mark? Naive.Span Right-aligned on the second line, before the detail.
+---@field detail? string Short text on the right of the second line.
 
 ---Named functions that add to a session's row in the sidebar. They run while
 ---it draws, so keep them quick and free of side effects.

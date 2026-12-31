@@ -31,6 +31,7 @@ local prefix = ""
 ---@field completions? string[] Full draft replacements in menu order.
 
 ---@class TestApp
+---@field workers fun(self: TestApp) Run worker completions until no tasks are waiting on workers.
 ---@field timers fun(self: TestApp) Run one due timer.
 ---@field click_span fun(self: TestApp, key: string, index: integer)
 ---@field exit_terminal fun(self: TestApp, id: integer)
@@ -112,8 +113,16 @@ end
 ---@return integer[]
 function M.sessions(app, key)
   local ids = {}
-  for _, id in ipairs(app:list_ids(key or "sessions")) do
-    if type(id) == "number" then ids[#ids + 1] = id end
+  local lines = app:list_ids(key or "sessions")
+  local i = 1
+  while i <= #lines do
+    local id = lines[i]
+    if type(id) == "number" then
+      M.eq(id, lines[i + 1])
+      ids[#ids + 1] = id
+      i = i + 1
+    end
+    i = i + 1
   end
   return ids
 end

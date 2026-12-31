@@ -28,38 +28,63 @@ function M.heading(id, target, label, count, opts)
   }
 end
 
----Compact project label for a session row, capped to eight cells.
 ---@param session Naive.Session
----@param duplicate_label? boolean True when another computer has a project with the same name.
+---@param duplicate_label? boolean
+---@param label? string Full project label for a subtitle. Omit for a compact tag.
 ---@return Naive.Span
-function M.project_tag(session, duplicate_label)
-  local _, label = organize.group(session)
-  local text = session.host and duplicate_label and ("@" .. session.host) or label
-  local span = ui.span(naive.str.truncate(text, 8), session.host and "special" or "muted")
+function M.project_tag(session, duplicate_label, label)
+  local name = label or select(2, organize.group(session))
+  local text = session.host and duplicate_label and ("@" .. session.host) or name
+  local span = ui.span(label and text or naive.str.truncate(text, 8), session.host and "special" or "muted")
   span.priority = 2
   return span
 end
 
+local function checkout(session, branches)
+  if projects.key(session) == "" then return "No project" end
+  if session.ready == false then return session.setup_step or "Pending setup" end
+  local path = session.cwd
+  local dir = path
+  while branches and dir do
+    local branch = branches[dir]
+    if branch then return branch end
+    if branch == false or dir == "/" then break end
+    dir = dir:match("^(.*)/[^/]*$")
+    if dir == "" then dir = "/" end
+  end
+  if path and path ~= session.root then return path:match("([^/]+)/?$") or path end
+  return "Project root"
+end
+
 ---@param session Naive.Session
 ---@param sessions Naive.Session[]
----@param left Naive.Span[]
 ---@param right Naive.Span[]
 ---@return Naive.Span[] right
-local function decorate(session, sessions, left, right)
+local function decorate(session, sessions, right)
   if not next(organize.decorators) then return right end
   local names, details = {}, {}
+  local function append(span, gap)
+    if #details > 0 then
+      local copy = {}
+      for k, v in pairs(span) do copy[k] = v end
+      local field = copy.display and "display" or "text"
+      copy[field] = gap .. copy[field]
+      span = copy
+    end
+    details[#details + 1] = span
+  end
   for name in pairs(organize.decorators) do names[#names + 1] = name end
   table.sort(names)
   for _, name in ipairs(names) do
     local extra = organize.decorators[name](session, sessions)
-    if extra and extra.mark then table.move({ extra.mark, ui.span(" ") }, 1, 2, #left + 1, left) end
-    if extra and extra.detail then
-      details[#details + 1] = ui.span((#details > 0 and "  " or "") .. extra.detail, "sidebar.detail")
+    if extra then
+      if extra.mark then append(extra.mark, "  ") end
+      if extra.detail then append(ui.span(extra.detail, "sidebar.detail"), extra.mark and " " or "  ") end
     end
   end
   if #details == 0 then return right end
-  if #right > 0 then details[#details] = ui.span(details[#details].text .. "  ", "sidebar.detail") end
-  return table.move(right, 1, #right, #details + 1, details)
+  if #right > 0 then append(right[1], "  ") end
+  return table.move(right, 2, #right, #details + 1, details)
 end
 
 ---@class Naive.SessionRow: Naive.RowsRow
@@ -68,7 +93,7 @@ end
 
 ---The row of a session. Its ID is the session's as a string.
 ---@param session Naive.Session
----@param opts? {indent?: string, right?: Naive.Span[], sessions?: Naive.Session[]} Pass every session to add what plugins show.
+---@param opts? {indent?: string, right?: Naive.Span[], project_labels?: table<string, boolean>, branches?: table<string, string|false>, sessions?: Naive.Session[]} Pass every session to add what plugins show. Map worktree roots to branch names or false for detached worktrees.
 ---@return Naive.SessionRow
 function M.session(session, opts)
   opts = opts or {}
@@ -76,16 +101,22 @@ function M.session(session, opts)
   local icon = conversation.icon(session)
   local nesting = session.parent and string.rep("  ", math.min(3, session.depth or 0)) .. "↳ " or ""
   local prefix = {
-    ui.span(session.active and "› " or "  ", "accent"),
     ui.span((opts.indent or "") .. nesting, "muted"),
     settled and ui.span(icon.text, "muted") or icon, ui.span(" "),
   }
   local right = opts.right or {}
-  if opts.sessions then right = decorate(session, opts.sessions, prefix, right) end
+  if opts.sessions then right = decorate(session, opts.sessions, right) end
+  local key, label = organize.located(session)
+  local subtitle
+  if opts.project_labels then
+    subtitle = { M.project_tag(session, opts.project_labels[label], label) }
+  else
+    subtitle = { ui.span(checkout(session, opts.branches), "muted") }
+  end
   local title = conversation.title(session)
   return {
     id = tostring(session.id), copy = title,
-    prefix = prefix, right = right,
+    prefix = prefix, right = right, project = key, subtitle = subtitle, subtitle_indent = 2,
     text = { ui.span(title, session.active and "sidebar.active" or settled and "muted" or "text") },
     background = session.active and "sidebar.current" or nil,
     on_activate = function() naive.sessions.focus(session.id) end,

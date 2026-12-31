@@ -123,7 +123,7 @@ Ask the agent to "turn this into an epic" at any point of a conversation. It wri
 
 The session is now the coordinator. It [delegates independent deliverables](agent-tools.md#delegate-tasks) with acceptance criteria. Each owner handles implementation, tests, fixes and authorized publication through CI. The coordinator checks the evidence and sends follow-ups to the same session with `send_message`. It can look up a PR URL with `search_sessions` to find existing work across epics. These are instructions for agents. Each task uses your provider's quota.
 
-- **Sidebar.** The coordinator has a `◆` and a count of finished tasks such as `1/3`. The count includes tasks that [left the list](#subagents-in-the-sidebar).
+- **Sidebar.** The coordinator’s second line shows `◆` and a count of finished tasks such as `1/3`. The count includes tasks that [left the list](#subagents-in-the-sidebar).
 - **`:epics`.** Shows the tasks with their pull requests, models and agents, and the notes, from the coordinator or any of its tasks. Pending decisions and reviews come first, followed by tracked deliverables, pull requests and tasks. The model appears once the agent connects. Finished tasks share one row, decisions start folded and each note takes one line. Click or press `Enter` on a task to open it or on a heading to toggle its fold. Use `za` to fold long notes. Each window keeps its own folds and selection. Use `j` and `k` for display rows, `gj` and `gk` for logical lines and `viwy` to copy a word. Copying a folded note only includes its visible preview. Unfold it first for the full text. Press `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
 - **Pull requests.** The header counts PRs by state. Press `gp` to jump to the shared list for the coordinator and all delegated sessions. Each GitHub URL appears once, with its repository, session and latest known state. Conflicts come first, followed by open PRs, links awaiting a status, merged PRs and closed PRs. These states come from the existing GitHub tracker. They do not include CI checks. Click or press `Enter` to open a PR.
 - **Finished.** A task whose turn ended with an open pull request counts as in review. It is done once the pull request merges or closes, or when you settle the session.
@@ -189,7 +189,11 @@ The sidebar shows your open sessions in a single flat list ordered by what needs
 3. **Working** (`▾ Working  N`) sits below the main list whenever sessions are running (`●`) or waiting automatically (`◷`) on a background task, subagent, PR or scheduled prompt, so in-flight work stays visible without crowding sessions waiting for you.
 4. **Settled** (`▸ Settled  N`) stays folded at the bottom of the sidebar.
 
-When open sessions span more than one project, each row shows a compact project tag (up to eight cells) on the right edge, colored distinctly for [mounted computers](remote.md#work-with-several-computers) (using `@host` when two computers share a project name). The project tag and conflicting PR badges (`#42!`) take priority over routine badges when space is tight.
+The first line shows the session status and title. The active session keeps its accent color and background as you move the cursor through the list.
+
+With several projects open, the second line shows the project on the left and Epic progress, PRs and other details on the right. Project and branch labels start in the same column even when a subagent’s title is indented. [Mounted computers](remote.md#work-with-several-computers) use a distinct color and show `@host` when project names match. Conflicting PRs (`#42!`) take priority over routine details. Click either line to open the session. The cursor moves one session at a time and copying a session takes its title.
+
+With one project open or a filter active, the second line shows the branch. When Git has no branch for that directory, it shows the directory name or `Project root`. The sidebar queries Git once per project every five seconds while showing branches. Set `naive.g.statusline_git = false` to disable Git checks in both the sidebar and the status line. **Settled** still includes every project while filtering, so it keeps project names when the workspace spans several projects.
 
 When a turn ends with work pending, look above the prompt for what the agent is waiting for. Click a task or session to open its conversation, or click a PR to open its review. The footer updates as results arrive and clears when work resumes. A [PR watch](agent-tools.md#watch-a-pull-request) can continue after the agent delivers its result, so it appears in the footer without keeping the session under **Working**.
 
@@ -493,6 +497,25 @@ Both ways to continue retry the original checkout and send the queued prompt whe
 
 Use the optional [Worktrees plugin](#worktrees) to inspect disk usage or run a project’s cache cleaner. Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
 
+To replace the whole setup lifecycle, register a provider on the daemon. The latest active provider handles requests. Pass the returned cleanup function to a scope to restore the previous provider when the scope closes. For example, this provider waits for a program or prompt and then uses the project directory.
+
+```lua
+naive.on_daemon(function()
+  local scope = naive.scope("my-checkout", { clear = true })
+  scope:defer(naive.sessions.set_checkout({
+    created = function(id, terminal)
+      if terminal then naive.sessions.prepare(id) end
+    end,
+    on_submit = naive.sessions.prepare,
+    prepare = function(id, path)
+      naive.sessions.place(id, { cwd = path })
+    end,
+  }))
+end)
+```
+
+The optional `created(id, terminal)` and `on_submit(id)` callbacks run for sessions that request setup, such as `naive.sessions.create({ cwd = path, prepare = true })`. The runtime reserves the session before calling the required `prepare(id, path)` with the project path. Finish by calling `naive.sessions.place` or `naive.sessions.fail`. A replacement owns the decision to run `before_prepare`. The bundled picker still uses the configured checkout source to decide whether to request setup.
+
 A custom checkout source can pause for a choice with `checkouts.approval(session, title, actions, review)`. Pass the session supplied to the source, the full text to review and a list of `{ id, label }` actions. Naive returns the chosen ID. Set `review` to `{ view = "my-tool", data = … }` with plain data. When the user opens the details, the client calls `checkouts.views["my-tool"](item, answer)`, which can show a dialog from `item.data` and call `answer(index)` with a one-based action index. A `review(answer)` function also works while Naive runs as a single process. Closing it without answering leaves the request available. A custom requests component can read `checkouts.pending(ctx.session)` and call its `open()` for details or `open(index)` to choose a visible action.
 
 `checkouts.worktree(command, opts)` supports any other program that creates a Git worktree for a branch. Naive then asks Git for the path.
@@ -646,7 +669,7 @@ naive.keymap.del("n", "<leader>n", { default = true })
 naive.keymap.set("n", "<leader>c", require("naive.pickers").new_session)
 ```
 
-The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) load before your config. Lua functions retain their local state across invocations. Migrate old command strings to `"<Cmd>projects.pick<CR>"` and `"<Cmd>sessions.new<CR>"`. In text modes, strings specify [key sequences](ui.md#text-mappings). For a custom action, pass a function directly. See [Lua pickers](ui.md#lua-pickers) for examples.
+The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) load before your config. Lua functions retain their local state across invocations. Replace the old `projects.pick` and `sessions.new` commands with callbacks `require("naive.pickers").projects` and `require("naive.pickers").new_session`. For `sessions.previous` and `sessions.next`, pass `require("naive.sessions").previous` and `require("naive.sessions").next` directly. In text modes, strings specify [key sequences](ui.md#text-mappings). For a custom action, pass a function directly. See [Lua pickers](ui.md#lua-pickers) for examples.
 
 The example above moves **New session** to `,c` in normal mode. The global shortcuts `<prefix>n` for a new session and `<prefix>c` for a shell tab stay in place. Omit the deletion to keep `,n` as an alias. The last binding for a command appears in shortcut hints. Setting an identical key in the same layer replaces it. A complete command runs immediately and shadows longer keys in that layer until removed.
 

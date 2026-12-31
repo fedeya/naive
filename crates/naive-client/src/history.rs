@@ -30,10 +30,15 @@ impl App {
         if s.host.is_some() {
             return Err("Sync is only available for local sessions".into());
         }
-        if s.busy() || s.queued() || s.loading_older || s.history == History::Loading {
+        if s.busy()
+            || s.queued()
+            || s.pagination.loading_older
+            || s.pagination.history == History::Loading
+        {
             return Err("Session is busy".into());
         }
         let conversation = s
+            .meta
             .conversation
             .as_ref()
             .filter(|c| !c.native_id.is_empty())
@@ -68,7 +73,8 @@ impl App {
         if s.busy()
             || s.queued()
             || !s.previous_conversations.is_empty()
-            || s.conversation
+            || s.meta
+                .conversation
                 .as_ref()
                 .is_none_or(|r| r.provider != self.backend(id))
             || self.catalog_for(id).offline.contains_key(self.backend(id))
@@ -147,7 +153,7 @@ impl App {
                 .view
                 .prefetching
                 .and_then(|id| self.projection.workspace.get(id))
-                .is_some_and(|s| s.history == History::Loading))
+                .is_some_and(|s| s.pagination.history == History::Loading))
         .then_some(id)
     }
 
@@ -167,7 +173,9 @@ impl App {
                         .iter()
                         .any(|&id| self.window_session(id).is_some_and(|s| s.id == key))
                     && self.projection.workspace.get(key).is_none_or(|s| {
-                        !s.busy() && !s.loading_older && s.history != History::Loading
+                        !s.busy()
+                            && !s.pagination.loading_older
+                            && s.pagination.history != History::Loading
                     })
             }) else {
                 break;

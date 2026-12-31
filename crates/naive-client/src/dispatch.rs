@@ -42,7 +42,7 @@ impl App {
                 height,
             } => self.panels.scroll(panel, step, height),
             Command::EditField(id) => {
-                if self.panels.get(id).is_some_and(|p| p.input.is_some()) {
+                if self.panels.get(id).is_some_and(|p| p.input().is_some()) {
                     self.focus_panel(id);
                     self.view.mode = Mode::Insert;
                 }
@@ -61,7 +61,7 @@ impl App {
                     && self
                         .panels
                         .get(panel)
-                        .and_then(|p| p.list.as_ref())
+                        .and_then(|p| p.list())
                         .is_some_and(|list| {
                             list.document == Some(range.generation)
                                 && list.wheel.unwrap_or_default() == 0
@@ -93,7 +93,7 @@ impl App {
                 if self
                     .panels
                     .get(panel)
-                    .and_then(|p| p.list.as_ref())
+                    .and_then(|p| p.list())
                     .is_none_or(|l| l.document.is_none())
                 {
                     self.panels.set_anchor(panel, None);
@@ -104,7 +104,7 @@ impl App {
                 if self
                     .panels
                     .get(panel)
-                    .and_then(|p| p.list.as_ref())
+                    .and_then(|p| p.list())
                     .is_none_or(|l| l.document.is_none())
                 {
                     self.panels.set_anchor(panel, None);
@@ -141,7 +141,7 @@ impl App {
                 limit,
             } => {
                 if self.current().is_some_and(|s| {
-                    s.id == session && s.history_revision == revision && !s.older_failed
+                    s.id == session && s.history_revision == revision && !s.pagination.older_failed
                 }) && self.can_read_history(session)
                     && let Some(action) = self.projection.workspace.load_older_page(session, limit)
                 {
@@ -174,7 +174,7 @@ impl App {
             } => {
                 if self.panel() == panel
                     && self.view.active == Some(session)
-                    && matches!(self.panels.get(panel).and_then(|p| p.input.as_ref()), Some(InputBuffer::Draft(bound)) if *bound == session)
+                    && matches!(self.panels.get(panel).and_then(|p| p.input()), Some(InputBuffer::Draft(bound)) if *bound == session)
                     && self.claim(session)
                 {
                     self.projection.workspace.set_draft(session, text);
@@ -255,7 +255,7 @@ impl App {
                     }
                     if self
                         .current()
-                        .is_some_and(|s| s.history == History::Loading)
+                        .is_some_and(|s| s.pagination.history == History::Loading)
                     {
                         self.view.notice = Some("Loading history · send again when ready".into());
                         return Effect::None;

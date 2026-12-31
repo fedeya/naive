@@ -1034,7 +1034,13 @@ exec /bin/sh -c "$4"
                                 let R::Welcome { capabilities, .. } = result.unwrap() else {
                                     panic!()
                                 };
-                                assert_eq!(capabilities, ["remote"]);
+                                assert_eq!(
+                                    capabilities,
+                                    naive_protocol::WorkspaceCapabilities {
+                                        remote: true,
+                                        ..Default::default()
+                                    }
+                                );
                             } else {
                                 assert!(result.unwrap_err().contains("Local workspace control"));
                             }
@@ -1687,7 +1693,7 @@ exec /bin/sh -c "$4"
         remote.send("\x03");
         wait_visible(&remote, &mut remote_grid, "NORMAL");
         remote.send(":scratch\r");
-        wait_visible(&remote, &mut remote_grid, "No proj…");
+        wait_visible(&remote, &mut remote_grid, "No project");
         wait_visible(&remote, &mut remote_grid, "INSERT");
         let scratch = |agent: &Agent| {
             fs::read_dir(agent.dir().join("data"))

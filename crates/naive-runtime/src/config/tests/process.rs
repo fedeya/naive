@@ -232,7 +232,7 @@ fn project_sources_can_be_replaced_from_lua() {
     assert_eq!(
         runtime
             .update(&mut app, exit(old[0].0, "/ghq", None))
-            .effect,
+            .single(),
         Effect::None
     );
     assert!(app.float().is_some());
@@ -404,7 +404,7 @@ fn update_waits_for_each_process_before_requesting_restart() {
         let [(id, spec)] = &jobs[..] else { panic!() };
         assert_eq!(spec.argv[1], step);
         assert_eq!(spec.cwd.as_deref(), Some(Path::new("/src")));
-        let effect = runtime.update(&mut app, exit(*id, output, None)).effect;
+        let effect = runtime.update(&mut app, exit(*id, output, None)).single();
         if step == "build" {
             assert_eq!(
                 effect,
@@ -419,8 +419,8 @@ fn update_waits_for_each_process_before_requesting_restart() {
     }
 }
 
-#[test]
-fn binary_output_can_be_decoded_and_shared_between_workspace_panes() {
+#[tokio::test]
+async fn binary_output_can_be_decoded_and_shared_between_workspace_panes() {
     use naive_ui::Workspace;
     let (mut runtime, mut app, key) = setup(
         r#"
@@ -460,13 +460,12 @@ fn binary_output_can_be_decoded_and_shared_between_workspace_panes() {
             }),
         ),
     );
-    for _ in 0..100 {
-        if runtime.next_timer().is_none() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        runtime.update(&mut app, Msg::Timer);
-    }
+    assert!(runtime.workers_pending());
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(5), runtime.worker_ready())
+        .await
+        .unwrap();
+    runtime.update(&mut app, msg);
+    assert!(!runtime.workers_pending());
     let panes = runtime.compose(&mut app, 40, 8);
     let lines = &panes[0].text().unwrap().lines;
     let list = &panes[1].document().unwrap().rows;
@@ -483,7 +482,7 @@ fn binary_output_can_be_decoded_and_shared_between_workspace_panes() {
 }
 
 #[test]
-fn draining_deferred_effects_preserves_future_lua_deadlines() {
+fn draining_host_effects_preserves_future_lua_deadlines() {
     use std::time::Instant;
 
     let mut rt = parse_config(
@@ -499,9 +498,12 @@ fn draining_deferred_effects_preserves_future_lua_deadlines() {
     let mut app = App::default();
     let deadline = rt.next_timer().unwrap();
     assert!(deadline > Instant::now());
-    rt.enqueue(Effect::Discover(7));
+    rt.emit(Effect::Discover(7));
     assert!(rt.next_timer().unwrap() <= Instant::now());
-    assert_eq!(rt.update(&mut app, Msg::Timer).effect, Effect::Discover(7));
+    assert_eq!(
+        rt.update(&mut app, Msg::Timer).single(),
+        Effect::Discover(7)
+    );
     assert!(!rt.lua.globals().get::<bool>("fired").unwrap());
     assert_eq!(rt.next_timer(), Some(deadline));
     rt.expire_next_timer();
@@ -568,7 +570,7 @@ fn a_quiet_callback_preserves_a_pending_layout_change() {
     assert!(rt.update(&mut app, Msg::Timer).redraw);
     assert!(!rt.update(&mut app, Msg::Timer).redraw);
     let panel = rt.compose(&mut app, 40, 8)[0].id;
-    let lines = app.panels.get(panel).unwrap().lines.as_ref().unwrap();
+    let lines = app.panels.get(panel).unwrap().lines().unwrap();
     assert_eq!(lines, &["after"]);
     assert_eq!(rt.lua.globals().get::<usize>("builds").unwrap(), builds + 1);
     assert!(!rt.update(&mut app, Msg::Timer).redraw);
@@ -593,4 +595,88 @@ fn deferred_dialog_actions_request_frames_automatically() {
     assert!(app.float().is_some());
     assert!(rt.update(&mut app, Msg::Timer).redraw);
     assert!(app.float().is_none());
+}
+
+#[tokio::test]
+async fn file_search_wakes_without_timers_and_drops_cancelled_waiters() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("needle.txt"), "").unwrap();
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+            local search = naive.fs.index(root)
+            local first = naive.task.spawn(function()
+                search("cancelled", 1)
+                stale = true
+            end)
+            first:cancel()
+            found = search("needle", 1)[1]
+        end)
+    "#,
+    );
+    runtime.lua.globals().set("root", dir.path()).unwrap();
+    let before = runtime.next_timer();
+    run(&mut runtime, &mut app, key);
+    assert_eq!(runtime.next_timer(), before);
+    assert!(runtime.workers_pending());
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(5), runtime.worker_ready())
+        .await
+        .unwrap();
+    runtime.update(&mut app, msg);
+    assert!(!runtime.workers_pending());
+    runtime
+        .lua
+        .load("assert(found == 'needle.txt' and not stale)")
+        .exec()
+        .unwrap();
+}
+
+#[test]
+fn conflicting_navigation_rejects_the_action_before_editing() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n","P",function()
+            naive.sessions.edit()
+            naive.sessions.focus(1)
+            naive.projects.scan(function() end)
+        end)
+    "#,
+    );
+    app.open("/work".into());
+    app.dispatch(Command::Normal);
+    let update = runtime.update(&mut app, Msg::Command(key));
+    assert!(update.effects.is_empty());
+    assert!(app.notice().unwrap().contains("Cannot focus a session"));
+    assert_eq!(app.mode(), Mode::Normal);
+}
+
+#[tokio::test]
+async fn pending_worker_keeps_a_temporary_file_index_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..256 {
+        std::fs::create_dir(dir.path().join(i.to_string())).unwrap();
+    }
+    std::fs::write(dir.path().join("needle.txt"), "").unwrap();
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+            found = naive.fs.index(root)("needle", 1)[1]
+        end)
+    "#,
+    );
+    runtime.lua.globals().set("root", dir.path()).unwrap();
+    run(&mut runtime, &mut app, key);
+    assert!(runtime.workers_pending());
+    runtime.lua.gc_collect().unwrap();
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(5), runtime.worker_ready())
+        .await
+        .unwrap();
+    runtime.update(&mut app, msg);
+    assert!(!runtime.workers_pending());
+    let found = runtime
+        .lua
+        .globals()
+        .get::<Option<String>>("found")
+        .unwrap();
+    assert_eq!(found.as_deref(), Some("needle.txt"), "{:?}", app.notice());
 }

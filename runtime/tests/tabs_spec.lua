@@ -77,15 +77,15 @@ t.describe("Terminal tabs", function()
     local original = app:panes(100, 24)
     app:terminal_tab()
     local shell = app:panes(100, 24)
-    t.eq({ x = 31, y = 1, width = 69, height = 1 }, shell[5].bounds)
+    t.eq({ x = 31, y = 1, width = 69, height = 1 }, shell[6].bounds)
     app:feed("<prefix>1")
     local agent = app:panes(100, 24)
-    t.eq(original[4].bounds, agent[4].bounds)
-    t.eq(shell[5].bounds, agent[5].bounds)
-    assert(agent[6].transcript)
-    t.eq(2, agent[6].bounds.y)
+    t.eq(original[5].bounds, agent[5].bounds)
+    t.eq(shell[6].bounds, agent[6].bounds)
+    assert(agent[7].transcript)
+    t.eq(2, agent[7].bounds.y)
     app:feed("<prefix>B")
-    t.eq(original[5].bounds, app:panes(100, 24)[5].bounds)
+    t.eq(original[6].bounds, app:panes(100, 24)[6].bounds)
   end)
 
   t.it("keeps the terminal focused when toggling the sessions sidebar", function(app)
@@ -94,10 +94,11 @@ t.describe("Terminal tabs", function()
     local panes = app:panes(100, 24)
     t.eq({ x = 0, y = 0, width = 27, height = 1 }, panes[1].bounds)
     t.eq({ x = 27, y = 0, width = 3, height = 1 }, panes[2].bounds)
-    t.eq({ x = 0, y = 1, width = 30, height = 22 }, panes[3].bounds)
-    t.eq({ x = 31, y = 0, width = 69, height = 1 }, panes[4].bounds)
-    t.eq({ x = 31, y = 1, width = 69, height = 22 }, panes[5].bounds)
-    assert(panes[5].focused)
+    t.eq({ x = 0, y = 1, width = 30, height = 1 }, panes[3].bounds)
+    t.eq({ x = 0, y = 2, width = 30, height = 21 }, panes[4].bounds)
+    t.eq({ x = 31, y = 0, width = 69, height = 1 }, panes[5].bounds)
+    t.eq({ x = 31, y = 1, width = 69, height = 22 }, panes[6].bounds)
+    assert(panes[6].focused)
     app:feed("<prefix>b")
     local wide = app:panes(100, 24)
     assert(wide[2].focused)
@@ -117,12 +118,12 @@ t.it("renders compact labels at the measured width and routes clicks by identity
   app:feed("<prefix>,")
   app:filter("東京開発")
   app:feed("<CR>")
-  local bar = app:panes(61, 12)[4].spans
+  local bar = app:panes(61, 12)[5].spans
   assert(bar)
   t.eq({ text = " 3: 東京… ", style = "tabs.active", clickable = true }, bar[3])
   t.eq("tabs.inactive", bar[1].style)
   app:feed("<prefix>1")
-  local wide = app:panes(100, 24)[4].spans
+  local wide = app:panes(100, 24)[5].spans
   assert(wide)
   t.eq("  1: Agent  ", wide[1].text)
   t.eq("  2: shell  ", wide[2].text)
@@ -158,14 +159,14 @@ t.it("lets a plugin show a keyed window from ordinary styled text", function(app
   app:open("/work")
   app:terminal_tab()
   local panes = app:panes(100, 24)
-  assert(panes[5].transcript and panes[1].spans)
+  assert(panes[6].transcript and panes[1].spans)
   t.eq("Shell", panes[1].spans[2].text)
   app:click_span("switcher", 2)
   local shell = app:panes(100, 24)
   assert(shell[2].focused and shell[1].spans)
   t.eq("Back", shell[1].spans[2].text)
   app:click_span("switcher", 2)
-  assert(app:panes(100, 24)[5].transcript)
+  assert(app:panes(100, 24)[6].transcript)
   stop()
 end)
 
@@ -204,4 +205,21 @@ t.it("composes plugin window and restart listeners without overwriting bundled h
   stop_open()
   stop_first()
   stop_second()
+end)
+
+t.it("keeps a single set of tab hooks when the provider reloads", function()
+  local hooks = {
+    naive.sessions.before_delete, naive.sessions.before_enter, naive.windows.before_split,
+    naive.windows.open_group, naive.windows.close_group, naive.terminals.toggle,
+  }
+  local counts = {}
+  for i, hook in ipairs(hooks) do counts[i] = #hook.listeners end
+  for _ = 1, 2 do
+    package.loaded["naive.tabpages"] = nil
+    local tabs = require("naive.tabpages").tabs
+    naive.ui.root(function() return naive.ui.text("Workspace") end, tabs.layout)
+    naive.sessions.before_enter:run { id = 42 }
+    assert(tabs.tree(42) and not naive.tabs.tree(42))
+    for i, hook in ipairs(hooks) do t.eq(counts[i], #hook.listeners) end
+  end
 end)

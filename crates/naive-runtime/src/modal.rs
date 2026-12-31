@@ -208,7 +208,26 @@ impl Grammar {
                 let key = edit
                     .get::<String>(1)?
                     .replace("<leader>", &leader.to_string());
+                let key = if mode == "n" && key.contains('<') && !key.starts_with("<prefix>") {
+                    naive_client::parse_keys(&key)
+                        .map_err(mlua::Error::runtime)?
+                        .concat()
+                } else {
+                    key
+                };
                 let default = edit.get::<bool>("default")?;
+                if default
+                    && mode == "n"
+                    && let mlua::Value::String(rhs) = edit.get::<mlua::Value>(2)?
+                    && let Some(command) = rhs
+                        .to_str()?
+                        .strip_prefix("<Cmd>")
+                        .and_then(|s| s.strip_suffix("<CR>"))
+                    && naive_client::Binding::named(command).is_ok()
+                {
+                    layers.remove(&(default, mode, key));
+                    continue;
+                }
                 let key = if key == "<CR>" && !default {
                     "\r".into()
                 } else if let Some(prefix) = key.strip_suffix("<Tab>")

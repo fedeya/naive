@@ -231,7 +231,7 @@ fn text_panel(
         frame.render_widget(block, area);
         inner
     };
-    let lines = panel.lines.as_deref().unwrap_or_default();
+    let lines = panel.lines().unwrap_or_default();
     let offset = panel
         .offset
         .min(lines.len().saturating_sub(usize::from(inner.height)));
@@ -732,12 +732,12 @@ pub(super) mod tests {
 
     /// The bundled workspace with every session in one project, so that the
     /// sidebar lists them all.
-    fn one_project() -> Runtime {
+    fn one_project() -> naive_runtime::config::Config {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("init.lua");
         let group = "local s = require('naive.sessions'); s.group = function() return 'work', 'work' end; s.older_limit = 30";
         std::fs::write(&file, group).unwrap();
-        Source::Explicit(file).load().unwrap().runtime
+        Source::Explicit(file).load().unwrap()
     }
 
     fn draw(
@@ -888,6 +888,14 @@ pub(super) mod tests {
     }
 
     fn frame_hits(app: &mut App, width: u16, runtime: &mut Runtime) -> Hits {
+        test_frame(app, width, runtime).0
+    }
+
+    fn test_frame(
+        app: &mut App,
+        width: u16,
+        runtime: &mut Runtime,
+    ) -> (Hits, Terminal<TestBackend>) {
         let mut terminal = Terminal::new(TestBackend::new(width, 16)).unwrap();
         let mut hits = Hits::default();
         terminal
@@ -895,7 +903,7 @@ pub(super) mod tests {
                 hits = draw(frame, app, Appearance::default(), runtime);
             })
             .unwrap();
-        hits
+        (hits, terminal)
     }
 
     fn press(app: &mut App, hits: &Hits, key: crossterm::event::KeyCode, modifiers: KeyModifiers) {
@@ -1115,6 +1123,7 @@ pub(super) mod tests {
     fn text_panels_have_independent_focus_mouse_and_scroll_targets() {
         use crossterm::event::KeyCode::Char;
         let mut app = App::default();
+        app.keymap = Source::Bundled.load().unwrap().keymap;
         app.open("/work".into());
         let text = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj";
         let first = app.panels.add_text("Notes", text);
@@ -1165,7 +1174,9 @@ pub(super) mod tests {
     fn control_navigation_browses_before_switching_and_preserves_drafts() {
         use crossterm::event::KeyCode::{Char, Enter};
         let mut app = App::default();
-        let mut runtime = one_project();
+        let config = one_project();
+        app.keymap = config.keymap;
+        let mut runtime = config.runtime;
         app.open("/a".into());
         let first = app.current().unwrap().id;
         app.open("/b".into());
@@ -1184,7 +1195,7 @@ pub(super) mod tests {
         let cursor = |app: &mut App, runtime: &mut Runtime| {
             let hits = frame_hits(app, 100, runtime);
             let panel = app.panel();
-            let selected = app.panels.get(panel)?.list.as_ref()?.cursor.clone();
+            let selected = app.panels.get(panel)?.list()?.cursor.clone();
             let click = Command::Activate(panel, selected);
             let (area, _) = hits.targets.iter().find(|(_, cmd)| *cmd == click)?;
             let row = hits.documents.iter().find(|(_, rect, _)| rect == area)?;
@@ -1290,19 +1301,29 @@ pub(super) mod tests {
     #[test]
     fn scrolling_a_list_from_the_prompt_preserves_focus_and_clicks_the_visible_row() {
         use naive_client::Msg;
+        let pointer = Position::new(2, 2);
         let mut app = App::default();
         for i in 0..20 {
             app.open(format!("/project-{i}").into());
         }
+        let target = app.sessions()[7].id;
+        app.set_title(target, "Scroll target".into());
         app.dispatch(Command::Focus(app.sessions()[0].id));
         app.dispatch(Command::Insert);
-        let mut runtime = one_project();
-        let mut hits = frame_hits(&mut app, 100, &mut runtime);
+        let mut runtime = one_project().runtime;
+        let under_pointer = |terminal: &Terminal<TestBackend>| {
+            let buffer = terminal.backend().buffer();
+            (0..30)
+                .map(|x| buffer[(x, pointer.y)].symbol())
+                .collect::<String>()
+        };
+        let (hits, before) = test_frame(&mut app, 100, &mut runtime);
+        assert_eq!(under_pointer(&before).trim(), "Project root");
         let mouse = |app: &mut App, runtime: &mut Runtime, hits: &Hits, kind| {
             let event = Event::Mouse(MouseEvent {
                 kind,
-                column: 2,
-                row: 2,
+                column: pointer.x,
+                row: pointer.y,
                 modifiers: KeyModifiers::NONE,
             });
             let cmd = input::command(app, hits, &mut Default::default(), &event).unwrap();
@@ -1310,8 +1331,8 @@ pub(super) mod tests {
         };
         let wheel = Event::Mouse(MouseEvent {
             kind: MouseEventKind::ScrollUp,
-            column: 2,
-            row: 2,
+            column: pointer.x,
+            row: pointer.y,
             modifiers: KeyModifiers::NONE,
         });
         assert!(matches!(
@@ -1319,7 +1340,8 @@ pub(super) mod tests {
             Command::ScrollList(_, -9)
         ));
         mouse(&mut app, &mut runtime, &hits, MouseEventKind::ScrollUp);
-        hits = frame_hits(&mut app, 100, &mut runtime);
+        let (hits, after) = test_frame(&mut app, 100, &mut runtime);
+        assert!(under_pointer(&after).contains("Scroll target"));
         assert_eq!(app.panel(), app.panels.prompt());
         assert_eq!(app.mode(), Mode::Insert);
         mouse(
@@ -1328,7 +1350,7 @@ pub(super) mod tests {
             &hits,
             MouseEventKind::Down(MouseButton::Left),
         );
-        assert_eq!(app.current().unwrap().id.index(), 15);
+        assert_eq!(app.current().unwrap().id, target);
     }
 
     #[test]
@@ -1362,14 +1384,17 @@ pub(super) mod tests {
         let prefix = input::command(&app, &hits, &mut Default::default(), &ctrl_r).unwrap();
         let update = runtime.update(&mut app, Msg::Command(prefix));
         assert!(update.persist);
-        assert_eq!(update.effect, Effect::None);
+        assert!(update.effects.is_empty());
         assert_eq!(app.current().unwrap().draft, "Review: café");
         assert!(app.current().unwrap().turns.is_empty());
         let hits = frame_hits(&mut app, 100, &mut runtime);
         let enter = Event::Key(KeyEvent::from(Enter));
         let send = input::command(&app, &hits, &mut Default::default(), &enter).unwrap();
-        let Effect::Agent(Action::Submit(submission)) =
-            runtime.update(&mut app, Msg::Command(send)).effect
+        let [Effect::Agent(Action::Submit(submission))]: [Effect; 1] = runtime
+            .update(&mut app, Msg::Command(send))
+            .effects
+            .try_into()
+            .unwrap()
         else {
             panic!("expected the Lua callback to submit the revised text")
         };
@@ -1424,7 +1449,10 @@ pub(super) mod tests {
                 });
             if let Some(command) = command {
                 let update = config.runtime.update(app, Msg::Command(command));
-                assert!(matches!(update.effect, Effect::None | Effect::Connect(..)));
+                assert!(matches!(
+                    update.effects.as_slice(),
+                    [] | [Effect::Connect(..)]
+                ));
             }
             hits.panels.clone()
         };
@@ -1456,6 +1484,7 @@ pub(super) mod tests {
     fn hidden_panels_and_picker_keep_navigation_inside_the_visible_layout() {
         use crossterm::event::KeyCode::Char;
         let mut app = App::default();
+        app.keymap = Source::Bundled.load().unwrap().keymap;
         app.open("/a".into());
         app.dispatch(Command::Insert);
         let mut runtime = bundled();
@@ -1506,11 +1535,19 @@ pub(super) mod tests {
             native_id: "thread".into(),
         });
         let (mut app, _) = App::restore(state);
-        assert_eq!(app.sessions()[0].history, naive_client::History::Unloaded);
+        assert_eq!(
+            app.sessions()[0].pagination.history,
+            naive_client::History::Unloaded
+        );
         let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
         terminal
             .draw(|frame| {
-                draw(frame, &mut app, Appearance::default(), &mut one_project());
+                draw(
+                    frame,
+                    &mut app,
+                    Appearance::default(),
+                    &mut one_project().runtime,
+                );
             })
             .unwrap();
         let text: String = terminal

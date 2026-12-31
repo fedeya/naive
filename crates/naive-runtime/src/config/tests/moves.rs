@@ -292,6 +292,7 @@ fn before_submit_resume_false_starts_a_fresh_thread() {
     assert_eq!(team.settle(), []);
     assert!(
         team.app.sessions()[team.lead.index()]
+            .meta
             .conversation
             .is_some()
     );

@@ -142,6 +142,35 @@ case("a list can take the focus or ignore clicks", function(app)
   assert(at(app) == "a")
 end)
 
+case("subtitles share the item, stay out of copies and follow the cursor", function(app)
+  app:lua([[
+    for i = 1, 4 do table.insert(jobs, 2, job("extra" .. i, "More")) end
+    for _, job in ipairs(jobs) do job.subtitle = { ui.span("Build", "muted") } end
+    ui.redraw()
+  ]])
+  app:feed("Gyy")
+  assert(at(app) == "c" and app:screen():find("Last[^\n]*\nBuild +Last"), app:screen())
+  app:lua("assert(naive.registers.get().text == 'Last')")
+  app:feed("k")
+  assert(at(app) == "b")
+  app:lua("jobs[6].subtitle = nil; ui.redraw()")
+  assert(app:screen():find("Other +Other"), app:screen())
+  assert(at(app) == "b")
+end)
+
+case("subtitle indentation sets its own width without moving the title", function(app)
+  app:lua([[
+    jobs = { { id = "task", prefix = { ui.span("    ↳ ! ") }, text = { ui.span("Build") },
+      subtitle = { ui.span("Release branch") }, subtitle_indent = 2, right = { ui.span("#42") } } }
+    ui.root(function()
+      return ui.row { ui.row { width = 16, view:document(jobs, { key = "jobs" }) }, ui.scroll { key = "notes", text = "" } }
+    end)
+  ]])
+  assert(app:screen():find("    ↳ ! Build[^\n]*\n  Release … #42"), app:screen())
+  app:lua("jobs[1].subtitle_indent = nil; ui.redraw()")
+  assert(app:screen():find("    ↳ ! Build[^\n]*\n        Releas…"), app:screen())
+end)
+
 case("a narrow list keeps one line and the marks of every row", function(app)
   app:lua([[
     local function row(id, depth, text, trail)

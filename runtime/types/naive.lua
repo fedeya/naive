@@ -4,7 +4,7 @@
 ---@alias Naive.Status "preparing"|"new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
 ---@alias Naive.Split "right"|"down"
 ---@alias Naive.SessionId integer One-based UI session ID.
----@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"panels.left"|"panels.down"|"panels.up"|"panels.right"
+---@alias Naive.Command "terminal.toggle"|"normal"|"sessions.alternate"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"panels.left"|"panels.down"|"panels.up"|"panels.right"
 ---@alias Naive.Mapping function|string
 ---Chooses the action for a key before the program receives it. Return nil to pass the key through.
 ---@alias Naive.KeyExpression fun(): Naive.Mapping?
@@ -12,7 +12,7 @@
 ---@class Naive.Settings
 ---@field mcp? boolean Expose Naive tools to agent sessions.
 ---@field statusline_icons? boolean Use Nerd Font glyphs for Git and section edges.
----@field statusline_git? boolean Show the Git branch and unstaged line counts.
+---@field statusline_git? boolean Show Git branches in the sidebar and the branch and unstaged line counts in the status line.
 ---@field sounds? boolean Play sounds for agent requests and successful turns.
 ---@field schedules? boolean Run schedules, such as the prompts that agents schedule.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
@@ -235,6 +235,8 @@
 ---@class Naive.Sessions
 ---@field events Naive.SessionEvents
 ---@field before_submit Naive.Hook<Naive.SubmitEvent>
+---@field set_checkout fun(provider: {prepare: fun(id: Naive.SessionId, path: string), created?: fun(id: Naive.SessionId, terminal: boolean), on_submit?: fun(id: Naive.SessionId)}): fun()
+---@field set_pickers fun(provider: {projects: fun(), new_session: fun()}): fun()
 ---@field before_prepare Naive.Hook<Naive.PrepareEvent>
 ---@field before_backend_change Naive.Hook<Naive.BackendChange>
 ---@field before_enter Naive.Hook<Naive.SessionEnterEvent>
@@ -329,7 +331,7 @@
 
 ---@class Naive.Tabs
 ---@field tree fun(id?: integer): Naive.PaneTree?
----@field bundled fun(): boolean
+---@field layout Naive.LayoutProvider
 ---@field install fun(root: Naive.Root, tab: function)
 ---@field restore fun(id: integer, tree: Naive.PaneTree): Naive.PaneTree
 ---@field render fun(ctx: Naive.Context, render?: Naive.WindowRenderer, bar?: Naive.Node|false): Naive.Responsive
@@ -423,6 +425,8 @@
 ---@field deferred? integer Number of consecutive unloaded pages represented by this item.
 ---@field gap? integer Empty display rows above the item.
 ---@field padding_top? integer Decorated rows before the first line.
+---@field virt_lines? Naive.Span[][] Decorative rows inside the padding, below the item by default.
+---@field virt_lines_above? boolean Place virtual lines before the first display row.
 ---@field padding_bottom? integer Decorated rows after the last line.
 ---@field line_count? integer Number of logical lines in a prepared item.
 ---@field expanded? Naive.Span[] Open header replacing the closed header and its preview lines.
@@ -620,6 +624,7 @@
 ---@field focused boolean
 ---@field visible boolean
 ---@field group string
+---@field tab_group? string Named tab group in the active layout.
 ---@field independent boolean Whether the group has its own tab in the default layout.
 ---@field uri string
 ---@field state table Local state for this window.
@@ -680,9 +685,31 @@
 ---@field focus fun(direction: Naive.Direction): boolean Move to the closest panel, before other changes in the same action. Returns false and stays without one.
 ---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
 
+---@class Naive.LayoutView
+---@field key? string Required when tracking or encoding the view.
+---@field resource Naive.WindowResource
+---@field initial? table
+---@field primary? Naive.Document
+
+---@alias Naive.DecodeView fun(token: table): Naive.LayoutView?, (fun(id: integer))?
+
+---@class Naive.LayoutProvider
+---@field name? string Stable identifier for restart.
+---@field open? fun(resource: Naive.WindowResource, opts: Naive.OpenWindow, primary?: Naive.Document): boolean
+---@field close? fun(win: Naive.Window): boolean
+---@field place? fun(win: Naive.Window, mode: "right"|"down"|"tab"|"float"|"maximized"): boolean?
+---@field action? fun(action: "swap"|"zoom", moving?: Naive.Direction): boolean
+---@field reveal? fun(win: Naive.Window)
+---@field decorate? fun(win: Naive.Window|Naive.WindowLeaf)
+---@field destination? fun(resource: Naive.WindowResource): string?
+---@field compose? Naive.Root
+---@field save? fun(session: Naive.Session, encode: fun(view: Naive.LayoutView): table): table?
+---@field restore? fun(session: Naive.Session, data: table, decode: Naive.DecodeView)
+
 ---@class Naive.Windows
----@field track fun(spec: {key: string, resource: Naive.WindowResource}, validate?: fun(resource: Naive.WindowResource))
----@field untrack fun(spec: {key: string, resource: Naive.WindowResource})
+---@field reading fun(win: Naive.Window, height?: integer)
+---@field track fun(spec: Naive.LayoutView, validate?: fun(resource: Naive.WindowResource))
+---@field untrack fun(spec: Naive.LayoutView)
 ---@field opened Naive.Topic<{ session: integer, key: string, startup: boolean }>
 ---@field closed Naive.Topic<{ session: integer, key: string }>
 ---@field open fun(resource: Naive.WindowResource|Naive.Document, opts?: Naive.OpenWindow)

@@ -14,7 +14,7 @@ local M = {}
 local resources, windows = naive.resources, naive.windows
 local diff_kind = {}
 local models = setmetatable({}, { __mode = "k" })
-local function find_diff(include_context)
+local function find_diff(destination)
   local visible, hidden
   for _, win in ipairs(windows.list()) do
     if win.state and win.state.kind == diff_kind then
@@ -23,12 +23,8 @@ local function find_diff(include_context)
           return win.state
         end
         visible = visible or win.state
-      elseif include_context then
-        local tree = naive.tabs.tree()
-        local parent = tree and tree:parent(win.group)
-        if parent and parent.name == "context" then
-          hidden = hidden or win.state
-        end
+      elseif destination and win.tab_group == destination then
+        hidden = hidden or win.state
       end
     end
   end
@@ -38,7 +34,7 @@ end
 ---Return the focused or first visible local diff view.
 ---@return table?
 function M.current()
-  return find_diff(false)
+  return find_diff()
 end
 
 ---Compose all open inline comments into the session's draft without sending.
@@ -351,7 +347,38 @@ end
 ---Open the classic terminal `git diff` pager on the right.
 ---@param base? string
 function M.pager(base)
-  require("naive.windows").diff_pager(base)
+  local diff = [[
+    empty="No unstaged changes."
+    if [ "$#" -gt 0 ]; then
+      empty="No changes since the common ancestor with $1."
+      set -- --merge-base --end-of-options "$1" --
+    fi
+
+    message=$({ git rev-parse --show-toplevel >/dev/null && git diff --quiet "$@"; } 2>&1)
+    status=$?
+    if [ "$status" -ne 1 ]; then
+      if [ "$status" -eq 0 ]; then message=$empty; fi
+      printf '%s\n' "$message" | less -R -+F
+      exit
+    fi
+
+    # Keep short diffs open even when Git or delta would quit after one screen.
+    export LESS="${LESS:-RX} -+F"
+    export DELTA_PAGER="${DELTA_PAGER:-${PAGER:-less -R -+F}}"
+
+    # Only supply our own viewer when Git would print and close the split.
+    pager=$(git config --type=bool-or-str --get pager.diff)
+    case "$pager" in
+      ""|true) pager=$(git var GIT_PAGER) ;;
+      false) pager=cat ;;
+      *) pager=${GIT_PAGER-$pager} ;;
+    esac
+    case "$pager" in
+      ""|cat) git diff --color=always "$@" | less -R -+F ;;
+      *) exec git diff "$@" ;;
+    esac
+  ]]
+  naive.terminals.open({ command = { "sh", "-c", diff, "diff", base }, split = "right" })
 end
 
 ---Open the native local diff viewer for unstaged, `--staged`, or `base` changes.
@@ -365,11 +392,12 @@ function M.open(base, opts)
     return naive.notify("Open a session before viewing a git diff")
   end
   opts = opts or {}
+  local resource = resources.get_or_create { uri = state.build_uri(base) }
   local previous
   if not opts.tab and not opts.split then
-    previous = find_diff(true)
+    local owner = ui.layout_owner
+    previous = find_diff(owner and owner.destination and owner.destination(resource))
   end
-  local resource = resources.get_or_create { uri = state.build_uri(base) }
   windows.open(resource, {
     split = not opts.tab and opts.split or nil,
     tab = opts.tab or nil,

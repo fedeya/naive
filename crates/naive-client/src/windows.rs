@@ -75,6 +75,7 @@ struct Tabpage {
 }
 
 mod groups;
+pub use groups::ResourceError;
 
 impl Bounds {
     pub fn overlay(self) -> Self {

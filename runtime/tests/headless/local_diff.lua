@@ -443,3 +443,24 @@ plain:lua([[
   assert(win.uri == "diff://unstaged" and not tree:group("context"))
   assert(tree:parent(win.group).kind == "split")
 ]])
+
+local routed = naive.headless.new()
+routed:open("/work/routed")
+routed:lua([[
+  naive.display.register(function(request)
+    if request.uri:match("^diff://") or request.uri == "review://notes" then
+      return { group = "review", direction = "right" }
+    end
+  end)
+  naive.windows.open(naive.resources.get_or_create {
+    uri = "review://notes", render = function() return naive.ui.text("Review notes") end,
+  })
+]])
+routed:feed("<Esc>:diff<CR>")
+routed:lua([[original = naive.windows.current().id]])
+routed:feed("gt:diff --staged<CR>")
+routed:lua([[
+  local win = naive.windows.current()
+  assert(win.id == original and win.uri == "diff://staged" and win.tab_group == "review")
+  assert(#naive.tabs.tree():group("review").children == 2)
+]])

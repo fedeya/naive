@@ -29,7 +29,7 @@ fn resolve(runtime: &mut Runtime, app: &mut App, effect: Effect) -> Effect {
     let Effect::Open(id, path) = effect else {
         panic!("{effect:?}")
     };
-    runtime.update(app, Msg::Resolved(id, Ok(path))).effect
+    runtime.update(app, Msg::Resolved(id, Ok(path))).single()
 }
 
 fn step(app: &App) -> &str {
@@ -80,7 +80,7 @@ fn finish(
     };
     runtime
         .update(app, Msg::Process(id, ProcessEvent::Exited(result)))
-        .effect
+        .single()
 }
 
 fn listed(path: &str) -> String {
@@ -289,7 +289,7 @@ fn a_directory_without_a_commit_is_used_as_it_is() {
     assert_eq!(submission.text, "fix");
     let session = app.current().unwrap();
     assert_eq!(session.directory, Path::new("/work/app"));
-    assert_eq!((&session.project, &session.setup), (&None, &None));
+    assert_eq!((&session.meta.project, &session.setup), (&None, &None));
     assert_eq!(session.draft, "fix more");
 }
 
