@@ -123,11 +123,14 @@ impl Vim {
         }
         if let Event::Key(k) = event
             && k.kind != KeyEventKind::Release
-            && ((!insert
-                && k.code == KeyCode::Tab
+            && ((k.code == KeyCode::Tab
                 && k.modifiers.is_empty()
-                && !self.busy()
-                && app.keymap.has_control('i'))
+                && ((!insert && !self.busy() && app.keymap.has_control('i'))
+                    || (insert
+                        && (hits
+                            .controls
+                            .contains(&(app.panel(), naive_client::InputAction::Control('\t')))
+                            || app.keymap.insert_control('i').is_some()))))
                 || crate::input::control_char(*k).is_some_and(|c| {
                     (insert
                         && hits

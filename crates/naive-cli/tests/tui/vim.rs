@@ -481,3 +481,43 @@ fn control_chord_sequences_work_from_normal_draft_and_leave_insert_ctrl_w_intact
         Some(Command::Callback(1))
     );
 }
+
+#[test]
+fn insert_ctrl_i_mapping_yields_from_vim_for_tab_and_ctrl_i() {
+    let mut editor = Editor::new();
+    editor
+        .app
+        .keymap
+        .set_insert(
+            "<C-i>",
+            Some(naive_client::InsertAction::Run(
+                naive_client::Binding::Callback(42),
+            )),
+        )
+        .unwrap();
+    let dispatch = |editor: &mut Editor, event: Event| {
+        editor.vim.sync(&editor.app.current().unwrap().draft);
+        if editor.pending.prefix().is_empty()
+            && let Some(edit) = editor.vim.handle(&mut editor.app, &editor.hits, &event)
+        {
+            if let Edit::Changed(cmd) = edit {
+                editor.app.dispatch(cmd);
+            }
+            return None;
+        }
+        input::command(&editor.app, &editor.hits, &mut editor.pending, &event)
+    };
+    editor.keys("hi");
+    assert_eq!(
+        dispatch(&mut editor, Event::Key(KeyEvent::from(KeyCode::Tab))),
+        Some(Command::Callback(42))
+    );
+    assert_eq!(
+        dispatch(
+            &mut editor,
+            Event::Key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::CONTROL))
+        ),
+        Some(Command::Callback(42))
+    );
+    assert_eq!(editor.text(), "hi");
+}

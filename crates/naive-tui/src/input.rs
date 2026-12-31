@@ -414,6 +414,21 @@ fn key_command(
             }
         }
     }
+    if app.mode() == Mode::Insert && key.code == Tab && key.modifiers.is_empty() {
+        if hits
+            .controls
+            .contains(&(app.panel(), InputAction::Control('\t')))
+        {
+            return Some(Command::Input(app.panel(), InputAction::Control('\t')));
+        }
+        if let Some(action) = app.keymap.insert_control('i') {
+            pending.clear();
+            return match action {
+                naive_client::InsertAction::Escape => Some(Command::Normal),
+                naive_client::InsertAction::Run(b) => binding(b),
+            };
+        }
+    }
     if app.mode() == Mode::Normal
         && let Char(ch) = key.code
         && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
@@ -761,5 +776,37 @@ mod tests {
         assert_eq!(escape(&app), Some(clear));
         app.dispatch(Command::Insert);
         assert_eq!(escape(&app), Some(Command::Normal));
+    }
+
+    #[test]
+    fn insert_ctrl_i_accepts_tab_alias_after_input_controls() {
+        let mut app = App::default();
+        app.open("/app".into());
+        app.dispatch(Command::Insert);
+        app.keymap
+            .set_insert(
+                "<C-i>",
+                Some(naive_client::InsertAction::Run(Binding::Callback(7))),
+            )
+            .unwrap();
+        let tab = Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        let ctrl_i = Event::Key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::CONTROL));
+        let mut pending = PendingKeys::default();
+        assert_eq!(
+            command(&app, &Hits::default(), &mut pending, &tab),
+            Some(Command::Callback(7))
+        );
+        assert_eq!(
+            command(&app, &Hits::default(), &mut pending, &ctrl_i),
+            Some(Command::Callback(7))
+        );
+        let hits = Hits {
+            controls: vec![(app.panel(), InputAction::Control('\t'))],
+            ..Hits::default()
+        };
+        assert_eq!(
+            command(&app, &hits, &mut pending, &tab),
+            Some(Command::Input(app.panel(), InputAction::Control('\t')))
+        );
     }
 }
