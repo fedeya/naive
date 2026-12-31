@@ -208,17 +208,26 @@ pub(crate) fn thumbnail_graphic(source: &Table) -> Result<Option<naive_ui::Graph
     let graphic = match source.get("graphic")? {
         Value::String(key) => {
             let key = key.to_string_lossy();
-            naive_media::graphic(&key).map(|data| (key, data))
+            naive_media::graphic(&key).map(|data| (key, None, data))
         }
         Value::UserData(data) => data.borrow::<naive_media::OriginalImage>()?.get(),
         _ => None,
     };
-    Ok(graphic.map(|(key, data)| png(key, data)))
+    Ok(graphic.map(|(key, group, data)| png_grouped(key, group, data)))
 }
 
 pub(super) fn png(key: String, data: naive_media::Graphic) -> naive_ui::Graphic {
+    png_grouped(key, None, data)
+}
+
+fn png_grouped(
+    key: String,
+    group: Option<std::sync::Arc<str>>,
+    data: naive_media::Graphic,
+) -> naive_ui::Graphic {
     naive_ui::Graphic {
         key,
+        group,
         width: data.width,
         height: data.height,
         pixels: naive_ui::Pixels::Png,

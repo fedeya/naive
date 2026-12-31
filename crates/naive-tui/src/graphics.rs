@@ -2,7 +2,7 @@
 //! from a worker or from the image store of an embedded terminal. A child PTY
 //! cannot supply terminal commands here.
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     io::{self, Write},
     sync::Arc,
 };
@@ -535,11 +535,13 @@ fn ceil(length: i64, by: i64) -> i64 {
 
 const RECENT_IMAGES: usize = 4;
 const MAX_CACHED_PIXELS: u64 = (6 << 20) / 4;
+const ANIMATION_PIXEL_BUDGET: u64 = 64 << 20;
 
 #[derive(Default)]
 pub(crate) struct Graphics {
     cell: Option<(u16, u16)>,
     next: u32,
+    clock: u64,
     active: BTreeMap<String, Upload>,
     recent: VecDeque<(String, u32)>,
 }
@@ -547,8 +549,29 @@ pub(crate) struct Graphics {
 struct Upload {
     id: u32,
     bytes: usize,
+    decoded: u64,
     places: Vec<Placement>,
     reusable: bool,
+    group: Option<Arc<str>>,
+    used: u64,
+}
+
+fn upload_group(image: &Graphic, fit: Fit) -> Option<Arc<str>> {
+    let group = image.group.as_ref()?;
+    Some(match fit {
+        Fit::Raster(w, h) => format!("raster:{w}x{h}:{group}").into(),
+        _ => Arc::clone(group),
+    })
+}
+
+fn decoded_bytes(image: &Graphic, fit: Fit) -> u64 {
+    let (width, height) = match fit {
+        Fit::Raster(w, h) => (w, h),
+        _ => (image.width, image.height),
+    };
+    u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(4)
 }
 
 pub(crate) fn resolve(
@@ -714,24 +737,45 @@ impl Graphics {
             .cell
             .map(|cell| placements(strips, buffer, cell))
             .unwrap_or_default();
+        self.clock = self.clock.wrapping_add(1);
+        let mut active_groups = HashSet::new();
+        let mut pixel_remaining = ANIMATION_PIXEL_BUDGET;
+        for (strip, _, places) in wanted.values() {
+            if let Some(place) = places.first()
+                && let Some(group) = upload_group(&strip.image, place.fit)
+            {
+                active_groups.insert(group);
+                pixel_remaining =
+                    pixel_remaining.saturating_sub(decoded_bytes(&strip.image, place.fit));
+            }
+        }
         let mut old = std::mem::take(&mut self.active);
         if let Some(cell) = self.cell {
             for strip in covered {
-                if let Some((key, _, _)) = strip.upload(buffer.area, cell)
-                    && !wanted.contains_key(&key)
-                    && let Some(mut upload) = old.remove(&key)
-                {
-                    if upload.bytes > remaining {
-                        write!(out, "\x1b_Ga=d,d=I,i={},q=2\x1b\\", upload.id)?;
-                        continue;
+                if let Some((key, _, place)) = strip.upload(buffer.area, cell) {
+                    if let Some(group) = upload_group(&strip.image, place.fit) {
+                        active_groups.insert(group);
                     }
-                    remaining -= upload.bytes;
-                    if !upload.places.is_empty() {
-                        write!(out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", upload.id)?;
-                        upload.places.clear();
+                    if !wanted.contains_key(&key)
+                        && let Some(mut upload) = old.remove(&key)
+                    {
+                        if upload.bytes > remaining
+                            || (upload.group.is_some() && upload.decoded > pixel_remaining)
+                        {
+                            write!(out, "\x1b_Ga=d,d=I,i={},q=2\x1b\\", upload.id)?;
+                            continue;
+                        }
+                        remaining -= upload.bytes;
+                        if upload.group.is_some() {
+                            pixel_remaining -= upload.decoded;
+                        }
+                        if !upload.places.is_empty() {
+                            write!(out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", upload.id)?;
+                            upload.places.clear();
+                        }
+                        upload.reusable = false;
+                        self.active.insert(key, upload);
                     }
-                    upload.reusable = false;
-                    self.active.insert(key, upload);
                 }
             }
         }
@@ -746,7 +790,10 @@ impl Graphics {
         }
         for (key, (strip, bytes, places)) in wanted {
             let image = &strip.image;
-            let reusable = matches!(strip.layout, Layout::Inline { .. })
+            let group = upload_group(image, places[0].fit);
+            let decoded = decoded_bytes(image, places[0].fit);
+            let reusable = group.is_none()
+                && matches!(strip.layout, Layout::Inline { .. })
                 && u64::from(image.width) * u64::from(image.height) <= MAX_CACHED_PIXELS;
             let id = if let Some(previous) = old.remove(&key) {
                 let id = previous.id;
@@ -754,7 +801,10 @@ impl Graphics {
                     self.active.insert(
                         key,
                         Upload {
+                            decoded,
                             reusable,
+                            group,
+                            used: self.clock,
                             ..previous
                         },
                     );
@@ -823,18 +873,46 @@ impl Graphics {
                 Upload {
                     id,
                     bytes,
+                    decoded,
                     places,
                     reusable,
+                    group,
+                    used: self.clock,
                 },
             );
         }
+        let mut retained = Vec::new();
         for (key, upload) in old {
-            let id = upload.id;
-            if upload.reusable {
-                write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
-                self.recent.push_back((key, id));
+            if !resized
+                && self.cell.is_some()
+                && upload
+                    .group
+                    .as_ref()
+                    .is_some_and(|group| active_groups.contains(group))
+            {
+                retained.push((key, upload));
             } else {
-                write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
+                let id = upload.id;
+                if upload.reusable {
+                    write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
+                    self.recent.push_back((key, id));
+                } else {
+                    write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
+                }
+            }
+        }
+        retained.sort_unstable_by_key(|a| std::cmp::Reverse(a.1.used));
+        for (key, mut upload) in retained {
+            if upload.bytes <= remaining && upload.decoded <= pixel_remaining {
+                remaining -= upload.bytes;
+                pixel_remaining -= upload.decoded;
+                if !upload.places.is_empty() {
+                    write!(out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", upload.id)?;
+                    upload.places.clear();
+                }
+                self.active.insert(key, upload);
+            } else {
+                write!(out, "\x1b_Ga=d,d=I,i={},q=2\x1b\\", upload.id)?;
             }
         }
         while self.recent.len() > RECENT_IMAGES
@@ -986,6 +1064,7 @@ mod tests {
         let row = |key: &str, data: &str| Strip {
             image: Arc::new(Graphic {
                 key: key.into(),
+                group: None,
                 width: 1,
                 height: 1,
                 pixels: Pixels::Rgb,
@@ -1035,7 +1114,7 @@ mod tests {
         let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
         let mut strip = Strip {
             image: Arc::new(Graphic {
-                key:"sample".into(), width:1,height:2, pixels: Pixels::Png,
+                key:"sample".into(), group: None, width:1,height:2, pixels: Pixels::Png,
                 data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==".into(),
             }),
             area: Rect::new(5,2,8,8), layout: Layout::Inline { first:0, total:8, cell: (1, 2) },
@@ -1081,6 +1160,7 @@ mod tests {
         for n in 2..=5 {
             strip.image = Arc::new(Graphic {
                 key: n.to_string(),
+                group: None,
                 width: 1,
                 height: 2,
                 pixels: Pixels::Png,
@@ -1103,6 +1183,7 @@ mod tests {
     fn centered_image_accounts_for_each_clients_cell_aspect() {
         let image = Arc::new(Graphic {
             key: "sample".into(),
+            group: None,
             width: 400,
             height: 400,
             pixels: Pixels::Png,
@@ -1201,6 +1282,7 @@ mod tests {
             let samples = Arc::new(Thumbnail::new(rgba.as_bytes(), side, side).unwrap());
             let image = Arc::new(Graphic {
                 key: "icon".into(),
+                group: None,
                 width: side,
                 height: side,
                 pixels: Pixels::Rgba,
@@ -1290,6 +1372,7 @@ mod tests {
         let graphic = |width, height| {
             Arc::new(Graphic {
                 key: "sample".into(),
+                group: None,
                 width,
                 height,
                 pixels: Pixels::Png,
@@ -1344,6 +1427,7 @@ mod tests {
         let strip = Strip {
             image: Arc::new(Graphic {
                 key: "sample".into(),
+                group: None,
                 width: 160,
                 height: 100,
                 pixels: Pixels::Png,
@@ -1372,5 +1456,173 @@ mod tests {
             "A".repeat(4096)
         )));
         assert!(data.contains("y=40,w=80,h=40,c=8,r=2"));
+    }
+
+    #[test]
+    fn grouped_animation_frames_stay_uploaded_while_active_and_free_when_hidden() {
+        let mut term = Terminal::new(TerminalOptions::default()).unwrap();
+        term.resize(80, 24, 8, 16).unwrap();
+        term.set_kitty_image_storage_limit(4 << 20).unwrap();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
+        let group: Arc<str> = "anim:demo".into();
+        let frame = |index: usize, pixel: [u8; 4]| Strip {
+            image: Arc::new(Graphic {
+                key: format!("demo:f{index}"),
+                group: Some(Arc::clone(&group)),
+                width: 1,
+                height: 1,
+                pixels: Pixels::Rgba,
+                data: STANDARD.encode(pixel).into(),
+            }),
+            area: Rect::new(2, 2, 4, 2),
+            layout: Layout::Inline {
+                first: 0,
+                total: 2,
+                cell: (8, 16),
+            },
+        };
+        let frames = [
+            frame(0, [255, 0, 0, 255]),
+            frame(1, [0, 255, 0, 255]),
+            frame(2, [0, 0, 255, 255]),
+        ];
+        let mut graphics = Graphics::new(Some((8, 16)));
+        let mut state = RenderState::new().unwrap();
+        let mut images = ImageIterator::new().unwrap();
+
+        for (i, strip) in frames.iter().enumerate() {
+            let mut out = Vec::new();
+            graphics
+                .paint(
+                    std::slice::from_ref(strip),
+                    &[],
+                    &mut buffer,
+                    false,
+                    &mut out,
+                )
+                .unwrap();
+            let text = String::from_utf8(out.clone()).unwrap();
+            assert!(text.contains("a=t,"), "first pass frame {i} should upload");
+            term.vt_write(&out);
+            assert_eq!(graphics.visible_images(), 1);
+            let snapshot = state.update(&term).unwrap();
+            let mut iter = images.update(&snapshot).unwrap();
+            let p = iter.next().unwrap().unwrap();
+            assert_eq!(p.image_id, (i + 1) as u32);
+            assert!(iter.next().is_none());
+        }
+        for id in 1..=3 {
+            assert!(term.kitty_graphics().unwrap().image(id).is_some());
+        }
+
+        for (i, strip) in frames.iter().enumerate() {
+            let mut out = Vec::new();
+            graphics
+                .paint(
+                    std::slice::from_ref(strip),
+                    &[],
+                    &mut buffer,
+                    false,
+                    &mut out,
+                )
+                .unwrap();
+            let text = String::from_utf8(out.clone()).unwrap();
+            assert!(
+                !text.contains("a=t,"),
+                "second pass frame {i} should reuse upload"
+            );
+            assert!(text.contains(&format!("a=p,i={},", i + 1)));
+            term.vt_write(&out);
+            assert_eq!(graphics.visible_images(), 1);
+        }
+
+        let mut covered_out = Vec::new();
+        graphics
+            .paint(
+                &[],
+                std::slice::from_ref(&frames[2]),
+                &mut buffer,
+                false,
+                &mut covered_out,
+            )
+            .unwrap();
+        term.vt_write(&covered_out);
+        assert_eq!(graphics.visible_images(), 0);
+        for id in 1..=3 {
+            assert!(term.kitty_graphics().unwrap().image(id).is_some());
+        }
+
+        let mut hide_out = Vec::new();
+        graphics
+            .paint(&[], &[], &mut buffer, false, &mut hide_out)
+            .unwrap();
+        term.vt_write(&hide_out);
+        for id in 1..=3 {
+            assert!(term.kitty_graphics().unwrap().image(id).is_none());
+        }
+    }
+
+    #[test]
+    fn retained_animation_uploads_stay_within_decoded_pixel_budget() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
+        let group: Arc<str> = "anim:huge".into();
+        let frame = |index: usize| Strip {
+            image: Arc::new(Graphic {
+                key: format!("huge:f{index}"),
+                group: Some(Arc::clone(&group)),
+                width: 2048,
+                height: 2048,
+                pixels: Pixels::Png,
+                data: "AAAA".into(),
+            }),
+            area: Rect::new(0, 0, 4, 2),
+            layout: Layout::Inline {
+                first: 0,
+                total: 2,
+                cell: (8, 16),
+            },
+        };
+        let mut graphics = Graphics::new(Some((8, 16)));
+        for i in 0..6 {
+            let mut out = Vec::new();
+            graphics
+                .paint(
+                    std::slice::from_ref(&frame(i)),
+                    &[],
+                    &mut buffer,
+                    false,
+                    &mut out,
+                )
+                .unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("a=t,"), "frame {i} should upload");
+            if i >= 4 {
+                assert!(
+                    text.contains(&format!("a=d,d=I,i={},", i - 3)),
+                    "frame {} should be evicted past decoded pixel budget",
+                    i - 4
+                );
+            }
+            assert!(graphics.active.len() <= 4);
+        }
+        assert!(!graphics.active.contains_key("huge:f0"));
+        assert!(!graphics.active.contains_key("huge:f1"));
+        assert!(graphics.active.contains_key("huge:f5"));
+
+        let mut replay = Vec::new();
+        graphics
+            .paint(
+                std::slice::from_ref(&frame(0)),
+                &[],
+                &mut buffer,
+                false,
+                &mut replay,
+            )
+            .unwrap();
+        let text = String::from_utf8(replay).unwrap();
+        assert!(
+            text.contains("a=t,"),
+            "evicted frame 0 must retransmit on next loop"
+        );
     }
 }

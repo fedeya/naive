@@ -37,6 +37,7 @@
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
 ---@field width? integer Width in cells of a row from ui.image_rows.
 ---@field graphics? {column: integer, pixels: userdata}[] Image strips at zero-based columns.
+---@field redraw_after? integer Request another decoration pass after this many milliseconds.
 ---@field cells? {column: integer, width: integer, images: string[]}[] Shared by wrapped lines of an HTML table row with images.
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background
@@ -304,6 +305,7 @@
 ---@field height integer
 ---@field text string Contents of the text field.
 ---@field mode "insert"|"normal"
+---@field elapsed_ms integer Monotonic milliseconds since startup.
 ---@field cell? Naive.CellSize Pixels per cell of the terminal in use, if it draws images.
 
 ---@class Naive.FloatView: Naive.Rect
@@ -317,7 +319,7 @@
 ---@field i? table<string, fun()>
 
 ---@class Naive.Float
----@field render fun(ctx: Naive.FloatContext): Naive.FloatView
+---@field render fun(ctx: Naive.FloatContext): Naive.FloatView, integer?
 ---@field keys? Naive.FloatKeys
 ---@field text? string Initial contents of the text field.
 ---@field multiline? boolean Allow newlines in this dialog’s field.

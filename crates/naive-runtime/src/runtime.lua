@@ -281,6 +281,10 @@ function naive.image.original(thumbnail)
   outside("naive.image.original")
   return await_worker(lent.original_image(thumbnail))
 end
+function naive.image.frames(source)
+  outside("naive.image.frames")
+  return await_worker(lent.frames_image(source))
+end
 naive.image.resolution = lent.image_resolution
 
 naive.paths = require("naive.paths")
