@@ -237,11 +237,16 @@ impl Grammar {
                 } else {
                     key
                 };
-                let slot = (default, mode, key);
                 if edit.get::<mlua::Value>(2)?.is_nil() {
-                    layers.remove(&slot);
+                    if !default {
+                        layers.remove(&(true, mode.clone(), key.clone()));
+                        if key == "\r" {
+                            layers.remove(&(true, mode.clone(), "<CR>".into()));
+                        }
+                    }
+                    layers.remove(&(default, mode, key));
                 } else {
-                    layers.insert(slot, edit);
+                    layers.insert((default, mode, key), edit);
                 }
             }
         }

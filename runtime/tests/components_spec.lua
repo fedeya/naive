@@ -5,8 +5,8 @@ local defaults = require("naive.defaults")
 naive.g.mapleader = ","
 local action = function() end
 naive.keymap.set("n", "<leader>r", action)
-naive.keymap.del("n", "<leader>n", { default = true })
-naive.keymap.del("n", "<prefix>n", { default = true })
+naive.keymap.del("n", "<leader>n")
+naive.keymap.del("n", "<prefix>n")
 
 t.it("keeps the sidebar at 30 cells across terminal sizes", function(app)
   app:open("/work")

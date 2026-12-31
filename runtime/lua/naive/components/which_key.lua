@@ -73,7 +73,7 @@ return function(ctx)
   local available, capacity = ctx.width - 4, ctx.height - 4
   ---@type table<string, string>
   local groups = {}
-  for keys, name in pairs(naive.g.which_key_groups or {}) do
+  for keys, name in pairs(naive.keymap.groups()) do
     local normalized, count = keys:gsub("^<prefix>", "<leader>")
     if (count == 1) == ctx.global then
       local expanded = normalize_group(normalized:gsub("<leader>", function() return naive.g.mapleader end))

@@ -61,11 +61,11 @@ An interactive program can have one visible size at a time. Repeating the shortc
 
 ## Terminal keybindings
 
-Use mode `"t"` for sequences that start with a named or modified key while a program has the keyboard in a pane. For example, `naive.keymap.set("t", "<C-g><C-n>", "normal")` leaves terminal input mode. An incomplete sequence waits for the next key. On a mismatch the program receives the buffered keys in order, and Naive checks the last key again as the start of a new mapping. Function keys like `<F12>` also work in normal and insert mode with `"<Cmd>terminal.toggle<CR>"` or a callback. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) bind the four navigation keys. Normal and insert mappings stay independent. For example, to give `Ctrl-h` back to the program, move left with `Ctrl-b` and open the session picker with `Ctrl-s`, add these lines to Naive's `init.lua`.
+Use mode `"t"` for sequences that start with a named or modified key while a program has the keyboard in a pane. For example, `naive.keymap.set("t", "<C-g><C-n>", "<Cmd>normal<CR>")` leaves terminal input mode. An incomplete sequence waits for the next key. On a mismatch the program receives the buffered keys in order, and Naive checks the last key again as the start of a new mapping. Function keys like `<F12>` also work in normal and insert mode with `"<Cmd>terminal.toggle<CR>"` or a callback. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) bind the four navigation keys. Normal and insert mappings stay independent. For example, to give `Ctrl-h` back to the program, move left with `Ctrl-b` and open the session picker with `Ctrl-s`, add these lines to Naive's `init.lua`.
 
 ```lua
 naive.keymap.del("t", "<C-h>")
-naive.keymap.set("t", "<C-b>", "panels.left")
+naive.keymap.set("t", "<C-b>", "<Cmd>panels.left<CR>")
 naive.keymap.set("t", "<C-s>", require("naive.pickers").sessions)
 ```
 
@@ -73,10 +73,10 @@ To share a shortcut between normal and terminal modes, pass both modes in one ca
 
 ### Choose an action when a key is pressed
 
-Set `expr = true` on a terminal mapping to decide on each press whether Naive or the program gets the key, as with [Neovim's expression mappings](https://neovim.io/doc/user/map/#%3Amap-expression). Return a command name or a function to run it. Return nil to send the key to the program. For example, this keeps `Ctrl-j` and `Ctrl-k` working inside `fzf` and moves between panels everywhere else.
+Set `expr = true` on a terminal mapping to decide on each press whether Naive or the program gets the key, as with [Neovim's expression mappings](https://neovim.io/doc/user/map/#%3Amap-expression). Return `"<Cmd>command<CR>"` (built-in or Lua command) or a function to run it. Return nil to send the key to the program. For example, this keeps `Ctrl-j` and `Ctrl-k` working inside `fzf` and moves between panels everywhere else.
 
 ```lua
-for key, action in pairs({ j = "panels.down", k = "panels.up" }) do
+for key, action in pairs({ j = "<Cmd>panels.down<CR>", k = "<Cmd>panels.up<CR>" }) do
   naive.keymap.set("t", "<C-" .. key .. ">", function()
     if naive.terminals.current().process ~= "fzf" then return action end
   end, { expr = true })
@@ -120,7 +120,7 @@ To let Neovim handle the navigation keys first, add these [expression mappings](
 ```lua
 for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
   naive.keymap.set("t", "<C-" .. key .. ">", function()
-    if naive.terminals.current().process ~= "nvim" then return "panels." .. direction end
+    if naive.terminals.current().process ~= "nvim" then return "<Cmd>panels." .. direction .. "<CR>" end
   end, { expr = true })
 end
 ```

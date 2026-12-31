@@ -151,9 +151,9 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     fs::write(
         &file,
         r#"
-        naive.keymap.del("n", "<prefix>p", { default = true })
+        naive.keymap.del("n", "<prefix>p")
         naive.keymap.set("n", "<leader>f", "<Cmd>normal<CR>")
-        naive.keymap.del("n", "<leader>n", { default = true })
+        naive.keymap.del("n", "<leader>n")
         naive.keymap.set("n", "<leader>c", "<Cmd>quit<CR>")
         naive.g.mapleader = ","
     "#,
@@ -185,7 +185,7 @@ fn text_expressions_leave_workspace_bindings_to_their_own_modes() {
         map("n", "k", naive.motions.up)
         map({"n","t"}, "<C-e>", "<Cmd>custom<CR>")
         naive.commands.add("custom", function() end)
-        map("t", "<C-g>", function() return "panels.left" end, {expr = true})
+        map("t", "<C-g>", function() return "<Cmd>panels.left<CR>" end, {expr = true})
     "#,
     )
     .unwrap();
@@ -225,7 +225,7 @@ fn prefix_edits_are_independent_and_use_the_final_settings() {
     let map = parse(
         r#"
         naive.keymap.set("n", "<prefix>n", "<Cmd>normal<CR>")
-        naive.keymap.del("n", "<prefix>p", { default = true })
+        naive.keymap.del("n", "<prefix>p")
         naive.keymap.set("n", "<leader>na", "<Cmd>quit<CR>")
         naive.g.mapleader = "界"
         naive.g.prefix = "<C-g>"
@@ -271,6 +271,9 @@ fn control_chord_sequences_and_leader_toggle_preserve_user_overrides() {
     let config = parse(
         r#"
         naive.keymap.set("n", "<leader>k", function() end, { desc = "Custom" })
+        naive.keymap.set("n", "<leader>n", function() end, { desc = "Custom new" })
+        naive.keymap.set("n", "H", function() end)
+        naive.keymap.del("n", "H")
         require("naive.defaults").setup { leader = false }
     "#,
     )
@@ -278,7 +281,12 @@ fn control_chord_sequences_and_leader_toggle_preserve_user_overrides() {
     let map = config.keymap;
     let mut pending = PendingKeys::default();
     assert_eq!(pending.push(&map, ' '), None);
-    assert_eq!(pending.push(&map, 'n'), None);
+    assert!(matches!(
+        pending.push(&map, 'n'),
+        Some(Binding::Callback(_))
+    ));
+    assert_eq!(pending.push(&map, ' '), None);
+    assert_eq!(pending.push(&map, 'r'), None);
     assert_eq!(pending.push(&map, ' '), None);
     assert_eq!(pending.push(&map, ' '), None);
     assert_eq!(pending.push(&map, ' '), None);
@@ -286,6 +294,7 @@ fn control_chord_sequences_and_leader_toggle_preserve_user_overrides() {
         pending.push(&map, 'k'),
         Some(Binding::Callback(_))
     ));
+    assert_eq!(pending.push(&map, 'H'), None);
     assert_eq!(map.control('^'), Some(Binding::Alternate));
     assert_eq!(pending.push_control(&map, 'w'), None);
     assert_eq!(pending.prefix(), "<C-w>");
@@ -321,7 +330,7 @@ fn lua_can_use_arbitrary_normal_sequences_without_a_leader() {
 fn panel_bindings_accept_control_chords_and_normal_sequences() {
     let map = parse(
         r#"
-        naive.keymap.del("n", "<C-h>", { default = true })
+        naive.keymap.del("n", "<C-h>")
         naive.keymap.set("n", "<C-b>", "<Cmd>panels.left<CR>")
         naive.keymap.set("n", "<leader>r", "<Cmd>panels.right<CR>")
     "#,
@@ -344,7 +353,7 @@ fn terminal_mappings_start_with_special_keys_and_leave_normal_mode_alone() {
         r#"
         naive.keymap.set({"n", "t"}, "<C-r>", "<Cmd>panels.right<CR>")
         naive.keymap.del("t", "<C-h>")
-        naive.keymap.set("t", "<C-b>", "panels.left")
+        naive.keymap.set("t", "<C-b>", "<Cmd>panels.left<CR>")
     "#,
     )
     .unwrap()
@@ -354,7 +363,15 @@ fn terminal_mappings_start_with_special_keys_and_leave_normal_mode_alone() {
     assert_eq!(map.terminal_match(&["<C-h>".into()]).1, None);
     assert_eq!(map.terminal_match(&["<C-b>".into()]).1, map.control('h'));
     assert_eq!(map.control('b'), Some(Binding::PageUp));
-    assert!(parse(r#"naive.keymap.set("t", "jk", "panels.left")"#).is_err());
+    assert!(parse(r#"naive.keymap.set("t", "jk", "<Cmd>panels.left<CR>")"#).is_err());
+    let err = parse(r#"naive.keymap.set("t", "<C-b>", "panels.left")"#)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("<Cmd>panels.left<CR>"), "{err}");
+    let err = parse(r#"naive.keymap.set("t", "<C-b>", "dw")"#)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("<Cmd>command<CR>"), "{err}");
 }
 
 #[test]
@@ -1112,7 +1129,7 @@ fn canonical_keys_are_shared_with_dialogs_and_terminal_chords() {
  naive.keymap.set("n","<S-Tab>","<Cmd>normal<CR>")
  naive.keymap.set("n","<Enter>","<Cmd>quit<CR>")
  naive.keymap.set("n","<Space>q","<Cmd>quit<CR>")
- naive.keymap.set("t","<F3><Enter>","normal")
+ naive.keymap.set("t","<F3><Enter>","<Cmd>normal<CR>")
  naive.keymap.del("t","<F12>")
  "#,
     )

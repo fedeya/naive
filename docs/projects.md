@@ -106,7 +106,7 @@ keys.tab = "<C-t>"
 To change the navigation bindings, map the bundled Lua actions directly.
 
 ```lua
-naive.keymap.del("n", "gu", { default = true })
+naive.keymap.del("n", "gu")
 naive.keymap.set("n", "gh", require("naive.side").parent)
 naive.keymap.set("n", "gl", require("naive.subagents").pick)
 ```
@@ -647,7 +647,7 @@ naive.keymap.set("n", "<leader>wL", function()
 end, { desc = "Maximize the right side" })
 ```
 
-Use `naive.panels.neighbor("left")` to look without moving. Both use the panels of the last frame, which include the sidebar and the prompt. To select a specific window instead, use [`naive.windows.focus(id)`](ui.md#opening-and-finding-windows). As a mapping, the command name `"panels.left"` also returns the key to a program when there is nothing on that side. In an [expression](terminal.md#choose-an-action-when-a-key-is-pressed), check `neighbor` to do the same with a function.
+Use `naive.panels.neighbor("left")` to look without moving. Both use the panels of the last frame, which include the sidebar and the prompt. To select a specific window instead, use [`naive.windows.focus(id)`](ui.md#opening-and-finding-windows). As a mapping, `"<Cmd>panels.left<CR>"` also returns the key to a program when there is nothing on that side. In an [expression](terminal.md#choose-an-action-when-a-key-is-pressed), check `neighbor` to do the same with a function.
 
 ### Lua configuration
 
@@ -665,7 +665,7 @@ naive.keymap.set("n", "<prefix>]", naive.tabs.next, { desc = "Next tab", repeat_
 
 ```lua
 naive.g.mapleader = ","
-naive.keymap.del("n", "<leader>n", { default = true })
+naive.keymap.del("n", "<leader>n")
 naive.keymap.set("n", "<leader>c", require("naive.pickers").new_session)
 ```
 
@@ -676,7 +676,7 @@ The example above moves **New session** to `,c` in normal mode. The global short
 To move left with `Ctrl-b` and restore the editor's default behavior for `Ctrl-h`, use these mappings.
 
 ```lua
-naive.keymap.del("n", "<C-h>", { default = true })
+naive.keymap.del("n", "<C-h>")
 naive.keymap.set("n", "<C-b>", "<Cmd>panels.left<CR>")
 ```
 

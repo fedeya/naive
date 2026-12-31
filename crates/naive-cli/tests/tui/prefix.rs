@@ -705,7 +705,7 @@ async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
     let file = dir.path().join("init.lua");
     let mapping = r#"
         naive.keymap.set("t", "<C-h>", function()
-          if naive.terminals.current().process ~= "head" then return "panels.left" end
+          if naive.terminals.current().process ~= "head" then return "<Cmd>panels.left<CR>" end
         end, { expr = true })
     "#;
     std::fs::write(&file, mapping).unwrap();

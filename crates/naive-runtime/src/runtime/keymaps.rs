@@ -45,9 +45,7 @@ impl Runtime {
                 }
                 Value::String(command) => {
                     let rhs = command.to_str()?;
-                    if mode == "t" && !rhs.starts_with("<Cmd>") {
-                        Some(Binding::named(&rhs).map_err(mlua::Error::runtime)?)
-                    } else if let Some(name) = rhs
+                    if let Some(name) = rhs
                         .strip_prefix("<Cmd>")
                         .and_then(|s| s.strip_suffix("<CR>"))
                     {
@@ -69,9 +67,11 @@ impl Runtime {
                 }
                 _ => None,
             };
+            let deleted = edit.get::<Value>(2)?.is_nil();
             match mode.as_str() {
                 "i" => updated.set_insert(&keys, action.map(InsertAction::Run)),
                 "t" => updated.set_terminal(&keys, action),
+                _ if deleted => updated.delete_layer(&keys, edit.get("default")?),
                 _ => updated.set_layer(
                     &keys,
                     action,

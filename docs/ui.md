@@ -290,11 +290,11 @@ With a name, the first three create the directory for your user only. Without on
 
 Pause after a partial normal-mode mapping (including control-chord prefixes such as `Ctrl-w`) or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `g` shows `a  + Agent` and typing `a` reveals the agent commands, while `Ctrl-w` shows the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
 
-The resolver applies the configured leader, remaps and deletions before Lua receives matches. Give callbacks a `desc` and name shared prefixes in `naive.g.which_key_groups`. Group labels apply to one map at a time. For example, name `<prefix>w` and `<C-w>` separately.
+The resolver applies the configured leader, remaps and deletions before Lua receives matches. Give callbacks a `desc` and name shared prefixes with `naive.keymap.group(keys, name)`, which returns a cleanup function suitable for `scope:defer(...)`. Custom key previews can read registered labels from `naive.keymap.groups()`. Group labels apply to one map at a time. For example, name `<prefix>w` and `<C-w>` separately.
 
 ```lua
 naive.g.which_key_delay = 200 -- milliseconds, defaults to 300. Use 0 for immediate feedback.
-naive.g.which_key_groups["<leader>g"] = "Go to"
+naive.keymap.group("<leader>g", "Go to")
 local map = naive.keymap.set
 map("n", "<leader>gp", require("naive.pickers").projects, { desc = "Project" })
 map("n", "<leader>gr", require("naive.pickers").requests, { desc = "Request" })
@@ -395,7 +395,7 @@ To experiment on synthetic data, use [preview lua](preview.md#run-lua-in-the-pre
 
 ### Lua commands
 
-Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "gs", { default = true })` keeps `:settle` working.
+Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "gs")` keeps `:settle` working.
 
 ```lua
 local function edit_config()
@@ -430,7 +430,7 @@ Use `naive.sessions.steer(id, text, opts)` to add a message to a running turn wi
 
 After `naive.sessions.load(id, done)`, check the history in `done` before calling `naive.sessions.follow_up(id, text, opts)`. This starts a new turn in a loaded, writable, idle conversation without focusing it or changing its draft. It can continue interrupted work or send a review request to another session. In both calls, `opts.origin` says [what the prompt is](transcript.md#prompts-from-plugins), so that a plugin can draw it in its own way.
 
-To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":", { default = true })` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives a completion function that takes the text after the colon and an optional refresh callback and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
+To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives a completion function that takes the text after the colon and an optional refresh callback and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
 
 ## Lua pickers
 
@@ -2037,7 +2037,7 @@ end, { desc = "Next error" })
 
 ### Text mappings
 
-Drafts and `ui.document` resolve the current mode in this order. Buffer-local bindings (`{buffer = tests}`) take precedence over global bindings (no options), then Lua defaults (`{default = true}`). Use the same options for `del`. Removing a slot exposes the next layer. A complete match in a layer runs immediately and hides longer sequences there. A partial match waits without a timeout. On a miss the next layer gets the buffered keys. For example a global `ys` delays `y`, then `yi` starts a yank and looks up `i` again in operator mode. Escape cancels pending keys.
+Drafts and `ui.document` resolve the current mode in this order. Buffer-local bindings (`{buffer = tests}`) take precedence over global bindings (no options), then Lua defaults (`{default = true}`). `naive.keymap.del(mode, keys)` deletes the global mapping whether it came from defaults or user config; pass `{ buffer = doc }` to remove only a buffer-local mapping and expose the global one underneath, or `{ default = true }` to remove only a default without touching a user override. A complete match in a layer runs immediately and hides longer sequences there. A partial match waits without a timeout. On a miss the next layer gets the buffered keys. For example a global `ys` delays `y`, then `yi` starts a yank and looks up `i` again in operator mode. Escape cancels pending keys.
 
 ```lua
 local map = naive.keymap.set
@@ -2060,7 +2060,7 @@ When a command fails or loses its target, the stream discards the remaining mapp
 
 **Pre-release breaking changes.** The list widget, row builder, selection snapshot helper, mutable modal module and native transcript surface have been removed. Create a resource and a buffer with `naive.buffers.get_or_create`, publish items with stable IDs and mount them with `ui.document`. Use `naive.keymap.set` with `{ buffer = buf }` for local bindings and `naive.registers.get` for completed yanks. Use `ctx.reader:copy()` in Visual mode. It returns nil for stale or unavailable selections and leaves registers untouched. Replace native transcript mounts with `ui.windows` over the conversation resource. Existing sessions and saved reading positions remain readable.
 
-Replace command strings like `"transcript.follow"` with `"<Cmd>transcript.follow<CR>"` or functions. Use `{ default = true }` when removing a bundled binding. The legacy `scope = "draft"` option has been removed; use standard `x` and `o` callbacks or `naive.registers.yank`.
+Replace command strings like `"transcript.follow"` or `"panels.left"` (including in terminal mode and terminal `expr` callbacks) with `"<Cmd>transcript.follow<CR>"`, `"<Cmd>panels.left<CR>"` or functions. `naive.keymap.del(mode, keys)` now deletes bundled defaults directly without `{ default = true }`. Replace `naive.g.which_key_groups[keys] = name` with `naive.keymap.group(keys, name)`. The legacy `scope = "draft"` option has been removed; use standard `x` and `o` callbacks or `naive.registers.yank`.
 
 ```lua
 local opts = {buffer = tests}

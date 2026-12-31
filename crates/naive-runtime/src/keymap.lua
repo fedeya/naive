@@ -22,9 +22,15 @@ local function map(mode, keys, command, opts)
     assert(opts.scope == nil, "opts.scope has been removed")
     local modes = type(mode) == "table" and mode or { mode }
     assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
-    local action = type(command) == "string" and command:match("^<Cmd>(.-)<CR>$")
+    local action = type(command) == "string" and command:match("^<Cmd>(.+)<CR>$")
     local sequence = type(command) == "string" and not action
     for _, name in ipairs(modes) do
+        if name == "t" and sequence then
+            if named_binding(command) or command == "request.decline" then
+                error("command names now require <Cmd>" .. command .. "<CR> or a function")
+            end
+            error("terminal mappings require <Cmd>command<CR> or a function")
+        end
         if name ~= "t" and name ~= "i" then
             if sequence then
                 assert(not command:find("<Cmd>", 1, true), "expected <Cmd>command<CR>")
@@ -77,6 +83,44 @@ local function map(mode, keys, command, opts)
             expr = expr, repeat_ms = repeat_ms, object = seen.o and (name == "x" or name == "o") })
     end
 end
+---@type { keys: string, name: string }[]
+local groups = {}
+
+---@param keys string
+---@return string
+local function normalize_group(keys)
+    return (keys:gsub("<[Cc]%-(.)>", function(ch)
+        return "<C-" .. (ch == "6" and "^" or ch:lower()) .. ">"
+    end))
+end
+
+---@param keys string
+---@param name string
+---@return fun() remove
+local function group(keys, name)
+    assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
+    assert(type(name) == "string" and name ~= "", "expected a group name")
+    local entry = { keys = normalize_group(keys), name = name }
+    groups[#groups + 1] = entry
+    return function()
+        for i = #groups, 1, -1 do
+            if groups[i] == entry then
+                table.remove(groups, i)
+                break
+            end
+        end
+    end
+end
+
+---@return table<string, string>
+local function list_groups()
+    local result = {}
+    for _, entry in ipairs(groups) do
+        result[entry.keys] = entry.name
+    end
+    return result
+end
+
 naive = { g = settings, motions = motions, keymap = {
     ---@param mode Naive.MapMode|Naive.MapMode[]
     ---@param keys string
@@ -91,6 +135,8 @@ naive = { g = settings, motions = motions, keymap = {
     ---@param keys string
     del = function(mode, keys, opts) map(mode, keys, nil, opts) end,
     hint = function(action) return host and host.hints[action] end,
+    group = group,
+    groups = list_groups,
 } }
 
 ---@param edits Naive.KeyEdit[]
