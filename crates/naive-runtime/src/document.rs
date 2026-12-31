@@ -495,6 +495,7 @@ impl Mount {
             }
         }
         let current = reader.state.cursor.as_ref().map_or(0, |p| p.row);
+        let band = cursorline.as_ref().map(|_| layout.cursor_rows(current));
         let height = bounds.height as usize;
         let key = |i: usize| ItemId::Integer(layout.key(i.min(doc.rows() - 1)));
         app.panels
@@ -511,6 +512,13 @@ impl Mount {
                 graphics: vec![],
                 background: None,
             };
+            if !p.item.virt_lines.is_empty() {
+                let rows = p.virtual_rows();
+                if rows.contains(&(i - base)) {
+                    line.spans
+                        .extend_from_slice(&p.item.virt_lines[i - base - rows.start]);
+                }
+            }
             let mut extend = 0;
             if i - base >= usize::from(p.item.gap)
                 && let Some(f) = &decorate
@@ -538,7 +546,7 @@ impl Mount {
                 line.background.clone_from(&source_line.background);
                 background_start = r.background_start.min(bounds.width.into()) as u16;
             }
-            if i == current && cursorline.is_some() {
+            if band.as_ref().is_some_and(|rows| rows.contains(&i)) {
                 background_start = 0;
                 line.background.clone_from(&cursorline)
             }

@@ -206,3 +206,20 @@ t.it("composes plugin window and restart listeners without overwriting bundled h
   stop_first()
   stop_second()
 end)
+
+t.it("keeps a single set of tab hooks when the provider reloads", function()
+  local hooks = {
+    naive.sessions.before_delete, naive.sessions.before_enter, naive.windows.before_split,
+    naive.windows.open_group, naive.windows.close_group, naive.terminals.toggle,
+  }
+  local counts = {}
+  for i, hook in ipairs(hooks) do counts[i] = #hook.listeners end
+  for _ = 1, 2 do
+    package.loaded["naive.tabpages"] = nil
+    local tabs = require("naive.tabpages").tabs
+    naive.ui.root(function() return naive.ui.text("Workspace") end, tabs.layout)
+    naive.sessions.before_enter:run { id = 42 }
+    assert(tabs.tree(42) and not naive.tabs.tree(42))
+    for i, hook in ipairs(hooks) do t.eq(counts[i], #hook.listeners) end
+  end
+end)
