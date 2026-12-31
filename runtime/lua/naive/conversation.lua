@@ -3,6 +3,7 @@ local ui = require("naive.ui")
 
 local M = {}
 local checkouts = require("naive.checkouts")
+M.activity = require("naive.activity").of
 
 ---@type table<Naive.Status|"waiting", Naive.Span>
 M.icons = {

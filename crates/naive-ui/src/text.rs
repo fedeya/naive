@@ -10,20 +10,20 @@ use std::{
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::UnicodeWidthStr;
 
+mod ansi;
 mod blocks;
 mod diff;
 mod html;
 mod markdown;
 mod syntax;
 mod thumbnail;
-mod tool;
+pub use ansi::ansi_rows;
 pub use blocks::{BlockDelta, BlockKind, MarkdownBlock, MarkdownBlocks, ResolvedBlock};
 pub use diff::{DiffLine, parse_diff};
 pub use html::{HtmlRows, html_lines, html_rows};
 pub use markdown::{MarkdownMedia, MatchedMedia, MediaId, MediaSlot};
 pub use syntax::highlight_rows;
 pub use thumbnail::{Graphic, PixelRow, Pixels, Section, Thumbnail, Viewport};
-pub use tool::ToolBody;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextFormat {
@@ -820,7 +820,7 @@ impl Writer {
         source: usize,
         parts: impl IntoIterator<Item = (&'a str, TextStyle)>,
         background: Option<&'static str>,
-    ) {
+    ) -> &mut TextRow {
         let next = self
             .rows
             .last()
@@ -838,7 +838,7 @@ impl Writer {
                 _ => row.marks.push((row.text.len(), style)),
             }
         }
-        self.rows.push(row);
+        self.rows.push_mut(row)
     }
 
     /// The last row is a decoration, without text of the source.

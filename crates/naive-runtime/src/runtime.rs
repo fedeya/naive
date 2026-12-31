@@ -115,6 +115,7 @@ pub struct Runtime {
     callbacks: HashMap<usize, Function>,
     next_callback: usize,
     pub(crate) float: Option<FloatSpec>,
+    pub(crate) passive_targets: Vec<Vec<crate::float::Target>>,
     /// Pixels per cell of the terminal in use.
     pub(crate) cell: Option<(u16, u16)>,
     pub(crate) had_pending_graphics: bool,
@@ -365,10 +366,18 @@ impl Runtime {
             })?,
         )?;
         ui.set(
-            "code",
-            lua.create_function(|lua, (text, language, width): (String, String, usize)| {
-                let rows = naive_ui::ToolBody::Code(language).rows(&text, width);
-                styled_rows(lua, rows, width)
+            "ansi",
+            lua.create_function(|lua, (text, width): (mlua::BorrowedStr, Option<usize>)| {
+                let width = width.unwrap_or(usize::MAX).max(1);
+                let parsed = naive_ui::ansi_rows(&text, width);
+                let rows: Vec<_> = parsed.iter().map(|(_, row)| row).collect();
+                let out = crate::workspace::project_rows(lua, &rows, None)?;
+                for (i, (line, _)) in parsed.iter().enumerate() {
+                    if let Ok(entry) = out.raw_get::<Table>(i + 1) {
+                        entry.raw_set("line", *line)?;
+                    }
+                }
+                Ok(out)
             })?,
         )?;
         ui.set(
@@ -460,27 +469,6 @@ impl Runtime {
                 },
             )?,
         )?;
-        syntax.set(
-            "shell",
-            lua.create_function(|lua, (text, width): (mlua::BorrowedStr, Option<usize>)| {
-                let width = width.unwrap_or(usize::MAX).max(1);
-                crate::workspace::project_rows(
-                    lua,
-                    naive_ui::ToolBody::Shell.rows(&text, width),
-                    None,
-                )
-            })?,
-        )?;
-        syntax.set(
-            "search",
-            lua.create_function(|lua, text: mlua::BorrowedStr| {
-                crate::workspace::project_rows(
-                    lua,
-                    naive_ui::ToolBody::Search.rows(&text, usize::MAX),
-                    None,
-                )
-            })?,
-        )?;
         api.set("syntax", syntax)?;
         api.set("fuzzy", crate::fuzzy::api(&lua)?)?;
         type MarkdownArgs = (
@@ -510,6 +498,48 @@ impl Runtime {
         )?;
         markdown.set("links", lua.create_function(naive_backend::markdown_links)?)?;
         api.set("markdown", markdown)?;
+        ui.set(
+            "pane_bounds",
+            lua.create_function(|lua, key: Option<String>| {
+                let Some(state) = lua.app_data_ref::<FrameState>() else {
+                    return Ok(None);
+                };
+                let entry = match key.as_deref() {
+                    Some(key) => state
+                        .panes
+                        .iter()
+                        .find(|entry| entry.key.as_deref() == Some(key)),
+                    None => state.panes.iter().find(|entry| entry.focused),
+                };
+                let Some(entry) = entry else {
+                    return Ok(None);
+                };
+                let bounds = lua.create_table_with_capacity(0, 8)?;
+                if let Some(key) = entry.key.as_deref() {
+                    bounds.raw_set("key", key)?;
+                }
+                bounds.raw_set("x", entry.bounds.x)?;
+                bounds.raw_set("y", entry.bounds.y)?;
+                bounds.raw_set("width", entry.bounds.width)?;
+                bounds.raw_set("height", entry.bounds.height)?;
+                bounds.raw_set("focused", entry.focused)?;
+                bounds.raw_set("margin_top", entry.margin_top)?;
+                bounds.raw_set("inset", entry.inset)?;
+                Ok(Some(bounds))
+            })?,
+        )?;
+        ui.set(
+            "draft_cursor",
+            lua.create_function(|lua, ()| {
+                let Some(state) = lua.app_data_ref::<FrameState>() else {
+                    return Ok(None);
+                };
+                Ok(match state.draft_cursor {
+                    naive_ui::DraftCursor::At(at) => Some(at),
+                    naive_ui::DraftCursor::Inactive | naive_ui::DraftCursor::Selecting(_) => None,
+                })
+            })?,
+        )?;
         ui.set(
             "cursor",
             lua.create_function(|lua, key: Option<String>| {
@@ -672,6 +702,10 @@ impl Runtime {
             "naive.option_snapshot",
             lent.get::<Function>("option_snapshot")?,
         )?;
+        lua.set_named_registry_value(
+            "naive.session_status",
+            lent.get::<Function>("session_status")?,
+        )?;
         api.get::<Table>("projects")?.set(
             "current",
             lua.create_function(|lua, ()| {
@@ -722,6 +756,7 @@ impl Runtime {
             callbacks: HashMap::new(),
             next_callback: 0,
             float: None,
+            passive_targets: Vec::new(),
             cell: None,
             had_pending_graphics: false,
             discovery: None,
@@ -2000,6 +2035,15 @@ impl Runtime {
                     Some((callback, arguments)) => self.call(app, callback, arguments),
                 }
             }
+            UiEvent::PassiveFloat(index, action) => {
+                let Some(targets) = self.passive_targets.get(index) else {
+                    return Ok(Effect::None);
+                };
+                match crate::float::pointer_handler(&self.lua, targets, &action)? {
+                    None => Ok(Effect::None),
+                    Some((callback, arguments)) => self.call(app, callback, arguments),
+                }
+            }
             UiEvent::Timer if self.submissions.iter().any(submission::Pending::ready) => {
                 Ok(Effect::None)
             }
@@ -2515,10 +2559,10 @@ impl Runtime {
                     app.dispatch(Command::SubmitDraft(session))
                 } else {
                     let multiline = self.scene.modal_input(app.panels.prompt());
-                    let text = draft
-                        .get::<String>("text")?
-                        .replace("\r\n", "\n")
-                        .replace(|c: char| c.is_control() && !(multiline && c == '\n'), " ");
+                    let text = draft.get::<String>("text")?.replace("\r\n", "\n").replace(
+                        |c: char| c.is_control() && !(multiline && matches!(c, '\n' | '\t')),
+                        " ",
+                    );
                     if multiline && draft.get::<bool>("undo")? {
                         app.edit_draft(session, text)
                     } else {
@@ -2806,6 +2850,14 @@ fn direction(name: &str) -> mlua::Result<Direction> {
     })
 }
 
+pub(crate) struct PaneBoundsEntry {
+    pub key: Option<String>,
+    pub bounds: naive_ui::Bounds,
+    pub focused: bool,
+    pub margin_top: u8,
+    pub inset: u16,
+}
+
 pub(crate) struct FrameState {
     panel: naive_client::PanelId,
     float: Option<naive_client::FloatId>,
@@ -2814,6 +2866,8 @@ pub(crate) struct FrameState {
     title: String,
     terminal: Option<u64>,
     notice: Option<String>,
+    draft_cursor: naive_ui::DraftCursor,
+    panes: Vec<PaneBoundsEntry>,
 }
 
 impl FrameState {
@@ -2829,6 +2883,8 @@ impl FrameState {
             title: String::new(),
             terminal: None,
             notice: None,
+            draft_cursor: naive_ui::DraftCursor::Inactive,
+            panes: Vec::new(),
         });
         if (state.panel, state.float, state.base) != (panel, float, base) {
             state.panel = panel;
@@ -2851,6 +2907,32 @@ impl FrameState {
             state.notice = app.notice().map(str::to_owned);
         }
         lua.set_app_data(state);
+    }
+
+    pub fn sync_cursor(lua: &Lua, cursor: naive_ui::DraftCursor) {
+        if let Some(mut state) = lua.app_data_mut::<Self>() {
+            state.draft_cursor = cursor;
+        }
+    }
+
+    pub fn sync_panes(lua: &Lua, app: &App, panes: &[naive_ui::Pane]) {
+        if let Some(mut state) = lua.app_data_mut::<Self>() {
+            let focused = app.panel();
+            state.panes.clear();
+            state.panes.extend(panes.iter().map(|pane| {
+                let (margin_top, inset) = pane
+                    .input
+                    .as_ref()
+                    .map_or((0, 0), |input| (input.margin_top, input.inset()));
+                PaneBoundsEntry {
+                    key: app.panels.get(pane.id).and_then(|p| p.key.clone()),
+                    bounds: pane.bounds,
+                    focused: pane.id == focused,
+                    margin_top,
+                    inset,
+                }
+            }));
+        }
     }
 }
 

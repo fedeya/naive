@@ -72,6 +72,7 @@ end
 
 local roles = require("naive.roles")
 naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
+lent.session_status = require("naive.activity").of
 
 ---@class Naive.Pending: Naive.KeyBatch
 ---@field float? Naive.Float

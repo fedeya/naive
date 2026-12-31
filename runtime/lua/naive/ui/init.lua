@@ -52,6 +52,29 @@ ui.row = container("row")
 ui.column = container("column")
 ui.diff = require("naive.ui.diff")
 
+function ui.code(text, language, width)
+  language = language or ""
+  width = width and math.max(1, width) or nil
+  local rows
+  if not text:find("\27", 1, true) then
+    rows = naive.syntax.highlight(text, language, width)
+  else
+    rows = naive.ui.ansi(text, width)
+  end
+  for _, row in ipairs(rows) do
+    row.line = nil
+    row.background = "code"
+    if width then
+      local cells = 0
+      for _, span in ipairs(row) do cells = cells + naive.str.width(span.text) end
+      if cells < width then
+        row[#row + 1] = { text = string.rep(" ", width - cells) }
+      end
+    end
+  end
+  return rows
+end
+
 function ui.markdown(text, width, opts)
   local lines = naive.markdown.layout(text, width, opts and opts.tail, opts and opts.logical, opts and opts.actions)
   if opts and opts.logical then
@@ -102,6 +125,7 @@ ui.windows = constructor("windows")
 ui.window_separators = require("naive.ui.separators")
 ui.frame = constructor("frame")
 ui.card = require("naive.ui.card")
+ui.completion = require("naive.ui.completion")
 ui.field = constructor("field")
 ui.image = constructor("image")
 

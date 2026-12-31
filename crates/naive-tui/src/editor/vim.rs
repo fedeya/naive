@@ -54,7 +54,6 @@ pub struct Vim {
     register: String,
     register_kind: Kind,
     top: usize,
-    completion: usize,
 }
 
 fn boundary_at_or_after(s: &str, offset: usize) -> usize {
@@ -85,22 +84,6 @@ fn vertical(s: &str, i: usize, down: bool) -> usize {
 }
 
 impl Vim {
-    pub fn completion_index(&self) -> Option<usize> {
-        (self.state.at == self.state.text.len()).then_some(self.completion)
-    }
-
-    pub fn complete(&mut self, action: crate::completion::Action<'_>) -> Option<String> {
-        match action {
-            crate::completion::Action::Select(index) => self.completion = index,
-            crate::completion::Action::Accept(text) if text != self.state.text => {
-                self.replace_draft(text);
-                return Some(self.state.text.clone());
-            }
-            _ => {}
-        }
-        None
-    }
-
     pub(super) fn replace_draft(&mut self, text: &str) {
         self.cancel();
         self.inserting = false;
@@ -155,7 +138,6 @@ impl Vim {
             self.undo.push(self.state.clone());
             self.redo.clear();
         }
-        self.completion = 0;
         self.inserting = insert;
         let s = &mut self.state.text;
         s.replace_range(from..to, text);
@@ -199,7 +181,10 @@ impl Vim {
                 && !self.busy()
                 && app.keymap.has_control('i'))
                 || crate::input::control_char(*k).is_some_and(|c| {
-                    (insert && hits.controls.contains(&(app.panel(), c)))
+                    (insert
+                        && hits
+                            .controls
+                            .contains(&(app.panel(), naive_client::InputAction::Control(c))))
                         || (!insert && app.keymap.has_control(c))
                         || (insert
                             && app
@@ -899,9 +884,6 @@ impl Vim {
         }
         let focused = mode.is_some();
         let insert = mode == Some(Mode::Insert);
-        if !focused || !insert {
-            self.completion = 0;
-        }
         if !focused || insert {
             self.cancel();
         }

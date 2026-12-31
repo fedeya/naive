@@ -38,7 +38,7 @@ reader:lua('assert(missing["129"] and missing["116"] == nil)')
 reader:lua("uncover()")
 reader:lua('assert(missing["116"])')
 reader:feed("i/")
-reader:lua("assert(next(missing) == nil)")
+reader:lua('assert(missing["116"] and missing["129"] == nil)')
 reader:feed("<BS>")
 reader:lua('assert(missing["116"] and missing["129"])')
 

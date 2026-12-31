@@ -120,10 +120,12 @@ pub enum Direction {
     Right,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum InputAction {
     Submit,
     Control(char),
+    Up,
+    Down,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +157,7 @@ pub enum Command {
     Pick,
     NewSession,
     Float(FloatId, FloatAction),
+    PassiveFloat(usize, FloatAction),
     Callback(usize),
     /// Text selected on screen. Empty when the selection was abandoned.
     SelectText(String),
@@ -227,6 +230,7 @@ pub enum UiEvent {
     Callback(usize),
     Modal(ModalAction, Option<TextSelection>),
     Float(FloatAction),
+    PassiveFloat(usize, FloatAction),
     Discovered(Vec<PathBuf>),
     HostDiscovered(u64, Vec<PathBuf>),
     ProjectResolved(String, PathBuf),
@@ -2592,6 +2596,11 @@ impl App {
                     && self.view.float.is_none()
                 {
                     return Effect::Ui(UiEvent::Input(id, action));
+                }
+            }
+            Command::PassiveFloat(index, action) => {
+                if self.view.float.is_none() {
+                    return Effect::Ui(UiEvent::PassiveFloat(index, action));
                 }
             }
             Command::SetOption {
