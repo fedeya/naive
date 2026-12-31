@@ -90,7 +90,7 @@ impl PartialEq for Ready {
 }
 
 fn gap(item: &Item, source: &mut Document, rows: &mut Vec<Row>) {
-    for _ in 0..item.padding_bottom {
+    for _ in 0..item.trailing_rows() {
         let line = source.lines() - 1;
         source.append_filler();
         rows.push(Row {
@@ -99,13 +99,31 @@ fn gap(item: &Item, source: &mut Document, rows: &mut Vec<Row>) {
             ..Row::default()
         });
     }
-    for _ in 0..usize::from(item.gap) + usize::from(item.padding_top) {
-        source.prepend_filler();
-        rows.insert(0, Row::default());
+    let leading = item.leading_rows();
+    if leading > 0 {
+        source.prepend_fillers(leading);
+        rows.splice(..0, (0..leading).map(|_| Row::default()));
     }
 }
 
 impl Part {
+    pub(super) fn virtual_rows(&self) -> std::ops::Range<usize> {
+        let start = if self.item.virt_lines_above {
+            self.item.leading_rows() - self.item.virt_lines.len()
+        } else {
+            self.rows.len() - self.item.trailing_rows()
+        };
+        start..start + self.item.virt_lines.len()
+    }
+
+    pub(super) fn virtual_anchor(&self) -> usize {
+        if self.item.virt_lines_above {
+            self.item.leading_rows()
+        } else {
+            self.rows.len() - self.item.trailing_rows() - 1
+        }
+    }
+
     pub fn prepare(
         item: Item,
         width: usize,

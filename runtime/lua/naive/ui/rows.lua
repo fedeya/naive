@@ -1,14 +1,15 @@
 local ui = naive.ui
 local cells = naive.str.width
 
----A list of one-line rows in a document. Decorations stay out of searches and copies.
+---A list of rows in a document. Decorations stay out of searches and copies.
 ---@class Naive.RowsRow
 ---@field id string
 ---@field prefix? Naive.Span[] Before the text.
 ---@field text Naive.Span[] Cut to the narrowest reader of the buffer.
+---@field subtitle? Naive.Span[] Decorative second line aligned with the text. Moves trail and right to that line.
 ---@field trail? Naive.Span[] Right after the text.
 ---@field right? Naive.Span[] Against the right edge. A short row drops the last ones first.
----@field min_text? integer Minimum title width before dropping right-hand details. Defaults to eight cells.
+---@field min_text? integer Minimum text or subtitle width before dropping right-hand details. Defaults to eight cells.
 ---@field copy? string What a linewise copy takes. Rows without it are left out.
 ---@field background? Naive.Background
 ---@field on_activate? fun(ctx: table, view: Naive.RowsView) Enter or a click.
@@ -89,7 +90,7 @@ local function snapshot(rows)
   local result = copy(rows)
   for i, row in ipairs(rows) do
     row = copy(row)
-    for _, part in ipairs { "prefix", "text", "trail", "right" } do
+    for _, part in ipairs { "prefix", "text", "subtitle", "trail", "right" } do
       local spans = row[part] and copy(row[part])
       for n, span in ipairs(spans or {}) do
         spans[n] = copy(span)
@@ -125,7 +126,9 @@ end
 ---@param row Naive.RowsRow
 ---@param columns integer
 local function fit(row, columns)
-  local content, trail, right = clean(row.text), clean(row.trail), clean(row.right)
+  local title = clean(row.text)
+  local content = row.subtitle and clean(row.subtitle) or title
+  local trail, right = clean(row.trail), clean(row.right)
   local least = math.min(width(content), 4)
   local prefix_room = math.max(0, columns - math.max(1, least) - 1)
   local prefix = clip(squeeze(clean(row.prefix), prefix_room), prefix_room)
@@ -164,7 +167,13 @@ local function fit(row, columns)
   end
   local text = clip(content, math.max(1, room))
   local used = width(prefix) + width(text) + width(trail) + edge
-  return prefix, text, { trail = trail, right = right, used = used, background = row.background }
+  local subtitle
+  if row.subtitle then
+    subtitle = { ui.span((" "):rep(width(prefix))) }
+    table.move(text, 1, #text, 2, subtitle)
+    text = clip(title, math.max(1, columns - width(prefix) - 1))
+  end
+  return prefix, text, { subtitle = subtitle, trail = trail, right = right, used = used, background = row.background }
 end
 
 ---@param out string[]
@@ -196,13 +205,14 @@ function View:publish(widths)
   for i, row in ipairs(rows) do
     local prefix, text, look = fit(row, columns)
     items[i] = {
-      id = row.id,
+      id = row.id, virt_lines = look.subtitle and { look.subtitle },
       lines = { { id = "row", spans = text, prefix = #prefix > 0 and prefix or nil, version = row.copy } },
     }
     by_id[row.id], looks[row.id] = row, look
-    seen[#seen + 1] = row.id .. "\1" .. (row.copy or "\2")
+    seen[#seen + 1] = (row.subtitle and "2" or "1") .. row.id .. "\1" .. (row.copy or "\2")
     describe(seen, prefix)
     describe(seen, text)
+    if look.subtitle then describe(seen, look.subtitle) end
   end
   local content = table.concat(seen, "\3")
   if content ~= self.content then

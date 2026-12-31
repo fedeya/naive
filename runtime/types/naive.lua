@@ -12,7 +12,7 @@
 ---@class Naive.Settings
 ---@field mcp? boolean Expose Naive tools to agent sessions.
 ---@field statusline_icons? boolean Use Nerd Font glyphs for Git and section edges.
----@field statusline_git? boolean Show the Git branch and unstaged line counts.
+---@field statusline_git? boolean Show Git branches in the sidebar and the branch and unstaged line counts in the status line.
 ---@field sounds? boolean Play sounds for agent requests and successful turns.
 ---@field schedules? boolean Run schedules, such as the prompts that agents schedule.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
@@ -423,6 +423,8 @@
 ---@field deferred? integer Number of consecutive unloaded pages represented by this item.
 ---@field gap? integer Empty display rows above the item.
 ---@field padding_top? integer Decorated rows before the first line.
+---@field virt_lines? Naive.Span[][] Decorative rows inside the padding, below the item by default.
+---@field virt_lines_above? boolean Place virtual lines before the first display row.
 ---@field padding_bottom? integer Decorated rows after the last line.
 ---@field line_count? integer Number of logical lines in a prepared item.
 ---@field expanded? Naive.Span[] Open header replacing the closed header and its preview lines.

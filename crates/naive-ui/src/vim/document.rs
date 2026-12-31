@@ -588,14 +588,14 @@ impl Document {
         self.row_count = self.rows.len();
     }
 
-    /// Add an unmapped row above a leaf without changing logical lines or byte offsets.
-    pub fn prepend_filler(&mut self) {
+    /// Add unmapped rows above a leaf without changing logical lines or byte offsets.
+    pub fn prepend_fillers(&mut self, count: usize) {
         assert!(self.segments.is_empty() && !self.rows.is_empty());
-        self.rows.insert(0, 0..0);
-        self.row_count += 1;
+        self.rows.splice(..0, std::iter::repeat_n(0..0, count));
+        self.row_count += count;
         self.has_mapping = true;
         self.leading = Some(Arc::default());
-        self.padding += 1;
+        self.padding += count;
         if let Some(m) = &mut self.mapping {
             for row in m
                 .first
@@ -603,7 +603,7 @@ impl Document {
                 .chain(&mut m.fallback)
                 .chain(m.positions.iter_mut().flatten())
             {
-                *row += 1;
+                *row += count;
             }
         }
     }
@@ -1098,8 +1098,7 @@ mod tests {
     fn first_media_stop_excludes_the_gap_before_a_markdown_block() {
         let mut photo = Document::default();
         photo.append_media("shot".into(), 5);
-        photo.prepend_filler();
-        photo.prepend_filler();
+        photo.prepend_fillers(2);
         photo.append_filler();
         assert_eq!(photo.position(0), (2, 0));
         assert_eq!(photo.row_stop(2, 1, true, 3), 5);
@@ -1115,7 +1114,7 @@ mod tests {
     fn padding_stays_outside_wrapped_text_and_reused_lines() {
         let mut doc = Document::default();
         doc.append("abcd".into(), 2);
-        doc.prepend_filler();
+        doc.prepend_fillers(1);
         doc.append_filler();
         assert_eq!(doc.rows(), 4);
         assert_eq!(doc.position(0), (1, 0));

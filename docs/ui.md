@@ -1862,6 +1862,23 @@ return ui.document { key = "body", buffer = inbox, navigate = win.state.jump }
 
 **Lists that point at something current.** A list of sessions or running jobs usually has one row that matters while you work elsewhere. Pass its item ID as `home`. The cursor starts there, follows it when it changes and returns to it when the reader loses the focus. Until then you can browse freely. An ID that the reader does not show leaves the cursor alone until the item appears.
 
+**Virtual lines.** Add `virt_lines` to a document item to show details without adding source text. Each entry is an array of spans drawn on one display row, in order. They appear after the last display row by default. Set `virt_lines_above = true` to put them before the first display row instead. Gaps and padding stay outside the virtual lines.
+
+```lua
+buffer:replace {
+  {
+    id = "result",
+    lines = { { id = "title", text = "Parse the manifest" } },
+    virt_lines = {
+      { ui.span("src/parser.lua", "muted") },
+      { ui.span("Line 12", "muted"), ui.span("  modified", "warning") },
+    },
+  },
+}
+```
+
+The virtual lines share the adjacent display row’s cursor highlight and item click action. Moving there reveals the group when it fits and keeps the source row visible in a smaller window. Virtual lines have no cursor stops and stay out of searches, selections and copies. With the default placement and no bottom padding, a suffix can add details after the final virtual line.
+
 **Following the cursor.** `on_move = function(item) end` on a mount runs as an action after the cursor of the focused reader reaches another item. It gets nil when that reader loses the focus, runs out of items or leaves the layout. Moving within an item or redrawing does not repeat it, and quick moves only report the latest item. Use it to preload what the row opens or to show its details in another split. The sidebar preloads conversations this way.
 
 ```lua
@@ -1871,7 +1888,9 @@ ui.document {
 }
 ```
 
-For rows of one line, [`naive.ui.rows`](../runtime/lua/naive/ui/rows.lua) handles the mapping, truncation, right-aligned details and clean copies that a list needs. The sidebar and the pending requests use it. Create the view in an action and describe the rows while rendering. The view copies them on each render, so what a key does or copies always matches the row on screen. `view:document(rows, opts)` accepts the options of `ui.document` and supplies `buffer`, `prepare`, `decorate` and `export_lines` itself. A click runs the row without taking the focus unless you set `focus_on_click = true`. A mapping can also be a string such as `"<Cmd>prompt.insert<CR>"`.
+[`naive.ui.rows`](../runtime/lua/naive/ui/rows.lua) handles the mapping, truncation, right-aligned details and clean copies that a list needs. The sidebar and the pending requests use it. Create the view in an action and describe the rows while rendering. The view copies them on each render, so what a key does or copies always matches the row on screen. `view:document(rows, opts)` accepts the options of `ui.document` and supplies `buffer`, `prepare`, `decorate` and `export_lines` itself. A click runs the row without taking the focus unless you set `focus_on_click = true`. A mapping can also be a string such as `"<Cmd>prompt.insert<CR>"`.
+
+Add `subtitle` spans to place a second line under the text. The row moves `trail` and `right` to that line and applies `min_text` to the subtitle. The view uses `virt_lines` so both lines share the highlight and click action. Only the title is searchable and the row contributes its `copy` value once to linewise yanks.
 
 ```lua
 local lists = require("naive.ui.rows")
@@ -1886,7 +1905,8 @@ local function panel()
   for _, job in ipairs(running) do
     rows[#rows + 1] = {
       id = job.id, copy = job.name,
-      prefix = { ui.span("● ", "accent") }, text = { ui.span(job.name) }, right = { ui.span(job.elapsed, "muted") },
+      prefix = { ui.span("● ", "accent") }, text = { ui.span(job.name) },
+      subtitle = { ui.span(job.project, "muted") }, right = { ui.span(job.elapsed, "muted") },
       on_activate = function() open(job) end,
     }
   end
@@ -2153,7 +2173,7 @@ To open a resource from a link, use `local remove = require("naive.links").regis
 
 The [terminal picker](../runtime/lua/naive/terminals.lua) opens with `:terminals`, `:open`, `<prefix>o` or a click on the status line terminal count. It matches live resources to each session’s pane tree, including Home. The sidebar’s `>_ N` counts distinct resources mounted in that session. Detached processes count only toward the workspace total.
 
-Call `require("naive.pickers").terminals()` from an action to open the same picker. For a custom list, `require("naive.terminals").locations(naive.terminals.list())` maps mounted resources to display strings. In a layout, `require("naive.terminals").counts(ctx)` returns counts by session ID. The sidebar sets `min_text = 4` on rows with just a terminal badge so the title can shrink to four cells before dropping the badge. Other rows keep the eight-cell default.
+Call `require("naive.pickers").terminals()` from an action to open the same picker. For a custom list, `require("naive.terminals").locations(naive.terminals.list())` maps mounted resources to display strings. In a layout, `require("naive.terminals").counts(ctx)` returns counts by session ID. The sidebar reserves eight cells for the subtitle before dropping badges, or four when a terminal count is the only badge.
 
 In an action or picker preview, `naive.terminals.text(resource, opts?)` returns a trimmed snapshot of the active screen or nil if the terminal exited or has no attached emulator. Set `opts.lines` to cap the number of trailing rows. In an action, `naive.terminals.close(resource)` requests process shutdown and returns false if the resource expired. Ctrl-X in the picker uses this call. Use `naive.windows.close(id)` to remove only a window.
 
@@ -2792,7 +2812,7 @@ end
 
 Entries run in name order while the sidebar draws, so keep them quick and free of side effects. Set one to nil to remove it.
 
-The component returns a column with its heading and the document. To change what the rows are and how `[s`/`]s` traverse them, replace [`naive.sessions.arrange`](projects.md#the-sidebar), or write a component of your own on `naive.sessions.arrange` or `naive.sessions.outline`. To change how a session looks, wrap `session` in [`naive.session_rows`](../runtime/lua/naive/session_rows.lua). This one marks the sessions that run on another computer.
+The component returns a column with its heading and the document. To change what the rows are and how `[s`/`]s` traverse them, replace [`naive.sessions.arrange`](projects.md#the-sidebar), or write a component of your own on `naive.sessions.arrange` or `naive.sessions.outline`. To change how a session looks, wrap `session` in [`naive.session_rows`](../runtime/lua/naive/session_rows.lua). For a mixed list, the bundled component passes `opts.project_labels`, marking duplicate labels with `true` so remote sessions can show their host. For one project it passes `opts.branches`, a map from checkout paths to Git branches. The row falls back to the checkout directory name or `Project root`. This example marks sessions that run on another computer.
 
 ```lua
 local rows = require("naive.session_rows")
