@@ -623,6 +623,7 @@ local function pick_file(view)
   local chosen = ui.select(model.files, {
     preset = "dropdown",
     prompt = "Changed files",
+    paths = true,
     format_item = function(file)
       local badge = model.reviewed[file.path] and "✓" or document.status_badge(file.status)
       local right = {}
@@ -1456,9 +1457,9 @@ function M.complete(tail, ctx)
     { "HEAD", "Working tree + index against HEAD" },
     { "-- ", "Filter unstaged diff by path", true },
   }
-  local items, seen, lower_q = {}, {}, query:lower()
+  local items, seen = {}, {}
   local function add_item(arg, detail, keep_open)
-    if seen[arg] or (lower_q ~= "" and not arg:lower():find(lower_q, 1, true)) then
+    if seen[arg] then
       return
     end
     seen[arg] = true
@@ -1477,8 +1478,16 @@ function M.complete(tail, ctx)
   for _, ref in ipairs((cache and cache.refs) or {}) do
     add_item(ref, "Merge-base diff against " .. ref)
   end
+  items = naive.commands.filter(items, query, { paths = true })
   if query ~= "" and not seen[query] then
-    add_item(query, "Review diff (" .. git.parse_args(query).label .. ")")
+    items[#items + 1] = {
+      label = query,
+      detail = "Review diff (" .. git.parse_args(query).label .. ")",
+      text = "diff " .. query,
+      run = function()
+        M.open(query)
+      end,
+    }
   end
   return items, "Type a scope (staged, all, last), Git ref, range or -- path"
 end

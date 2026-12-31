@@ -336,6 +336,7 @@ fn a_turn_streams_text_and_tools_and_ignores_other_turns() {
     assert_eq!(spec.argv[0], "claude");
     assert_eq!(spec.cwd.as_deref(), Some("/app"));
     assert_eq!(pair(spec, "--permission-mode"), Some("manual"));
+    assert_eq!(pair(spec, "--disallowedTools"), None);
     assert_eq!(pair(spec, "--permission-prompt-tool"), Some("stdio"));
     assert_eq!(pair(spec, "--resume"), None);
     assert_eq!(pair(spec, "--model"), None);
@@ -630,6 +631,101 @@ fn new_options_apply_before_the_prompt_or_fail_the_turn() {
     set(&mut agent, "permissions", "everything");
     agent.submit("four");
     assert!(matches!(agent.outcome(), Outcome::Failed(reason) if reason.contains("everything")));
+}
+
+#[test]
+fn read_only_uses_dont_ask_and_restarts_when_toggled() {
+    let mut agent = Agent::new();
+    let session = agent.session;
+    agent
+        .workspace
+        .set_option(session, "permissions".into(), "read-only".into());
+    agent.submit("inspect");
+    let spec = agent.started.last().unwrap();
+    assert_eq!(pair(spec, "--permission-mode"), Some("dontAsk"));
+    assert_eq!(
+        pair(spec, "--disallowedTools"),
+        Some("Edit,Write,NotebookEdit")
+    );
+    agent.begin();
+    agent
+        .receive(json!({"type":"system","subtype":"init","cwd":"/app","permissionMode":"dontAsk"}));
+    assert_eq!(agent.turn().notice, None);
+    agent.finish();
+
+    agent
+        .workspace
+        .set_option(session, "permissions".into(), "default".into());
+    let count = agent.sent.len();
+    agent.submit("ask");
+    assert_eq!((agent.killed.len(), agent.sent.len()), (1, count));
+    agent.exit(Exit::default());
+    let spec = agent.started.last().unwrap();
+    assert_eq!(pair(spec, "--resume"), Some(CONVERSATION));
+    assert_eq!(pair(spec, "--permission-mode"), Some("manual"));
+    assert_eq!(pair(spec, "--disallowedTools"), None);
+    agent.begin();
+    agent
+        .receive(json!({"type":"system","subtype":"init","cwd":"/app","permissionMode":"default"}));
+    assert_eq!(agent.turn().notice, None);
+    agent.finish();
+
+    agent
+        .workspace
+        .set_option(session, "permissions".into(), "read-only".into());
+    let count = agent.sent.len();
+    agent.submit("inspect again");
+    assert_eq!((agent.killed.len(), agent.sent.len()), (2, count));
+    agent.exit(Exit::default());
+    let spec = agent.started.last().unwrap();
+    assert_eq!(pair(spec, "--resume"), Some(CONVERSATION));
+    assert_eq!(pair(spec, "--permission-mode"), Some("dontAsk"));
+    assert_eq!(
+        pair(spec, "--disallowedTools"),
+        Some("Edit,Write,NotebookEdit")
+    );
+    agent.begin();
+    agent.finish();
+}
+
+#[test]
+fn describe_maps_cli_permission_modes_to_naive_choices() {
+    for (cli_mode, expected) in [
+        (Some("default"), "default"),
+        (Some("manual"), "default"),
+        (Some("dontAsk"), "read-only"),
+        (None, "default"),
+    ] {
+        let mut agent = Agent::new();
+        let started = agent.protocol.describe().unwrap();
+        let Output::Process(Request::Start(id, _)) = &started[0] else {
+            panic!("{started:?}");
+        };
+        let mut payload = json!({"models":[]});
+        if let Some(mode) = cli_mode {
+            payload["current_permission_mode"] = json!(mode);
+        }
+        let msg = json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": "models", "response": payload}
+        });
+        assert!(
+            agent
+                .protocol
+                .process(*id, Event::Message(msg))
+                .unwrap()
+                .is_empty()
+        );
+        let output = agent
+            .protocol
+            .process(*id, Event::Exited(Exit::default()))
+            .unwrap();
+        let [Output::Options(specs)] = &output[..] else {
+            panic!("{output:?}");
+        };
+        assert_eq!(specs[0].id, "permissions");
+        assert_eq!(specs[0].default, expected, "cli_mode={cli_mode:?}");
+    }
 }
 
 #[test]

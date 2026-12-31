@@ -62,11 +62,13 @@ end
 t.it("moves a standalone session to a real project via :move", function(app)
   local scratch = "/data/.naive-scratch-Abcd1234"
   projects.sources = { function(done) done({ "/work/app" }) end }
+  app:open("/work/other")
   app:open(scratch)
   t.eq("No project", projects.label(app:current()))
-  assert(sidebar_text(app):find("No project", 1, true))
+  assert(sidebar_text(app):find("No proj", 1, true))
 
   run(app, "move")
+  app:filter("app")
   assert(app:dialog().rows[1]:find("app"))
   app:feed("<CR>")
   t.eq(nil, app:dialog())
@@ -76,6 +78,6 @@ t.it("moves a standalone session to a real project via :move", function(app)
   t.eq("Moved to app", app:notice())
   local sidebar = sidebar_text(app)
   assert(sidebar:find("app", 1, true), sidebar)
-  assert(not sidebar:find("No project", 1, true), sidebar)
+  assert(not sidebar:find("No proj", 1, true), sidebar)
   assert(not sidebar:find(".naive-scratch-", 1, true), sidebar)
 end)

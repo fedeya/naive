@@ -5,6 +5,7 @@ mod document;
 mod expression;
 mod files;
 mod float;
+mod fuzzy;
 mod modal;
 #[cfg(any(test, feature = "live-lua"))]
 mod optional;

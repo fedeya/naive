@@ -17,6 +17,7 @@
 ---@field background? Naive.Background Optional background highlight overriding only the cell background while keeping `style` foreground and modifiers.
 ---@field bold? boolean
 ---@field italic? boolean
+---@field priority? number Higher-priority right-hand spans in `naive.ui.rows` stay visible longer on narrow rows.
 ---@field on_click? fun() Click action in workspace text.
 
 ---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
@@ -398,6 +399,7 @@
 ---@field empty? string
 ---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
 ---@field search_detail? boolean Match the detail as well as the label.
+---@field paths? boolean Tune fuzzy scoring for file paths.
 ---@field preset? Naive.PickerPreset A name in picker.presets or a layout function.
 ---@field max_width? integer Column limit for the bundled layouts, margins included.
 ---@field max_height? integer Row limit for the bundled layouts, margins included.

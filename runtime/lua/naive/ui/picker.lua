@@ -1,5 +1,5 @@
 local ui = require("naive.ui")
-local fuzzy = require("naive.ui.fuzzy")
+local fuzzy = naive.fuzzy
 local width = naive.str.width
 
 local M = {}
@@ -11,8 +11,8 @@ local M = {}
 ---@field detail string
 ---@field marked boolean
 ---@field icon Naive.Span
----@field text Naive.FuzzyText
----@field positions table<integer, true>
+---@field text string
+---@field positions integer[]
 
 ---@alias Naive.PickerBinding string|Naive.PickerAction|Naive.SelectAction<any>|false
 
@@ -21,6 +21,8 @@ local M = {}
 ---@field on_choice fun(item: any, action?: Naive.SelectAction<any>)
 ---@field bindings table<string, table<string, Naive.PickerBinding>>
 ---@field items any[]
+---@field ordered Naive.PickerEntry[]
+---@field corpus? Naive.FuzzyCorpus
 ---@field entries table<any, Naive.PickerEntry>
 ---@field matches Naive.PickerEntry[]
 ---@field query string
@@ -216,7 +218,7 @@ function Picker:entry(item)
     entry = {
       item = item, label = label, label_len = utf8.len(label) or #label, detail = detail or "", marked = marked == true,
       icon = type(marked) == "table" and marked or ui.span(marked and "●" or " ", "info"),
-      text = fuzzy.prepare(self.opts.search_detail and detail and label .. " " .. detail or label),
+      text = self.opts.search_detail and detail and label .. " " .. detail or label,
       positions = {},
     }
     self.entries[item] = entry
@@ -227,24 +229,31 @@ end
 function Picker:filter()
   local opts, query = self.opts, self.query
   local custom = opts.filter and opts.filter(self.items, query)
-  local compiled = fuzzy.compile(query)
-  ---@type Naive.PickerEntry[], table<Naive.PickerEntry, {score: number, index: integer}>
-  local matches, ranks = {}, {}
-  for index, item in ipairs(custom or self.items) do
-    local entry = self:entry(item)
-    local score, positions = fuzzy.match(entry.text, compiled)
-    if score or custom then
-      entry.positions = positions
+  local matches = {}
+  if custom then
+    local search_opts = { paths = opts.paths == true, case = "ignore", positions = true }
+    for _, item in ipairs(custom) do
+      local entry = self:entry(item)
+      if query ~= "" then
+        local _, positions = fuzzy.match(entry.text, query, search_opts)
+        entry.positions = positions or {}
+      else
+        entry.positions = {}
+      end
       matches[#matches + 1] = entry
-      ranks[entry] = { score = score or 0, index = index }
     end
-  end
-  if not custom and #compiled > 0 then
-    table.sort(matches, function(a, b)
-      local left, right = ranks[a], ranks[b]
-      if left.score ~= right.score then return left.score > right.score end
-      return left.index < right.index
-    end)
+  elseif query == "" or not self.corpus then
+    for i, entry in ipairs(self.ordered) do
+      entry.positions = {}
+      matches[i] = entry
+    end
+  else
+    local hits = self.corpus:search(query, { positions = true })
+    for i, hit in ipairs(hits) do
+      local entry = self.ordered[hit.index]
+      entry.positions = hit.positions or {}
+      matches[i] = entry
+    end
   end
   self.matches = matches
   local selected = 1
@@ -264,12 +273,17 @@ end
 function Picker:load(items)
   if not naive.ui.is_open(self.float) then return end
   self.items, self.entries, self.loading = items, {}, false
+  self.ordered = {}
   self.label_width, self.detail_width = 0, 0
-  for _, item in ipairs(items) do
+  local texts = {}
+  for i, item in ipairs(items) do
     local entry = self:entry(item)
+    self.ordered[i] = entry
+    texts[i] = entry.text
     self.label_width = math.max(self.label_width, width(entry.label))
     self.detail_width = math.max(self.detail_width, width(entry.detail))
   end
+  self.corpus = #texts > 0 and fuzzy.new(texts, { paths = self.opts.paths == true, case = "ignore" }) or nil
   self:filter()
   naive.ui.redraw()
   if self.confirm_on_load then self.confirm_on_load() end
@@ -339,7 +353,16 @@ end
 ---@param style Naive.Style
 ---@param bold boolean
 local function highlight(line, text, entry, offset, style, bold)
-  if not next(entry.positions) then
+  local positions = entry.positions
+  if #positions == 0 then
+    if text ~= "" then line[#line + 1] = ui.span(text, style, bold) end
+    return
+  end
+  local cursor, count = 1, #positions
+  while cursor <= count and positions[cursor] <= offset do
+    cursor = cursor + 1
+  end
+  if cursor > count then
     if text ~= "" then line[#line + 1] = ui.span(text, style, bold) end
     return
   end
@@ -350,10 +373,19 @@ local function highlight(line, text, entry, offset, style, bold)
       chunks = {}
     end
   end
-  for i, char in ipairs(fuzzy.chars(text)) do
-    local hit = entry.positions[offset + i] == true
+  local index = 0
+  local function step(char)
+    index = index + 1
+    local target = offset + index
+    local hit = cursor <= count and positions[cursor] == target
+    if hit then cursor = cursor + 1 end
     if hit ~= matched then flush() end
     chunks[#chunks + 1], matched = char, hit
+  end
+  if not text:find("[\128-\255]") or not utf8.len(text) then
+    for i = 1, #text do step(text:sub(i, i)) end
+  else
+    for _, code in utf8.codes(text) do step(utf8.char(code)) end
   end
   flush()
 end
@@ -636,7 +668,7 @@ local function start(items, opts, on_choice)
   ---@type Naive.Picker
   local picker = setmetatable({
     opts = opts or {}, on_choice = on_choice, bindings = { i = {}, n = {} },
-    items = {}, entries = {}, matches = {}, query = "",
+    items = {}, ordered = {}, entries = {}, matches = {}, query = "",
     selected = 1, top = 1, page = 1, preview_top = 0, preview_page = 1,
     label_width = 0, detail_width = 0, loading = true,
   }, Picker)

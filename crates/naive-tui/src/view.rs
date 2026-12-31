@@ -754,7 +754,7 @@ pub(super) mod tests {
     fn one_project() -> Runtime {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("init.lua");
-        let group = "require('naive.sessions').group = function() return 'work', 'work' end";
+        let group = "local s = require('naive.sessions'); s.group = function() return 'work', 'work' end; s.older_limit = 30";
         std::fs::write(&file, group).unwrap();
         Source::Explicit(file).load().unwrap().runtime
     }
@@ -1540,7 +1540,7 @@ pub(super) mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(text.contains("Review the API"));
-        assert!(text.contains("▾ work  2"));
+        assert!(text.contains("Sessions  2"));
         assert!(!text.contains("#1"));
     }
 

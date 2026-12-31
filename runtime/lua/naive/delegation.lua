@@ -40,7 +40,9 @@ end
 ---Whether a task may use a level, given the most its parent can grant.
 local function allows(ceiling, level)
   local most, wanted = M.levels[ceiling], M.levels[level]
-  return level == ceiling or ceiling == "full" and level == "default"
+  return level == ceiling
+    or ceiling == "full" and level == "default"
+    or ceiling == "default" and wanted ~= nil and wanted <= 1
     or most ~= nil and wanted ~= nil and wanted <= most
 end
 
