@@ -373,6 +373,19 @@ pub(crate) fn mapping_name(key: &KeyEvent) -> Option<String> {
     crate::float::canonical(key)
 }
 
+pub(crate) fn named_key(key: &KeyEvent) -> Option<naive_client::Key> {
+    if matches!(key.code, KeyCode::Esc | KeyCode::Enter)
+        || (matches!(key.code, KeyCode::Char(_))
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT))
+    {
+        return None;
+    }
+    let key = naive_client::Key::canonical(mapping_name(key)?);
+    matches!(key, naive_client::Key::Named(_)).then_some(key)
+}
+
 fn key_command(
     app: &App,
     hits: &Hits,
@@ -426,11 +439,9 @@ fn key_command(
         return None;
     }
     if app.mode() == Mode::Normal
-        && !matches!(key.code, Esc | Enter)
-        && let Some(name) = mapping_name(&key)
-        && name.starts_with('<')
+        && let Some(named) = named_key(&key)
     {
-        if let Some(action) = pending.push_key(&app.keymap, naive_client::Key::canonical(name)) {
+        if let Some(action) = pending.push_key(&app.keymap, named) {
             return binding(action);
         }
         if pending.busy() {

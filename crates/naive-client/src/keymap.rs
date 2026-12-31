@@ -631,10 +631,14 @@ impl Keymap {
     }
 
     pub fn has_control(&self, ch: char) -> bool {
+        self.starts_normal_mapping(&Key::Ctrl(ch))
+    }
+
+    pub fn starts_normal_mapping(&self, key: &Key) -> bool {
         self.bindings.iter().any(|m| {
             m.keys
                 .slice(false)
-                .is_some_and(|seq| seq.first() == Some(&Key::Ctrl(ch)))
+                .is_some_and(|seq| seq.first() == Some(key))
         })
     }
 

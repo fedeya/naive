@@ -3909,3 +3909,14 @@ fn local_vim_mapping_expands_keys_into_the_focused_panel() {
     assert_eq!(tui.editors.vim(&screen.app).unwrap().text(), "old");
     assert_eq!(screen.app.current().unwrap().draft, "keep draft");
 }
+
+#[test]
+fn named_mapping_precedes_local_vim_motion() {
+    let (mut screen, mut tui, _) = notes_editor("keep draft");
+    screen.lua(r#"naive.keymap.set("n", "<Up>", "<Cmd>quit<CR>")"#);
+    notes_keys(&mut screen, &mut tui, "notes\x1b");
+    assert!(matches!(
+        tui.handle_editor_or_keymap(&mut screen.app, Event::Key(KeyEvent::from(KeyCode::Up))),
+        crate::Dispatch::Return(Some(Command::Quit))
+    ));
+}

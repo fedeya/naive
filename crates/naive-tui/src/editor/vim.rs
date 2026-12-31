@@ -112,6 +112,15 @@ impl Vim {
     pub fn handle(&mut self, app: &mut App, hits: &Hits, event: &Event) -> Option<Edit> {
         let panel = app.panel();
         let insert = app.mode() == Mode::Insert;
+        if app.mode() == Mode::Normal
+            && !self.busy()
+            && let Event::Key(key) = event
+            && key.kind != KeyEventKind::Release
+            && let Some(named) = crate::input::named_key(key)
+            && app.keymap.starts_normal_mapping(&named)
+        {
+            return None;
+        }
         if let Event::Key(k) = event
             && k.kind != KeyEventKind::Release
             && ((!insert
