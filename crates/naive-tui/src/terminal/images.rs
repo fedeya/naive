@@ -192,6 +192,7 @@ impl Mirror {
         }
         Arc::new(Graphic {
             key,
+            group: None,
             width: region.width,
             height: region.height,
             pixels: self.format,
@@ -546,6 +547,7 @@ mod tests {
         let mut outer = Outer::new((8, 16));
         let reply = Arc::new(Graphic {
             key: "reply".into(),
+            group: None,
             width: 1,
             height: 2,
             pixels: Pixels::Png,

@@ -98,9 +98,9 @@ impl FloatSpec {
         lua: &Lua,
         lent: &Table,
         app: &App,
-        width: u16,
-        height: u16,
+        (width, height): (u16, u16),
         cell: Option<(u16, u16)>,
+        elapsed_ms: u64,
     ) -> Result<Option<FloatView>> {
         let Some(float) = app.float() else {
             return Ok(None);
@@ -110,14 +110,17 @@ impl FloatSpec {
         ctx.set("height", height)?;
         ctx.set("text", float.text.as_str())?;
         ctx.set("mode", mode_name(float.mode))?;
+        ctx.set("elapsed_ms", elapsed_ms)?;
         if let Some((width, height)) = cell {
             let size = lua.create_table()?;
             size.set("width", width)?;
             size.set("height", height)?;
             ctx.set("cell", size)?;
         }
-        let spec: Table = lend(lua, lent, app, || self.render.call(ctx))?;
-        layout(spec, (width, height), cell, false, &mut self.targets).map(Some)
+        let (spec, delay): (Table, Option<u32>) = lend(lua, lent, app, || self.render.call(ctx))?;
+        let mut view = layout(spec, (width, height), cell, false, &mut self.targets)?;
+        view.redraw_after = delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
+        Ok(Some(view))
     }
 }
 
@@ -250,6 +253,7 @@ fn layout(
         dim: dim && !passive,
         background,
         views,
+        redraw_after: None,
     })
 }
 

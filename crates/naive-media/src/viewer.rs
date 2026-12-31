@@ -1,7 +1,10 @@
 //! Suspendable Lua requests for preview and full-size pixels.
-use super::{Graphic, MAX_BYTES, file_key, open, original, preview, preview_table, read};
+use super::{
+    DecodedAnimation, Graphic, MAX_BYTES, decode_animation, file_key, open, original, preview,
+    preview_table, read,
+};
 use mlua::{Lua, Result, Table, UserData, UserDataMethods, Value};
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 
 pub(super) type Job = Box<dyn FnOnce() + Send>;
@@ -123,30 +126,138 @@ pub fn original_image(lua: &Lua, thumbnail: Table) -> Result<mlua::Function> {
         lua,
         move || key,
         |key| original(&key),
-        move |lua, image| {
+        move |lua, (key, image)| {
             let result = lua.create_table()?;
             for name in ["width", "height", "columns", "rows", "rgba"] {
                 result.set(name, thumbnail.get::<Value>(name)?)?;
             }
-            result.set("graphic", OriginalImage(RefCell::new(Some(image))))?;
+            result.set(
+                "graphic",
+                OriginalImage(RefCell::new(Some((key, None, image)))),
+            )?;
             Ok(result)
         },
     )
 }
 
+fn animation_table(lua: &Lua, anim: DecodedAnimation) -> Result<Table> {
+    let result = lua.create_table()?;
+    result.set("width", anim.original.0)?;
+    result.set("height", anim.original.1)?;
+    result.set("loops", anim.loops)?;
+    let frames = lua.create_table_with_capacity(anim.frames.len(), 0)?;
+    for frame in anim.frames {
+        let entry = lua.create_table()?;
+        entry.set("width", anim.original.0)?;
+        entry.set("height", anim.original.1)?;
+        entry.set("columns", frame.size.0)?;
+        entry.set("rows", frame.size.1)?;
+        entry.set("rgba", frame.rgba)?;
+        entry.set("delay_ms", frame.delay_ms)?;
+        entry.set(
+            "graphic",
+            OriginalImage(RefCell::new(Some((
+                frame.key,
+                Some(Arc::clone(&anim.group)),
+                frame.graphic,
+            )))),
+        )?;
+        frames.raw_push(entry)?;
+    }
+    result.set("frames", frames)?;
+    result.set(
+        "release",
+        lua.create_function(|_, this: Table| {
+            if let Ok(frames) = this.get::<Table>("frames") {
+                for frame in frames.sequence_values::<Table>() {
+                    if let Ok(frame) = frame
+                        && let Ok(Value::UserData(data)) = frame.get::<Value>("graphic")
+                        && let Ok(graphic) = data.borrow::<OriginalImage>()
+                    {
+                        graphic.release();
+                    }
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(result)
+}
+
+/// Decode all frames of an animated image on the background decoder thread.
+/// Accepts a thumbnail table, a measured file source, or raw image bytes.
+pub fn frames_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
+    if let Value::Table(source) = source {
+        if let Value::String(graphic) = source.get("graphic")? {
+            let key = graphic.to_string_lossy();
+            return enqueue(
+                lua,
+                move || key,
+                |key| decode_animation(&super::source(&key)?),
+                animation_table,
+            );
+        }
+        if let Value::String(_) = source.get("path")? {
+            let path = source.get::<std::path::PathBuf>("path")?;
+            let key = source.get::<Option<String>>("key")?;
+            return enqueue(
+                lua,
+                move || (path, key),
+                |(path, key)| {
+                    let file = open(&path)?;
+                    if let Some(key) = key.as_deref()
+                        && file_key(&file)? != key
+                    {
+                        return None;
+                    }
+                    let bytes = read(&file)?;
+                    if let Some(key) = key.as_deref()
+                        && file_key(&file)? != key
+                    {
+                        return None;
+                    }
+                    decode_animation(&bytes)
+                },
+                animation_table,
+            );
+        }
+        return lua.create_function(|_, ()| Ok(true));
+    }
+    let Value::String(bytes) = source else {
+        return Err(mlua::Error::runtime(
+            "Expected image bytes or a thumbnail source",
+        ));
+    };
+    if bytes.as_bytes().len() > MAX_BYTES as usize {
+        return lua.create_function(|_, ()| Ok(true));
+    }
+    enqueue(
+        lua,
+        move || bytes.as_bytes().to_vec(),
+        |bytes| decode_animation(&bytes),
+        animation_table,
+    )
+}
+
+type HeldGraphic = (String, Option<Arc<str>>, Graphic);
+
 /// Pixels held by Lua until it releases them or drops the handle.
-pub struct OriginalImage(RefCell<Option<(String, Graphic)>>);
+pub struct OriginalImage(RefCell<Option<HeldGraphic>>);
 
 impl OriginalImage {
-    pub fn get(&self) -> Option<(String, Graphic)> {
+    pub fn get(&self) -> Option<HeldGraphic> {
         self.0.borrow().clone()
+    }
+
+    pub fn release(&self) {
+        self.0.take();
     }
 }
 
 impl UserData for OriginalImage {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("release", |_, image, ()| {
-            image.0.take();
+            image.release();
             Ok(())
         });
     }

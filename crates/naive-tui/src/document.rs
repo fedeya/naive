@@ -221,6 +221,7 @@ mod tests {
             searching: false,
             background: None,
             selected: Some(key.clone()),
+            redraw_after: None,
             rows: vec![DocumentRow {
                 key,
                 background_start: 0,
@@ -330,6 +331,7 @@ mod tests {
             searching: false,
             background: None,
             selected: Some(key.clone()),
+            redraw_after: None,
             rows: vec![DocumentRow {
                 key,
                 background_start: 20,

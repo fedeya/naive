@@ -1,4 +1,6 @@
-use super::frame::{Neighbors, Render, direction, image_rows, outside_render, truncate};
+use super::frame::{
+    FrameClock, Neighbors, Render, direction, image_rows, outside_render, truncate,
+};
 use super::{FrameState, Runtime, Terminals, Timer};
 use crate::role::Role;
 use crate::workspace::{Resource, Scene, lend, styled_rows};
@@ -452,6 +454,19 @@ impl Runtime {
             })?,
         )?;
         lent.set("optional", optional_index(&lua)?)?;
+        let started = Instant::now();
+        lua.set_app_data(FrameClock {
+            started,
+            frozen: None,
+        });
+        api.set(
+            "now_ms",
+            lua.create_function(|lua, ()| {
+                Ok(lua
+                    .app_data_ref::<FrameClock>()
+                    .map_or(0, |clock| clock.now_ms()))
+            })?,
+        )?;
         lent.set(
             "image_cached",
             lua.create_function(|_, key: mlua::LuaString| {
@@ -465,6 +480,10 @@ impl Runtime {
         lent.set(
             "original_image",
             lua.create_function(naive_media::original_image)?,
+        )?;
+        lent.set(
+            "frames_image",
+            lua.create_function(naive_media::frames_image)?,
         )?;
         lent.set(
             "image_resolution",
@@ -533,7 +552,7 @@ impl Runtime {
             bridge: None,
             modal,
             expressions: expressions.into(),
-            started: Instant::now(),
+            started,
             scene: Scene::default(),
             theme: Default::default(),
             lua,

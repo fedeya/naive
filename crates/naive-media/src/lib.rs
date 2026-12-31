@@ -10,18 +10,21 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
-use image::{DynamicImage, ImageReader, Limits};
+use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, Limits};
 use mlua::{Lua, Result, Table};
 
 mod viewer;
-pub use viewer::{OriginalImage, decode_image, original_image};
+pub use viewer::{OriginalImage, decode_image, frames_image, original_image};
 
 const GRAPHIC_SIZE: (u32, u32) = (1440, 1080);
+const ANIMATION_SIZE: (u32, u32) = (960, 720);
 const SAMPLE_SIZE: (u32, u32) = (128, 80);
 const CACHE_BYTES: usize = 32 << 20;
 const MAX_SIDE: u32 = 8192;
 const MAX_BYTES: u64 = 16 << 20;
 const MAX_ORIGINAL: usize = 24 << 20;
+const MAX_ANIMATION_FRAMES: usize = 240;
+const MAX_ANIMATION_BYTES: usize = 16 << 20;
 
 fn open(path: &Path) -> Option<File> {
     let meta = path.metadata().ok()?;
@@ -146,6 +149,92 @@ fn decode_svg(bytes: &[u8]) -> Option<DynamicImage> {
     )?))
 }
 
+struct GifInfo {
+    frames: usize,
+    loops: u32,
+}
+
+fn skip_gif_subblocks(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    loop {
+        let len = usize::from(*bytes.get(pos)?);
+        pos += 1;
+        if len == 0 {
+            return Some(pos);
+        }
+        pos = pos.checked_add(len)?;
+        if pos > bytes.len() {
+            return None;
+        }
+    }
+}
+
+fn scan_gif(bytes: &[u8]) -> Option<GifInfo> {
+    if bytes.len() < 13 || !(bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return None;
+    }
+    let mut pos = 13usize;
+    let packed = bytes[10];
+    if packed & 0x80 != 0 {
+        let table = 3usize << ((packed & 0x07) + 1);
+        pos = pos.checked_add(table)?;
+        if pos > bytes.len() {
+            return None;
+        }
+    }
+    let mut frames = 0usize;
+    let mut loops = 1u32;
+    while let Some(&marker) = bytes.get(pos) {
+        pos += 1;
+        match marker {
+            0x3B => break,
+            0x2C => {
+                let descriptor_end = pos.checked_add(9)?;
+                let lct = *bytes.get(pos + 8)?;
+                pos = descriptor_end;
+                if lct & 0x80 != 0 {
+                    let table = 3usize << ((lct & 0x07) + 1);
+                    pos = pos.checked_add(table)?;
+                }
+                pos = pos.checked_add(1)?;
+                pos = skip_gif_subblocks(bytes, pos)?;
+                frames += 1;
+            }
+            0x21 => {
+                let label = *bytes.get(pos)?;
+                pos += 1;
+                if label == 0xFF
+                    && bytes.get(pos) == Some(&11)
+                    && let Some(app) = bytes.get(pos + 1..pos + 12)
+                    && (app == b"NETSCAPE2.0" || app == b"ANIMEXTS1.0")
+                {
+                    pos += 12;
+                    if let Some(&sub_len) = bytes.get(pos)
+                        && sub_len >= 3
+                        && let Some(sub) = bytes.get(pos + 1..pos + 1 + usize::from(sub_len))
+                        && sub[0] == 1
+                    {
+                        let repeat = u16::from_le_bytes([sub[1], sub[2]]);
+                        loops = if repeat == 0 {
+                            0
+                        } else {
+                            u32::from(repeat) + 1
+                        };
+                    }
+                    pos = skip_gif_subblocks(bytes, pos)?;
+                } else {
+                    pos = skip_gif_subblocks(bytes, pos)?;
+                }
+            }
+            _ => break,
+        }
+    }
+    (frames > 0).then_some(GifInfo { frames, loops })
+}
+
+fn is_animated_gif(bytes: &[u8]) -> bool {
+    scan_gif(bytes).is_some_and(|info| info.frames > 1)
+}
+
 fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     if bytes.len() as u64 > MAX_BYTES {
         return None;
@@ -251,6 +340,73 @@ pub fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         .transpose()
 }
 
+struct DecodedFrame {
+    key: String,
+    delay_ms: u32,
+    size: (u32, u32),
+    rgba: String,
+    graphic: Graphic,
+}
+
+struct DecodedAnimation {
+    original: (u32, u32),
+    loops: u32,
+    group: Arc<str>,
+    frames: Vec<DecodedFrame>,
+}
+
+fn decode_animation(bytes: &[u8]) -> Option<DecodedAnimation> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    let info = scan_gif(bytes)?;
+    if info.frames < 2 {
+        return None;
+    }
+    let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
+    let (width, height) = decoder.dimensions();
+    if !(1..=MAX_SIDE).contains(&width)
+        || !(1..=MAX_SIDE).contains(&height)
+        || u64::from(width) * u64::from(height) * 4 > (64 << 20)
+    {
+        return None;
+    }
+    let base_key = blake3::hash(bytes).to_hex().to_string();
+    let group: Arc<str> = format!("anim:{base_key}").into();
+    let mut frames = Vec::with_capacity(info.frames.min(MAX_ANIMATION_FRAMES));
+    let mut total_bytes = 0usize;
+    for (index, frame) in decoder.into_frames().take(MAX_ANIMATION_FRAMES).enumerate() {
+        let Ok(frame) = frame else { break };
+        let (numer, denom) = frame.delay().numer_denom_ms();
+        let raw = numer / denom.max(1);
+        let delay_ms = if raw <= 10 { 100 } else { raw.min(60_000) };
+        let image = DynamicImage::ImageRgba8(frame.into_buffer());
+        let scaled = downsample(&image, ANIMATION_SIZE);
+        let frame_image = scaled.as_ref().unwrap_or(&image);
+        let small = downsample(frame_image, SAMPLE_SIZE)
+            .map_or_else(|| frame_image.to_rgba8(), DynamicImage::into_rgba8);
+        let rgba = STANDARD.encode(small.as_raw());
+        let graphic = encode(frame_image)?;
+        let cost = rgba.len() + graphic.png.len();
+        if total_bytes + cost > MAX_ANIMATION_BYTES && frames.len() >= 2 {
+            break;
+        }
+        total_bytes += cost;
+        frames.push(DecodedFrame {
+            key: format!("{base_key}:f{index}"),
+            delay_ms,
+            size: small.dimensions(),
+            rgba,
+            graphic,
+        });
+    }
+    (frames.len() >= 2).then_some(DecodedAnimation {
+        original: (width, height),
+        loops: info.loops,
+        group,
+        frames,
+    })
+}
 struct ByteLru<V> {
     clock: u64,
     total_bytes: usize,
@@ -387,6 +543,7 @@ fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
     let entry = match cached(&key) {
         Some(entry) => entry,
         None => {
+            let animated = is_animated_gif(bytes);
             let image = decode(bytes)?;
             let (small, graphic) = previews(&image);
             let entry = Arc::new(Entry {
@@ -395,12 +552,13 @@ fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
                 size: small.dimensions(),
                 rgba: STANDARD.encode(small.as_raw()),
                 graphic,
+                animated,
             });
             cache_preview(entry.clone());
             entry
         }
     };
-    let complete = |g: &Graphic| (g.width, g.height) == entry.original;
+    let complete = |g: &Graphic| !entry.animated && (g.width, g.height) == entry.original;
     if !entry.graphic.as_ref().is_some_and(complete) {
         remember(&entry.key, bytes);
     }
@@ -411,6 +569,9 @@ fn preview_table(lua: &Lua, entry: &Entry) -> Result<Table> {
     let result = lua.create_table()?;
     if entry.graphic.is_some() {
         result.set("graphic", entry.key.as_str())?;
+    }
+    if entry.animated {
+        result.set("animated", true)?;
     }
     result.set("width", entry.original.0)?;
     result.set("height", entry.original.1)?;
@@ -426,6 +587,7 @@ struct Entry {
     size: (u32, u32),
     rgba: String,
     graphic: Option<Graphic>,
+    animated: bool,
 }
 
 impl Entry {
@@ -468,7 +630,7 @@ pub fn reuse_image(key: &str) -> bool {
     let Some(graphic) = &entry.graphic else {
         return false;
     };
-    entry.original == (graphic.width, graphic.height) || source(key).is_some()
+    (!entry.animated && entry.original == (graphic.width, graphic.height)) || source(key).is_some()
 }
 
 pub use naive_core::ImageHeader;
@@ -567,6 +729,7 @@ fn install_image(header: ImageHeader, png: &[u8], source: &[u8]) -> std::io::Res
         }
         remember(&header.key, source);
     }
+    let animated = !source.is_empty() && is_animated_gif(source);
     cache_preview(Arc::new(Entry {
         key: header.key,
         original: header.original,
@@ -577,6 +740,7 @@ fn install_image(header: ImageHeader, png: &[u8], source: &[u8]) -> std::io::Res
             height: header.dimensions.1,
             png: png.into(),
         }),
+        animated,
     }));
     Ok(())
 }
@@ -1105,5 +1269,103 @@ mod tests {
         assert_eq!(lru.get("c"), Some(&3));
         assert_eq!(lru.get("d"), Some(&4));
         assert_eq!(lru.total_bytes, 11);
+    }
+
+    fn make_gif(frames: &[([u8; 4], u32)], repeat: image::codecs::gif::Repeat) -> Vec<u8> {
+        use image::{Delay, Frame, codecs::gif::GifEncoder};
+        let mut out = Vec::new();
+        {
+            let mut encoder = GifEncoder::new(&mut out);
+            encoder.set_repeat(repeat).unwrap();
+            for &(color, ms) in frames {
+                let buf = RgbaImage::from_pixel(4, 2, Rgba(color));
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        buf,
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(ms, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn animated_gif_decodes_frames_loops_and_retains_compressed_source() -> Result<()> {
+        let lua = Lua::new();
+        let gif = make_gif(
+            &[
+                ([255, 0, 0, 255], 50),
+                ([0, 255, 0, 255], 80),
+                ([0, 0, 255, 255], 0),
+            ],
+            image::codecs::gif::Repeat::Infinite,
+        );
+        let entry = preview(&gif).unwrap();
+        assert!(entry.animated);
+        let table = preview_table(&lua, &entry)?;
+        assert!(table.get::<bool>("animated")?);
+        assert!(source(&entry.key).is_some());
+        assert!(reuse_image(&entry.key));
+
+        let transfer = export_image(&entry.key).unwrap();
+        assert!(transfer.source.is_some());
+        let mut wire = transfer.png.as_bytes().to_vec();
+        wire.extend_from_slice(transfer.source.as_ref().unwrap());
+        evict(&entry.key);
+        SOURCES.lock().unwrap().remove(&entry.key);
+        restore_image(transfer.header, &wire).unwrap();
+        assert!(cached(&entry.key).unwrap().animated);
+
+        let (send, mut jobs) = mpsc::channel::<Job>(1);
+        lua.set_app_data(send);
+        let poll = frames_image(&lua, Value::Table(table))?;
+        assert!(!poll.call::<bool>(())?);
+        jobs.try_recv().unwrap()();
+        let (done, anim) = poll.call::<(bool, Option<Table>)>(())?;
+        assert!(done);
+        let anim = anim.expect("animated GIF should decode frames");
+        assert_eq!(anim.get::<u32>("width")?, 4);
+        assert_eq!(anim.get::<u32>("height")?, 2);
+        assert_eq!(anim.get::<u32>("loops")?, 0);
+        let frames: Table = anim.get("frames")?;
+        assert_eq!(frames.raw_len(), 3);
+        let f1: Table = frames.get(1)?;
+        let f2: Table = frames.get(2)?;
+        let f3: Table = frames.get(3)?;
+        assert_eq!(f1.get::<u32>("delay_ms")?, 50);
+        assert_eq!(f2.get::<u32>("delay_ms")?, 80);
+        assert_eq!(f3.get::<u32>("delay_ms")?, 100);
+        assert_ne!(f1.get::<String>("rgba")?, f2.get::<String>("rgba")?);
+        let g1 = f1.get::<mlua::AnyUserData>("graphic")?;
+        let g2 = f2.get::<mlua::AnyUserData>("graphic")?;
+        let (k1, group1, _) = g1.borrow::<OriginalImage>()?.get().unwrap();
+        let (k2, group2, _) = g2.borrow::<OriginalImage>()?.get().unwrap();
+        assert_ne!(k1, k2);
+        assert!(group1.is_some() && group1 == group2);
+        let release: mlua::Function = anim.get("release")?;
+        release.call::<()>(anim)?;
+        assert!(g1.borrow::<OriginalImage>()?.get().is_none());
+        assert!(g2.borrow::<OriginalImage>()?.get().is_none());
+
+        let finite = make_gif(
+            &[([255, 0, 0, 255], 40), ([0, 0, 255, 255], 40)],
+            image::codecs::gif::Repeat::Finite(2),
+        );
+        assert_eq!(decode_animation(&finite).unwrap().loops, 3);
+
+        let still = make_gif(
+            &[([255, 0, 0, 255], 50)],
+            image::codecs::gif::Repeat::Infinite,
+        );
+        let still_entry = preview(&still).unwrap();
+        assert!(!still_entry.animated);
+        assert!(decode_animation(&still).is_none());
+
+        SOURCES.lock().unwrap().remove(&entry.key);
+        assert!(!reuse_image(&entry.key));
+        Ok(())
     }
 }

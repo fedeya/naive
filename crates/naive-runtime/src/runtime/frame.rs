@@ -6,15 +6,37 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub(super) struct Render(pub(super) Vec<(Function, Value, Value)>);
 
+pub(super) struct FrameClock {
+    pub(super) started: std::time::Instant,
+    pub(super) frozen: Option<u64>,
+}
+
+impl FrameClock {
+    pub(super) fn now_ms(&self) -> u64 {
+        self.frozen
+            .unwrap_or_else(|| self.started.elapsed().as_millis() as u64)
+    }
+}
+
 pub(crate) fn rendering<T>(lua: &Lua, draw: impl FnOnce() -> mlua::Result<T>) -> mlua::Result<T> {
     if lua.app_data_ref::<Render>().is_some() {
         return draw();
     }
+    let froze = if let Some(mut clock) = lua.app_data_mut::<FrameClock>()
+        && clock.frozen.is_none()
+    {
+        clock.frozen = Some(clock.started.elapsed().as_millis() as u64);
+        true
+    } else {
+        false
+    };
     lua.set_app_data(Render::default());
     let result = draw();
-    let requests = lua
-        .remove_app_data::<Render>()
-        .ok_or_else(|| mlua::Error::runtime("missing render state"))?;
+    let requests = lua.remove_app_data::<Render>();
+    if froze && let Some(mut clock) = lua.app_data_mut::<FrameClock>() {
+        clock.frozen = None;
+    }
+    let requests = requests.ok_or_else(|| mlua::Error::runtime("missing render state"))?;
     let output = result?;
     for (publish, key, value) in requests.0 {
         publish.call::<()>((key, value))?;

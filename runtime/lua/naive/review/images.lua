@@ -110,16 +110,19 @@ function M.new(changed)
       local indent = 1 + naive.str.width(item.line.indent or "")
       local media = { width_px = image.width, height_px = image.height, column = indent, max_rows = M.height, alt = alt or "Image" }
       local sizes = {}
-      local function fit(width, cell)
+      local function fit(width, cell, frame)
+        local target = frame or image
         local w, h = cell and cell.width, cell and cell.height
         local column = math.max(0, math.min(indent, width - 1))
         local room = math.max(1, width - column)
         for _, size in ipairs(sizes) do
-          if size.room == room and size.w == w and size.h == h then return size.lines, column end
+          if size.target == target and size.room == room and size.w == w and size.h == h then
+            return size.lines, column
+          end
         end
-        local lines = ui.image_rows(image, room, media.max_rows, cell)
-        table.insert(sizes, 1, { room = room, w = w, h = h, lines = lines })
-        sizes[5] = nil
+        local lines = ui.image_rows(target, room, media.max_rows, cell)
+        table.insert(sizes, 1, { target = target, room = room, w = w, h = h, lines = lines })
+        sizes[65] = nil
         return lines, column
       end
       rows[#rows + 1] = {
