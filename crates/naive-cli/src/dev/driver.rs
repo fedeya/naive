@@ -190,6 +190,9 @@ impl Preview {
                 self.tui.copy(text).map_err(Error::runtime)?;
                 self.copied = self.clipboard.try_recv().ok();
             }
+            for (id, scroll) in self.runtime.take_terminal_scrolls() {
+                self.tui.scroll_terminal(&self.app, id, scroll);
+            }
             for request in self.runtime.process_requests() {
                 if let ProcessRequest::Start(id, _) = request {
                     queue.push_back(Msg::Process(

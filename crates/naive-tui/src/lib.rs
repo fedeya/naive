@@ -759,15 +759,24 @@ impl Tui {
         !dialog
     }
 
+    pub fn scroll_terminal(
+        &mut self,
+        app: &App,
+        id: naive_client::PanelId,
+        scroll: naive_client::TerminalScroll,
+    ) {
+        if let Some(live) = app.window_terminal(id)
+            && let Some(child) = self.terminals.children.get_mut(&live.resource)
+        {
+            child.borrow_mut().scroll(scroll);
+        }
+    }
+
     /// None requests a redraw for a local change (another size or cursor movement).
     pub async fn next_command(&mut self, app: &mut App) -> Option<Command> {
         match self.next_input_command(app).await {
             Some(Command::ScrollTerminal(id, scroll)) => {
-                if let Some(live) = app.window_terminal(id)
-                    && let Some(child) = self.terminals.children.get_mut(&live.resource)
-                {
-                    child.borrow_mut().scroll(scroll);
-                }
+                self.scroll_terminal(app, id, scroll);
                 None
             }
             command => command,

@@ -1141,7 +1141,7 @@ mapped:open("/work/chat")
 mapped:lua([[
   naive.keymap.del("t", "<C-h>")
   naive.keymap.set("t", "<C-b>", function()
-    naive.keymap.set("t", "<C-b>", "<Cmd>panels.left<CR>")
+    naive.keymap.set("t", "<C-b>", function() naive.panels.focus("left") end)
     called = true
   end)
 ]])
@@ -1160,7 +1160,7 @@ expr:lua([[
   naive.keymap.set("t", "<C-h>", function()
     local term = naive.terminals.current()
     seen = term.process .. " " .. term.resource.uri
-    if term.process ~= "nvim" then return "<Cmd>panels.left<CR>" end
+    if term.process ~= "nvim" then return function() naive.panels.focus("left") end end
   end, { expr = true })
   naive.keymap.set("t", "<C-g>", function()
     return function() naive.notify("chosen") end
@@ -1219,7 +1219,7 @@ local ok, err = pcall(move.lua, move, 'naive.panels.focus("north")')
 assert(not ok and tostring(err):find("expected left, down, up or right", 1, true), tostring(err))
 
 for body, message in pairs({
-  ['return "panels.left"'] = "command names now require <Cmd>panels.left<CR> or a function",
+  ['return "panels.left"'] = "expected <Cmd>command<CR> or a function",
   ['return "missing.command"'] = "expected <Cmd>command<CR> or a function",
   ['return "<Cmd>missing.command<CR>"'] = "Unknown command: missing.command",
   ["return 42"] = "to return an action or nil, got integer",

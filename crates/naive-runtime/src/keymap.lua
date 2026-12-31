@@ -1,7 +1,7 @@
 ---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"t"|"x"|"o", expr: boolean, repeat_ms?: integer, object?: boolean }
 ---@class Naive.KeyBatch
 ---@field edits? Naive.KeyEdit[]
-local leader, timeout, named_binding, host = ...
+local leader, timeout, host = ...
 host.hints = {}
 local settings = { mapleader = leader, default_tab = "agent", prefix = "<C-a>", insert_timeout = timeout }
 ---@type Naive.KeyBatch?
@@ -26,17 +26,11 @@ local function map(mode, keys, command, opts)
     local sequence = type(command) == "string" and not action
     for _, name in ipairs(modes) do
         if name == "t" and sequence then
-            if named_binding(command) or command == "request.decline" then
-                error("command names now require <Cmd>" .. command .. "<CR> or a function")
-            end
             error("terminal mappings require <Cmd>command<CR> or a function")
         end
         if name ~= "t" and name ~= "i" then
             if sequence then
                 assert(not command:find("<Cmd>", 1, true), "expected <Cmd>command<CR>")
-                if named_binding(command) or command == "request.decline" then
-                    error("command names now require <Cmd>" .. command .. "<CR> or a function")
-                end
             end
             local text = sequence or opts.expr or primitive[command]
             if not opts.buffer and (text or name ~= "n") then
@@ -68,18 +62,16 @@ local function map(mode, keys, command, opts)
             assert(not (keys:find("%c") or keys:find("<prefix>")), "expected printable keys")
         end
         if name == "i" then
-            assert(command == nil or command == "<Esc>" or (action and keys:match("^<F%d+>$")) or type(command) == "function",
-                   "insert mappings require <Esc> or a function")
+            assert(command == nil or command == "<Esc>" or action or type(command) == "function",
+                   "insert mappings require <Esc>, <Cmd>command<CR> or a function")
         end
         seen[name] = true
     end
     batch.edits = batch.edits or {}
     for name in pairs(seen) do
-        local rhs = command
-        if action == "request.decline" then rhs = naive.requests.decline end
         version = version + 1
-        table.insert(batch.edits, { keys, rhs, opts.desc, mode = name, version = version, default = opts.default,
-            motion = primitive[command], remap = opts.remap,
+        table.insert(batch.edits, { keys, command, opts.desc, mode = name, version = version, default = opts.default,
+            cmd = action or nil, motion = primitive[command], remap = opts.remap,
             expr = expr, repeat_ms = repeat_ms, object = seen.o and (name == "x" or name == "o") })
     end
 end
@@ -147,6 +139,8 @@ local function resolve(edits)
         if type(action) == "function" then
             if edit[3] then labels[action] = edit[3] end
             edit[3] = labels[action] or naive.commands.description(action)
+        elseif edit.cmd and not edit[3] then
+            edit[3] = naive.commands.description(edit.cmd)
         end
     end
 end

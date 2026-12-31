@@ -216,14 +216,27 @@ impl Grammar {
                     key
                 };
                 let default = edit.get::<bool>("default")?;
+                let rhs = edit.get::<mlua::Value>(2)?;
+                let is_action = matches!(rhs, mlua::Value::Function(_))
+                    || matches!(
+                        rhs,
+                        mlua::Value::String(ref text)
+                            if text
+                                .to_str()?
+                                .strip_prefix("<Cmd>")
+                                .and_then(|s| s.strip_suffix("<CR>"))
+                                .is_some_and(|s| !s.is_empty())
+                    );
                 if default
                     && mode == "n"
-                    && let mlua::Value::String(rhs) = edit.get::<mlua::Value>(2)?
-                    && let Some(command) = rhs
-                        .to_str()?
-                        .strip_prefix("<Cmd>")
-                        .and_then(|s| s.strip_suffix("<CR>"))
-                    && naive_client::Binding::named(command).is_ok()
+                    && !edit.get::<bool>("motion")?
+                    && !edit.get::<bool>("expr")?
+                    && is_action
+                    && (self.reader_command(&key, Mode::Normal)?.is_some()
+                        || self
+                            .parser(Scope::Draft)
+                            .resolve(&key, Mode::Normal)?
+                            .is_some())
                 {
                     layers.remove(&(default, mode, key));
                     continue;

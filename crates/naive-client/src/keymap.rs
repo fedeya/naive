@@ -1,6 +1,6 @@
 //! Character and control-chord sequences. Only complete mappings resolve to actions.
 //! The frontend supplies the targets from its last presented frame.
-use crate::{App, Command, Direction};
+use crate::{App, Command};
 use std::rc::Rc;
 
 use crate::modal::{self, Modal, Mode};
@@ -15,22 +15,6 @@ pub enum Key {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Binding {
-    ToggleTerminal,
-    Normal,
-    Alternate,
-    Insert,
-    Quit,
-    Interrupt,
-    Up,
-    Down,
-    ScrollUp,
-    ScrollDown,
-    PageUp,
-    PageDown,
-    FirstBlock,
-    Follow,
-    ToggleFold,
-    Panel(Direction),
     Callback(usize),
     /// Chooses another binding when its key is pressed.
     Expression(usize),
@@ -41,28 +25,6 @@ pub trait Expressions {
     /// None leaves the key to whoever would receive it without the mapping.
     fn resolve(&self, app: &mut App, id: usize) -> Result<Option<Binding>, String>;
 }
-
-const COMMANDS: &[(&str, Binding)] = &[
-    ("quit", Binding::Quit),
-    ("terminal.toggle", Binding::ToggleTerminal),
-    ("normal", Binding::Normal),
-    ("prompt.insert", Binding::Insert),
-    ("turn.interrupt", Binding::Interrupt),
-    ("transcript.up", Binding::Up),
-    ("transcript.down", Binding::Down),
-    ("transcript.scroll_up", Binding::ScrollUp),
-    ("transcript.scroll_down", Binding::ScrollDown),
-    ("transcript.page_up", Binding::PageUp),
-    ("transcript.page_down", Binding::PageDown),
-    ("transcript.first", Binding::FirstBlock),
-    ("transcript.follow", Binding::Follow),
-    ("panels.left", Binding::Panel(Direction::Left)),
-    ("panels.down", Binding::Panel(Direction::Down)),
-    ("panels.up", Binding::Panel(Direction::Up)),
-    ("panels.right", Binding::Panel(Direction::Right)),
-    ("sessions.alternate", Binding::Alternate),
-    ("transcript.toggle_fold", Binding::ToggleFold),
-];
 
 const NAMED: &[&str] = &[
     "CR", "Esc", "Tab", "BS", "Del", "Up", "Down", "Left", "Right", "Home", "End", "PageUp",
@@ -143,16 +105,6 @@ pub fn key_name(base: &str, ctrl: bool, alt: bool, shift: bool) -> Option<String
     });
     name.push('>');
     Some(name)
-}
-
-impl Binding {
-    pub fn named(name: &str) -> Result<Self, String> {
-        COMMANDS
-            .iter()
-            .find(|(cmd, _)| *cmd == name)
-            .map(|entry| entry.1)
-            .ok_or_else(|| format!("Unknown command · {name}"))
-    }
 }
 
 pub const DEFAULT_LEADER: char = ' ';
@@ -246,6 +198,7 @@ pub struct Keymap {
     pub prefix: Option<char>,
     terminal: std::collections::HashMap<Vec<String>, Binding>,
     functions: std::collections::HashMap<String, InsertAction>,
+    insert_controls: std::collections::HashMap<char, InsertAction>,
     leader: char,
     bindings: Vec<Mapping>,
     defaults: Vec<Mapping>,
@@ -269,6 +222,7 @@ impl Keymap {
             prefix: Some('a'),
             terminal: Default::default(),
             functions: Default::default(),
+            insert_controls: Default::default(),
             leader,
             bindings: Vec::new(),
             defaults: Vec::new(),
@@ -427,11 +381,6 @@ impl Keymap {
         Ok(())
     }
 
-    pub fn set(&mut self, keys: &str, command: Option<&str>) -> Result<(), String> {
-        let action = command.map(Binding::named).transpose()?;
-        self.set_binding(keys, action)
-    }
-
     pub fn set_binding(&mut self, keys: &str, action: Option<Binding>) -> Result<(), String> {
         let parsed = self.parse_keys(keys)?;
         if let Some(action) = action {
@@ -522,6 +471,10 @@ impl Keymap {
     pub fn insert_function(&self, name: &str) -> Option<InsertAction> {
         self.functions.get(name).copied()
     }
+
+    pub fn insert_control(&self, ch: char) -> Option<InsertAction> {
+        self.insert_controls.get(&ch).copied()
+    }
     /// Settle an expression into the binding it chooses.
     pub fn resolve(app: &mut App, binding: Binding) -> Result<Option<Binding>, String> {
         let Binding::Expression(id) = binding else {
@@ -540,6 +493,19 @@ impl Keymap {
                 self.functions.insert(keys.swap_remove(0), action);
             } else {
                 self.functions.remove(&keys[0]);
+            }
+            return Ok(());
+        }
+        if keys.len() == 1
+            && let Some(ch) = Self::control_chord(&keys[0])
+        {
+            if ch == 'm' {
+                return Err("Enter is reserved".into());
+            }
+            if let Some(action) = action {
+                self.insert_controls.insert(ch, action);
+            } else {
+                self.insert_controls.remove(&ch);
             }
             return Ok(());
         }
@@ -610,13 +576,7 @@ impl Keymap {
             if rest.is_empty() || !self.visible(m) {
                 return None;
             }
-            let desc = m.description.as_deref().or_else(|| {
-                COMMANDS
-                    .iter()
-                    .find(|entry| entry.1 == m.action)
-                    .map(|entry| entry.0)
-            });
-            Some((encode_keys(rest), desc))
+            Some((encode_keys(rest), m.description.as_deref()))
         })
     }
 
@@ -665,6 +625,7 @@ impl Keymap {
             .iter()
             .map(|(_, action)| action)
             .chain(self.functions.values())
+            .chain(self.insert_controls.values())
             .filter_map(|action| match action {
                 InsertAction::Run(binding) => Some(*binding),
                 InsertAction::Escape => None,
@@ -672,16 +633,15 @@ impl Keymap {
         normal
             .chain(insert)
             .chain(self.terminal.values().copied())
-            .filter_map(|binding| match binding {
-                Binding::Callback(id) | Binding::Expression(id) => Some(id),
-                _ => None,
+            .map(|binding| match binding {
+                Binding::Callback(id) | Binding::Expression(id) => id,
             })
     }
 
     pub fn expression_ids(&self) -> impl Iterator<Item = usize> + '_ {
         self.terminal.values().filter_map(|binding| match binding {
             Binding::Expression(id) => Some(*id),
-            _ => None,
+            Binding::Callback(_) => None,
         })
     }
 
@@ -690,12 +650,6 @@ impl Keymap {
             .iter()
             .filter(|m| self.visible(m))
             .map(|m| (m.action, m.hint.as_str()))
-    }
-
-    pub fn command_hints(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        COMMANDS
-            .iter()
-            .filter_map(|&(name, action)| self.hint(action).map(|hint| (name, hint)))
     }
 
     pub fn hint(&self, action: Binding) -> Option<&str> {

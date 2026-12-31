@@ -8,7 +8,7 @@ local function case(name, run)
     resource = naive.resources.create { title = "Jobs", render = function() end }
     view = require("naive.ui.rows").view(resource, "jobs", {
       x = { function(row) log[#log + 1] = "x " .. row.id .. " " .. row.text[1].text .. " " .. row.note end, desc = "Mark" },
-      s = { "<Cmd>prompt.insert<CR>", desc = "Write" },
+      s = { naive.panels.insert, desc = "Write" },
     })
     view:map()
     function job(id, label)

@@ -11,7 +11,7 @@ use mlua::LuaSerdeExt;
 use mlua::{Function, Table, Value};
 use naive_client::{
     App, Command, Effect, Msg, OpenIntent, ProcessRequest, Response, SessionId, TerminalPlacement,
-    TerminalSplit, WindowAction,
+    TerminalScroll, TerminalSplit, WindowAction,
 };
 
 impl Runtime {
@@ -300,6 +300,106 @@ impl Runtime {
             && let Some(command) = app.navigate(direction(&name)?)
         {
             self.emit(app.dispatch(command));
+            self.scene.refresh();
+        }
+        if let Some(mode) = pending.get::<Option<String>>("mode")? {
+            let panel = app.panel();
+            let command = match mode.as_str() {
+                "normal" => Some(Command::Normal),
+                "insert" if app.window_terminal(panel).is_some() => {
+                    Some(Command::EnterTerminal(panel))
+                }
+                "insert" if app.field_focused() => Some(Command::EditField(panel)),
+                "insert"
+                    if app.current().is_none()
+                        || app.panel_bounds(app.panels.prompt()).is_some() =>
+                {
+                    Some(Command::Insert)
+                }
+                "insert" => None,
+                _ => {
+                    return Err(mlua::Error::runtime(format!("Unknown mode · {mode}")));
+                }
+            };
+            if let Some(command) = command {
+                self.emit(app.dispatch(command));
+                self.scene.refresh();
+            }
+        }
+        if let Some(step) = pending.get::<Option<String>>("panel_scroll")? {
+            let panel = app.panel();
+            if let Some(generation) = app.focused_list().and_then(|list| list.document) {
+                let key = match step.as_str() {
+                    "up" => "k",
+                    "down" => "j",
+                    "half_up" => "<C-u>",
+                    "half_down" => "<C-d>",
+                    "page_up" => "<C-b>",
+                    "page_down" => "<C-f>",
+                    "top" => "gg",
+                    "bottom" => "G",
+                    _ => {
+                        return Err(mlua::Error::runtime(format!(
+                            "Unknown scroll step · {step}"
+                        )));
+                    }
+                };
+                self.emit(app.dispatch(Command::ListKey(panel, key.into(), Some(generation))));
+            } else if app.window_terminal(panel).is_some() {
+                let height = app.panel_bounds(panel).map_or(24, |b| b.height);
+                let page = i32::from(height.saturating_sub(2).max(1));
+                let half = i32::from((height / 2).max(1));
+                let scroll = match step.as_str() {
+                    "up" => TerminalScroll::Rows(-1),
+                    "down" => TerminalScroll::Rows(1),
+                    "half_up" => TerminalScroll::Rows(-half),
+                    "half_down" => TerminalScroll::Rows(half),
+                    "page_up" => TerminalScroll::Rows(-page),
+                    "page_down" => TerminalScroll::Rows(page),
+                    "top" => TerminalScroll::Top,
+                    "bottom" => TerminalScroll::Bottom,
+                    _ => {
+                        return Err(mlua::Error::runtime(format!(
+                            "Unknown scroll step · {step}"
+                        )));
+                    }
+                };
+                self.terminal_scrolls.push((panel, scroll));
+                self.scene.refresh();
+            } else if app.panels.get(panel).is_some_and(|p| p.scrollable) {
+                let height = usize::from(app.panel_bounds(panel).map_or(1, |b| b.height).max(1));
+                let half = (height / 2).max(1) as isize;
+                let page = height.saturating_sub(2).max(1) as isize;
+                let delta = match step.as_str() {
+                    "up" => -1,
+                    "down" => 1,
+                    "half_up" => -half,
+                    "half_down" => half,
+                    "page_up" => -page,
+                    "page_down" => page,
+                    "top" => isize::MIN / 2,
+                    "bottom" => isize::MAX / 2,
+                    _ => {
+                        return Err(mlua::Error::runtime(format!(
+                            "Unknown scroll step · {step}"
+                        )));
+                    }
+                };
+                self.emit(app.dispatch(Command::ScrollPanel {
+                    panel,
+                    step: delta,
+                    height,
+                }));
+                self.scene.refresh();
+            }
+        }
+        if pending.get::<bool>("panel_fold")?
+            && let Some(generation) = app.focused_list().and_then(|list| list.document)
+        {
+            self.emit(app.dispatch(Command::ListKey(app.panel(), "za".into(), Some(generation))));
+        }
+        if pending.get::<bool>("alternate")? {
+            self.emit(app.dispatch(Command::Alternate));
             self.scene.refresh();
         }
         if pending.get::<bool>("edit")? {

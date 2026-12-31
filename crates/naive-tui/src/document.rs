@@ -2,7 +2,7 @@ use crate::{
     input::{Hits, Scroll, WHEEL, wheel_steps},
     palette::Palette,
 };
-use naive_client::{Binding, Command, PanelId};
+use naive_client::{Command, PanelId};
 use naive_ui::DocumentView;
 use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
 
@@ -158,18 +158,6 @@ fn navigation(hits: &mut Hits, panel: PanelId, area: Rect, generation: i64, sear
     if searching {
         hits.escape.push((panel, key("<Esc>")));
     }
-    for (binding, keys) in [
-        (Binding::ToggleFold, "za"),
-        (Binding::Up, "k"),
-        (Binding::Down, "j"),
-        (Binding::FirstBlock, "gg"),
-        (Binding::ScrollUp, "<C-u>"),
-        (Binding::ScrollDown, "<C-d>"),
-        (Binding::PageUp, "<C-b>"),
-        (Binding::PageDown, "<C-f>"),
-    ] {
-        hits.bindings.push((panel, binding, key(keys)));
-    }
     let wheel = |direction: isize| {
         wheel_steps(area.height)
             .map(|n| Command::ScrollList(panel, direction * (n * WHEEL) as isize))
@@ -183,6 +171,7 @@ fn navigation(hits: &mut Hits, panel: PanelId, area: Rect, generation: i64, sear
             down: key("<Down>"),
             wheel_up: wheel(-1),
             wheel_down: wheel(1),
+            top: key("gg"),
             end: key("G"),
         },
     ));
@@ -295,14 +284,8 @@ mod tests {
         let key = |keys: &str| Command::ListKey(panel, keys.into(), Some(7));
         let (_, scroll) = hits.scrolls.remove(0);
         assert_eq!(
-            [scroll.up, scroll.down, scroll.end],
-            ["<Up>", "<Down>", "G"].map(key)
-        );
-        assert!(hits.bindings.contains(&(panel, Binding::Up, key("k"))));
-        assert!(hits.bindings.contains(&(panel, Binding::Down, key("j"))));
-        assert!(
-            hits.bindings
-                .contains(&(panel, Binding::FirstBlock, key("gg")))
+            [scroll.up, scroll.down, scroll.top, scroll.end],
+            ["<Up>", "<Down>", "gg", "G"].map(key)
         );
         assert_eq!(hits.escape, [(panel, key("<Esc>"))]);
         assert_eq!(

@@ -260,7 +260,9 @@ Use [terminal mode](terminal.md#terminal-keybindings) to remap a Ctrl chord only
 
 ```lua
 naive.keymap.del("t", "<C-h>")
-naive.keymap.set("t", "<C-b>", "<Cmd>panels.left<CR>")
+naive.keymap.set("t", "<C-b>", function()
+  if naive.panels.neighbor("left") then return function() naive.panels.focus("left") end end
+end, { expr = true })
 ```
 
 In a draft or [document](ui.md#text-mappings), `j` and `k` move by display row and `gj` and `gk` by logical line. An image that fits in the pane counts as one row. Operators such as `dj` and `yj` still take whole logical lines. To use logical lines everywhere, swap the keys in normal and visual mode.
@@ -272,7 +274,7 @@ naive.keymap.set({ "n", "x" }, "gj", "j")
 naive.keymap.set({ "n", "x" }, "gk", "k")
 ```
 
-You can pass `naive.motions.down` or `naive.motions.row_down` instead of a string. If you had mapped `j` to `gj` to move by display row, remove that mapping. Strings in normal, visual and operator-pending mappings now mean keys. Wrap old command names in `<Cmd>…<CR>`, for example `"<Cmd>panels.left<CR>"`, or pass a Lua function.
+You can pass `naive.motions.down` or `naive.motions.row_down` instead of a string. If you had mapped `j` to `gj` to move by display row, remove that mapping. Strings in normal, visual and operator-pending mappings mean keys unless wrapped in `<Cmd>…<CR>` to run a `:` command (for example `"<Cmd>new agent=claude<CR>"`). For panel focus, scrolling and mode changes, pass the Lua functions directly (such as `naive.panels.focus`, `naive.panels.scroll`, `naive.panels.insert`, `naive.panels.normal` and `naive.sessions.alternate`).
 
 To leave insert mode in the [Vim draft editor](ui.md#draft-inputs) by typing `jk` quickly, add this mapping to your own `init.lua`.
 

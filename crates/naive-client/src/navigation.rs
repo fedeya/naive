@@ -18,6 +18,14 @@ impl App {
         self.view.displayed = panels;
     }
 
+    pub fn panel_bounds(&self, id: PanelId) -> Option<Bounds> {
+        self.view
+            .displayed
+            .iter()
+            .find(|(panel, _)| *panel == id)
+            .map(|(_, bounds)| *bounds)
+    }
+
     /// The closest panel in that direction. Prefer the last conversation on ties.
     pub fn neighbor(&self, direction: Direction) -> Option<PanelId> {
         let (_, from) = self

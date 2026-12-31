@@ -15,7 +15,7 @@ const INIT: &str = r#"
     naive.pack.add("naive.epic", { item_chars = 120 })
     naive.pack.add("naive.worktrees")
     naive.keymap.set("n", "<leader>x", naive.windows.zoom)
-    naive.keymap.set("n", "<leader>f", "<Cmd>normal<CR>")
+    naive.keymap.set("n", "<leader>f", naive.panels.normal)
     local remove_group = naive.keymap.group("<leader>g", "Git")
     assert(type(naive.keymap.groups()) == "table")
     remove_group()
@@ -199,8 +199,10 @@ fn one_init_file_loads_in_every_role() {
         });
         side.lua("close_float()");
         side.lua("assert(require('naive.epic').is_enabled() and require('naive.worktrees').is_enabled())");
-        let hint = side.app.keymap.hint(Binding::Normal);
-        assert_eq!(hint == Some(",f"), role.has_client(), "{hint:?}");
+        side.lua(&format!(
+            "eq({}, naive.keymap.hint(naive.panels.normal))",
+            if role.has_client() { "\",f\"" } else { "nil" }
+        ));
     }
 }
 
