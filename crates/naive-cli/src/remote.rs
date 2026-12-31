@@ -66,10 +66,17 @@ fn run_client<T: Send + 'static>(
     }
 
     let (result, done) = mpsc::channel();
-    std::thread::Builder::new()
+    let worker = std::thread::Builder::new()
         .name("naive-remote-client".into())
+        .stack_size(8 * 1024 * 1024)
         .spawn(move || run(client, result))?;
-    done.recv().map_err(io::Error::other)?
+    match done.recv() {
+        Ok(result) => result,
+        Err(error) => match worker.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(()) => Err(io::Error::other(error)),
+        },
+    }
 }
 
 fn pair(data: PathBuf, auto: bool, invitation: naive_remote::Invitation) -> io::Result<()> {
@@ -160,6 +167,12 @@ async fn attach(source: Source, host: String) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "client panic")]
+    fn client_preserves_panic_payload() {
+        run_client::<()>(async || panic!("client panic")).unwrap();
+    }
 
     #[test]
     fn client_returns_before_an_abandoned_blocking_lookup_finishes() {

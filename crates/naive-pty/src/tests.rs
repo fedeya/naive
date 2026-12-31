@@ -291,6 +291,57 @@ mod unix {
     }
 
     #[test]
+    fn drop_cannot_accept_a_prompt_that_ignores_hangup() {
+        let (host, rx) = shell("trap '' HUP; printf '[Y/n]'; read -r answer && printf accepted");
+        read_until(&rx, b"[Y/n]");
+        host.close().unwrap();
+        drop(host);
+        assert_eq!(read_until(&rx, b""), b"");
+    }
+
+    #[test]
+    fn drop_finishes_escalation_before_returning() {
+        let (host, rx) = shell("trap '' HUP; printf ready; exec sleep 30");
+        read_until(&rx, b"ready");
+        let process = host.child.clone();
+        drop(host);
+        assert!(lock(&process).is_none());
+        read_until(&rx, b"");
+    }
+
+    #[test]
+    fn exit_during_grace_is_reported_promptly() {
+        let (host, rx) =
+            shell("trap '' HUP; printf ready; exec sleep 0.05 </dev/null >/dev/null 2>&1");
+        read_until(&rx, b"ready");
+        host.close().unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(150)).unwrap(),
+            PtyEvent::Exited {
+                status: Some(PtyExitStatus::Code(0)),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn denied_group_kill_still_reaps_the_child() {
+        let (host, rx) = shell("trap '' HUP; printf ready; exec sleep 30");
+        read_until(&rx, b"ready");
+        terminate(&host.child, |process| {
+            kill_group(process, |_, _| Err(rustix::io::Errno::PERM))
+        })
+        .unwrap();
+        assert!(matches!(
+            rx.recv_timeout(TIMEOUT).unwrap(),
+            PtyEvent::Exited {
+                status: Some(PtyExitStatus::Signal(_)),
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn kill_and_drop_reap_a_child_that_ignores_hangup() {
         for force in [true, false] {
             let (host, rx) = shell("trap '' HUP; printf ready; exec sleep 30");

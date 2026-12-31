@@ -246,7 +246,13 @@ impl Bridge {
         self.tx
             .send_timeout(call, Duration::from_secs(1))
             .await
-            .map_err(|_| ErrorData::internal_error("Workspace unavailable", None))
+            .map_err(|error| {
+                let message = match error {
+                    mpsc::error::SendTimeoutError::Timeout(_) => "Workspace busy, try again",
+                    mpsc::error::SendTimeoutError::Closed(_) => "Workspace unavailable",
+                };
+                ErrorData::internal_error(message, None)
+            })
     }
 }
 
@@ -254,7 +260,7 @@ impl Bridge {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_burst_waits_for_workspace_capacity() {
         let (tx, mut rx) = mpsc::channel(1);
         let session = serde_json::from_value(json!(0)).unwrap();
@@ -281,5 +287,14 @@ mod tests {
         assert_eq!(rx.recv().await.unwrap().name, "first");
         next.await.unwrap();
         assert_eq!(rx.recv().await.unwrap().name, "next");
+
+        bridge.enqueue(call("held")).await.unwrap();
+        let busy = bridge.enqueue(call("timeout")).await.unwrap_err();
+        assert_eq!(busy.message, "Workspace busy, try again");
+        assert_eq!(rx.recv().await.unwrap().name, "held");
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        let closed = bridge.enqueue(call("closed")).await.unwrap_err();
+        assert_eq!(closed.message, "Workspace unavailable");
     }
 }

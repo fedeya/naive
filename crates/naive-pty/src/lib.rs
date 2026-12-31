@@ -8,6 +8,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, mpsc as sync},
     thread,
+    time::{Duration, Instant},
 };
 
 use foreground::Foreground;
@@ -72,7 +73,8 @@ impl Stream {
 struct Process {
     child: Box<dyn Child + Send + Sync>,
     status: sync::Sender<portable_pty::ExitStatus>,
-    closing: bool,
+    deadline: Option<Instant>,
+    _writer: sync::SyncSender<Vec<u8>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -80,7 +82,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub struct PtyHost {
-    child: Arc<Mutex<Option<Process>>>,
+    child: Arc<SharedProcess>,
     foreground: Mutex<Foreground>,
     writer: sync::SyncSender<Vec<u8>>,
     stream: Arc<Mutex<Stream>>,
@@ -156,7 +158,8 @@ impl PtyHost {
             child: Arc::new(Mutex::new(Some(Process {
                 child,
                 status,
-                closing: false,
+                deadline: None,
+                _writer: tx.clone(),
             }))),
             foreground: Mutex::new(Foreground::new(pair.master, launched)),
             writer: tx,
@@ -219,13 +222,11 @@ impl PtyHost {
                     };
                     if len == 0 {
                         lock(&stream).eof = true;
-                        let status = shutdown(&child, false)
-                            .ok()
-                            .and_then(|()| exit.recv().ok())
-                            .map(|status| match status.signal() {
-                                Some(signal) => PtyExitStatus::Signal(signal.to_owned()),
-                                None => PtyExitStatus::Code(status.exit_code()),
-                            });
+                        finish(&child);
+                        let status = exit.recv().ok().map(|status| match status.signal() {
+                            Some(signal) => PtyExitStatus::Signal(signal.to_owned()),
+                            None => PtyExitStatus::Code(status.exit_code()),
+                        });
                         let seq = lock(&stream).sequence();
                         let _ = events.send(PtyEvent::Exited { seq, status });
                         break;
@@ -294,84 +295,128 @@ impl PtyHost {
 
     /// On Unix, send SIGHUP and allow 200 ms for the child to exit before killing its group.
     pub fn close(&self) -> io::Result<()> {
-        shutdown(&self.child, false)
+        let mut guard = lock(&self.child);
+        let Some(process) = running(&mut guard) else {
+            return Ok(());
+        };
+        if process.deadline.is_some() {
+            return Ok(());
+        }
+        let child = self.child.clone();
+        thread::Builder::new()
+            .name("naive-pty-hangup".into())
+            .spawn(move || finish(&child))?;
+        process.hangup()
     }
 
     /// Force termination without the hangup grace period.
     pub fn kill(&self) -> io::Result<()> {
-        shutdown(&self.child, true)
+        force(&self.child)
     }
 }
 
 impl Drop for PtyHost {
     fn drop(&mut self) {
-        let _ = shutdown(&self.child, false);
+        finish(&self.child);
     }
 }
 
-fn shutdown(process: &Arc<Mutex<Option<Process>>>, force: bool) -> io::Result<()> {
-    let mut guard = lock(process);
-    let Some(Process {
-        child,
-        status,
-        closing,
-    }) = guard.as_mut()
-    else {
+type SharedProcess = Mutex<Option<Process>>;
+
+impl Process {
+    fn wait(mut self) {
+        if let Ok(status) = self.child.wait() {
+            let _ = self.status.send(status);
+        }
+    }
+
+    fn hangup(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.deadline = Some(Instant::now() + Duration::from_millis(200));
+            self.child.clone_killer().kill()
+        }
+        #[cfg(not(unix))]
+        {
+            self.deadline = Some(Instant::now());
+            Ok(())
+        }
+    }
+}
+
+fn running(guard: &mut Option<Process>) -> Option<&mut Process> {
+    let process = guard.as_mut()?;
+    if let Ok(Some(status)) = process.child.try_wait() {
+        let _ = process.status.send(status);
+        *guard = None;
+        return None;
+    }
+    guard.as_mut()
+}
+
+fn finish(child: &SharedProcess) {
+    loop {
+        let mut guard = lock(child);
+        let Some(process) = running(&mut guard) else {
+            return;
+        };
+        if process.deadline.is_none() {
+            let _ = process.hangup();
+        }
+        let remaining = process
+            .deadline
+            .unwrap_or_else(Instant::now)
+            .saturating_duration_since(Instant::now());
+        drop(guard);
+        if remaining.is_zero() {
+            let _ = force(child);
+            return;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+}
+
+fn force(child: &SharedProcess) -> io::Result<()> {
+    #[cfg(unix)]
+    let signal = |process: &mut Process| kill_group(process, rustix::process::kill_process_group);
+    #[cfg(not(unix))]
+    let signal = |process: &mut Process| process.child.kill();
+    terminate(child, signal)
+}
+
+#[cfg(unix)]
+fn kill_group(
+    process: &mut Process,
+    signal: impl FnOnce(rustix::process::Pid, rustix::process::Signal) -> rustix::io::Result<()>,
+) -> io::Result<()> {
+    use rustix::process::{Pid, Signal, kill_process};
+    let pid = process
+        .child
+        .process_id()
+        .and_then(|id| Pid::from_raw(id as i32))
+        .ok_or_else(|| io::Error::other("Missing PTY process ID"))?;
+    if signal(pid, Signal::KILL).is_err() && process.child.try_wait()?.is_none() {
+        kill_process(pid, Signal::KILL)?;
+    }
+    Ok(())
+}
+
+fn terminate(
+    child: &SharedProcess,
+    signal: impl FnOnce(&mut Process) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut guard = lock(child);
+    let Some(process) = running(&mut guard) else {
         return Ok(());
     };
-    if let Some(result) = child.try_wait()? {
-        let _ = status.send(result);
-        guard.take();
-        return Ok(());
-    }
-    #[cfg(unix)]
-    if force {
-        use rustix::process::{Pid, Signal, kill_process, kill_process_group};
-        let pid = child
-            .process_id()
-            .and_then(|id| Pid::from_raw(id as i32))
-            .ok_or_else(|| io::Error::other("Missing PTY process ID"))?;
-        match kill_process_group(pid, Signal::KILL) {
-            Ok(()) => {}
-            Err(rustix::io::Errno::SRCH) => {
-                let _ = kill_process(pid, Signal::KILL);
-            }
-            Err(err) => return Err(err.into()),
-        }
-    } else {
-        if *closing {
-            return Ok(());
-        }
-        child.clone_killer().kill()?;
-        let process = process.clone();
-        thread::Builder::new()
-            .name("naive-pty-hangup".into())
-            .spawn(move || {
-                thread::sleep(std::time::Duration::from_millis(200));
-                let _ = shutdown(&process, true);
-            })?;
-        *closing = true;
-        return Ok(());
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (force, closing);
-        child.kill()?;
-    }
-    let Some(Process {
-        mut child, status, ..
-    }) = guard.take()
-    else {
-        return Ok(());
+    let result = signal(process);
+    let Some(process) = guard.take() else {
+        return result;
     };
     thread::Builder::new()
         .name("naive-pty-exit".into())
-        .spawn(move || {
-            if let Ok(result) = child.wait() {
-                let _ = status.send(result);
-            }
-        })?;
-    Ok(())
+        .spawn(move || process.wait())?;
+    result
 }
 
 #[cfg(test)]
