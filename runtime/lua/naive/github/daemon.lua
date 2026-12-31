@@ -208,13 +208,13 @@ return function(M)
     if job then
       running = true
       if job.scan and not current(job.session) then
-        return naive.defer(0, advance, true)
+        return naive.defer(0, advance)
       end
       return check(group, job.session, job.manual, function(err, live)
         if group.closed then return end
         local id = job.session.id
         failures[id] = err and (failures[id] or 0) + 1 or nil
-        naive.defer(0, advance, true)
+        naive.defer(0, advance)
         if not job.manual then
           return
         end
@@ -226,26 +226,22 @@ return function(M)
       return
     end
     local now = os.time()
-    local watch, fast = false, false
+    local fast = false
     for _, s in ipairs(naive.sessions.list { link_prefix = "https://github.com/" }) do
-      local quick = not s.busy and recent(s, now)
       if
-        (quick or not watch)
+        not s.busy
+        and recent(s, now)
         and eligible(s)
         and M.tracking(s)
-        and (failures[s.id] or 0) < 3
         and naive.sessions.list({ id = s.id, writable = true })[1]
       then
-        watch = true
-        if quick then
-          fast = true
-          break
-        end
+        fast = true
+        break
       end
     end
     next_check = fast and math.min(next_check, now + 15) or next_scan
     local delay = math.max(0, math.min(120, next_check - now))
-    naive.defer(delay * 1000, scan, watch)
+    naive.defer(delay * 1000, scan)
   end
 
   group:on(scans, function()

@@ -272,7 +272,7 @@ The [GitHub module](../runtime/lua/naive/github.lua) checks up to 50 PRs for the
 
 A session moves to **Settled** when a linked PR changes from open to merged and no linked PR remains open. Closing without merging leaves the session active. So do a pending draft, a custom stage and a prompt that [waited for that merge](agent-tools.md#wait-for-a-pull-request-or-another-session). Naive waits for the turn to finish, including any requests for approval. Opening an old branch with a merged PR or reopening a settled session cannot trigger the same merge again. Focus stays where it is.
 
-An open link keeps the [shared workspace](server.md) checking even after you detach. After three consecutive lookup failures, that session stops keeping the server up. Checks resume when you open Naive. Run `naive stop` to stop a detached workspace between checks.
+The [shared workspace](server.md) keeps checking open links after you detach until you run `naive stop`.
 
 Use these settings in `init.lua` to change the defaults.
 
@@ -582,7 +582,7 @@ naive.pack.add("naive.worktrees", {
 
 Omit `after_days` for manual cleanup only. Selecting a worktree opens a second picker with **Close** selected. You can run the cleaner manually on an idle checkout before the automatic deadline.
 
-With a positive integer `after_days`, Naive checks one minute after configuration and then daily while running. It uses the latest session activity in each worktree and its subdirectories. A successful run skips that activity timestamp until the workspace restarts. A failure can retry at the next check. The timer does not keep a detached workspace alive.
+With a positive integer `after_days`, Naive checks one minute after configuration and then daily while running. It uses the latest session activity in each worktree and its subdirectories. A successful run skips that activity timestamp until the workspace restarts. A failure can retry at the next check.
 
 - The main checkout, locked or missing worktrees, and directories without a known session stay out of cleanup. Naive also skips a worktree with unknown activity, a session owned elsewhere, a draft, a focused or busy session, pending work, an open Naive terminal or the running workspace executable.
 - Before launching the program, Naive rechecks the repository, Git registration and session state. The command runs in the linked worktree, with the exact arguments you configured and a ten-minute timeout. There is no automatic shell expansion.

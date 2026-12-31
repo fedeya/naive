@@ -120,7 +120,7 @@ function advance(id)
       else
         job.failed = reason
       end
-      naive.defer(0, function() advance(id) end, true)
+      naive.defer(0, function() advance(id) end)
     end)
   end
 end
@@ -141,8 +141,8 @@ function M.request(ctx, args)
   naive.defer(0, function()
     local ok, reason = pcall(create, job, session)
     if not ok then job.failed = tostring(reason) end
-    if jobs[id] == job then naive.defer(0, function() advance(id) end, true) end
-  end, true)
+    if jobs[id] == job then naive.defer(0, function() advance(id) end) end
+  end)
 
   local deadline = os.time() + 40
   local function check()

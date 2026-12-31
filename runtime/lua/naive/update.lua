@@ -35,7 +35,7 @@ naive.restarted:on(function(data)
   for uuid in ids:gmatch("[^,]+") do wanted[uuid] = true end
   for _, session in ipairs(naive.sessions.list({ writable = true })) do
     if wanted[session.uuid] and session.saved and not session.busy then
-      naive.defer(0, function() resume(session.id) end, true)
+      naive.defer(0, function() resume(session.id) end)
     end
   end
 end)

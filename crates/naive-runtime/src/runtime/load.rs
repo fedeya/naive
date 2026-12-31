@@ -123,24 +123,15 @@ impl Runtime {
         lua.set_app_data(Vec::<Timer>::new());
         api.set(
             "defer",
-            lua.create_function(
-                |lua, (ms, callback, keep_alive): (u32, Function, Option<bool>)| {
-                    outside_render(lua, "naive.defer")?;
-                    let due = Instant::now() + Duration::from_millis(ms.into());
-                    let mut timers = lua.app_data_mut::<Vec<Timer>>().unwrap();
-                    timers.retain(|t| t.callback != callback);
-                    let index = timers.partition_point(|t| t.due > due);
-                    timers.insert(
-                        index,
-                        Timer {
-                            due,
-                            callback,
-                            keep_alive: keep_alive.unwrap_or(false),
-                        },
-                    );
-                    Ok(())
-                },
-            )?,
+            lua.create_function(|lua, (ms, callback): (u32, Function)| {
+                outside_render(lua, "naive.defer")?;
+                let due = Instant::now() + Duration::from_millis(ms.into());
+                let mut timers = lua.app_data_mut::<Vec<Timer>>().unwrap();
+                timers.retain(|t| t.callback != callback);
+                let index = timers.partition_point(|t| t.due > due);
+                timers.insert(index, Timer { due, callback });
+                Ok(())
+            })?,
         )?;
         api.set(
             "cancel_timer",

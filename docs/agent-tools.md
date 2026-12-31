@@ -145,7 +145,7 @@ Ask an agent to "check the CI every 10 minutes" or "summarize the open PRs on we
 Run `:schedules` to see the schedules of every session, with their session and what they wait for. Press `Enter` on one to delete it.
 
 - Each run is a normal turn in the session and uses its options. Its prompt takes one row in the transcript. Press `za` to read it. A run that is due during a turn starts when the turn ends.
-- Schedules survive a restart. They keep a detached workspace running, but nothing runs while Naive is stopped. Afterwards a missed schedule runs once.
+- Schedules survive a restart and keep running while the workspace stays up, but nothing runs while Naive is stopped. Afterwards a missed schedule runs once.
 - [Settling a session](projects.md#clean-up-the-sidebar) pauses its schedules. Deleting it removes them.
 
 Set `naive.g.schedules = false` in `init.lua` to disable them.
@@ -159,7 +159,7 @@ Work often depends on a PR that has not merged or on what another session is bui
 | `pull_request` | Once, when the PR merges or closes. One that already ended counts. | Whether it merged or closed without merging. |
 | `session_id` | Once, when that session's turn ends. An idle session counts from its next turn. | The session and whether the turn completed, failed or was interrupted, so it can call `read_session`. |
 
-- Any GitHub PR works, also one that no session has linked. Naive queries the GitHub API about once a minute while it runs, also [detached](server.md#attach-detach-and-stop). The session that tracks the PR hears of a merge at once. After three failed lookups Naive tells you and stops keeping a detached workspace up. `naive.g.github = false` refuses these waits.
+- Any GitHub PR works, also one that no session has linked. Naive queries the GitHub API about once a minute while it runs, also [detached](server.md#attach-detach-and-stop). The session that tracks the PR hears of a merge at once. After three failed lookups Naive tells you and records the problem on the schedule. `naive.g.github = false` refuses these waits.
 - A session whose own PR merges [stays active](projects.md#track-github-pull-requests) if a prompt waited for that merge.
 - Use `@` to [name the other session](#session-references). It can belong to another project. A session that [delegated tasks](#delegate-tasks) counts once it has heard their results. If the session is deleted, the prompt runs and says so.
 - The turn that ends may only have asked a question. The agent reads the result and can wait again.

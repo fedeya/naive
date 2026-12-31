@@ -215,9 +215,6 @@ impl Processes {
     pub fn len(&self) -> usize {
         self.live.values().filter(|h| !h.service).count()
     }
-    pub fn active(&self) -> bool {
-        !self.live.is_empty()
-    }
     pub fn interactive() -> (Self, mpsc::Receiver<Job>) {
         let (tx, rx) = mpsc::channel(1);
         (

@@ -25,8 +25,6 @@ pub struct NetSpec {
     pub timeout: Duration,
     /// Encrypt a connection to a host and check its certificate.
     pub tls: bool,
-    /// Keep a detached workspace running while this is open.
-    pub keep_alive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,8 +40,6 @@ pub struct HttpSpec {
     pub stream: bool,
     /// The largest body to collect.
     pub max_bytes: usize,
-    /// Keep a detached workspace running until the response ends.
-    pub keep_alive: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -70,7 +66,6 @@ pub struct UdpSpec {
     pub port: u16,
     /// Allow sending to a broadcast address.
     pub broadcast: bool,
-    pub keep_alive: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]

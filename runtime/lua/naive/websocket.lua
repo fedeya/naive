@@ -10,7 +10,6 @@ M.close_timeout = 5000
 ---@field headers? table<string, string> Sent with the request, such as Authorization.
 ---@field protocols? string[] Subprotocols to offer.
 ---@field timeout? integer Milliseconds to connect. Defaults to 10000.
----@field keep_alive? boolean Keep a detached workspace running while it is open.
 
 ---@class Naive.WebSocket
 ---@field url string
@@ -262,7 +261,7 @@ function M.connect(url, opts)
   end
 
   socket = naive.net.connect({ host = host, port = port }, {
-    tls = tls, timeout = opts.timeout, keep_alive = opts.keep_alive,
+    tls = tls, timeout = opts.timeout,
     on_data = read,
     on_close = function(reason)
       state = "closed"

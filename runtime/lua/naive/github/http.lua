@@ -30,7 +30,7 @@ local function request(method, path, payload, done)
         if response.error then
           local reason = response.error:lower()
           if retry and (reason:find("timed out", 1, true) or reason:find("timeout", 1, true)) then
-            return naive.defer(1000, function() attempt(false) end, true)
+            return naive.defer(1000, function() attempt(false) end)
           end
           return done(nil, response.error)
         end
@@ -62,7 +62,7 @@ local function text(path, done)
         if response.error then
           local reason = response.error:lower()
           if retry and (reason:find("timed out", 1, true) or reason:find("timeout", 1, true)) then
-            return naive.defer(1000, function() attempt(false) end, true)
+            return naive.defer(1000, function() attempt(false) end)
           end
           return done(nil, response.error)
         end

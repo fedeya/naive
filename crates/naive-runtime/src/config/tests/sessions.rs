@@ -1131,7 +1131,6 @@ fn idle_open_pr_settles_before_the_next_worktree_scan() {
     assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
     assert_eq!(app.sessions()[0].meta.stage.as_deref(), Some("settled"));
     assert!(runtime.process_requests().is_empty());
-    assert!(runtime.keep_alive());
     tick(&mut runtime, &mut app);
     assert!(runtime.next_timer().unwrap() > Instant::now() + Duration::from_secs(90));
 }
@@ -1142,16 +1141,13 @@ fn worktree_pr_links_follow_merges_across_restarts_without_resettling() {
     let open = format!("feature\t{PR}\tOPEN\n");
     let merged = open.replace("OPEN", "MERGED");
     assert!(!lookup(&mut runtime, &mut app, &merged, "feature"));
-    assert!(!runtime.keep_alive());
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
-    assert!(runtime.keep_alive());
     assert_eq!(app.sessions()[0].meta.links[PR], "open");
     assert!(sidebar(&mut runtime, &mut app)[0].1.contains("#42"));
     let (mut app, first) = App::restore(app.saved_state());
     let mut runtime = parse("").unwrap().runtime;
     run(&mut runtime, &mut app, first);
     assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
-    assert!(!runtime.keep_alive());
     assert_eq!(app.sessions()[0].meta.stage.as_deref(), Some("settled"));
     assert_eq!(app.sessions()[0].meta.links[PR], "merged");
     app.set_stage(app.sessions()[0].id, None);
@@ -1204,7 +1200,6 @@ fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
         "feature"
     ));
     assert!(app.sessions()[0].meta.stage.is_none());
-    assert!(runtime.keep_alive());
     assert!(lookup(
         &mut runtime,
         &mut app,
@@ -1212,7 +1207,6 @@ fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
         "feature"
     ));
     assert!(app.sessions()[0].meta.stage.is_none());
-    assert!(!runtime.keep_alive());
 }
 
 #[test]
@@ -1237,7 +1231,11 @@ fn detached_turn_completion_checks_its_worktree_and_protects_drafts() {
             Msg::Agent(AgentEvent::turn(submission.run, change)),
         );
     }
-    assert!(runtime.keep_alive());
+    assert!(
+        runtime
+            .next_timer()
+            .is_some_and(|due| due <= std::time::Instant::now())
+    );
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     app.dispatch(Command::SetDraft {
@@ -1284,7 +1282,6 @@ fn shared_checkout_requires_an_explicit_pr_command() {
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(finish_lookup(&mut runtime, &mut app, &open, "feature"));
     assert_eq!(notification(&runtime).as_deref(), Some("#42 open"));
-    assert!(runtime.keep_alive());
     let other = open.replace("/42", "/43");
     tick(&mut runtime, &mut app);
     let unchanged = [(PR, Some("OPEN\n"))];
@@ -1329,7 +1326,6 @@ fn linked_prs_from_other_branches_and_repositories_follow_their_state() {
     assert_eq!(seen, ("merged merged open".into(), false));
     let seen = check(&merged, &[(OTHER, Some("MERGED\n"))]);
     assert_eq!(seen, ("merged merged merged".into(), true));
-    assert!(!runtime.keep_alive());
 }
 
 #[test]
@@ -1398,7 +1394,7 @@ fn github_settings_and_failed_lookups_leave_sessions_active() {
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     tick(&mut runtime, &mut app);
-    for attempt in 1..=3 {
+    for _ in 1..=3 {
         tick(&mut runtime, &mut app);
         let requests = runtime.process_requests();
         let [ProcessRequest::Start(id, _)] = &requests[..] else {
@@ -1410,7 +1406,6 @@ fn github_settings_and_failed_lookups_leave_sessions_active() {
         });
         runtime.update(&mut app, Msg::Process(*id, failure));
         tick(&mut runtime, &mut app);
-        assert_eq!(runtime.keep_alive(), attempt < 3);
         assert_eq!(app.sessions()[0].meta.links[PR], "open");
     }
     assert!(lookup(
@@ -1477,7 +1472,6 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     );
     runtime.update(&mut app, turn(Change::Finished(Outcome::Completed)));
     assert!(!lookup(&mut runtime, &mut app, &open, "feature"));
-    assert!(!runtime.keep_alive());
     assert!(!sidebar(&mut runtime, &mut app)[0].1.contains("#42"));
     assert!(!lookup(
         &mut runtime,
@@ -2329,7 +2323,7 @@ fn turn_relations_reach_lua_and_fail_for_mounts_and_lost_storage() {
     let run = |rt: &mut Runtime, app: &mut App, code: &str| {
         let action = rt.lua.load(code).into_function().unwrap();
         rt.lua.globals().set("act", action).unwrap();
-        rt.lua.load("naive.defer(0, act, true)").exec().unwrap();
+        rt.lua.load("naive.defer(0, act)").exec().unwrap();
         settle(rt, app)
     };
     let (from, to) = (Uuid::now_v7(), Uuid::now_v7());

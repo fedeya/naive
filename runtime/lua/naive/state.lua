@@ -233,7 +233,7 @@ end
 
 local function publish(atom, value)
   if write(atom, value) and next(pending) and depth == 0 then
-    naive.defer(0, flush, true)
+    naive.defer(0, flush)
   end
 end
 

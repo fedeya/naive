@@ -36,7 +36,6 @@ use tools::{HistoryLoad, ToolReader, ToolWait};
 struct Timer {
     due: Instant,
     callback: Function,
-    keep_alive: bool,
 }
 
 pub struct Update {

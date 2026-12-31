@@ -51,7 +51,6 @@ enum Stop {
 }
 
 struct Handle {
-    keep_alive: bool,
     /// Dropping the sender ends the task at once.
     stop: Option<oneshot::Sender<Stop>>,
     read: Option<oneshot::Sender<()>>,
@@ -67,13 +66,12 @@ struct Wires {
     queued: Arc<AtomicUsize>,
 }
 
-fn wire(keep_alive: bool) -> (Handle, Wires) {
+fn wire() -> (Handle, Wires) {
     let (stop, stopped) = oneshot::channel();
     let (start, read) = oneshot::channel();
     let (input, writes) = mpsc::unbounded_channel();
     let queued = Arc::new(AtomicUsize::new(0));
     let handle = Handle {
-        keep_alive,
         stop: Some(stop),
         read: Some(start),
         input: Some(input),
@@ -108,14 +106,10 @@ impl Net {
         }
     }
 
-    pub fn keep_alive(&self) -> bool {
-        self.live.values().any(|handle| handle.keep_alive)
-    }
-
     pub fn apply(&mut self, request: NetRequest) {
         match request {
             NetRequest::Connect(id, spec) => {
-                let (mut handle, mut wires) = wire(spec.keep_alive);
+                let (mut handle, mut wires) = wire();
                 let _ = handle.read.take().unwrap().send(());
                 self.live.insert(id, handle);
                 let reports = self.reports.clone();
@@ -143,7 +137,7 @@ impl Net {
                 });
             }
             NetRequest::Listen(id, spec) => {
-                let (handle, wires) = wire(spec.keep_alive);
+                let (handle, wires) = wire();
                 self.live.insert(id, handle);
                 let reports = self.reports.clone();
                 tokio::spawn(async move {
@@ -157,7 +151,7 @@ impl Net {
                 });
             }
             NetRequest::Http(id, spec) => {
-                let (handle, wires) = wire(spec.keep_alive);
+                let (handle, wires) = wire();
                 self.live.insert(id, handle);
                 let client = self.http.get(spec.redirect);
                 let reports = self.reports.clone();
@@ -179,7 +173,7 @@ impl Net {
                 }
             }
             NetRequest::Bind(id, spec) => {
-                let (handle, wires) = wire(spec.keep_alive);
+                let (handle, wires) = wire();
                 self.live.insert(id, handle);
                 let reports = self.reports.clone();
                 tokio::spawn(async move {
@@ -222,7 +216,7 @@ impl Net {
             Report::Accepted(stream) => {
                 let child = self.accepted;
                 self.accepted += 1;
-                let (handle, wires) = wire(false);
+                let (handle, wires) = wire();
                 self.live.insert(child, handle);
                 tokio::spawn(serve(child, stream, wires, self.reports.clone()));
                 NetEvent::Accepted(child)
