@@ -2,6 +2,8 @@ local panes = require("naive.panes")
 local ui, windows = naive.ui, naive.windows
 local display = require("naive.display")
 local M, sessions = {}, {}
+local provider = { name = "naive.tabs" }
+M.layout = provider
 local workspace = { tabs = M, display = display.api }
 local selected, entering
 local half_toward_second = 0.5 - 0.25 / 65535
@@ -15,14 +17,10 @@ end
 
 function M.install(render, tab)
   ui.root(function(ctx)
-    ui.layout_owner = M
+    ui.layout_owner = ui.layout_owner or provider
     return render(ctx)
-  end, M)
+  end, provider)
   ui.window_tab = tab
-end
-
-function M.bundled()
-  return ui.layout_owner == M
 end
 
 function M.restore(id, tree)
@@ -39,6 +37,7 @@ local function state(id, startup)
 end
 
 function M.tree(id)
+  if not id and ui.layout_owner and ui.layout_owner ~= provider then return end
   return sessions[id or selected]
 end
 
@@ -90,7 +89,14 @@ function M.shell_only(id)
   return tree ~= nil and not tree:get(home_key(id))
 end
 
-naive.sessions.before_delete:add(function(event)
+local scope = naive.scope("tabpages", { clear = true, role = "client" })
+local function hook(target, callback)
+  scope:hook(target, function(event)
+    if not ui.layout_owner or ui.layout_owner == provider then callback(event) end
+  end)
+end
+
+scope:hook(naive.sessions.before_delete, function(event)
   local id = event.session_id
   local tree = sessions[id]
   sessions[id] = nil
@@ -105,7 +111,7 @@ naive.sessions.before_delete:add(function(event)
   end)
 end)
 
-naive.sessions.before_enter:add(function(event)
+hook(naive.sessions.before_enter, function(event)
   local id = event.id
   selected, entering = id, true
   if not sessions[id] and naive.g.default_tab == "shell"
@@ -118,15 +124,15 @@ naive.sessions.before_enter:add(function(event)
   event.start = not M.shell_only(id)
 end)
 
-windows.before_split:add(function(event)
+hook(windows.before_split, function(event)
   if event.handled then return end
-  local tree = M.bundled() and locate(event.key)
+  local tree = ui.layout_owner and locate(event.key)
   if tree and (not event.candidate or tree:get(event.candidate) ~= nil) then
     event.handled = true
   end
 end)
 
-windows.open_group:add(function(event)
+hook(windows.open_group, function(event)
   local id, key, startup, target, direction = event.session, event.key, event.startup, event.target, event.direction
   local tree, owner = locate(key)
   selected = owner or (startup and id) or selected or id
@@ -138,7 +144,7 @@ windows.open_group:add(function(event)
   ui.redraw()
 end)
 
-windows.close_group:add(function(event)
+hook(windows.close_group, function(event)
   local tree, id = locate(event.key)
   if not tree then return end
   tree:forget(event.key, function(split)
@@ -160,7 +166,7 @@ local function select_item(tree, item, deferred)
   ui.redraw()
 end
 
-naive.terminals.toggle:add(function(event)
+hook(naive.terminals.toggle, function(event)
   local tree = state(selected or event.session_id)
   local set = tree.root
   local item = set.children[set.history or (set.active == 1 and 2 or 1)]
@@ -195,7 +201,7 @@ local function compose(ctx)
       local original = ctx.selected[home]
       ctx.reveal_conversation = original and original.session and original.session ~= selected
     end
-    if M.bundled() and tree.root.children[tree.root.active].kind ~= "window" then
+    if ui.layout_owner and tree.root.children[tree.root.active].kind ~= "window" then
       ctx.restore_group = active(tree.root).key
       ctx.focused_group = ctx.restore_group
     end
@@ -221,7 +227,6 @@ local function compose(ctx)
     end
   end
   tree.root.children[tree.root.active].zoom = tree.zoomed
-  ui.layout_owner = nil
   local key = M.key()
   walk(tree.root, function(node)
     if node.kind ~= "window" then return end
@@ -241,10 +246,11 @@ local function compose(ctx)
   return ui.root()(ctx)
 end
 
+provider.compose = compose
 workspace.compose = compose
 
 function M.render(ctx, render, bar)
-  ui.layout_owner = M
+  ui.layout_owner = ui.layout_owner or provider
   local tree = M.tree()
   walk(tree.root, function(node)
     if node.kind == "split" then
@@ -268,13 +274,13 @@ function M.is_terminal()
   return resource ~= nil and resource.kind == "terminal"
 end
 
-windows.on_reveal(function(win)
+function provider.reveal(win)
   local tree, id = locate(win.group)
   if tree then
     selected = id
     tree:focus(win.group)
   end
-end)
+end
 
 local function select_tab(set, number)
   local item = set and set.children[number]
@@ -369,15 +375,24 @@ function M.list(id, opts)
   return items
 end
 
-function workspace.decorate(win)
+function provider.decorate(win)
   local tree, id = locate(win.group)
   if not tree then return end
   win.zoomed = tree.zoomed == win.group
   local parent = tree:parent(win.group)
+  if tree == M.tree() and parent and parent.kind == "tabs" then win.tab_group = parent.name end
   win.independent = parent == tree.root and win.group ~= home_key(id)
 end
 
-function workspace.open(resource, opts, primary)
+function provider.destination(resource)
+  local placement = display.route {
+    resource = resource, uri = resource.uri, kind = resource.kind,
+    source = windows.current(), session = windows.session(),
+  }
+  return placement and placement.group
+end
+
+function provider.open(resource, opts, primary)
   local tree = M.tree()
   if not tree or not tree.root then return false end
   if resource.kind == "terminal" then
@@ -414,10 +429,7 @@ function workspace.open(resource, opts, primary)
   return true
 end
 
-function workspace.close_window(id)
-  local win = id and windows.get(id) or nil
-  if not id then win = windows.current() end
-  if not win then return false end
+function provider.close(win)
   local tree, owner = locate(win.group)
   if not tree then return false end
   local parent = tree:parent(win.group)
@@ -428,7 +440,13 @@ function workspace.close_window(id)
   return true
 end
 
-function workspace.action(action, moving)
+function provider.place(win, mode)
+  local tree = M.tree()
+  if not tree or not tree:get(win.group) then return nil end
+  return tree:place(win.group, mode)
+end
+
+function provider.action(action, moving)
   local win, tree = windows.current(), M.tree()
   if not win or not tree or not tree:get(win.group) then return false end
   local split = tree:parent(win.group, "split")
@@ -443,6 +461,122 @@ function workspace.action(action, moving)
     tree:zoom(win.group)
   end
   return true
+end
+
+function provider.save(session, encode)
+  local tree = M.tree(session.id)
+  if not tree or not tree.root then return end
+  local tabs = tree.root.children
+  if #tabs == 1 and tabs[1].kind == "window" and not tabs[1].label
+      and tabs[1].resource == session.conversation then return end
+  local layout = tree:save(function(leaf)
+    local token = encode(leaf)
+    leaf.initial, leaf.primary, leaf.saved = nil, nil, nil
+    return token
+  end)
+  local function sizes(node)
+    if node.kind == "split" then
+      local size, sizing = naive.windows.split_size(node.key)
+      if size then node.size, node.sizing = size, sizing end
+    end
+    for _, child in ipairs(node.children or {}) do sizes(child) end
+  end
+  layout.home = tree.home
+  sizes(layout.root)
+  return layout
+end
+
+local function restored_keys(layout, workspace)
+  local root, namespace = layout.root, layout.prefix
+  assert(type(namespace) == "string" and namespace:match("^workspace:%d+$"))
+  assert(math.type(layout.serial) == "integer" and layout.serial >= 0)
+  assert(root.kind == "tabs" and root.name == "session" and root.key == namespace .. ":tabs")
+  local keys, native = {}, {}
+  local function check(node)
+    local key = node.key
+    assert(type(key) == "string" and not keys[key])
+    if node ~= root then
+      assert(key:match("^" .. namespace .. ":%d+$") or
+        (node.kind == "window" and (key == namespace or key:match("^tab:%d+$"))))
+    end
+    keys[key] = key:gsub("^" .. namespace, workspace)
+    if key:match("^tab:") then native[#native + 1] = key end
+    if node.kind == "window" then
+      assert(not node.children and type(node.resource) == "table")
+      return
+    end
+    local children = node.children
+    assert(type(children) == "table" and #children > 0)
+    assert(node.kind == "tabs" or (#children == 2 and (node.kind == "overlay"
+      or (node.kind == "split" and (node.direction == "right" or node.direction == "down")))))
+    assert(math.type(node.active) == "integer" and children[node.active])
+    assert(node.history == nil or (math.type(node.history) == "integer" and children[node.history]))
+    for i = 1, #children do check(children[i]) end
+  end
+  check(root)
+  for _, key in ipairs(native) do
+    repeat
+      assert(layout.serial < math.maxinteger)
+      layout.serial = layout.serial + 1
+    until not keys[namespace .. ":" .. layout.serial]
+    keys[key] = workspace .. ":" .. layout.serial
+  end
+  return keys
+end
+
+function provider.restore(session, layout, decode)
+  local workspace = "workspace:" .. session.id
+  local keys = restored_keys(layout, workspace)
+  local rebind
+  local function prune(node)
+    node.key, node.zoom, node.return_zoom = keys[node.key], keys[node.zoom], keys[node.return_zoom]
+    if node.kind == "window" then
+      local view, mount = decode(node.resource)
+      if view then
+        for field, value in pairs(view) do node[field] = value end
+        if node.key == workspace then rebind = mount end
+        return node
+      end
+      return
+    end
+    local children, active, history = {}, nil, nil
+    for i, child in ipairs(node.children) do
+      local kept = prune(child)
+      if kept then
+        table.insert(children, kept)
+        if node.active == i then active = #children end
+        if node.history == i then history = #children end
+      end
+    end
+    if #children == 0 then return end
+    if #children == 1 and node.kind ~= "tabs" then return children[1] end
+    node.children, node.active, node.history = children, active or history or 1, history
+    return node
+  end
+  layout.root, layout.zoomed = prune(layout.root), keys[layout.zoomed]
+  if not layout.root then return end
+  layout.prefix = workspace
+  local tree = panes.restore(layout, function(leaf) return leaf.resource end)
+  if not tree:get(tree.zoomed) then tree.zoomed = nil end
+  local home = tree:get(keys[layout.home])
+  if home and home.resource == session.conversation then tree.home = home.key end
+  if rebind then
+    local mounted = windows.find { group = workspace }
+    if mounted then rebind(mounted.id) end
+  end
+  M.restore(session.id, tree)
+  local target = assert(tree.root)
+  while target.children do target = target.children[target.active] end
+  tree:focus(tree.zoomed or assert(target.key))
+end
+
+function M.bundled()
+  return ui.layout_owner ~= nil
+end
+
+function workspace.action(...)
+  local owner = ui.layout_owner
+  return owner and owner.action and owner.action(...)
 end
 
 return workspace

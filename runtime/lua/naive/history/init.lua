@@ -7,6 +7,8 @@ local ensure = maps.ensure
 local visible = maps.visible
 
 local projections = setmetatable({}, { __mode = "k" })
+local serial = 0
+local shared_actions = require("naive.links").actions
 
 ---Whether this client just sent its draft as a new turn or into the running one.
 ---Schedules, delegated tasks and other clients leave the draft alone.
@@ -36,10 +38,13 @@ end
 return function(area, opts)
   local api = naive.transcript
   local render = opts.render or area.window.projection or api.render
-  projections[render] = projections[render] or api._version(render)
+  if not projections[render] then
+    serial = serial + 1
+    projections[render] = serial
+  end
   local projection = "custom/" .. projections[render] .. "/" .. area.window.id
   for _, key in ipairs { "full", "compact", "summary", "minimal" } do
-    if render == api.views[key] and (not api.actions or api.actions == require("naive.links")._shared) then
+    if render == api.views[key] and (not api.actions or api.actions == shared_actions) then
       projection = key
       break
     end
@@ -111,12 +116,14 @@ return function(area, opts)
     snapshot.selection_start = mark and mark.index
     return turn
   end
-  local function reading(snapshot)
-    local read = ui.document_state("@window:" .. snapshot.id .. ":naive.history")
+  local screen_height = win.context.height
+  local function reading(snapshot, height)
+    local read = ui.document_state(key)
     if not read or read.buffer ~= buffer then
       return
     end
-    local turn = indicator(snapshot, read.cursor, read.anchor, read.follow or read.rows <= read.height, read.explicit)
+    local growth = math.max(0, (height or screen_height) - screen_height)
+    local turn = indicator(snapshot, read.cursor, read.anchor, read.follow or read.rows <= read.height + growth, read.explicit)
     local source = turn and turn.sources and turn.sources[read.cursor.item]
     snapshot.anchor_turn = turn and turn.index
     snapshot.anchor_item = source and source.item
@@ -151,7 +158,6 @@ return function(area, opts)
     data.history_views = data.history_views or {}
     data.history_views[buffer] = true
     data.history_buffer, data.session = buffer, area.session
-    data.screen_height = area.window.context.height
   end
   local function position(id, byte)
     local turn = state.owner[id]
@@ -199,7 +205,7 @@ return function(area, opts)
     layout_key = function(...)
       local snapshot = {}
       indicator(snapshot, ...)
-      return require("naive.windows").position(snapshot)
+      return require("naive.defaults.window_actions").position(snapshot)
     end,
     background = "base",
     load = function(...)

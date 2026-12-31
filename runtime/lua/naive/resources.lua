@@ -109,19 +109,27 @@ return function(lent, request, layout)
     return entry.scope
   end
 
-  local function reading(win)
-    if win.state and win.state.reading then win.state.reading(win) end
+  function windows.reading(win, height)
+    local view = views[win.id]
+    if view and view.resource == win.resource and view.state.reading then
+      view.state.reading(win, height)
+    end
+  end
+
+  local function decorate(win)
+    local owner = ui.layout_owner
+    if owner and owner.decorate then owner.decorate(win) end
   end
   local tracked = setmetatable({}, { __mode = "v" })
   local function snapshot(win)
-    if naive.tabs and naive.tabs.bundled() then workspace.decorate(win) end
+    decorate(win)
     local view = views[win.id]
     win.uri = win.resource.uri
     win.state = view and view.state
     win.width, win.height = view and view.width, view and view.height
     win.floating = win.visible and win.floating or false
     win.primary = view and view.primary
-    reading(win)
+    windows.reading(win)
     return win
   end
 
@@ -171,12 +179,16 @@ return function(lent, request, layout)
   function windows.focus(id)
     local win = assert(windows.get(id), "window closed")
     request { action = "focus_window", id = id }
-    if not win.visible and reveal then reveal(win) end
+    local handler = reveal or (ui.layout_owner and ui.layout_owner.reveal)
+    if not win.visible and handler then handler(win) end
   end
 
   function windows.close(id)
     layout(function()
-      if not naive.tabs.bundled() or not workspace.close_window(id) then naive.notify("Only one window") end
+      local owner = ui.layout_owner
+      local win = id and windows.get(id) or nil
+      if not id then win = windows.current() end
+      if not (win and owner and owner.close and owner.close(win)) then naive.notify("Only one window") end
     end)
   end
 
@@ -243,18 +255,17 @@ return function(lent, request, layout)
   function windows.place(id, opts)
     local mode = assert(placement(opts), "expected a placement")
     layout(function()
-      local win, tree = windows.get(id), naive.tabs.tree()
-      assert(win and naive.tabs.bundled() and tree and tree:place(win.group, mode), "No sibling to move beside")
+      local win, owner = windows.get(id), ui.layout_owner
+      assert(win and owner and owner.place and owner.place(win, mode), "No sibling to move beside")
     end)
   end
 
   function windows.move(mode)
     assert(mode == "right" or mode == "down" or mode == "float" or mode == "tab", "invalid window move")
-    local win, tree = windows.current(), naive.tabs.tree()
-    if not win or not naive.tabs.bundled() or not tree or not tree:get(win.group) then
-      return naive.notify("Focus a workspace window")
-    end
-    if not tree:place(win.group, mode) then naive.notify("No sibling to move beside") end
+    local win, owner = windows.current(), ui.layout_owner
+    local placed = win and owner and owner.place and owner.place(win, mode)
+    if placed == nil then return naive.notify("Focus a workspace window") end
+    if not placed then naive.notify("No sibling to move beside") end
   end
 
   function windows.open(resource, opts)
@@ -273,7 +284,8 @@ return function(lent, request, layout)
       if win then return windows.focus(win.id) end
     end
     layout(function()
-      assert(naive.tabs.bundled() and workspace.open(resource, opts, primary), "Layout does not accept new windows")
+      local owner = ui.layout_owner
+      assert(owner and owner.open and owner.open(resource, opts, primary), "Layout does not accept new windows")
     end)
   end
 
@@ -339,17 +351,17 @@ return function(lent, request, layout)
   end
 
   local function prepare(win)
-    if naive.tabs and naive.tabs.bundled() then workspace.decorate(win) end
+    decorate(win)
     local pane = tracked[win.group]
     local view = attach(win.id, win.resource, pane and pane.initial)
     if pane then
       if pane.primary then view.primary = pane.primary end
       pane.initial, pane.primary, pane.saved = nil, nil, nil
     end
-    view.width, view.height = win.width, win.height
+    view.group, view.width, view.height = win.group, win.width, win.height
     win.primary = view.primary
     win.uri, win.state, win.key = win.resource.uri, view.state, key
-    reading(win)
+    windows.reading(win)
     local render = specs[win.resource].spec.render
     win.view = function(_, document)
       assert(win.view and (document or render), "call win:view() once per window")
@@ -391,7 +403,9 @@ return function(lent, request, layout)
   if naive.role ~= "daemon" then
     workspace = require("naive.tabpages")
     function ui.compose(ctx)
-      return lent.track(true, workspace.compose, ctx)
+      local owner = ui.layout_owner
+      local compose = owner and (owner.compose or ui.root()) or workspace.compose
+      return lent.track(true, compose, ctx)
     end
   end
   return M, workspace

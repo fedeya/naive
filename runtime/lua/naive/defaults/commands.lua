@@ -4,7 +4,7 @@ local function add(...) scope:defer(naive.commands.add(...)) end
 local function command(...) scope:defer(arguments.command(...)) end
 local pickers = require("naive.pickers")
 local sessions = require("naive.sessions")
-local windows = require("naive.windows")
+local windows = require("naive.defaults.window_actions")
 
 command("new", pickers.new_session, "New session")
 command("scratch", require("naive.projects").scratch, "New session without a project")
@@ -83,7 +83,7 @@ add("tools", naive.tools.show, "Inspect Naive MCP tools")
 add("instructions", naive.tools.show_instructions, "Inspect Naive agent instructions")
 add("skills", naive.skills.show, "Inspect the skills Naive shares with agents")
 
-local tabs = require("naive.tabs")
+local tabs = require("naive.defaults.tab_actions")
 add("totab", function() naive.windows.move("tab") end, "Move window to a tab")
 add("toright", function() naive.windows.move("right") end, "Move window to a right split")
 add("tobelow", function() naive.windows.move("down") end, "Move window to a lower split")

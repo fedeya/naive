@@ -562,8 +562,8 @@
 ---@field window_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
 ---@field highlight Naive.Highlights
 ---@field color Naive.Color
----@field root (fun(): Naive.Root)|(fun(render: Naive.Root, owner?: table))
----@field layout_owner? table
+---@field root (fun(): Naive.Root)|(fun(render: Naive.Root, provider?: Naive.LayoutProvider))
+---@field layout_owner? Naive.LayoutProvider
 ---@field overlay fun(spec: Naive.Children): Naive.Node Base and floating child in paint order.
 ---@field responsive fun(render: fun(width: integer, height: integer): Naive.Node): Naive.Responsive
 ---@field split fun(spec: Naive.LayoutSplit): Naive.Node
