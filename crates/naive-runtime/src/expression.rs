@@ -46,15 +46,10 @@ impl Expressions {
                     .and_then(|s| s.strip_suffix("<CR>"))
                     .filter(|s| !s.is_empty())
                 else {
-                    return Err(mlua::Error::runtime(if Binding::named(&rhs).is_ok() {
-                        format!("command names now require <Cmd>{rhs}<CR> or a function")
-                    } else {
-                        "expected <Cmd>command<CR> or a function".into()
-                    }));
+                    return Err(mlua::Error::runtime(
+                        "expected <Cmd>command<CR> or a function",
+                    ));
                 };
-                if let Ok(binding) = Binding::named(name) {
-                    return Ok(Some(binding));
-                }
                 let action = self
                     .lent
                     .get::<Function>("run_command")?

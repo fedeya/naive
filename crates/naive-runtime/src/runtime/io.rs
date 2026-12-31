@@ -147,6 +147,13 @@ impl Runtime {
     pub fn take_clipboard(&mut self) -> Option<String> {
         self.clipboard.take()
     }
+
+    /// Terminal scrollbacks requested by Lua actions for the frontend to apply.
+    pub fn take_terminal_scrolls(
+        &mut self,
+    ) -> Vec<(naive_client::PanelId, naive_client::TerminalScroll)> {
+        std::mem::take(&mut self.terminal_scrolls)
+    }
     /// Lua keeps the handlers of each socket and decides which one runs.
     pub(super) fn net(&mut self, app: &mut App, id: u64, event: NetEvent) -> mlua::Result<()> {
         let mut peer = None;

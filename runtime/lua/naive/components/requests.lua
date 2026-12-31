@@ -121,7 +121,7 @@ local function question(ctx, item, hint)
 end
 
 local keys = {
-  i = { "<Cmd>prompt.insert<CR>", desc = "Write a prompt" },
+  i = { naive.panels.insert, desc = "Write a prompt" },
   n = { function() naive.requests.decline() end, desc = "Decline request" },
 }
 
@@ -131,7 +131,7 @@ return function(ctx)
   local requests = ctx.session and ctx.session.requests
   local item = checkouts.pending(ctx.session) or (requests and requests[1])
   if not item then return end
-  local hint = naive.keymap.hint(pickers.requests)
+  local hint = naive.keymap.hint("requests") or naive.keymap.hint(pickers.requests)
   if questions.handles(item) and not item.responding then return question(ctx, item, hint) end
   local prefix = hint and ("  " .. hint .. " · ") or "  "
   if #requests > 1 then prefix = prefix .. "1/" .. #requests .. " · " end

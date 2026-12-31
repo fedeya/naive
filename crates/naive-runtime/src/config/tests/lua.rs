@@ -243,9 +243,7 @@ impl UserData for TestApp {
                 }
                 let resolve = |action| match action {
                     Binding::Callback(id) => Some(Command::Callback(id)),
-                    Binding::Alternate => Some(Command::Alternate),
-                    Binding::Quit => Some(Command::Quit),
-                    _ => None,
+                    Binding::Expression(_) => None,
                 };
                 binding = match naive_client::Key::canonical(token) {
                     naive_client::Key::Char(ch) if !pending.is_global() => {

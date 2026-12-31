@@ -4,7 +4,6 @@
 ---@alias Naive.Status "preparing"|"new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
 ---@alias Naive.Split "right"|"down"
 ---@alias Naive.SessionId integer One-based UI session ID.
----@alias Naive.Command "terminal.toggle"|"normal"|"sessions.alternate"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"panels.left"|"panels.down"|"panels.up"|"panels.right"
 ---@alias Naive.Mapping function|string
 ---Chooses the action for a key before the program receives it. Return nil to pass the key through.
 ---@alias Naive.KeyExpression fun(): Naive.Mapping?
@@ -247,6 +246,7 @@
 ---@field relate_turns fun(relation: Naive.NewTurnRelation, done?: Naive.RelateCallback): Naive.TurnRelation?, string? Save a directed relation between two saved local turns.
 ---@field turn_relations fun(query: Naive.TurnRelationQuery, done?: Naive.TurnRelationsCallback): Naive.TurnRelation[]?, string? One page with the relations of the selected turns, oldest first.
 ---@field edit fun()
+---@field alternate fun() Switch to the previously visited session.
 ---@field list fun(opts?: {writable?: boolean, link_prefix?: string, id?: Naive.SessionId, active?: boolean, uuid?: string}): Naive.Session[] In creation order.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean, offsets?: table<integer,table>}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
 ---@field revisions fun(id: Naive.SessionId): integer, integer Current session and history revisions.
@@ -679,12 +679,17 @@
 ---@field backend? string
 
 ---@alias Naive.Direction "left"|"down"|"up"|"right"
+---@alias Naive.ScrollStep "up"|"down"|"half_up"|"half_down"|"page_up"|"page_down"|"top"|"bottom"
 
 ---What the user sees in the last frame, including the sidebar and the prompt.
 ---@class Naive.Panels
 ---@field current fun(): {title: string, terminal_id?: integer}?
 ---@field focus fun(direction: Naive.Direction): boolean Move to the closest panel, before other changes in the same action. Returns false and stays without one.
 ---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
+---@field insert fun() Enter insert or terminal mode on the focused panel, or focus the prompt.
+---@field normal fun() Return to normal mode.
+---@field scroll fun(step: Naive.ScrollStep) Scroll the focused document, terminal or scrollable text panel.
+---@field toggle_fold fun() Toggle the fold at the cursor in the focused document.
 
 ---@class Naive.LayoutView
 ---@field key? string Required when tracking or encoding the view.

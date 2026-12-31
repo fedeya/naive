@@ -25,10 +25,10 @@ end
 local function interrupt_label(ctx, current)
   local label = ctx.width < 40 and "stop" or "interrupt"
   if not current then return label end
-  local hint = naive.keymap.hint(interrupt)
-  if hint and hint:match("^Ctrl%-%a ") and ctx.width >= 40 then return hint .. " " .. label end
-  hint = naive.keymap.hint("turn.interrupt")
-  if ctx.vim or not hint then return label end
+  local hint = naive.keymap.hint("interrupt") or naive.keymap.hint(interrupt)
+  if not hint or ctx.width < 40 then return label end
+  if hint:match("^Ctrl%-%a ") then return hint .. " " .. label end
+  if ctx.vim then return label end
   if ctx.mode ~= "normal" then hint = "Esc " .. hint end
   return hint .. " " .. label
 end

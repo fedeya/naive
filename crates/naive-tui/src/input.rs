@@ -46,7 +46,6 @@ pub struct Hits {
     pub enter: Vec<(PanelId, Command)>,
     /// What Esc dismisses in a panel before it can leave it.
     pub(crate) escape: Vec<(PanelId, Command)>,
-    pub bindings: Vec<(PanelId, Binding, Command)>,
     pub controls: Vec<(PanelId, InputAction)>,
     pub vim: Vec<PanelId>,
     pub interrupt: Option<Command>,
@@ -140,20 +139,6 @@ impl Hits {
     pub(crate) fn terminal_scroll(&mut self, id: PanelId, area: Rect) {
         use TerminalScroll::{Bottom, Rows, Top};
         let command = |scroll| Command::ScrollTerminal(id, scroll);
-        let page = i32::from(area.height.saturating_sub(2).max(1));
-        let half = i32::from((area.height / 2).max(1));
-        self.bindings.extend(
-            [
-                (Binding::Up, Rows(-1)),
-                (Binding::Down, Rows(1)),
-                (Binding::ScrollUp, Rows(-half)),
-                (Binding::ScrollDown, Rows(half)),
-                (Binding::PageUp, Rows(-page)),
-                (Binding::PageDown, Rows(page)),
-                (Binding::FirstBlock, Top),
-            ]
-            .map(|(binding, scroll)| (id, binding, command(scroll))),
-        );
         let wheel = WHEEL as i32;
         self.scrolls.push((
             id,
@@ -163,6 +148,7 @@ impl Hits {
                 down: command(Rows(1)),
                 wheel_up: vec![command(Rows(-wheel))],
                 wheel_down: vec![command(Rows(wheel))],
+                top: command(Top),
                 end: command(Bottom),
             },
         ));
@@ -301,6 +287,7 @@ pub struct Scroll {
     /// that wait in line share a frame. There is always at least one.
     pub wheel_up: Vec<Command>,
     pub wheel_down: Vec<Command>,
+    pub top: Command,
     pub end: Command,
 }
 
@@ -408,11 +395,12 @@ fn key_command(
             {
                 return Some(Command::Input(app.panel(), InputAction::Control(ch)));
             }
-            if let Some(action) = app.keymap.control(ch)
-                && matches!(action, Binding::Panel(_))
-            {
+            if let Some(action) = app.keymap.insert_control(ch) {
                 pending.clear();
-                return binding(action);
+                return match action {
+                    naive_client::InsertAction::Escape => Some(Command::Normal),
+                    naive_client::InsertAction::Run(b) => binding(b),
+                };
             }
         } else if app.mode() == Mode::Normal {
             if ch == 'v'
@@ -492,47 +480,16 @@ fn key_command(
             .or_else(|| app.keymap.enter().and_then(binding)),
         (Mode::Normal, Up) => Some(hits.scroll(app.panel())?.up.clone()),
         (Mode::Normal, Down) => Some(hits.scroll(app.panel())?.down.clone()),
-        (Mode::Normal, Home) => binding(Binding::FirstBlock),
-        (Mode::Normal, End) => binding(Binding::Follow),
+        (Mode::Normal, Home) => Some(hits.scroll(app.panel())?.top.clone()),
+        (Mode::Normal, End) => Some(hits.scroll(app.panel())?.end.clone()),
         _ => None,
     }
 }
 
-pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
+pub fn binding_command(_app: &App, _hits: &Hits, action: Binding) -> Option<Command> {
     match action {
-        Binding::Panel(direction) if app.mode() == Mode::Terminal => hits.navigate(app, direction),
-        Binding::Panel(direction) => Some(
-            hits.navigate(app, direction)
-                .unwrap_or(Command::FocusPanel(app.panel())),
-        ),
-        Binding::ToggleFold
-        | Binding::FirstBlock
-        | Binding::ScrollUp
-        | Binding::ScrollDown
-        | Binding::PageUp
-        | Binding::PageDown
-        | Binding::Up
-        | Binding::Down => hits
-            .bindings
-            .iter()
-            .find(|(id, b, _)| *id == app.panel() && *b == action)
-            .map(|(_, _, cmd)| cmd.clone()),
         Binding::Callback(id) => Some(Command::Callback(id)),
         Binding::Expression(_) => None,
-        Binding::Normal => Some(Command::Normal),
-        Binding::ToggleTerminal => Some(Command::ToggleTerminal),
-        Binding::Alternate => Some(Command::Alternate),
-        Binding::Insert if app.window_terminal(app.panel()).is_some() => {
-            Some(Command::EnterTerminal(app.panel()))
-        }
-        Binding::Insert if app.field_focused() => Some(Command::EditField(app.panel())),
-        Binding::Insert if app.current().is_none() || hits.visible(app.panels.prompt()) => {
-            Some(Command::Insert)
-        }
-        Binding::Insert => None,
-        Binding::Quit => Some(Command::Quit),
-        Binding::Interrupt => hits.interrupt.clone(),
-        Binding::Follow => Some(hits.scroll(app.panel())?.end.clone()),
     }
 }
 
@@ -553,17 +510,23 @@ mod tests {
     #[test]
     fn prefix_alone_does_not_dispatch_or_change_mode() {
         let mut app = App::default();
-        app.keymap.set("i", Some("prompt.insert")).unwrap();
-        app.keymap.set("<leader>p", Some("quit")).unwrap();
-        app.keymap.set("<leader>n", Some("normal")).unwrap();
         app.keymap
-            .set("<leader><leader>", Some("sessions.alternate"))
+            .set_binding("i", Some(Binding::Callback(1)))
+            .unwrap();
+        app.keymap
+            .set_binding("<leader>p", Some(Binding::Callback(2)))
+            .unwrap();
+        app.keymap
+            .set_binding("<leader>n", Some(Binding::Callback(3)))
+            .unwrap();
+        app.keymap
+            .set_binding("<leader><leader>", Some(Binding::Callback(4)))
             .unwrap();
         let mut pending = PendingKeys::default();
         for (next, expected) in [
-            ('p', Some(Command::Quit)),
-            ('n', Some(Command::Normal)),
-            (' ', Some(Command::Alternate)),
+            ('p', Some(Command::Callback(2))),
+            ('n', Some(Command::Callback(3))),
+            (' ', Some(Command::Callback(4))),
             ('q', None),
         ] {
             assert_eq!(press(&app, &mut pending, KeyCode::Char(' ')), None);
@@ -572,7 +535,7 @@ mod tests {
         }
         assert_eq!(
             press(&app, &mut pending, KeyCode::Char('i')),
-            Some(Command::Insert)
+            Some(Command::Callback(1))
         );
     }
 
@@ -583,9 +546,15 @@ mod tests {
             press(&app, &mut PendingKeys::default(), KeyCode::Char('x')),
             None
         );
-        app.keymap.set("<C-w>v", Some("quit")).unwrap();
-        app.keymap.set("<C-w><C-w>", Some("normal")).unwrap();
-        app.keymap.set("<C-^>", Some("sessions.alternate")).unwrap();
+        app.keymap
+            .set_binding("<C-w>v", Some(Binding::Callback(1)))
+            .unwrap();
+        app.keymap
+            .set_binding("<C-w><C-w>", Some(Binding::Callback(2)))
+            .unwrap();
+        app.keymap
+            .set_binding("<C-^>", Some(Binding::Callback(3)))
+            .unwrap();
         let mut pending = PendingKeys::default();
         let ctrl = |code, mods| Event::Key(KeyEvent::new(code, KeyModifiers::CONTROL | mods));
         assert_eq!(
@@ -600,7 +569,7 @@ mod tests {
         assert_eq!(pending.prefix(), "<C-w>");
         assert_eq!(
             press(&app, &mut pending, KeyCode::Char('v')),
-            Some(Command::Quit)
+            Some(Command::Callback(1))
         );
         assert!(pending.prefix().is_empty());
         assert_eq!(
@@ -619,7 +588,7 @@ mod tests {
                 &mut pending,
                 &ctrl(KeyCode::Char('w'), KeyModifiers::NONE)
             ),
-            Some(Command::Normal)
+            Some(Command::Callback(2))
         );
         assert_eq!(
             command(
@@ -628,7 +597,7 @@ mod tests {
                 &mut pending,
                 &ctrl(KeyCode::Char('6'), KeyModifiers::NONE)
             ),
-            Some(Command::Alternate)
+            Some(Command::Callback(3))
         );
         assert_eq!(
             command(
@@ -637,7 +606,7 @@ mod tests {
                 &mut pending,
                 &ctrl(KeyCode::Char('6'), KeyModifiers::SHIFT)
             ),
-            Some(Command::Alternate)
+            Some(Command::Callback(3))
         );
         assert_eq!(
             command(
@@ -646,7 +615,7 @@ mod tests {
                 &mut pending,
                 &ctrl(KeyCode::Char('^'), KeyModifiers::SHIFT)
             ),
-            Some(Command::Alternate)
+            Some(Command::Callback(3))
         );
         assert_eq!(
             command(
@@ -671,50 +640,70 @@ mod tests {
         );
         assert_eq!(press(&app, &mut pending, KeyCode::Enter), None);
         assert!(pending.prefix().is_empty());
-        assert!(app.keymap.set("<leader><C-w>", Some("quit")).is_err());
+        assert!(
+            app.keymap
+                .set_binding("<leader><C-w>", Some(Binding::Callback(1)))
+                .is_err()
+        );
     }
 
     #[test]
     fn tab_completes_a_normal_mapping_before_ctrl_i_fallback() {
         let mut app = App::default();
-        app.keymap.set("<C-i>", Some("normal")).unwrap();
-        app.keymap.set("z<Tab>", Some("quit")).unwrap();
+        app.keymap
+            .set_binding("<C-i>", Some(Binding::Callback(1)))
+            .unwrap();
+        app.keymap
+            .set_binding("z<Tab>", Some(Binding::Callback(2)))
+            .unwrap();
         let mut pending = PendingKeys::default();
         assert_eq!(press(&app, &mut pending, KeyCode::Char('z')), None);
-        assert_eq!(press(&app, &mut pending, KeyCode::Tab), Some(Command::Quit));
         assert_eq!(
             press(&app, &mut pending, KeyCode::Tab),
-            Some(Command::Normal)
+            Some(Command::Callback(2))
+        );
+        assert_eq!(
+            press(&app, &mut pending, KeyCode::Tab),
+            Some(Command::Callback(1))
         );
     }
 
     #[test]
     fn ctrl_i_and_unclaimed_tab_dispatch_ctrl_i_mapping() {
         let mut app = App::default();
-        app.keymap.set("<C-i>", Some("sessions.alternate")).unwrap();
+        app.keymap
+            .set_binding("<C-i>", Some(Binding::Callback(3)))
+            .unwrap();
         let mut pending = PendingKeys::default();
         let ctrl_i = Event::Key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::CONTROL));
         assert_eq!(
             command(&app, &Hits::default(), &mut pending, &ctrl_i),
-            Some(Command::Alternate)
+            Some(Command::Callback(3))
         );
         app.open("/a".into());
         app.open("/b".into());
-        let target = Some(Command::Alternate);
-        assert!(target.is_some());
+        let target = Some(Command::Callback(3));
         assert_eq!(
             command(&app, &Hits::default(), &mut pending, &ctrl_i),
             target
         );
         assert_eq!(press(&app, &mut pending, KeyCode::Tab), target);
-        assert!(app.keymap.set("<C-m>", Some("quit")).is_err());
+        assert!(
+            app.keymap
+                .set_binding("<C-m>", Some(Binding::Callback(1)))
+                .is_err()
+        );
     }
 
     #[test]
     fn escape_and_click_clear_an_incomplete_mapping() {
         let mut app = App::default();
-        app.keymap.set("<leader>p", Some("quit")).unwrap();
-        app.keymap.set("<leader>n", Some("normal")).unwrap();
+        app.keymap
+            .set_binding("<leader>p", Some(Binding::Callback(1)))
+            .unwrap();
+        app.keymap
+            .set_binding("<leader>n", Some(Binding::Callback(2)))
+            .unwrap();
         let mut pending = PendingKeys::default();
         press(&app, &mut pending, KeyCode::Char(' '));
         assert_eq!(press(&app, &mut pending, KeyCode::Esc), None);

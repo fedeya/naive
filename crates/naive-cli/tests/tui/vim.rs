@@ -6,6 +6,7 @@ use naive_client::{Msg, PendingKeys, modal::Op};
 
 struct Editor {
     app: App,
+    runtime: naive_runtime::Runtime,
     vim: Vim,
     hits: Hits,
     pending: PendingKeys,
@@ -14,10 +15,8 @@ struct Editor {
 impl Editor {
     fn new() -> Self {
         let mut app = App::default();
-        app.keymap = naive_runtime::config::Source::Bundled
-            .load()
-            .unwrap()
-            .keymap;
+        let config = naive_runtime::config::Source::Bundled.load().unwrap();
+        app.keymap = config.keymap;
         app.open("/work".into());
         let session = app.current().unwrap().id;
         let id = app.panels.draft("test", "Prompt".into(), session);
@@ -31,6 +30,7 @@ impl Editor {
         hits.report(&mut app);
         Self {
             app,
+            runtime: config.runtime,
             vim: Vim::default(),
             hits,
             pending: PendingKeys::default(),
@@ -48,6 +48,10 @@ impl Editor {
             None => input::command(&self.app, &self.hits, &mut self.pending, &event),
         };
         if let Some(cmd) = command {
+            if matches!(cmd, Command::Callback(_)) {
+                self.runtime.update(&mut self.app, Msg::Command(cmd));
+                return;
+            }
             let update = self.app.update(Msg::Command(cmd));
             let yank = matches!(
                 &update.effect,
@@ -429,7 +433,11 @@ fn editing_does_not_cross_an_external_draft_replacement() {
 #[test]
 fn control_chord_sequences_work_from_normal_draft_and_leave_insert_ctrl_w_intact() {
     let mut editor = Editor::new();
-    editor.app.keymap.set("<C-w>v", Some("quit")).unwrap();
+    editor
+        .app
+        .keymap
+        .set_binding("<C-w>v", Some(naive_client::Binding::Callback(1)))
+        .unwrap();
     let dispatch = |editor: &mut Editor, event: Event| {
         editor.vim.sync(&editor.app.current().unwrap().draft);
         if editor.pending.prefix().is_empty()
@@ -461,7 +469,7 @@ fn control_chord_sequences_work_from_normal_draft_and_leave_insert_ctrl_w_intact
     assert_eq!(dispatch(&mut editor, cw.clone()), None);
     assert_eq!(
         dispatch(&mut editor, Event::Key(KeyEvent::from(KeyCode::Char('v')))),
-        Some(Command::Quit)
+        Some(Command::Callback(1))
     );
     assert_eq!(editor.text(), "one ");
 
@@ -470,6 +478,6 @@ fn control_chord_sequences_work_from_normal_draft_and_leave_insert_ctrl_w_intact
     assert_eq!(dispatch(&mut editor, cw), None);
     assert_eq!(
         dispatch(&mut editor, Event::Key(KeyEvent::from(KeyCode::Char('v')))),
-        Some(Command::Quit)
+        Some(Command::Callback(1))
     );
 }

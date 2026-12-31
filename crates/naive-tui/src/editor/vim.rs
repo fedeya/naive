@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 use super::Edit;
 use crate::{input::Hits, palette::Palette};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use naive_client::{App, Binding, Command, Float, FloatAction, InputBuffer, Mode};
+use naive_client::{App, Command, Float, FloatAction, InputBuffer, Mode};
 use naive_ui::{Conceal, vim::buffer};
 use ratatui::{
     Frame,
@@ -134,11 +134,7 @@ impl Vim {
                             .controls
                             .contains(&(app.panel(), naive_client::InputAction::Control(c))))
                         || (!insert && app.keymap.has_control(c))
-                        || (insert
-                            && app
-                                .keymap
-                                .control(c)
-                                .is_some_and(|action| matches!(action, Binding::Panel(_))))
+                        || (insert && app.keymap.insert_control(c).is_some())
                 }))
         {
             self.cancel();

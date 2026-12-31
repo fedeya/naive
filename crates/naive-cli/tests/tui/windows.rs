@@ -1009,9 +1009,9 @@ fn document_up_binding_uses_local_k_while_arrow_moves_one_row() {
     screen.event(&hits, Event::Key(KeyCode::Down.into()));
     assert_eq!(cursor_row(&mut screen.runtime, &mut screen.app, 18), 1);
     let hits = screen.render(80).0;
-    let up = input::binding_command(&screen.app, &hits, Binding::Up).unwrap();
-    screen.runtime.update(&mut screen.app, Msg::Command(up));
+    screen.lua("naive.panels.scroll('up')");
     assert_eq!(screen.lua("=calls").trim(), "1");
+    let _ = hits;
     let hits = screen.render(80).0;
     screen.event(&hits, Event::Key(KeyCode::Up.into()));
     screen.render(80);
@@ -3929,8 +3929,16 @@ fn named_mapping_precedes_local_vim_motion() {
     let (mut screen, mut tui, _) = notes_editor("keep draft");
     screen.lua(r#"naive.keymap.set("n", "<Up>", "<Cmd>quit<CR>")"#);
     notes_keys(&mut screen, &mut tui, "notes\x1b");
-    assert!(matches!(
-        tui.dispatch_key(&mut screen.app, Event::Key(KeyEvent::from(KeyCode::Up))),
-        crate::Dispatch::Return(Some(Command::Quit))
-    ));
+    let crate::Dispatch::Return(Some(cmd)) =
+        tui.dispatch_key(&mut screen.app, Event::Key(KeyEvent::from(KeyCode::Up)))
+    else {
+        panic!("expected command from <Up> mapping");
+    };
+    assert!(
+        screen
+            .runtime
+            .update(&mut screen.app, Msg::Command(cmd))
+            .effects
+            .contains(&naive_client::Effect::Quit)
+    );
 }

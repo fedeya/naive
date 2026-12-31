@@ -61,24 +61,28 @@ An interactive program can have one visible size at a time. Repeating the shortc
 
 ## Terminal keybindings
 
-Use mode `"t"` for sequences that start with a named or modified key while a program has the keyboard in a pane. For example, `naive.keymap.set("t", "<C-g><C-n>", "<Cmd>normal<CR>")` leaves terminal input mode. An incomplete sequence waits for the next key. On a mismatch the program receives the buffered keys in order, and Naive checks the last key again as the start of a new mapping. Function keys like `<F12>` also work in normal and insert mode with `"<Cmd>terminal.toggle<CR>"` or a callback. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) bind the four navigation keys. Normal and insert mappings stay independent. For example, to give `Ctrl-h` back to the program, move left with `Ctrl-b` and open the session picker with `Ctrl-s`, add these lines to Naive's `init.lua`.
+Use mode `"t"` for sequences that start with a named or modified key while a program has the keyboard in a pane. For example, `naive.keymap.set("t", "<C-g><C-n>", naive.panels.normal)` leaves terminal input mode. An incomplete sequence waits for the next key. On a mismatch the program receives the buffered keys in order, and Naive checks the last key again as the start of a new mapping. Function keys like `<F12>` and control chords also work in normal and insert mode with a callback or `"<Cmd>…<CR>"` command. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) bind the four navigation keys with `expr = true` so moves with no neighbor pass through to the program. Normal and insert mappings stay independent. For example, to give `Ctrl-h` back to the program, move left with `Ctrl-b` and open the session picker with `Ctrl-s`, add these lines to Naive's `init.lua`.
 
 ```lua
 naive.keymap.del("t", "<C-h>")
-naive.keymap.set("t", "<C-b>", "<Cmd>panels.left<CR>")
-naive.keymap.set("t", "<C-s>", require("naive.pickers").sessions)
+naive.keymap.set("t", "<C-b>", function()
+  if naive.panels.neighbor("left") then return function() naive.panels.focus("left") end end
+end, { expr = true })
+naive.keymap.set("t", "<C-s>", "<Cmd>sessions<CR>")
 ```
 
-To share a shortcut between normal and terminal modes, pass both modes in one call, for example `naive.keymap.set({ "n", "t" }, "<C-r>", "<Cmd>panels.right<CR>")`. Mappings can also change inside a Lua action. The global prefix takes priority. Press it twice to send it to the program. Unmapped keys, pasted text and panel moves with no visible neighbor go to the program.
+To share a shortcut between normal and terminal modes, pass both modes in one call, for example `naive.keymap.set({ "n", "t" }, "<C-r>", function() naive.panels.focus("right") end)`. Mappings can also change inside a Lua action. The global prefix takes priority. Press it twice to send it to the program. Unmapped keys, pasted text and panel moves with no visible neighbor go to the program.
 
 ### Choose an action when a key is pressed
 
-Set `expr = true` on a terminal mapping to decide on each press whether Naive or the program gets the key, as with [Neovim's expression mappings](https://neovim.io/doc/user/map/#%3Amap-expression). Return `"<Cmd>command<CR>"` (built-in or Lua command) or a function to run it. Return nil to send the key to the program. For example, this keeps `Ctrl-j` and `Ctrl-k` working inside `fzf` and moves between panels everywhere else.
+Set `expr = true` on a terminal mapping to decide on each press whether Naive or the program gets the key, as with [Neovim's expression mappings](https://neovim.io/doc/user/map/#%3Amap-expression). Return `"<Cmd>command<CR>"` (any registered `:` command) or a function to run it. Return nil to send the key to the program. For example, this keeps `Ctrl-j` and `Ctrl-k` working inside `fzf` and moves between panels everywhere else.
 
 ```lua
-for key, action in pairs({ j = "<Cmd>panels.down<CR>", k = "<Cmd>panels.up<CR>" }) do
+for key, dir in pairs({ j = "down", k = "up" }) do
   naive.keymap.set("t", "<C-" .. key .. ">", function()
-    if naive.terminals.current().process ~= "fzf" then return action end
+    if naive.terminals.current().process ~= "fzf" and naive.panels.neighbor(dir) then
+      return function() naive.panels.focus(dir) end
+    end
   end, { expr = true })
 end
 ```

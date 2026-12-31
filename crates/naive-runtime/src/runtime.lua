@@ -122,7 +122,7 @@ lent.session_status = require("naive.activity").of
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"search"|"backfill"|"sync"|"open"|"edit"|"focus_group"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"search"|"backfill"|"sync"|"open"|"edit"|"focus_group"|"panel"|"mode"|"panel_scroll"|"panel_fold"|"alternate"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -194,7 +194,7 @@ function lent.key_action(run, ctx, valid, finish)
     ctx.window = naive.windows.get(ctx.host)
     if not ctx.window then return end
   end
-  local result, last = lent.invoke_key(run, ctx)
+  local result, last = run(ctx)
   if valid then naive.ui.redraw() end
   local current = ctx.reader and ctx.mode == "o" and lent.resume_motion(ctx, result) or nil
   if not valid or valid() or current then
@@ -213,10 +213,7 @@ function lent.key_operator(run, ctx, value)
 end
 
 function lent.run_command(text)
-  for _, entry in ipairs(naive.commands.complete(text)) do
-    if entry.text == text and entry.run then entry.run(); return end
-  end
-  error("Unknown command: " .. text)
+  return naive.commands.exec(text)
 end
 
 function naive.quit()
@@ -718,6 +715,32 @@ function naive.panels.focus(direction)
   return found
 end
 
+function naive.panels.insert()
+  request("mode", "insert")
+end
+
+function naive.panels.normal()
+  request("mode", "normal")
+end
+
+local scroll_steps = {
+  up = true, down = true, half_up = true, half_down = true,
+  page_up = true, page_down = true, top = true, bottom = true,
+}
+---@param step "up"|"down"|"half_up"|"half_down"|"page_up"|"page_down"|"top"|"bottom"
+function naive.panels.scroll(step)
+  assert(scroll_steps[step], "expected up, down, half_up, half_down, page_up, page_down, top or bottom")
+  request("panel_scroll", step)
+end
+
+function naive.panels.toggle_fold()
+  request("panel_fold", true)
+end
+
+function naive.sessions.alternate()
+  request("alternate", true)
+end
+
 function naive.windows.focus_group(key) request("focus_group", key) end
 
 local function release(key, split)
@@ -733,7 +756,7 @@ function naive.sessions.edit() request("edit", true) end
 ---@param id? Naive.SessionId
 ---@return boolean
 function naive.sessions.interrupt(id)
-  id = id or lent.session
+  id = type(id) == "number" and id or lent.session
   local index = id ~= 0 and assert(lent.interruptible, "call from an action callback")(id)
   if not index then return false end
   request("interrupt", { id = id, index = index })
@@ -834,7 +857,15 @@ function hooks.delete(session)
   local event = naive.sessions.before_delete:run({ session_id = session, release = {} })
   return event.release
 end
-naive.terminals.toggle = naive.hook.new({ name = "terminals.toggle", reverse = true })
+naive.terminals.toggle = naive.hook.callable("terminals.toggle", function(session)
+  if naive.role == "daemon" then return end
+  local id = session
+  if id == nil then
+    local active = naive.windows.session()
+    id = active > 0 and active or nil
+  end
+  naive.terminals.toggle:run({ session_id = id })
+end, { reverse = true })
 function hooks.toggle(session)
   if naive.role == "daemon" then return end
   naive.terminals.toggle:run({ session_id = session })

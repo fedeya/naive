@@ -60,6 +60,7 @@ pub struct Runtime {
     session_event: Function,
     hooks: Table,
     callbacks: HashMap<usize, Function>,
+    command_callbacks: HashMap<usize, String>,
     next_callback: usize,
     pub(crate) float: Option<FloatSpec>,
     pub(crate) passive_targets: Vec<Vec<crate::float::Target>>,
@@ -78,6 +79,7 @@ pub struct Runtime {
     requested: Vec<ProcessRequest>,
     sockets: Vec<NetRequest>,
     clipboard: Option<String>,
+    terminal_scrolls: Vec<(naive_client::PanelId, naive_client::TerminalScroll)>,
     workers: tokio::sync::mpsc::UnboundedReceiver<u64>,
     effects: Vec<Effect>,
     /// Callbacks waiting for a conversation to load.

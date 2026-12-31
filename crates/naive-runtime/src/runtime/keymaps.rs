@@ -11,6 +11,7 @@ impl Runtime {
         }
         let mut updated = map.clone();
         let mut added = HashMap::new();
+        let mut added_commands = HashMap::new();
         for edit in edits.sequence_values::<Table>() {
             let edit = edit?;
             let keys = edit.get::<String>(1)?;
@@ -48,19 +49,17 @@ impl Runtime {
                     if let Some(name) = rhs
                         .strip_prefix("<Cmd>")
                         .and_then(|s| s.strip_suffix("<CR>"))
+                        .filter(|s| !s.is_empty())
                     {
-                        if let Ok(binding) = Binding::named(name) {
-                            Some(binding)
-                        } else {
-                            let id = self.next_callback + added.len();
-                            added.insert(
-                                id,
-                                self.lent
-                                    .get::<Function>("run_command")?
-                                    .bind(name.to_string())?,
-                            );
-                            Some(Binding::Callback(id))
-                        }
+                        let id = self.next_callback + added.len();
+                        added.insert(
+                            id,
+                            self.lent
+                                .get::<Function>("run_command")?
+                                .bind(name.to_string())?,
+                        );
+                        added_commands.insert(id, name.to_string());
+                        Some(Binding::Callback(id))
                     } else {
                         None
                     }
@@ -84,6 +83,7 @@ impl Runtime {
         }
 
         let mut callbacks = HashMap::new();
+        let mut command_callbacks = HashMap::new();
         for id in updated.callback_ids() {
             let function = self
                 .callbacks
@@ -91,15 +91,24 @@ impl Runtime {
                 .or_else(|| added.get(&id))
                 .ok_or_else(|| mlua::Error::runtime("Unknown callback"))?;
             callbacks.insert(id, function.clone());
+            if let Some(name) = self
+                .command_callbacks
+                .get(&id)
+                .or_else(|| added_commands.get(&id))
+            {
+                command_callbacks.insert(id, name.clone());
+            }
         }
         let hints = self.lua.create_table()?;
         for (binding, hint) in updated.hints() {
             if let Binding::Callback(id) = binding {
-                hints.set(&callbacks[&id], hint)?;
+                if let Some(name) = command_callbacks.get(&id) {
+                    hints.set(name.as_str(), hint)?;
+                    hints.set(format!("<Cmd>{name}<CR>"), hint)?;
+                } else {
+                    hints.set(&callbacks[&id], hint)?;
+                }
             }
-        }
-        for (name, hint) in updated.command_hints() {
-            hints.set(name, hint)?;
         }
         self.modal.apply_maps(edits, updated.leader())?;
         self.lent.set("hints", hints)?;
@@ -110,6 +119,7 @@ impl Runtime {
                 .map(|id| (id, callbacks[&id].clone())),
         );
         self.callbacks = callbacks;
+        self.command_callbacks = command_callbacks;
         *map = updated;
         Ok(())
     }

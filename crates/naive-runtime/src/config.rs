@@ -125,7 +125,6 @@ fn parse_scoped(
     let (settings, finish): (Table, Function) = lua.load(include_str!("keymap.lua")).call((
         DEFAULT_LEADER.to_string(),
         Keymap::DEFAULT_INSERT_TIMEOUT_MS,
-        lua.create_function(|_, name: String| Ok(naive_client::Binding::named(&name).is_ok()))?,
         &lent,
     ))?;
     let mut runtime = Runtime::load_scoped(lua.clone(), role, remote, lent)?;

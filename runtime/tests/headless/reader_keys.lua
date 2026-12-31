@@ -368,7 +368,7 @@ app:lua([[
   for _, key in ipairs { "<C-g>", "<S-Tab>" } do
     assert(not pcall(map, "n", key, "dw", { buffer = words }))
   end
-  assert(not pcall(map, "n", "Z", "panels.left", { buffer = words }))
+  assert(not pcall(map, "n", "Z", "<Cmd>broken", { buffer = words }))
   map("n", "<CR>", "w", { buffer = words })
   map("n", "<Tab>", "0", { buffer = words })
 ]])
