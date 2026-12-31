@@ -211,7 +211,7 @@ The proposed [Lua UI](ui.md) will read a consistent view of the model. Plugin ac
 
 **When should we draw?** Start with a dirty flag and a frame deadline in the host. The first redraw request sets the deadline. Later requests can bring it forward or share the frame. Preserve the order of each session's events, including text deltas and approval requests. Bound each batch so input and due frames get a turn even when the event queue never empties. Sleep when idle.
 
-Each [Ratatui draw](https://ratatui.rs/concepts/rendering/) paints the full visible viewport into a buffer. Ratatui sends changed cells to the terminal. The [history plugin](../runtime/lua/naive/history.lua) projects turns into a shared document. The [reader](../crates/naive-runtime/src/document/reader.rs) keeps each window’s cursor, folds and viewport while unchanged items reuse their layout. Refresh click targets even when the characters on screen stay identical.
+Each [Ratatui draw](https://ratatui.rs/concepts/rendering/) paints the full visible viewport into a buffer. Ratatui sends changed cells to the terminal. The [history plugin](../runtime/lua/naive/history/init.lua) projects turns into a shared document. The [reader](../crates/naive-runtime/src/document/reader.rs) keeps each window’s cursor, folds and viewport while unchanged items reuse their layout. Refresh click targets even when the characters on screen stay identical.
 
 ## What to validate
 
