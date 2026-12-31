@@ -6,11 +6,11 @@ function M.new(opts)
   return setmetatable({ listeners = {}, name = opts and opts.name, reverse = opts and opts.reverse or nil }, Hook)
 end
 
-function M.callable(name, fn)
-  return setmetatable(M.new { name = name }, {
+function M.callable(name, fn, opts)
+  return setmetatable(M.new { name = name, reverse = opts and opts.reverse or nil }, {
     __index = Hook,
-    __call = function(_, value)
-      return fn(value)
+    __call = function(_, ...)
+      return fn(...)
     end,
   })
 end

@@ -106,7 +106,7 @@ keys.tab = "<C-t>"
 To change the navigation bindings, map the bundled Lua actions directly.
 
 ```lua
-naive.keymap.del("n", "gu", { default = true })
+naive.keymap.del("n", "gu")
 naive.keymap.set("n", "gh", require("naive.side").parent)
 naive.keymap.set("n", "gl", require("naive.subagents").pick)
 ```
@@ -594,16 +594,16 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 
 | Normal mode | Default action | Result |
 |---|---|---|
-| `Ctrl-h` | `panels.left` | Focus Sessions from the transcript or prompt when the sidebar is visible. |
-| `Ctrl-j` | `panels.down` | Move down through any pending actions to the prompt. |
-| `Ctrl-k` | `panels.up` | Move up toward the transcript. |
-| `Ctrl-l` | `panels.right` | Leave Sessions and return to the current transcript. |
-| `<leader><leader>` | `pickers.smart` | Switch across open sessions (most recently visited first, active session last) and unopened projects in one picker. |
-| `<leader>n` | `pickers.new_session` | Choose a project and focus a fresh prompt. An optional [worktree](#where-new-sessions-run) is created on first send. |
-| `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
-| `<leader>e` | `pickers.editor` | Open Neovim in the current project. [File links](transcript.md#open-a-link) reuse it. |
-| `<leader>t` | `pickers.shell` | Open an interactive shell. |
-| `<C-^>` / `<C-6>` | `sessions.alternate` | Switch between the current and previous sessions. |
+| `Ctrl-h` | `naive.panels.focus("left")` | Focus Sessions from the transcript or prompt when the sidebar is visible. |
+| `Ctrl-j` | `naive.panels.focus("down")` | Move down through any pending actions to the prompt. |
+| `Ctrl-k` | `naive.panels.focus("up")` | Move up toward the transcript. |
+| `Ctrl-l` | `naive.panels.focus("right")` | Leave Sessions and return to the current transcript. |
+| `<leader><leader>` | `<Cmd>smart<CR>` | Switch across open sessions (most recently visited first, active session last) and unopened projects in one picker. |
+| `<leader>n` | `<Cmd>new<CR>` | Choose a project and focus a fresh prompt. An optional [worktree](#where-new-sessions-run) is created on first send. |
+| `<leader>r` | `<Cmd>requests<CR>` | Choose a response to any pending request in the current session. |
+| `<leader>e` | `<Cmd>edit<CR>` | Open Neovim in the current project. [File links](transcript.md#open-a-link) reuse it. |
+| `<leader>t` | `<Cmd>shell<CR>` | Open an interactive shell. |
+| `<C-^>` / `<C-6>` | `naive.sessions.alternate` | Switch between the current and previous sessions. |
 | `<C-o>` / `<C-i>` | `require("naive.jumplist").back` / `.forward` | Step backward or forward through the jump list (`:jumps`, `:clearjumps`). |
 | `H` / `gT` | `naive.tabs.previous` | Previous tab in the focused pane, or previous session window if the pane has one tab. |
 | `L` / `gt` | `naive.tabs.next` | Next tab in the focused pane, or next session window if the pane has one tab. |
@@ -613,12 +613,12 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through the session rows of the [sidebar](#the-sidebar). Folded headings and the folded Settled list stay out. |
 | `[p` / `]p` | `sessions.previous_project` / `sessions.next_project` | Filter the sidebar to the previous or next open project without leaving the current session. |
 | `[r` / `]r` | `sessions.previous_request` / `sessions.next_request` | Jump to the previous or next session with a pending request across projects. |
-| `i` | `prompt.insert` | Edit the current prompt. |
-| `k` / `j` | `transcript.up` / `transcript.down` | Move by display row. Use `{` and `}` for transcript blocks. |
-| `Ctrl-u` / `Ctrl-d` | `transcript.scroll_up` / `transcript.scroll_down` | Move half a page in a document. |
-| `Ctrl-b` / `Ctrl-f` | `transcript.page_up` / `transcript.page_down` | Move a full page in the transcript or a list. |
-| `gg` or `Home` | `transcript.first` | Jump to the start of the transcript or the first list item. |
-| `G` or `End` | `transcript.follow` | Follow new output or jump to the last list item. |
+| `i` | `naive.panels.insert` | Edit the current prompt or enter terminal mode. |
+| `k` / `j` | `naive.panels.scroll("up")` / `("down")` | Move by display row. Use `{` and `}` for transcript blocks. |
+| `Ctrl-u` / `Ctrl-d` | `naive.panels.scroll("half_up")` / `("half_down")` | Move half a page in a document or terminal. |
+| `Ctrl-b` / `Ctrl-f` | `naive.panels.scroll("page_up")` / `("page_down")` | Move a full page in a document or terminal. |
+| `gg` or `Home` | `naive.panels.scroll("top")` | Jump to the start of the transcript, terminal or list. |
+| `G` or `End` | `naive.panels.scroll("bottom")` | Follow new output or jump to the end. |
 | `Ctrl-c`, `gax` | `sessions.interrupt` | Interrupt the active turn. `Ctrl-a x` works while typing too. |
 | `gay` / `gan` | `naive.requests.approve` / `naive.requests.decline` | Approve or decline the first pending request from normal mode in any panel. |
 | `/` / `?`, `n` / `N` | `naive.search.*` | Search the focused document and repeat forward or backward. |
@@ -647,7 +647,9 @@ naive.keymap.set("n", "<leader>wL", function()
 end, { desc = "Maximize the right side" })
 ```
 
-Use `naive.panels.neighbor("left")` to look without moving. Both use the panels of the last frame, which include the sidebar and the prompt. To select a specific window instead, use [`naive.windows.focus(id)`](ui.md#opening-and-finding-windows). As a mapping, the command name `"panels.left"` also returns the key to a program when there is nothing on that side. In an [expression](terminal.md#choose-an-action-when-a-key-is-pressed), check `neighbor` to do the same with a function.
+Use `naive.panels.neighbor("left")` to look without moving. Both use the panels of the last frame, which include the sidebar and the prompt. To select a specific window instead, use [`naive.windows.focus(id)`](ui.md#opening-and-finding-windows). In a terminal [expression mapping](terminal.md#choose-an-action-when-a-key-is-pressed), check `neighbor` before returning a focus callback so keys with no neighbor pass through to the program.
+
+`naive.panels.insert()`, `naive.panels.normal()`, `naive.panels.scroll(step)` (`"up"`, `"down"`, `"half_up"`, `"half_down"`, `"page_up"`, `"page_down"`, `"top"`, `"bottom"`) and `naive.panels.toggle_fold()` act on the focused panel from any Lua callback.
 
 ### Lua configuration
 
@@ -665,7 +667,7 @@ naive.keymap.set("n", "<prefix>]", naive.tabs.next, { desc = "Next tab", repeat_
 
 ```lua
 naive.g.mapleader = ","
-naive.keymap.del("n", "<leader>n", { default = true })
+naive.keymap.del("n", "<leader>n")
 naive.keymap.set("n", "<leader>c", require("naive.pickers").new_session)
 ```
 
@@ -676,8 +678,8 @@ The example above moves **New session** to `,c` in normal mode. The global short
 To move left with `Ctrl-b` and restore the editor's default behavior for `Ctrl-h`, use these mappings.
 
 ```lua
-naive.keymap.del("n", "<C-h>", { default = true })
-naive.keymap.set("n", "<C-b>", "<Cmd>panels.left<CR>")
+naive.keymap.del({ "n", "i" }, "<C-h>")
+naive.keymap.set({ "n", "i" }, "<C-b>", function() naive.panels.focus("left") end, { desc = "Focus left" })
 ```
 
 ## Find a session

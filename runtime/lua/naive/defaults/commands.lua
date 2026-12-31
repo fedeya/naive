@@ -42,7 +42,7 @@ add("interrupt", sessions.interrupt, "Interrupt turn")
 add("requests", pickers.requests, "Pending requests")
 add("images", function() require("naive.images").open() end, "View session images")
 add("links", require("naive.links").pick, "Open agent link")
-add("options", pickers.options, { desc = "All options", complete = arguments.options })
+add("options", pickers.options, { desc = "All options", args = "optional", complete = arguments.options })
 command("agent", pickers.agent, "Choose agent")
 add("usage", require("naive.usage"), "Show agent usage")
 

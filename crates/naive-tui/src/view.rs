@@ -15,7 +15,7 @@ use crate::{
     editor::Editors,
     input::{Hits, Scroll, WHEEL, wheel_steps},
 };
-use naive_client::{App, Binding, Command, Mode, Panel, PanelId, Panels, Setup};
+use naive_client::{App, Command, Mode, Panel, PanelId, Panels, Setup};
 
 #[derive(Default)]
 pub struct Options {
@@ -249,6 +249,7 @@ fn text_panel(
         area,
         up: scroll(-1),
         down: scroll(1),
+        top: scroll(isize::MIN / 2),
         end: scroll(isize::MAX),
         wheel_up: steps().map(|n| scroll(-rows(n))).collect(),
         wheel_down: steps().map(|n| scroll(rows(n))).collect(),
@@ -581,8 +582,6 @@ fn widget(
         } else {
             let scroll = text_panel(palette, frame, id, panel, app.panel(), area);
             if panel.scrollable {
-                hits.bindings.push((id, Binding::Up, scroll.up.clone()));
-                hits.bindings.push((id, Binding::Down, scroll.down.clone()));
                 hits.scrolls.push((id, scroll));
             }
         }

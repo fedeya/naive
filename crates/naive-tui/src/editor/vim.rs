@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 use super::Edit;
 use crate::{input::Hits, palette::Palette};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use naive_client::{App, Binding, Command, Float, FloatAction, InputBuffer, Mode};
+use naive_client::{App, Command, Float, FloatAction, InputBuffer, Mode};
 use naive_ui::{Conceal, vim::buffer};
 use ratatui::{
     Frame,
@@ -123,22 +123,21 @@ impl Vim {
         }
         if let Event::Key(k) = event
             && k.kind != KeyEventKind::Release
-            && ((!insert
-                && k.code == KeyCode::Tab
+            && ((k.code == KeyCode::Tab
                 && k.modifiers.is_empty()
-                && !self.busy()
-                && app.keymap.has_control('i'))
+                && ((!insert && !self.busy() && app.keymap.has_control('i'))
+                    || (insert
+                        && (hits
+                            .controls
+                            .contains(&(app.panel(), naive_client::InputAction::Control('\t')))
+                            || app.keymap.insert_control('i').is_some()))))
                 || crate::input::control_char(*k).is_some_and(|c| {
                     (insert
                         && hits
                             .controls
                             .contains(&(app.panel(), naive_client::InputAction::Control(c))))
                         || (!insert && app.keymap.has_control(c))
-                        || (insert
-                            && app
-                                .keymap
-                                .control(c)
-                                .is_some_and(|action| matches!(action, Binding::Panel(_))))
+                        || (insert && app.keymap.insert_control(c).is_some())
                 }))
         {
             self.cancel();

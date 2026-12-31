@@ -1,4 +1,4 @@
-return function(lent)
+return function()
 ---@class Naive.Commands
 local M = {}
 local draft_options = require("naive.options")
@@ -58,20 +58,67 @@ function M.add(name, run, opts)
   end
 end
 
-function lent.invoke_key(run, ctx)
-  for _, command in ipairs(commands) do
-    if command.run == run then run(); return end
+---Use the first matching command as a fallback label for a shortcut.
+---@param target function|string
+---@return string?
+function M.description(target)
+  if type(target) == "string" then
+    local name = target:match("^%s*(%S+)")
+    if not name then return nil end
+    if settings[name] then return settings[name] end
+    for _, command in ipairs(commands) do
+      if command.name == name and command.desc ~= "" then return command.desc end
+    end
+    return nil
   end
-  return run(ctx)
+  for _, command in ipairs(commands) do
+    if command.run == target and command.desc ~= "" then return command.desc end
+  end
 end
 
----Use the first named command as a fallback label for a shortcut.
----@param run function
----@return string?
-function M.description(run)
-  for _, command in ipairs(commands) do
-    if command.run == run and command.desc ~= "" then return command.desc end
+---Execute a registered command or built-in setting line without opening `:`.
+---@param text string
+function M.exec(text)
+  assert(type(text) == "string", "expected a command string")
+  local line = text:match("^%s*(.-)%s*$")
+  assert(line ~= "", "Empty command")
+  local name, tail = line:match("^(%S+)%s+(.*)$")
+  if not name then name = line end
+  if settings[name] then
+    assert(tail and tail ~= "", "Missing option for :" .. name)
+    local items, reason = M.complete(line)
+    local _, value = tail:match("^([^%s=]+)%s*=%s*(.*)$")
+    if not value then _, value = tail:match("^(%S+)%s+(.*)$") end
+    if name == "setlocal" and tail:sub(-1) == "<" then value = "inherit" end
+    for _, item in ipairs(items) do
+      if item.run and (item.text == line or (value and item.label == value)) then
+        return item.run()
+      end
+    end
+    error(reason or ("Invalid setting: " .. line))
   end
+  for _, command in ipairs(commands) do
+    if command.name == name then
+      if not tail or tail == "" then
+        assert(command.args ~= true, "Missing argument for :" .. name)
+        return command.run()
+      end
+      if command.complete then
+        local items, reason = command.complete(tail, { cache = {}, refresh = function() end })
+        local full = name .. " " .. tail
+        for _, item in ipairs(items) do
+          if item.run and (item.text == full or (#items == 1 and item.label == tail)) then
+            return item.run()
+          end
+        end
+        if command.args then return command.run(tail) end
+        error(reason or ("Invalid arguments for :" .. name))
+      end
+      if command.args then return command.run(tail) end
+      error("Unexpected arguments for :" .. name)
+    end
+  end
+  error("Unknown command: " .. name)
 end
 
 ---@type Naive.TranscriptProjection?
@@ -159,7 +206,7 @@ function M.complete(text, options, prompt, draft, ctx)
         if tail ~= "" then run = function() command.run(tail) end end
         return { { text = text, label = name, detail = command.desc, run = run } }
       end
-      local hint = naive.keymap.hint(command.run)
+      local hint = naive.keymap.hint(command.name) or naive.keymap.hint(command.run)
       local extend = command.args == true or command.complete and not prompt
       offer(text, {
         text = command.name .. (extend and " " or ""), label = command.name,

@@ -733,6 +733,9 @@ fn apply_clipboard(app: &mut App, runtime: &mut Runtime, terminal: &mut LocalTer
     {
         app.notify(format!("Could not copy · {reason}"));
     }
+    for (id, scroll) in runtime.take_terminal_scrolls() {
+        terminal.tui_mut().scroll_terminal(app, id, scroll);
+    }
 }
 
 #[derive(Default)]

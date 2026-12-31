@@ -388,16 +388,27 @@ fn dimming_blends_every_surface_once_and_leaves_images_alone() {
 fn text_panels_have_independent_focus_mouse_and_scroll_targets() {
     use crossterm::event::KeyCode::Char;
     let mut app = App::default();
-    app.keymap = Source::Bundled.load().unwrap().keymap;
+    let mut config = Source::Bundled.load().unwrap();
+    app.keymap = config.keymap;
     app.open("/work".into());
     let text = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj";
     let first = app.panels.add_text("Notes", text);
     let second = app.panels.add_text("Notes", text);
     let hits = panel_hits(&mut app, 110);
-    press(&mut app, &hits, Char('l'), KeyModifiers::CONTROL);
+    let mut send = |app: &mut App, hits: &Hits, code: KeyCode, modifiers: KeyModifiers| {
+        let cmd = input::command(
+            app,
+            hits,
+            &mut naive_client::PendingKeys::default(),
+            &Event::Key(crossterm::event::KeyEvent::new(code, modifiers)),
+        )
+        .unwrap();
+        config.runtime.update(app, naive_client::Msg::Command(cmd));
+    };
+    send(&mut app, &hits, Char('l'), KeyModifiers::CONTROL);
     assert_eq!(app.panel(), first);
-    press(&mut app, &hits, Char('j'), KeyModifiers::NONE);
-    press(&mut app, &hits, Char('j'), KeyModifiers::CONTROL);
+    send(&mut app, &hits, Char('j'), KeyModifiers::NONE);
+    send(&mut app, &hits, Char('j'), KeyModifiers::CONTROL);
     assert_eq!(app.panel(), second);
     assert_eq!(app.panels.get(first).unwrap().offset, 1);
     assert_eq!(app.panels.get(second).unwrap().offset, 0);
@@ -430,7 +441,7 @@ fn text_panels_have_independent_focus_mouse_and_scroll_targets() {
     panel_hits(&mut app, 80);
     assert_eq!(app.panel(), app.panels.transcript());
     let wide = panel_hits(&mut app, 110);
-    press(&mut app, &wide, Char('l'), KeyModifiers::CONTROL);
+    send(&mut app, &wide, Char('l'), KeyModifiers::CONTROL);
     assert_eq!(app.panel(), first);
     assert_eq!(app.panels.get(first).unwrap().offset, 4);
 }
@@ -566,12 +577,12 @@ fn reordered_identical_rows_follow_the_selected_id_and_click_the_displayed_item(
 #[test]
 fn scrolling_a_list_from_the_prompt_preserves_focus_and_clicks_the_visible_row() {
     use naive_client::Msg;
-    let pointer = Position::new(2, 2);
+    let pointer = Position::new(2, 4);
     let mut app = App::default();
     for i in 0..20 {
         app.open(format!("/project-{i}").into());
     }
-    let target = app.sessions()[7].id;
+    let target = app.sessions()[6].id;
     app.set_title(target, "Scroll target".into());
     app.dispatch(Command::Focus(app.sessions()[0].id));
     app.dispatch(Command::Insert);
@@ -953,7 +964,11 @@ fn list_button_shares_the_heading_and_only_its_cells_are_clickable() {
         (text, hits)
     };
     let (body, hits) = screen(&mut app, &mut config.runtime);
-    assert!(body.starts_with("  Sessions  1               + "));
+    assert!(body.starts_with(&" ".repeat(30)));
+    assert_eq!(
+        body.chars().skip(100).take(30).collect::<String>(),
+        "  Sessions  1               + "
+    );
     assert!(!body.contains("+ New session") && !body.contains(",c"));
     let buttons: Vec<_> = hits
         .targets
@@ -964,7 +979,7 @@ fn list_button_shares_the_heading_and_only_its_cells_are_clickable() {
         })
         .map(|(rect, _)| *rect)
         .collect();
-    assert_eq!(buttons, [Rect::new(27, 0, 3, 1)]);
+    assert_eq!(buttons, [Rect::new(27, 1, 3, 1)]);
     let mut runtime = show_picker(&mut app, 1);
     let (dialog, _) = screen(&mut app, &mut runtime);
     assert!(dialog.trim_end().ends_with("INSERT   /app"));

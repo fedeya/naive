@@ -121,8 +121,13 @@ end
 local function without_client()
   naive.hosts = unavailable("naive.hosts")
   naive.keymap.set, naive.keymap.del, naive.keymap.hint = nothing, nothing, nothing
+  naive.keymap.group = ignored
+  naive.keymap.groups = function()
+    return {}
+  end
   naive.commands.add = ignored
   naive.commands.open = wrong("naive.commands.open")
+  naive.commands.exec = wrong("naive.commands.exec")
   naive.colorscheme = nothing
   naive.markdown.blocks = {}
   naive.markdown.register, naive.markdown.clear = nothing, nothing
@@ -180,9 +185,9 @@ local function without_client()
   naive.resources = unavailable("naive.resources", {
     register = ignored,
   })
-  naive.terminals.toggle = ignored_hook()
+  naive.terminals.toggle = setmetatable(ignored_hook(), { __call = wrong("naive.terminals.toggle") })
   guard(naive.terminals, "naive.terminals", { "open", "close", "title", "text", "list", "current" })
-  guard(naive.sessions, "naive.sessions", { "focus", "edit", "draft", "set_draft", "submit", "prefetch" })
+  guard(naive.sessions, "naive.sessions", { "focus", "edit", "alternate", "draft", "set_draft", "submit", "prefetch" })
   guard(naive.requests, "naive.requests", { "list", "approve", "decline" })
   naive.quit = wrong("naive.quit")
   forward_notices()

@@ -198,7 +198,7 @@ local function new_in_scope(view)
   return pickers.new_session()
 end
 
-local insert = { "<Cmd>prompt.insert<CR>", desc = "Write a prompt" }
+local insert = { naive.panels.insert, desc = "Write a prompt" }
 
 ---@param resource Naive.WindowResource
 local function bindings(resource)

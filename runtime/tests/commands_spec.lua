@@ -6,10 +6,10 @@ local function greet() naive.notify("hello") end
 naive.commands.add("hello", greet, "Say hello")
 map("n", "<leader>h", greet)
 naive.commands.add("s", function() end)
-naive.keymap.del("n", "gs", { default = true })
-naive.keymap.del("n", "<prefix>d", { default = true })
-naive.keymap.del("n", "<C-w>s", { default = true })
-naive.keymap.del("n", "<prefix>ws", { default = true })
+naive.keymap.del("n", "gs")
+naive.keymap.del("n", "<prefix>d")
+naive.keymap.del("n", "<C-w>s")
+naive.keymap.del("n", "<prefix>ws")
 map("n", "gs", require("naive.defaults.window_actions").split_down)
 
 local function check() end
@@ -153,4 +153,82 @@ end)
 t.it("keeps default actions out of the public window and tab APIs", function()
   assert(not naive.windows.position and not naive.windows.diff_right and not naive.windows.split_down)
   assert(not naive.windows.diff_pager and not naive.tabs.bundled)
+end)
+
+t.describe("naive.commands.exec and <Cmd>", function()
+  local ran = {}
+  naive.commands.add("cmd_with_complete", function(arg)
+    ran[#ran + 1] = arg or "bare"
+  end, {
+    desc = "Command with completer",
+    complete = function(tail)
+      local items = {
+        { label = "alpha", text = "cmd_with_complete alpha", detail = "A", run = function() ran[#ran + 1] = "alpha" end },
+        { label = "beta", text = "cmd_with_complete beta", detail = "B", run = function() ran[#ran + 1] = "beta" end },
+      }
+      return naive.commands.filter(items, tail), "Unknown choice"
+    end,
+  })
+  naive.commands.add("cmd_req_arg", function(arg)
+    ran[#ran + 1] = "req:" .. arg
+  end, { desc = "Needs arg", args = true })
+  naive.commands.add("cmd_opt_arg", function(arg)
+    ran[#ran + 1] = "opt:" .. (arg or "none")
+  end, { desc = "Optional arg", args = "optional" })
+  naive.commands.add("cmd_no_arg", function()
+    ran[#ran + 1] = "noarg"
+  end, { desc = "No arg" })
+  map("n", "<leader>cb", "<Cmd>cmd_with_complete<CR>")
+  map("n", "<leader>ca", "<Cmd>cmd_with_complete alpha<CR>")
+  map("n", "<leader>co", "<Cmd>cmd_opt_arg hello world<CR>")
+  map("n", "<leader>cv", "<Cmd>set verbosity=compact<CR>")
+  map("n", "<leader>cf", "<Cmd>set verbosity full<CR>")
+  local setting_err
+  map("n", "<leader>ce", function()
+    local ok, err = pcall(naive.commands.exec, "set verbosity=bogus")
+    setting_err = not ok and tostring(err) or nil
+  end)
+
+  t.it("executes bare, completed, argument and setting commands directly", function(app)
+    ran = {}
+    app:feed(",cb")
+    app:feed(",ca")
+    app:feed(",co")
+    t.eq({ "bare", "alpha", "opt:hello world" }, ran)
+    t.eq(",cb", naive.keymap.hint("cmd_with_complete"))
+    t.eq(",cb", naive.keymap.hint("<Cmd>cmd_with_complete<CR>"))
+    assert(app:key_preview(",c").text:find("Command with completer"))
+
+    app:feed(":")
+    app:filter("cmd_with_complete")
+    assert(app:dialog().rows[1]:find(",cb", 1, true), app:dialog().rows[1])
+    app:feed("<Esc>")
+
+    naive.commands.exec("cmd_req_arg some text")
+    naive.commands.exec("cmd_opt_arg")
+    naive.commands.exec("cmd_no_arg")
+    t.eq({ "bare", "alpha", "opt:hello world", "req:some text", "opt:none", "noarg" }, ran)
+
+    local original_render = naive.transcript.render
+    app:feed(",cv")
+    t.eq(naive.transcript.views.compact, naive.transcript.render)
+    app:feed(",cf")
+    t.eq(naive.transcript.views.full, naive.transcript.render)
+    app:feed(",ce")
+    assert(setting_err and setting_err:find("No matching value", 1, true), tostring(setting_err))
+    naive.transcript.render = original_render
+
+    for _, bad in ipairs {
+      "",
+      "   ",
+      "no_such_command",
+      "cmd_req_arg",
+      "cmd_no_arg extra",
+      "cmd_with_complete bogus",
+      "set",
+    } do
+      local ok = pcall(naive.commands.exec, bad)
+      assert(not ok, "expected error for: " .. bad)
+    end
+  end)
 end)

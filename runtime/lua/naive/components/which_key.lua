@@ -1,26 +1,6 @@
 local ui = require("naive.ui")
 local width = naive.str.width
 
----@type table<string, string>
-local labels = {
-  ["prompt.insert"] = "Edit prompt",
-  ["quit"] = "Quit",
-  ["turn.interrupt"] = "Interrupt turn",
-  ["transcript.up"] = "Move up",
-  ["transcript.down"] = "Move down",
-  ["transcript.scroll_up"] = "Scroll up a quarter of a page",
-  ["transcript.scroll_down"] = "Scroll down a quarter of a page",
-  ["transcript.page_up"] = "Scroll up one page",
-  ["transcript.page_down"] = "Scroll down one page",
-  ["transcript.first"] = "Go to first block",
-  ["transcript.follow"] = "Follow output",
-  ["panels.left"] = "Focus left",
-  ["panels.right"] = "Focus right",
-  ["panels.up"] = "Focus up",
-  ["panels.down"] = "Focus down",
-  ["sessions.alternate"] = "Last session",
-}
-
 ---@param keys string
 ---@return string[]
 local function tokens(keys)
@@ -73,7 +53,7 @@ return function(ctx)
   local available, capacity = ctx.width - 4, ctx.height - 4
   ---@type table<string, string>
   local groups = {}
-  for keys, name in pairs(naive.g.which_key_groups or {}) do
+  for keys, name in pairs(naive.keymap.groups()) do
     local normalized, count = keys:gsub("^<prefix>", "<leader>")
     if (count == 1) == ctx.global then
       local expanded = normalize_group(normalized:gsub("<leader>", function() return naive.g.mapleader end))
@@ -98,7 +78,7 @@ return function(ctx)
     if not seen[key] then
       seen[key] = true
       local group = key ~= match.keys
-      local label = labels[match.desc] or match.desc or "Lua callback"
+      local label = match.desc or "Lua callback"
       if group then label = "+ " .. (groups[ctx.prefix .. key] or "More") end
       local name = key == "1-9" and key or format_token(key)
       key_width = math.max(key_width, width(name))

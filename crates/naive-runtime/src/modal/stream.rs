@@ -3,10 +3,8 @@
 use super::{Grammar, checked_range};
 use mlua::{Error, Value};
 use mlua::{Function, Result, Table};
-use naive_client::modal::{ModalAction, Mode, Op, Surface, Target};
-use naive_client::{
-    Binding,
-    modal::{Shape, Step, TextStream, TextView},
+use naive_client::modal::{
+    ModalAction, Mode, Op, Shape, Step, Surface, Target, TextStream, TextView,
 };
 use std::collections::VecDeque;
 use std::{cell::RefCell, rc::Rc};
@@ -205,7 +203,10 @@ impl Context {
     ) -> Result<Option<ModalAction>> {
         let (first, last, shape, inclusive, motion) = match result {
             Value::Table(t) => {
-                let motion = match t.get::<String>("kind")?.as_str() {
+                let Some(kind) = t.get::<Option<String>>("kind")? else {
+                    return Ok(None);
+                };
+                let motion = match kind.as_str() {
                     "motion" => true,
                     "range" if cmd.action != Op::Move || self.frame.is_some() => {
                         if cmd.action == Op::Move {
@@ -717,10 +718,8 @@ impl Stream {
                     if let Some(command) = keys
                         .strip_prefix("<Cmd>")
                         .and_then(|s| s.strip_suffix("<CR>"))
+                        .filter(|s| !s.is_empty())
                     {
-                        if let Ok(binding) = Binding::named(command) {
-                            return Ok(Step::Binding(binding));
-                        }
                         return Ok(self.action(
                             lent.get::<Function>("run_command")?
                                 .bind(command.to_string())?,

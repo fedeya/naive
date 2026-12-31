@@ -137,7 +137,7 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     assert!(defaults.titles);
     assert!(!parse("naive.g.titles = false").unwrap().titles);
     let defaults = defaults.keymap;
-    assert_eq!(defaults.control('^'), Some(Binding::Alternate));
+    assert!(matches!(defaults.control('^'), Some(Binding::Callback(_))));
     assert_eq!(pending.push(&defaults, ' '), None);
     assert!(matches!(
         pending.push(&defaults, 'n'),
@@ -151,26 +151,35 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     fs::write(
         &file,
         r#"
-        naive.keymap.del("n", "<prefix>p", { default = true })
-        naive.keymap.set("n", "<leader>f", "<Cmd>normal<CR>")
-        naive.keymap.del("n", "<leader>n", { default = true })
+        naive.keymap.del("n", "<prefix>p")
+        naive.keymap.set("n", "<leader>f", naive.panels.normal)
+        naive.keymap.del("n", "<leader>n")
         naive.keymap.set("n", "<leader>c", "<Cmd>quit<CR>")
         naive.g.mapleader = ","
     "#,
     )
     .unwrap();
-    let config = load_file(&file).unwrap();
+    let mut config = load_file(&file).unwrap();
     let map = config.keymap;
-    assert_eq!(map.hint(Binding::Normal), Some(",f"));
-    assert_eq!(map.hint(Binding::Quit), Some(",c"));
+    let mut app = App::default();
     for ch in " p,p,n".chars() {
         assert_eq!(pending.push(&map, ch), None);
     }
     assert_eq!(pending.push(&map, ','), None);
-    assert_eq!(pending.push(&map, 'c'), Some(Binding::Quit));
+    let Some(Binding::Callback(quit_id)) = pending.push(&map, 'c') else {
+        panic!("expected quit callback")
+    };
+    assert_eq!(map.hint(Binding::Callback(quit_id)), Some(",c"));
+    assert_eq!(
+        run(&mut config.runtime, &mut app, Command::Callback(quit_id)),
+        Effect::Quit
+    );
     assert_eq!(pending.push(&map, ','), None);
-    assert_eq!(pending.push(&map, 'f'), Some(Binding::Normal));
-    assert_eq!(map.control('^'), Some(Binding::Alternate));
+    let Some(Binding::Callback(normal_id)) = pending.push(&map, 'f') else {
+        panic!("expected normal callback")
+    };
+    assert_eq!(map.hint(Binding::Callback(normal_id)), Some(",f"));
+    assert!(matches!(map.control('^'), Some(Binding::Callback(_))));
 }
 
 #[test]
@@ -185,14 +194,20 @@ fn text_expressions_leave_workspace_bindings_to_their_own_modes() {
         map("n", "k", naive.motions.up)
         map({"n","t"}, "<C-e>", "<Cmd>custom<CR>")
         naive.commands.add("custom", function() end)
-        map("t", "<C-g>", function() return "panels.left" end, {expr = true})
+        map("t", "<C-g>", function() return function() naive.panels.focus("left") end end, {expr = true})
     "#,
     )
     .unwrap();
     let map = config.keymap;
     let mut pending = PendingKeys::default();
-    assert_eq!(pending.push(&map, 'j'), Some(Binding::Down));
-    assert_eq!(pending.push(&map, 'k'), Some(Binding::Up));
+    assert!(matches!(
+        pending.push(&map, 'j'),
+        Some(Binding::Callback(_))
+    ));
+    assert!(matches!(
+        pending.push(&map, 'k'),
+        Some(Binding::Callback(_))
+    ));
     assert!(matches!(map.control('e'), Some(Binding::Callback(_))));
     assert!(matches!(
         map.terminal_match(&["<C-e>".into()]).1,
@@ -222,24 +237,33 @@ fn removed_draft_scope_option_is_rejected() {
 
 #[test]
 fn prefix_edits_are_independent_and_use_the_final_settings() {
-    let map = parse(
+    let mut config = parse(
         r#"
-        naive.keymap.set("n", "<prefix>n", "<Cmd>normal<CR>")
-        naive.keymap.del("n", "<prefix>p", { default = true })
+        naive.keymap.set("n", "<prefix>n", naive.panels.normal)
+        naive.keymap.del("n", "<prefix>p")
         naive.keymap.set("n", "<leader>na", "<Cmd>quit<CR>")
         naive.g.mapleader = "界"
         naive.g.prefix = "<C-g>"
     "#,
     )
-    .unwrap()
-    .keymap;
+    .unwrap();
+    let map = config.keymap;
     let mut keys = PendingKeys::default();
-    assert_eq!(map.hint(Binding::Normal), Some("Ctrl-g n"));
+    let mut app = App::default();
     assert_eq!(keys.push(&map, '界'), None);
     assert_eq!(keys.push(&map, 'n'), None);
-    assert_eq!(keys.push(&map, 'a'), Some(Binding::Quit));
+    let Some(Binding::Callback(quit_id)) = keys.push(&map, 'a') else {
+        panic!("expected quit callback")
+    };
+    assert_eq!(
+        run(&mut config.runtime, &mut app, Command::Callback(quit_id)),
+        Effect::Quit
+    );
     keys.start_global(&map);
-    assert_eq!(keys.push(&map, 'n'), Some(Binding::Normal));
+    let Some(Binding::Callback(normal_id)) = keys.push(&map, 'n') else {
+        panic!("expected normal callback")
+    };
+    assert_eq!(map.hint(Binding::Callback(normal_id)), Some("Ctrl-g n"));
     assert!(!keys.is_global());
     keys.start_global(&map);
     assert_eq!(keys.push(&map, 'p'), None);
@@ -247,7 +271,7 @@ fn prefix_edits_are_independent_and_use_the_final_settings() {
     assert_eq!(keys.push(&map, '界'), None);
     assert_eq!(keys.push(&map, 'p'), None);
     keys.start_global(&map);
-    assert_eq!(keys.push(&map, '界'), Some(Binding::Alternate));
+    assert!(matches!(keys.push(&map, '界'), Some(Binding::Callback(_))));
 
     let disabled = parse(
         r#"
@@ -256,7 +280,6 @@ fn prefix_edits_are_independent_and_use_the_final_settings() {
     )
     .unwrap()
     .keymap;
-    assert_eq!(disabled.hint(Binding::Normal), None);
     assert_eq!(disabled.continuations(" ", true).count(), 0);
 }
 
@@ -271,6 +294,9 @@ fn control_chord_sequences_and_leader_toggle_preserve_user_overrides() {
     let config = parse(
         r#"
         naive.keymap.set("n", "<leader>k", function() end, { desc = "Custom" })
+        naive.keymap.set("n", "<leader>n", function() end, { desc = "Custom new" })
+        naive.keymap.set("n", "H", function() end)
+        naive.keymap.del("n", "H")
         require("naive.defaults").setup { leader = false }
     "#,
     )
@@ -278,7 +304,12 @@ fn control_chord_sequences_and_leader_toggle_preserve_user_overrides() {
     let map = config.keymap;
     let mut pending = PendingKeys::default();
     assert_eq!(pending.push(&map, ' '), None);
-    assert_eq!(pending.push(&map, 'n'), None);
+    assert!(matches!(
+        pending.push(&map, 'n'),
+        Some(Binding::Callback(_))
+    ));
+    assert_eq!(pending.push(&map, ' '), None);
+    assert_eq!(pending.push(&map, 'r'), None);
     assert_eq!(pending.push(&map, ' '), None);
     assert_eq!(pending.push(&map, ' '), None);
     assert_eq!(pending.push(&map, ' '), None);
@@ -286,7 +317,8 @@ fn control_chord_sequences_and_leader_toggle_preserve_user_overrides() {
         pending.push(&map, 'k'),
         Some(Binding::Callback(_))
     ));
-    assert_eq!(map.control('^'), Some(Binding::Alternate));
+    assert_eq!(pending.push(&map, 'H'), None);
+    assert!(matches!(map.control('^'), Some(Binding::Callback(_))));
     assert_eq!(pending.push_control(&map, 'w'), None);
     assert_eq!(pending.prefix(), "<C-w>");
     assert!(matches!(
@@ -303,8 +335,8 @@ fn control_chord_sequences_and_leader_toggle_preserve_user_overrides() {
 fn lua_can_use_arbitrary_normal_sequences_without_a_leader() {
     let map = parse(
         r#"
-        naive.keymap.set("n", "gpp", "<Cmd>normal<CR>")
-        naive.keymap.set("n", "q", "<Cmd>sessions.alternate<CR>")
+        naive.keymap.set("n", "gpp", naive.panels.normal)
+        naive.keymap.set("n", "q", naive.sessions.alternate)
     "#,
     )
     .unwrap()
@@ -312,49 +344,66 @@ fn lua_can_use_arbitrary_normal_sequences_without_a_leader() {
     let mut pending = PendingKeys::default();
     assert_eq!(pending.push(&map, 'g'), None);
     assert_eq!(pending.push(&map, 'p'), None);
-    assert_eq!(pending.push(&map, 'p'), Some(Binding::Normal));
-    assert_eq!(pending.push(&map, 'q'), Some(Binding::Alternate));
-    assert_eq!(map.hint(Binding::Quit), None);
+    assert!(matches!(
+        pending.push(&map, 'p'),
+        Some(Binding::Callback(_))
+    ));
+    assert!(matches!(
+        pending.push(&map, 'q'),
+        Some(Binding::Callback(_))
+    ));
 }
 
 #[test]
 fn panel_bindings_accept_control_chords_and_normal_sequences() {
     let map = parse(
         r#"
-        naive.keymap.del("n", "<C-h>", { default = true })
-        naive.keymap.set("n", "<C-b>", "<Cmd>panels.left<CR>")
-        naive.keymap.set("n", "<leader>r", "<Cmd>panels.right<CR>")
+        naive.keymap.del("n", "<C-h>")
+        naive.keymap.set("n", "<C-b>", function() naive.panels.focus("left") end)
+        naive.keymap.set("n", "<leader>r", function() naive.panels.focus("right") end)
     "#,
     )
     .unwrap()
     .keymap;
-    use naive_client::Direction;
     assert_eq!(map.control('h'), None);
-    let left = Binding::Panel(Direction::Left);
-    assert_eq!(map.control('b'), Some(left));
+    let Some(left) = map.control('b') else {
+        panic!("expected left callback")
+    };
     assert_eq!(map.hint(left), Some("Ctrl-b"));
     let mut keys = PendingKeys::default();
     assert_eq!(keys.push(&map, ' '), None);
-    assert_eq!(keys.push(&map, 'r'), Some(Binding::Panel(Direction::Right)));
+    assert!(matches!(keys.push(&map, 'r'), Some(Binding::Callback(_))));
 }
 
 #[test]
 fn terminal_mappings_start_with_special_keys_and_leave_normal_mode_alone() {
     let map = parse(
         r#"
-        naive.keymap.set({"n", "t"}, "<C-r>", "<Cmd>panels.right<CR>")
+        local function right() naive.panels.focus("right") end
+        local function left() naive.panels.focus("left") end
+        naive.keymap.set({"n", "t"}, "<C-r>", right)
         naive.keymap.del("t", "<C-h>")
-        naive.keymap.set("t", "<C-b>", "panels.left")
+        naive.keymap.set("t", "<C-b>", left)
     "#,
     )
     .unwrap()
     .keymap;
-    assert_eq!(map.terminal_match(&["<C-r>".into()]).1, map.control('l'));
-    assert_eq!(map.control('r'), map.control('l'));
+    assert!(matches!(
+        map.terminal_match(&["<C-r>".into()]).1,
+        Some(Binding::Callback(_))
+    ));
+    assert!(matches!(map.control('r'), Some(Binding::Callback(_))));
     assert_eq!(map.terminal_match(&["<C-h>".into()]).1, None);
-    assert_eq!(map.terminal_match(&["<C-b>".into()]).1, map.control('h'));
-    assert_eq!(map.control('b'), Some(Binding::PageUp));
-    assert!(parse(r#"naive.keymap.set("t", "jk", "panels.left")"#).is_err());
+    assert!(matches!(
+        map.terminal_match(&["<C-b>".into()]).1,
+        Some(Binding::Callback(_))
+    ));
+    assert!(matches!(map.control('b'), Some(Binding::Callback(_))));
+    assert!(parse(r#"naive.keymap.set("t", "jk", "<Cmd>quit<CR>")"#).is_err());
+    let err = parse(r#"naive.keymap.set("t", "<C-b>", "dw")"#)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("<Cmd>command<CR>"), "{err}");
 }
 
 #[test]
@@ -401,11 +450,12 @@ fn failed_actions_and_invalid_batches_preserve_live_bindings() {
     let mut app = App::default();
     app.keymap = config.keymap;
     let original = window_key(&app.keymap, "P");
+    let original_q = window_key(&app.keymap, "q");
     for (key, message) in [("P", "reserved"), ("Y", "load failed")] {
         let command = window_key(&app.keymap, key);
         run(&mut runtime, &mut app, command);
         assert!(app.notice().unwrap().contains(message));
-        assert_eq!(app.keymap.hint(Binding::Quit), Some("q"));
+        assert_eq!(window_key(&app.keymap, "q"), original_q);
         assert_eq!(window_key(&app.keymap, "P"), original);
     }
 }
@@ -427,9 +477,9 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
         r#"naive.keymap.set("n", "<prefix><prefix>", "<Cmd>quit<CR>")"#,
         r#"naive.keymap.set("n", "<prefix><C-x>", "<Cmd>quit<CR>")"#,
         r#"naive.keymap.set("n", "<prefix><Tab>", "<Cmd>quit<CR>")"#,
-        r#"naive.keymap.set("n", "p", "transcript.follow")"#,
+        r#"naive.keymap.set("n", "p", "<Cmd>bad")"#,
         r#"naive.keymap.set("i", "p", "projects.pick")"#,
-        r#"naive.keymap.set("i", "<C-j>", "<Esc>")"#,
+        r#"naive.keymap.set("i", "<C-m>", "<Esc>")"#,
         r#"naive.keymap.set("i", "", "<Esc>")"#,
         r#"naive.g.insert_timeout = -1"#,
         r#"naive.g.titles = "yes""#,
@@ -1109,28 +1159,22 @@ fn canonical_keys_are_shared_with_dialogs_and_terminal_chords() {
     let map = parse(
         r#"
  naive.keymap.set("n","<A-x>","<Cmd>quit<CR>")
- naive.keymap.set("n","<S-Tab>","<Cmd>normal<CR>")
+ naive.keymap.set("n","<S-Tab>",naive.panels.normal)
  naive.keymap.set("n","<Enter>","<Cmd>quit<CR>")
  naive.keymap.set("n","<Space>q","<Cmd>quit<CR>")
- naive.keymap.set("t","<F3><Enter>","normal")
+ naive.keymap.set("t","<F3><Enter>",naive.panels.normal)
  naive.keymap.del("t","<F12>")
  "#,
     )
     .unwrap()
     .keymap;
     let mut pending = PendingKeys::default();
-    for (keys, expected) in [
-        ("<A-x>", Binding::Quit),
-        ("<S-Tab>", Binding::Normal),
-        ("<CR>", Binding::Quit),
-        (" q", Binding::Quit),
-        ("<f12>", Binding::ToggleTerminal),
-    ] {
+    for keys in ["<A-x>", "<S-Tab>", "<CR>", " q", "<f12>"] {
         let mut action = None;
         for token in naive_client::parse_keys(keys).unwrap() {
             action = pending.push_key(&map, naive_client::Key::canonical(token));
         }
-        assert_eq!(action, Some(expected));
+        assert!(matches!(action, Some(Binding::Callback(_))), "{keys:?}");
     }
     use naive_client::modal::{Mode as TextMode, Step, TextView};
     for keys in ["\r", " q"] {
@@ -1150,12 +1194,15 @@ fn canonical_keys_are_shared_with_dialogs_and_terminal_chords() {
                 )
                 .unwrap();
         }
-        assert!(matches!(step, Step::Binding(Binding::Quit)), "{keys:?}");
+        assert!(
+            matches!(step, Step::Action(cmd) if cmd.callback.is_some()),
+            "{keys:?}"
+        );
     }
     assert_eq!(map.terminal_match(&["<F12>".into()]), (false, None));
     assert_eq!(map.terminal_match(&["<F3>".into()]), (true, None));
-    assert_eq!(
+    assert!(matches!(
         map.terminal_match(&["<F3>".into(), "<CR>".into()]),
-        (false, Some(Binding::Normal))
-    );
+        (false, Some(Binding::Callback(_)))
+    ));
 }

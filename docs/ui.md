@@ -290,11 +290,11 @@ With a name, the first three create the directory for your user only. Without on
 
 Pause after a partial normal-mode mapping (including control-chord prefixes such as `Ctrl-w`) or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `g` shows `a  + Agent` and typing `a` reveals the agent commands, while `Ctrl-w` shows the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
 
-The resolver applies the configured leader, remaps and deletions before Lua receives matches. Give callbacks a `desc` and name shared prefixes in `naive.g.which_key_groups`. Group labels apply to one map at a time. For example, name `<prefix>w` and `<C-w>` separately.
+The resolver applies the configured leader, remaps and deletions before Lua receives matches. Give callbacks a `desc` and name shared prefixes with `naive.keymap.group(keys, name)`, which returns a cleanup function suitable for `scope:defer(...)`. Custom key previews can read registered labels from `naive.keymap.groups()`. Group labels apply to one map at a time. For example, name `<prefix>w` and `<C-w>` separately.
 
 ```lua
 naive.g.which_key_delay = 200 -- milliseconds, defaults to 300. Use 0 for immediate feedback.
-naive.g.which_key_groups["<leader>g"] = "Go to"
+naive.keymap.group("<leader>g", "Go to")
 local map = naive.keymap.set
 map("n", "<leader>gp", require("naive.pickers").projects, { desc = "Project" })
 map("n", "<leader>gr", require("naive.pickers").requests, { desc = "Request" })
@@ -395,7 +395,7 @@ To experiment on synthetic data, use [preview lua](preview.md#run-lua-in-the-pre
 
 ### Lua commands
 
-Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "gs", { default = true })` keeps `:settle` working.
+Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "gs")` keeps `:settle` working.
 
 ```lua
 local function edit_config()
@@ -414,7 +414,7 @@ naive.commands.add("echo", function(text) naive.notify(text) end,
   { desc = "Show a message", args = true, prompt = false })
 ```
 
-`naive.commands.add(name, run, opts)` returns a function that removes that registration. For reloadable commands use `scope:defer(naive.commands.add("config", edit_config))`. Duplicate names still raise an error.
+`naive.commands.add(name, run, opts)` returns a function that removes that registration. For reloadable commands use `scope:defer(naive.commands.add("config", edit_config))`. Duplicate names still raise an error. Call `naive.commands.exec(line)` from an action to execute any registered command or `:set` line directly, including arguments (for example `naive.commands.exec("set verbosity=compact")` or `naive.commands.exec("new agent=claude")`). Mapping a key to `"<Cmd>…<CR>"` runs `naive.commands.exec(…)` and automatically links the command's description and shortcut hint.
 
 For custom `:` suggestions, pass `complete = function(tail, ctx) ... end` to `naive.commands.add`. Return completions and an optional empty message. Each item's `text` replaces the whole line without the colon. Include `run` to execute on confirmation. Pass candidate arrays through `naive.commands.filter(items, query, opts?)` to reuse the built-in fuzzy ranking (keeping an exact label match first) and match highlights (`positions`). The callback receives the text after the command name and a per-command `ctx.cache` for this dialog. After asynchronous results arrive, call `ctx.refresh()` to recompute the latest query if the dialog is still open. Slash commands retain their own argument behavior.
 
@@ -430,7 +430,7 @@ Use `naive.sessions.steer(id, text, opts)` to add a message to a running turn wi
 
 After `naive.sessions.load(id, done)`, check the history in `done` before calling `naive.sessions.follow_up(id, text, opts)`. This starts a new turn in a loaded, writable, idle conversation without focusing it or changing its draft. It can continue interrupted work or send a review request to another session. In both calls, `opts.origin` says [what the prompt is](transcript.md#prompts-from-plugins), so that a plugin can draw it in its own way.
 
-To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":", { default = true })` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives a completion function that takes the text after the colon and an optional refresh callback and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
+To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives a completion function that takes the text after the colon and an optional refresh callback and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
 
 ## Lua pickers
 
@@ -1936,7 +1936,7 @@ ui.document {
 }
 ```
 
-[`naive.ui.rows`](../runtime/lua/naive/ui/rows.lua) handles the mapping, truncation, right-aligned details and clean copies that a list needs. The sidebar and the pending requests use it. Create the view in an action and describe the rows while rendering. The view copies them on each render, so what a key does or copies always matches the row on screen. `view:document(rows, opts)` accepts the options of `ui.document` and supplies `buffer`, `prepare` and `export_lines` itself. Its `opts.decorate` callback composes with the row's own details using the same merge rules as named decorations. A click runs the row without taking the focus unless you set `focus_on_click = true`. A mapping can also be a string such as `"<Cmd>prompt.insert<CR>"`.
+[`naive.ui.rows`](../runtime/lua/naive/ui/rows.lua) handles the mapping, truncation, right-aligned details and clean copies that a list needs. The sidebar and the pending requests use it. Create the view in an action and describe the rows while rendering. The view copies them on each render, so what a key does or copies always matches the row on screen. `view:document(rows, opts)` accepts the options of `ui.document` and supplies `buffer`, `prepare` and `export_lines` itself. Its `opts.decorate` callback composes with the row's own details using the same merge rules as named decorations. A click runs the row without taking the focus unless you set `focus_on_click = true`. A mapping can also be a command string such as `"<Cmd>settle<CR>"` or a function such as `naive.panels.insert`.
 
 Add `subtitle` spans to place a second line under the text. By default it follows the title’s prefix. Set `subtitle_indent = 2` to start subtitles two cells from the left even when titles have different prefixes. The row moves `trail` and `right` to that line and applies `min_text` to the subtitle. The view uses `virt_lines` so both lines share the highlight and click action. Only the title is searchable and the row contributes its `copy` value once to linewise yanks.
 
@@ -2060,7 +2060,7 @@ end, { desc = "Next error" })
 
 ### Text mappings
 
-Drafts and `ui.document` resolve the current mode in this order. Buffer-local bindings (`{buffer = tests}`) take precedence over global bindings (no options), then Lua defaults (`{default = true}`). Use the same options for `del`. Removing a slot exposes the next layer. A complete match in a layer runs immediately and hides longer sequences there. A partial match waits without a timeout. On a miss the next layer gets the buffered keys. For example a global `ys` delays `y`, then `yi` starts a yank and looks up `i` again in operator mode. Escape cancels pending keys.
+Drafts and `ui.document` resolve the current mode in this order. Buffer-local bindings (`{buffer = tests}`) take precedence over global bindings (no options), then Lua defaults (`{default = true}`). `naive.keymap.del(mode, keys)` deletes the global mapping whether it came from defaults or user config; pass `{ buffer = doc }` to remove only a buffer-local mapping and expose the global one underneath, or `{ default = true }` to remove only a default without touching a user override. A complete match in a layer runs immediately and hides longer sequences there. A partial match waits without a timeout. On a miss the next layer gets the buffered keys. For example a global `ys` delays `y`, then `yi` starts a yank and looks up `i` again in operator mode. Escape cancels pending keys.
 
 ```lua
 local map = naive.keymap.set
@@ -2069,7 +2069,8 @@ map({"n", "x"}, "k", function(ctx)
   return ctx.count_given and "gk" or "k" -- 5k counts logical lines
 end, {expr = true})
 map("o", "j", naive.motions.row_down) -- dj now stops at the next display row
-map("n", "<leader>h", "<Cmd>panels.left<CR>")
+map("n", "<leader>h", function() naive.panels.focus("left") end)
+map("n", "<leader>c", "<Cmd>new agent=claude<CR>")
 map("n", "Z", "ciwNEW<Esc>w")
 ```
 
@@ -2083,7 +2084,7 @@ When a command fails or loses its target, the stream discards the remaining mapp
 
 **Pre-release breaking changes.** The list widget, row builder, selection snapshot helper, mutable modal module and native transcript surface have been removed. Create a resource and a buffer with `naive.buffers.get_or_create`, publish items with stable IDs and mount them with `ui.document`. Use `naive.keymap.set` with `{ buffer = buf }` for local bindings and `naive.registers.get` for completed yanks. Use `ctx.reader:copy()` in Visual mode. It returns nil for stale or unavailable selections and leaves registers untouched. Replace native transcript mounts with `ui.windows` over the conversation resource. Existing sessions and saved reading positions remain readable.
 
-Replace command strings like `"transcript.follow"` with `"<Cmd>transcript.follow<CR>"` or functions. Use `{ default = true }` when removing a bundled binding. The legacy `scope = "draft"` option has been removed; use standard `x` and `o` callbacks or `naive.registers.yank`.
+Legacy dotted binding strings (`"panels.left"`, `"transcript.follow"`, `"prompt.insert"`, `"normal"`, `"sessions.alternate"`, `"terminal.toggle"`, `"turn.interrupt"`) have been removed. Use the Lua primitives (`naive.panels.focus`, `naive.panels.scroll`, `naive.panels.toggle_fold`, `naive.panels.insert`, `naive.panels.normal`, `naive.sessions.alternate`, `naive.terminals.toggle`, `naive.sessions.interrupt`) or `"<Cmd>…<CR>"` for real `:` commands. `naive.keymap.del(mode, keys)` now deletes bundled defaults directly without `{ default = true }`. Replace `naive.g.which_key_groups[keys] = name` with `naive.keymap.group(keys, name)`. The legacy `scope = "draft"` option has been removed; use standard `x` and `o` callbacks or `naive.registers.yank`.
 
 ```lua
 local opts = {buffer = tests}
@@ -2874,7 +2875,7 @@ end
 
 The settled sessions are a second list, the `settled` component, which the layout places below the sidebar. It returns `nil` while nothing is settled. Pass `settled = false` to leave it out. Both lists build their rows with `naive.session_rows`, which a list of your own can use too.
 
-Use `naive.keymap.hint(fn)` or a built-in name such as `naive.keymap.hint("transcript.follow")` during rendering to show the configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The command line uses this to show the shortcut for each suggestion.
+Use `naive.keymap.hint(fn)` or a command name such as `naive.keymap.hint("settle")` (or `naive.keymap.hint("<Cmd>settle<CR>")`) during rendering to show the configured shortcut after remapping and leader expansion. An unmapped action returns `nil`. The command line uses this to show the shortcut for each suggestion.
 
 ### Compose a layout
 

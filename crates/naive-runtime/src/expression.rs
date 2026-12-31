@@ -39,9 +39,26 @@ impl Expressions {
         let run = run.ok_or_else(|| mlua::Error::runtime("Unknown mapping"))?;
         match crate::runtime::with_client(&self.lua, &self.lent, app, || run.call(()))? {
             Value::Nil | Value::Boolean(false) => Ok(None),
-            Value::String(name) => Binding::named(&name.to_str()?)
-                .map(Some)
-                .map_err(mlua::Error::runtime),
+            Value::String(text) => {
+                let rhs = text.to_str()?;
+                let Some(name) = rhs
+                    .strip_prefix("<Cmd>")
+                    .and_then(|s| s.strip_suffix("<CR>"))
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Err(mlua::Error::runtime(
+                        "expected <Cmd>command<CR> or a function",
+                    ));
+                };
+                let action = self
+                    .lent
+                    .get::<Function>("run_command")?
+                    .bind(name.to_string())?;
+                if let Some(entry) = self.entries.borrow_mut().get_mut(&id) {
+                    entry.chosen = Some(action);
+                }
+                Ok(Some(Binding::Callback(id)))
+            }
             Value::Function(action) => {
                 if let Some(entry) = self.entries.borrow_mut().get_mut(&id) {
                     entry.chosen = Some(action);
