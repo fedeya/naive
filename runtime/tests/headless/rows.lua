@@ -158,6 +158,19 @@ case("subtitles share the item, stay out of copies and follow the cursor", funct
   assert(at(app) == "b")
 end)
 
+case("subtitle indentation sets its own width without moving the title", function(app)
+  app:lua([[
+    jobs = { { id = "task", prefix = { ui.span("    ↳ ! ") }, text = { ui.span("Build") },
+      subtitle = { ui.span("Release branch") }, subtitle_indent = 2, right = { ui.span("#42") } } }
+    ui.root(function()
+      return ui.row { ui.row { width = 16, view:document(jobs, { key = "jobs" }) }, ui.scroll { key = "notes", text = "" } }
+    end)
+  ]])
+  assert(app:screen():find("    ↳ ! Build[^\n]*\n  Release … #42"), app:screen())
+  app:lua("jobs[1].subtitle_indent = nil; ui.redraw()")
+  assert(app:screen():find("    ↳ ! Build[^\n]*\n        Releas…"), app:screen())
+end)
+
 case("a narrow list keeps one line and the marks of every row", function(app)
   app:lua([[
     local function row(id, depth, text, trail)

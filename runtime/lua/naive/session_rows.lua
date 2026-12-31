@@ -58,24 +58,33 @@ end
 
 ---@param session Naive.Session
 ---@param sessions Naive.Session[]
----@param left Naive.Span[]
 ---@param right Naive.Span[]
 ---@return Naive.Span[] right
-local function decorate(session, sessions, left, right)
+local function decorate(session, sessions, right)
   if not next(organize.decorators) then return right end
   local names, details = {}, {}
+  local function append(span, gap)
+    if #details > 0 then
+      local copy = {}
+      for k, v in pairs(span) do copy[k] = v end
+      local field = copy.display and "display" or "text"
+      copy[field] = gap .. copy[field]
+      span = copy
+    end
+    details[#details + 1] = span
+  end
   for name in pairs(organize.decorators) do names[#names + 1] = name end
   table.sort(names)
   for _, name in ipairs(names) do
     local extra = organize.decorators[name](session, sessions)
-    if extra and extra.mark then table.move({ extra.mark, ui.span(" ") }, 1, 2, #left + 1, left) end
-    if extra and extra.detail then
-      details[#details + 1] = ui.span((#details > 0 and "  " or "") .. extra.detail, "sidebar.detail")
+    if extra then
+      if extra.mark then append(extra.mark, "  ") end
+      if extra.detail then append(ui.span(extra.detail, "sidebar.detail"), extra.mark and " " or "  ") end
     end
   end
   if #details == 0 then return right end
-  if #right > 0 then details[#details] = ui.span(details[#details].text .. "  ", "sidebar.detail") end
-  return table.move(right, 1, #right, #details + 1, details)
+  if #right > 0 then append(right[1], "  ") end
+  return table.move(right, 2, #right, #details + 1, details)
 end
 
 ---@class Naive.SessionRow: Naive.RowsRow
@@ -97,7 +106,7 @@ function M.session(session, opts)
     settled and ui.span(icon.text, "muted") or icon, ui.span(" "),
   }
   local right = opts.right or {}
-  if opts.sessions then right = decorate(session, opts.sessions, prefix, right) end
+  if opts.sessions then right = decorate(session, opts.sessions, right) end
   local key, label = organize.located(session)
   local subtitle
   if opts.project_labels then
@@ -108,7 +117,7 @@ function M.session(session, opts)
   local title = conversation.title(session)
   return {
     id = tostring(session.id), copy = title,
-    prefix = prefix, right = right, project = key, subtitle = subtitle,
+    prefix = prefix, right = right, project = key, subtitle = subtitle, subtitle_indent = 4,
     text = { ui.span(title, session.active and "sidebar.active" or settled and "muted" or "text") },
     background = session.active and "sidebar.current" or nil,
     on_activate = function() naive.sessions.focus(session.id) end,

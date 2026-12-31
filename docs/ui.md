@@ -1890,7 +1890,7 @@ ui.document {
 
 [`naive.ui.rows`](../runtime/lua/naive/ui/rows.lua) handles the mapping, truncation, right-aligned details and clean copies that a list needs. The sidebar and the pending requests use it. Create the view in an action and describe the rows while rendering. The view copies them on each render, so what a key does or copies always matches the row on screen. `view:document(rows, opts)` accepts the options of `ui.document` and supplies `buffer`, `prepare`, `decorate` and `export_lines` itself. A click runs the row without taking the focus unless you set `focus_on_click = true`. A mapping can also be a string such as `"<Cmd>prompt.insert<CR>"`.
 
-Add `subtitle` spans to place a second line under the text. The row moves `trail` and `right` to that line and applies `min_text` to the subtitle. The view uses `virt_lines` so both lines share the highlight and click action. Only the title is searchable and the row contributes its `copy` value once to linewise yanks.
+Add `subtitle` spans to place a second line under the text. By default it follows the title’s prefix. Set `subtitle_indent = 4` to start subtitles four cells from the left even when titles have different prefixes. The row moves `trail` and `right` to that line and applies `min_text` to the subtitle. The view uses `virt_lines` so both lines share the highlight and click action. Only the title is searchable and the row contributes its `copy` value once to linewise yanks.
 
 ```lua
 local lists = require("naive.ui.rows")
@@ -2802,7 +2802,7 @@ require("naive.defaults").setup {
 }
 ```
 
-A plugin can add to the rows of both lists without replacing them. Each entry of `decorators` receives a session and the list of all sessions, and returns an optional `mark` before the title and `detail` at the end of the row. Keep the detail to a few characters, because a narrow row drops it. This example shows the agent of each session. The [epic plugin](../runtime/pack/opt/epic/init.lua) uses it to count tasks.
+A plugin can add to the rows of both lists without replacing them. Each entry of `decorators` receives a session and the list of all sessions. Its optional `mark` and `detail` appear together on the right of the second line, before PRs and other details. Narrow rows drop details as space runs out. This example shows the agent of each session. The [epic plugin](../runtime/pack/opt/epic/init.lua) pairs a `◆` mark with the task count.
 
 ```lua
 require("naive.sessions").decorators.agent = function(session)

@@ -41,7 +41,7 @@ app:lua([[
   assert(naive.fs.write(path,naive.fs.read(path) .. "\n- Drop /v1? I recommend keeping it\n"))
   naive.sessions.before_submit:add(function(event) context = event.context end)
 ]])
-shows("◆")
+assert(app:screen():find("● Explain the login[^\n]*\n    Project root +◆"), app:screen())
 for _, title in ipairs({ "Port tokens", "Test expiry" }) do
   app:lua(([[
     naive.sessions.create({
@@ -51,7 +51,7 @@ for _, title in ipairs({ "Port tokens", "Test expiry" }) do
 end
 assert(app:lua("=context"):find("> - Opaque tokens", 1, true))
 app:notify("reply", { session = 2, text = "Ported" })
-assert(app:screen():find("◆ Explain the login[^\n]*\n      Project root +1/2"), app:screen())
+assert(app:screen():find("● Explain the login[^\n]*\n    Project root +◆ 1/2"), app:screen())
 app:lua([[
   local markdown = naive.ui.markdown
   wraps = 0

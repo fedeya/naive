@@ -109,7 +109,7 @@ family:lua([[
 family:feed("<Esc><C-h>")
 assert(not family:screen():find("Test parser", 1, true), family:screen())
 family:notify("approval", { session = 3, text = "Run tests?" })
-assert(family:screen():find("● Fix parser[^\n]*\n    Project root[^\n]*\n    ↳ ! Test parser[^\n]*\n        Project root[^\n]*\n  ● Review docs"), family:screen())
+assert(family:screen():find("● Fix parser[^\n]*\n    Project root[^\n]*\n    ↳ ! Test parser[^\n]*\n    Project root[^\n]*\n  ● Review docs"), family:screen())
 family:feed("]s")
 assert(family:inspect().session == 3, family:screen())
 

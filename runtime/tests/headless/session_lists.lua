@@ -119,6 +119,27 @@ end
 
 do
   local app = client()
+  app:lua([[
+    local mark = naive.ui.span("◆", "info")
+    require("naive.sessions").decorators.progress = function(session)
+      if session.id == 4 then return { mark = mark, detail = "1/2" } end
+    end
+    naive.sessions.set_link(4, "https://github.com/acme/app/pull/42", "open")
+  ]])
+  assert(app:screen():find("· Write the docs[^\n]*\n    beta +◆ 1/2  #42 │"), app:screen())
+  app:click(row(app, "◆"))
+  assert(app:inspect().session == 4, app:screen())
+  app:feed("<C-h>yy")
+  register(app, "Write the docs", "line")
+  app:feed(".")
+  assert(app:screen():find("    Project root +◆ 1/2  #42 │"), app:screen())
+  app:feed("-")
+  app:drag(30, 5, 16, 5)
+  assert(app:screen():find("\n    beta +◆ │"), app:screen())
+end
+
+do
+  local app = client()
   local x, y = row(app, "Write the docs")
   app:click(x, y + 1)
   assert(app:inspect().session == 4, app:screen())

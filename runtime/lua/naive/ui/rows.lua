@@ -7,6 +7,7 @@ local cells = naive.str.width
 ---@field prefix? Naive.Span[] Before the text.
 ---@field text Naive.Span[] Cut to the narrowest reader of the buffer.
 ---@field subtitle? Naive.Span[] Decorative second line aligned with the text. Moves trail and right to that line.
+---@field subtitle_indent? integer Leading cells on the second line. Defaults to the width of the prefix.
 ---@field trail? Naive.Span[] Right after the text.
 ---@field right? Naive.Span[] Against the right edge. A short row drops the last ones first.
 ---@field min_text? integer Minimum text or subtitle width before dropping right-hand details. Defaults to eight cells.
@@ -132,15 +133,18 @@ local function fit(row, columns)
   local least = math.min(width(content), 4)
   local prefix_room = math.max(0, columns - math.max(1, least) - 1)
   local prefix = clip(squeeze(clean(row.prefix), prefix_room), prefix_room)
-  local room = columns - width(prefix) - width(trail) - 1
+  local fixed = row.subtitle and row.subtitle_indent
+  local indent = fixed and math.max(0, math.min(fixed, prefix_room)) or width(prefix)
+  local room = columns - indent - width(trail) - 1
   if room < least then
     room, trail = room + width(trail), {}
   end
   local edge = width(right)
   local minimum = row.min_text or 8
-  if row.min_text and edge > 0 and room < minimum + edge + 1 then
+  if not fixed and row.min_text and edge > 0 and room < minimum + edge + 1 then
     prefix = squeeze(prefix, math.max(0, columns - width(trail) - minimum - edge - 2))
-    room = columns - width(prefix) - width(trail) - 1
+    indent = width(prefix)
+    room = columns - indent - width(trail) - 1
   end
   while #right > 0 and room - edge - 1 < minimum do
     local drop, lowest = #right, right[#right].priority or 0
@@ -166,10 +170,10 @@ local function fit(row, columns)
     room = room - edge - 1
   end
   local text = clip(content, math.max(1, room))
-  local used = width(prefix) + width(text) + width(trail) + edge
+  local used = indent + width(text) + width(trail) + edge
   local subtitle
   if row.subtitle then
-    subtitle = { ui.span((" "):rep(width(prefix))) }
+    subtitle = { ui.span((" "):rep(indent)) }
     table.move(text, 1, #text, 2, subtitle)
     text = clip(title, math.max(1, columns - width(prefix) - 1))
   end
