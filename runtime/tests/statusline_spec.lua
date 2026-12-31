@@ -254,6 +254,43 @@ t.it("shows unpushed commits and context use while they fit", function()
   t.eq("", draw(node, 10))
 end)
 
+t.it("groups linked PRs by status and opens the chosen link at either width", function()
+  local git = mock_git()
+  git.setup({ left = { "prs" }, center = {}, right = {} })
+  local ctx = context()
+  local url = "https://github.com/demo/app/pull/"
+  local links = { [url .. "1"] = "open", [url .. "2"] = "open", [url .. "3"] = "unlinked" }
+  for i = 100, 349 do links[url .. i] = "merged" end
+  ctx.session.links = links
+  local conflicts <close> = t.stub(require("naive.github").conflicts, {
+    get = function(key) return key == url .. "2" end,
+  })
+  local opened, choices, format, choose
+  local opener <close> = t.stub(require("naive.links"), { open = function(link) opened = link end })
+  local picker <close> = t.stub(naive.ui, {
+    select = function(items, opts, done) choices, format, choose = items, opts.format_item, done end,
+  })
+  local node = git.render(ctx)
+  local text, spans = draw(node, 80)
+  t.eq(" #1 open · 250 merged · #2 conflicts ", text)
+  t.eq("warning", spans[6].style)
+  spans[4].on_click()
+  t.eq(250, #choices)
+  choose(nil)
+  t.eq(nil, opened)
+  spans[4].on_click()
+  t.eq("#349 merged  demo/app", format(choices[250]))
+  choose(choices[250])
+  t.eq(url .. "349", opened)
+  local compact, small = draw(node, 10)
+  t.eq(" 252 PRs ", compact)
+  t.eq("warning", small[2].style)
+  small[2].on_click()
+  t.eq(252, #choices)
+  choose(choices[1])
+  t.eq(url .. "1", opened)
+end)
+
 t.it("routes every visible action including each PR and Git statistic", function()
   local git = mock_git()
   local ctx = context()

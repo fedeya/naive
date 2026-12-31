@@ -54,21 +54,45 @@ function M.git(ctx)
   return { full, { branch, ahead }, { branch } }
 end
 
+local function pr_link(entries, label, style)
+  return link(label, style, function()
+    local links = require("naive.links")
+    if #entries == 1 then return links.open(entries[1].url) end
+    local pattern = require("naive.github.api").pull_url
+    ui.select(entries, {
+      preset = "dropdown", prompt = "Pull requests", action = "open",
+      format_item = function(entry)
+        return entry.label .. "  " .. entry.url:match(pattern)
+      end,
+    }, function(entry)
+      if entry then links.open(entry.url) end
+    end)
+  end)
+end
+
 function M.prs(ctx)
-  if not ctx.session then
-    return
+  if not ctx.session then return end
+  local entries = github.pull_requests(ctx.session)
+  if #entries == 0 then return end
+  local groups, order = {}, {}
+  for _, entry in ipairs(entries) do
+    local state = entry.conflicting and "conflicts" or entry.state
+    if not groups[state] then
+      groups[state] = {}
+      order[#order + 1] = state
+    end
+    table.insert(groups[state], entry)
   end
   local spans = {}
-  for _, entry in ipairs(github.pull_requests(ctx.session)) do
-    if #spans > 0 then
-      spans[#spans + 1] = ui.span(" · ", "muted")
-    end
-    local style = entry.conflicting and "warning" or "special"
-    spans[#spans + 1] = link(entry.label, style, function()
-      require("naive.links").open(entry.url)
-    end)
+  for _, state in ipairs(order) do
+    if #spans > 0 then spans[#spans + 1] = ui.span(" · ", "muted") end
+    local group = groups[state]
+    local label = #group == 1 and group[1].label or #group .. " " .. state
+    spans[#spans + 1] = pr_link(group, label, state == "conflicts" and "warning" or "special")
   end
-  return spans
+  if #entries == 1 then return spans end
+  local total = pr_link(entries, #entries .. " PRs", groups.conflicts and "warning" or "special")
+  return { spans, { total } }
 end
 
 function M.notice(ctx)
