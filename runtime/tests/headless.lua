@@ -2007,11 +2007,13 @@ review:lua([[
       else
         assert(vars.number == 12 and vars.owner == "example" and vars.name == "repo")
         assert(input.query:find("bodyHTML"))
+        assert(input.query:find("diffHunk"))
         local threads
         if vars.after then
           assert(vars.after == "next-thread")
           threads = page({
             id = "thread2", path = "src/main.lua", line = naive.json.null, originalLine = 15,
+            context = page({ diffHunk = "@@ -14 +15 @@\n-before\n+prior()" }), diffSide = "RIGHT",
             isResolved = true, isOutdated = true, comments = page({ id = "old", body = "Old question" }),
           })
         else
@@ -2142,6 +2144,8 @@ assert(review:screen():find("Good catch") and review:screen():find("Outdated"), 
 assert(review:screen():find("▀"), review:screen())
 review:lua("assert(downloads == 1 and lookups == 1)")
 assert(not review:screen():find("Old question"), review:screen())
+assert(review:screen():find("− old.*%+ new = function.*Question"), review:screen())
+assert(not review:screen():find("prior", 1, true), review:screen())
 do
   local before = assert(review:screen():match("^(.-)r Reply"), review:screen())
   local _, row = before:gsub("\n", "")
@@ -2181,6 +2185,10 @@ review:feed("yiw")
 review:lua('assert(naive.registers.get().text == "Good", naive.registers.get().text)')
 review:feed("G?main.lua:1<CR>X")
 review:lua('assert(at == "thread:thread2", at)')
+review:feed("za")
+assert(review:screen():find("prior%(%)") and review:screen():find("Old question"), review:screen())
+review:feed("za")
+assert(not review:screen():find("prior", 1, true), review:screen())
 review:feed("nX")
 review:lua('assert(at == "thread:thread1", at)')
 review:resize(116, 24)

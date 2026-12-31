@@ -87,10 +87,7 @@ function M.get(pr)
     end
     local marker = gutter(row, parts)
     if row.line.activity then
-      row.used = naive.str.width(marker.open.text) + naive.str.width(row.line.activity)
-      for _, part in ipairs(parts) do
-        row.used = row.used + naive.str.width(part.text)
-      end
+      row.used = naive.str.width(marker.open.text) + render.spans_width(parts) + naive.str.width(row.line.activity)
     end
     if row.line.rule then
       parts = {}
@@ -126,6 +123,7 @@ function M.get(pr)
       parent = row.parent,
       folded = closed,
       gap = row.gap,
+      padding_top = row.padding_top,
       gutter = marker,
       wrap_words = row.line.wrap_words or (not row.source and not row.split_row and not row.line.background),
       lines = { line },
@@ -171,6 +169,7 @@ function M.current(pr, doc, item)
     or current.report ~= item.report
     or current.full ~= item.full
     or current.commit ~= item.commit
+    or current.jump ~= item.jump
     or current.reply ~= item.reply
     or current.image ~= item.image
   then
@@ -196,7 +195,7 @@ local function report_filter(targets, reports)
   end
 end
 
-function M.mount(pr)
+function M.mount(pr, width)
   local doc = pr.documents[M.key(pr)]
   if doc and pr.tab == "Comments" then
     if pr.document ~= doc or not pr.report_filter then
@@ -220,6 +219,9 @@ function M.mount(pr)
           local strips, column = row.fit(width, cell)
           return { graphics = { { column = column, pixels = strips[pos.row_index].pixels } } }
         end
+        if row.padding_top then
+          return { background = "panel" }
+        end
         if row.line and row.line.activity and width >= row.used + 3 then
           return { suffix = ui.span((" "):rep(width - row.used - 1) .. row.line.activity, "muted") }
         end
@@ -233,6 +235,8 @@ function M.mount(pr)
     or nil
   return ui.document {
     key = "review",
+    margin = pr.tab == "Comments" and width and width >= 50 and 1 or 0,
+    background = pr.tab == "Comments" and "base" or nil,
     title = "Pull request",
     buffer = doc.buffer,
     cursorline = true,

@@ -116,7 +116,7 @@ local function projections(model)
   local stats = { "changedFiles", "additions", "deletions" }
   local inputs = {
     Overview = select_fields(overview_fields, { "stack", "stack_error", "branch_action" }),
-    Comments = select_fields({ "comments", "reviews", "reviewDecision" }, { "threads", "threads_error" }),
+    Comments = select_fields({ "comments", "reviews", "reviewDecision" }, { "threads", "threads_error", "files" }),
     Diff = select_fields(stats, { "files", "files_error", "inline" }),
     Reading = select_fields(stats, { "files", "files_error", "inline", "steps" }),
     Commits = select_fields({}, { "commits", "commits_error", "patch_version" }),
@@ -657,6 +657,7 @@ local function activate(pr, item, ctx)
   elseif item.action then write(pr, item.action)
   elseif item.open_image then item.open_image(ctx.column)
   elseif item.url then require("naive.links").open(item.url)
+  elseif item.jump then return go_diff(pr, item)
   elseif item.reply then write(pr, "reply", item)
   elseif item.report then
     pr.reports[item.parent] = not item.full
@@ -858,7 +859,7 @@ function M.view(pr, width, height)
     end
   end
 
-  local body = document.mount(pr)
+  local body = document.mount(pr, width)
   if layout.show_rail then
     local state = naive.ui.document_state(pr.id)
     local row = state and render.lookup_row(pr.document, state.cursor)
