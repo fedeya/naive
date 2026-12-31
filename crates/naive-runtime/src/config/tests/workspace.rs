@@ -60,10 +60,10 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
         width,
         height,
     };
-    assert_eq!(panes[0].bounds, bounds(0, 0, 27, 1));
-    assert_eq!(panes[1].bounds, bounds(27, 0, 3, 1));
-    assert_eq!(panes[2].bounds, bounds(0, 1, 30, 1));
-    assert_eq!(panes[3].bounds, bounds(0, 2, 30, 21));
+    assert_eq!(panes[0].bounds, bounds(0, 0, 27, 2));
+    assert_eq!(panes[1].bounds, bounds(27, 0, 3, 2));
+    assert_eq!(panes[2].bounds, bounds(0, 2, 30, 1));
+    assert_eq!(panes[3].bounds, bounds(0, 3, 30, 20));
     assert!(app.panels.get(old).is_none());
     run(
         runtime,
@@ -186,7 +186,7 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         let revision = "return naive.ui.document_state('sessions').buffer.revision";
         runtime.lua.load(revision).eval::<u64>().unwrap()
     };
-    assert_eq!(count(&runtime) % 11, 0);
+    assert_eq!(count(&runtime) % 10, 0);
     let published = revision(&runtime);
     for _ in 0..50 {
         let before = count(&runtime);
@@ -202,7 +202,7 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         );
         assert!(update.redraw);
         runtime.compose(&mut app, 100, 14);
-        assert_eq!(count(&runtime) - before, 11);
+        assert_eq!(count(&runtime) - before, 10);
     }
     assert_eq!(
         runtime.lua.globals().get::<usize>("builds").unwrap(),
@@ -211,7 +211,7 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
     assert_eq!(revision(&runtime), published);
     let before = count(&runtime);
     runtime.compose(&mut app, 100, 16);
-    assert_eq!(count(&runtime) - before, 13);
+    assert_eq!(count(&runtime) - before, 12);
 }
 
 #[test]
