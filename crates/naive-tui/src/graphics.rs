@@ -535,6 +535,7 @@ fn ceil(length: i64, by: i64) -> i64 {
 
 const RECENT_IMAGES: usize = 4;
 const MAX_CACHED_PIXELS: u64 = (6 << 20) / 4;
+const ANIMATION_PIXEL_BUDGET: u64 = 64 << 20;
 
 #[derive(Default)]
 pub(crate) struct Graphics {
@@ -548,6 +549,7 @@ pub(crate) struct Graphics {
 struct Upload {
     id: u32,
     bytes: usize,
+    decoded: u64,
     places: Vec<Placement>,
     reusable: bool,
     group: Option<Arc<str>>,
@@ -560,6 +562,16 @@ fn upload_group(image: &Graphic, fit: Fit) -> Option<Arc<str>> {
         Fit::Raster(w, h) => format!("raster:{w}x{h}:{group}").into(),
         _ => Arc::clone(group),
     })
+}
+
+fn decoded_bytes(image: &Graphic, fit: Fit) -> u64 {
+    let (width, height) = match fit {
+        Fit::Raster(w, h) => (w, h),
+        _ => (image.width, image.height),
+    };
+    u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(4)
 }
 
 pub(crate) fn resolve(
@@ -727,11 +739,14 @@ impl Graphics {
             .unwrap_or_default();
         self.clock = self.clock.wrapping_add(1);
         let mut active_groups = HashSet::new();
+        let mut pixel_remaining = ANIMATION_PIXEL_BUDGET;
         for (strip, _, places) in wanted.values() {
             if let Some(place) = places.first()
                 && let Some(group) = upload_group(&strip.image, place.fit)
             {
                 active_groups.insert(group);
+                pixel_remaining =
+                    pixel_remaining.saturating_sub(decoded_bytes(&strip.image, place.fit));
             }
         }
         let mut old = std::mem::take(&mut self.active);
@@ -744,11 +759,16 @@ impl Graphics {
                     if !wanted.contains_key(&key)
                         && let Some(mut upload) = old.remove(&key)
                     {
-                        if upload.bytes > remaining {
+                        if upload.bytes > remaining
+                            || (upload.group.is_some() && upload.decoded > pixel_remaining)
+                        {
                             write!(out, "\x1b_Ga=d,d=I,i={},q=2\x1b\\", upload.id)?;
                             continue;
                         }
                         remaining -= upload.bytes;
+                        if upload.group.is_some() {
+                            pixel_remaining -= upload.decoded;
+                        }
                         if !upload.places.is_empty() {
                             write!(out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", upload.id)?;
                             upload.places.clear();
@@ -771,6 +791,7 @@ impl Graphics {
         for (key, (strip, bytes, places)) in wanted {
             let image = &strip.image;
             let group = upload_group(image, places[0].fit);
+            let decoded = decoded_bytes(image, places[0].fit);
             let reusable = group.is_none()
                 && matches!(strip.layout, Layout::Inline { .. })
                 && u64::from(image.width) * u64::from(image.height) <= MAX_CACHED_PIXELS;
@@ -780,6 +801,7 @@ impl Graphics {
                     self.active.insert(
                         key,
                         Upload {
+                            decoded,
                             reusable,
                             group,
                             used: self.clock,
@@ -851,6 +873,7 @@ impl Graphics {
                 Upload {
                     id,
                     bytes,
+                    decoded,
                     places,
                     reusable,
                     group,
@@ -880,8 +903,9 @@ impl Graphics {
         }
         retained.sort_unstable_by_key(|a| std::cmp::Reverse(a.1.used));
         for (key, mut upload) in retained {
-            if upload.bytes <= remaining {
+            if upload.bytes <= remaining && upload.decoded <= pixel_remaining {
                 remaining -= upload.bytes;
+                pixel_remaining -= upload.decoded;
                 if !upload.places.is_empty() {
                     write!(out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", upload.id)?;
                     upload.places.clear();
@@ -1536,5 +1560,69 @@ mod tests {
         for id in 1..=3 {
             assert!(term.kitty_graphics().unwrap().image(id).is_none());
         }
+    }
+
+    #[test]
+    fn retained_animation_uploads_stay_within_decoded_pixel_budget() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
+        let group: Arc<str> = "anim:huge".into();
+        let frame = |index: usize| Strip {
+            image: Arc::new(Graphic {
+                key: format!("huge:f{index}"),
+                group: Some(Arc::clone(&group)),
+                width: 2048,
+                height: 2048,
+                pixels: Pixels::Png,
+                data: "AAAA".into(),
+            }),
+            area: Rect::new(0, 0, 4, 2),
+            layout: Layout::Inline {
+                first: 0,
+                total: 2,
+                cell: (8, 16),
+            },
+        };
+        let mut graphics = Graphics::new(Some((8, 16)));
+        for i in 0..6 {
+            let mut out = Vec::new();
+            graphics
+                .paint(
+                    std::slice::from_ref(&frame(i)),
+                    &[],
+                    &mut buffer,
+                    false,
+                    &mut out,
+                )
+                .unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("a=t,"), "frame {i} should upload");
+            if i >= 4 {
+                assert!(
+                    text.contains(&format!("a=d,d=I,i={},", i - 3)),
+                    "frame {} should be evicted past decoded pixel budget",
+                    i - 4
+                );
+            }
+            assert!(graphics.active.len() <= 4);
+        }
+        assert!(!graphics.active.contains_key("huge:f0"));
+        assert!(!graphics.active.contains_key("huge:f1"));
+        assert!(graphics.active.contains_key("huge:f5"));
+
+        let mut replay = Vec::new();
+        graphics
+            .paint(
+                std::slice::from_ref(&frame(0)),
+                &[],
+                &mut buffer,
+                false,
+                &mut replay,
+            )
+            .unwrap();
+        let text = String::from_utf8(replay).unwrap();
+        assert!(
+            text.contains("a=t,"),
+            "evicted frame 0 must retransmit on next loop"
+        );
     }
 }

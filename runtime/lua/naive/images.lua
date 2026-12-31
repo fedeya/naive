@@ -6,12 +6,40 @@ local M = {}
 local previews, recent, running = {}, {}, 0
 local generation = 0
 local animations, anim_order, anim_running = {}, {}, 0
+local current_pass, previous_pass, last_probe_ms
 local MAX_ANIMATIONS = 8
 
 M.animate_inline = true
 
 local function now_ms()
   return naive.now_ms and naive.now_ms() or 0
+end
+
+local function animation_active(entry)
+  return not entry.done
+    or (current_pass ~= nil and entry.seen_pass == current_pass)
+    or (previous_pass ~= nil and entry.seen_pass == previous_pass)
+end
+
+local function find_evictable_animation()
+  for i = 1, #anim_order do
+    local key = anim_order[i]
+    local entry = animations[key]
+    if not entry or not animation_active(entry) then
+      return i, key, entry
+    end
+  end
+end
+
+local function evict_animation()
+  local i, key, entry = find_evictable_animation()
+  if not i then return false end
+  table.remove(anim_order, i)
+  animations[key] = nil
+  if entry and entry.anim and entry.anim.release then
+    entry.anim:release()
+  end
+  return true
 end
 
 local function touch_animation(key)
@@ -23,12 +51,7 @@ local function touch_animation(key)
   end
   anim_order[#anim_order + 1] = key
   while #anim_order > MAX_ANIMATIONS do
-    local evicted = table.remove(anim_order, 1)
-    local entry = animations[evicted]
-    animations[evicted] = nil
-    if entry and entry.anim and entry.anim.release then
-      entry.anim:release()
-    end
+    if not evict_animation() then break end
   end
 end
 
@@ -212,8 +235,9 @@ end
 
 local load_animation = ui.loader(function(key, thumbnail)
   if animations[key] or anim_running >= 2 or not (naive.image and naive.image.frames) then return end
+  if #anim_order >= MAX_ANIMATIONS and not evict_animation() then return end
   anim_running = anim_running + 1
-  local entry = {}
+  local entry = { seen_pass = current_pass }
   animations[key] = entry
   touch_animation(key)
   local _guard <close> = setmetatable({}, {
@@ -274,15 +298,41 @@ end
 
 function M.animate(thumbnail, now)
   if not M.animate_inline or not M.is_animated(thumbnail) then return thumbnail, nil end
+  now = now or now_ms()
+  if now ~= current_pass then
+    previous_pass = current_pass
+    current_pass = now
+  end
   local key = thumbnail.graphic
   local entry = animations[key]
   if entry then
+    entry.seen_pass = current_pass
     touch_animation(key)
     if entry.anim then
-      now = now or now_ms()
       entry.started_ms = entry.started_ms or now
       local idx, delay = M.frame_at(entry.anim, now - entry.started_ms)
       return entry.anim.frames[idx] or thumbnail, delay
+    end
+    return thumbnail, nil
+  end
+  if #anim_order >= MAX_ANIMATIONS and not find_evictable_animation() then
+    local maybe_offscreen = false
+    for i = 1, #anim_order do
+      local cached_entry = animations[anim_order[i]]
+      if
+        cached_entry
+        and cached_entry.done
+        and previous_pass ~= nil
+        and cached_entry.seen_pass == previous_pass
+        and cached_entry.seen_pass ~= current_pass
+      then
+        maybe_offscreen = true
+        break
+      end
+    end
+    if maybe_offscreen and (not last_probe_ms or now - last_probe_ms >= 250) then
+      last_probe_ms = now
+      return thumbnail, 16
     end
     return thumbnail, nil
   end

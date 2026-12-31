@@ -11,9 +11,10 @@ local animated_gif = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\255"
   .. "\33\249\4\0\6\0\0\0,\0\0\0\0\1\0\1\0\0\2\2L\1\0;"
 
 t.it("decodes animated gif frames with delays and releases them", function(app)
-  timers = {}
-  naive.defer = function(_, done)
-    timers[#timers + 1] = done
+  local defer = naive.defer
+  naive.defer = function(ms, ...)
+    assert(ms ~= 10, "worker scheduled a polling timer")
+    return defer(ms, ...)
   end
   local result
   action = function()
@@ -39,14 +40,81 @@ t.it("decodes animated gif frames with delays and releases them", function(app)
     result = "ok"
   end
   app:feed("P")
-  for _ = 1, 1000 do
-    if #timers == 0 then
-      break
-    end
-    app:feed("T")
-  end
+  app:workers()
+  naive.defer = defer
   t.eq("ok", result)
-  t.eq(0, #timers)
+end)
+
+t.it("retains visible inline animations without churn and evicts offscreen ones", function(app)
+  local images = require("naive.images")
+  local orig_frames = naive.image.frames
+  local decodes, released = {}, {}
+  naive.image.frames = function(thumb)
+    local key = thumb.graphic
+    decodes[key] = (decodes[key] or 0) + 1
+    return {
+      width = 1,
+      height = 1,
+      loops = 0,
+      frames = {
+        { width = 1, height = 1, columns = 1, rows = 1, rgba = "AAAA/w==", delay_ms = 50, frame = 1 },
+        { width = 1, height = 1, columns = 1, rows = 1, rgba = "////AA==", delay_ms = 50, frame = 2 },
+      },
+      release = function()
+        released[key] = (released[key] or 0) + 1
+      end,
+    }
+  end
+
+  local thumbs = {}
+  for i = 1, 10 do
+    thumbs[i] = { graphic = ("visible-gif-%02d"):format(i), animated = true, width = 1, height = 1 }
+  end
+
+  local function pass(now, list)
+    local results = {}
+    action = function()
+      for _, thumb in ipairs(list) do
+        local frame, delay = images.animate(thumb, now)
+        results[thumb.graphic] = { frame = frame, delay = delay }
+      end
+    end
+    app:feed("P")
+    app:timers()
+    app:timers()
+    app:workers()
+    return results
+  end
+
+  for step = 1, 6 do
+    pass(100 + step * 10, thumbs)
+  end
+  for i = 1, 8 do
+    t.eq(1, decodes[thumbs[i].graphic])
+    t.eq(nil, released[thumbs[i].graphic])
+  end
+  t.eq(nil, decodes[thumbs[9].graphic])
+  t.eq(nil, decodes[thumbs[10].graphic])
+
+  local reverse = {}
+  for i = 10, 1, -1 do
+    reverse[#reverse + 1] = thumbs[i]
+  end
+  pass(200, reverse)
+  pass(250, reverse)
+  for i = 1, 8 do
+    t.eq(1, decodes[thumbs[i].graphic])
+    t.eq(nil, released[thumbs[i].graphic])
+  end
+  t.eq(nil, decodes[thumbs[9].graphic])
+
+  local probe = pass(600, { thumbs[9] })
+  t.eq(16, probe[thumbs[9].graphic].delay)
+  pass(616, { thumbs[9] })
+  t.eq(1, decodes[thumbs[9].graphic])
+  t.eq(1, released[thumbs[8].graphic])
+
+  naive.image.frames = orig_frames
 end)
 
 t.it("finishes concurrent previews and originals after cancellation and bad input", function(app)

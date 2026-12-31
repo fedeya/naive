@@ -283,7 +283,7 @@ function naive.image.original(thumbnail)
 end
 function naive.image.frames(source)
   outside("naive.image.frames")
-  return decoded(lent.frames_image(source))
+  return await_worker(lent.frames_image(source))
 end
 naive.image.resolution = lent.image_resolution
 
