@@ -76,10 +76,19 @@ do
   local _, working = row(app, "▾ Working")
   assert(background(app, older) == background(app, working))
   assert(background(app, older) ~= background(app, 1), app:screen())
+  local muted = app:lua('=naive.ui.highlight.get("muted").fg'):match("#%x+")
+  local labels = 0
+  for x, y, _, fg, _, bold in app:cells() do
+    if x == 2 and (y == older or y == working) then
+      assert(fg == muted and not bold, "section labels keep their muted style")
+      labels = labels + 1
+    end
+  end
+  assert(labels == 2)
   app:feed("<C-h>Gk")
   expect(app, "section:working")
   assert(background(app, working) == color(app, "sidebar.selected"))
-  assert(background(app, older) == color(app, "surface"))
+  assert(background(app, older) == color(app, "sidebar.section"))
 end
 
 do

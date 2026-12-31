@@ -88,8 +88,8 @@ return function(ctx)
     local folded = section.target and organize.folded(section.target)
     if section.label then
       local row = rows.heading("section:" .. section.id, section.target,
-        ui.span(section.label, section.style or "text", true), #section.sessions, { right = section_marks(section) })
-      row.background = "surface"
+        ui.span(section.label, section.style or "muted"), #section.sessions, { right = section_marks(section) })
+      row.background = "sidebar.section"
       list[#list + 1] = row
     end
     for _, session in ipairs(section.sessions) do
