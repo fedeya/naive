@@ -69,6 +69,12 @@ pub struct Outbox {
     wake: mpsc::Sender<()>,
 }
 
+fn lock_queue(queue: &Mutex<Queue>) -> std::sync::MutexGuard<'_, Queue> {
+    queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl Outbox {
     pub(super) fn new() -> (Self, mpsc::Receiver<()>) {
         let (wake, rx) = mpsc::channel(1);
@@ -82,7 +88,7 @@ impl Outbox {
     }
     #[cfg(test)]
     pub(super) fn events(&self) -> Vec<E> {
-        let mut queue = self.queue.lock().unwrap();
+        let mut queue = lock_queue(&self.queue);
         std::iter::from_fn(|| queue.pop())
             .filter_map(|frame| match frame {
                 Frame::Control(bytes) | Frame::Image(bytes) | Frame::Session(_, bytes) => {
@@ -99,7 +105,7 @@ impl Outbox {
         }
     }
     pub fn send(&self, event: &E, data: &[u8]) -> io::Result<()> {
-        let mut queue = self.queue.lock().unwrap();
+        let mut queue = lock_queue(&self.queue);
         if queue.controls >= 256 {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -111,7 +117,7 @@ impl Outbox {
     /// starve control frames or disconnect a peer.
     pub fn image(&self, event: &E, data: &[u8]) -> io::Result<()> {
         {
-            let queue = self.queue.lock().unwrap();
+            let queue = lock_queue(&self.queue);
             if queue.image_bytes > 0
                 && queue.image_bytes.saturating_add(data.len()) > IMAGE_QUEUE_BYTES
             {
@@ -120,7 +126,7 @@ impl Outbox {
             }
         }
         let bytes = encode(event, data)?;
-        let mut queue = self.queue.lock().unwrap();
+        let mut queue = lock_queue(&self.queue);
         if queue.image_bytes > 0
             && queue.image_bytes.saturating_add(bytes.len()) > IMAGE_QUEUE_BYTES
         {
@@ -132,7 +138,7 @@ impl Outbox {
         self.notify()
     }
     pub fn session(&self, uuid: Uuid, event: &E) -> io::Result<bool> {
-        let mut queue = self.queue.lock().unwrap();
+        let mut queue = lock_queue(&self.queue);
         let frame = if let E::AgentEvent(
             uuid,
             AgentEvent::Turn {
@@ -176,7 +182,7 @@ impl Outbox {
         reset: impl FnOnce() -> io::Result<(TerminalSnapshot, Vec<u8>)>,
     ) -> io::Result<Option<u64>> {
         let mut bytes = encode(event, data)?;
-        let mut queue = self.queue.lock().unwrap();
+        let mut queue = lock_queue(&self.queue);
         let mut next = None;
         if queue.bytes.get(&id).copied().unwrap_or_default() + bytes.len() > 2 << 20 {
             queue
@@ -227,7 +233,7 @@ async fn drain(
 ) -> io::Result<()> {
     while rx.recv().await.is_some() {
         loop {
-            let frame = queue.lock().unwrap().pop();
+            let frame = lock_queue(&queue).pop();
             let bytes = match frame {
                 Some(
                     Frame::Control(bytes)
@@ -329,7 +335,7 @@ mod tests {
         out.send(&E::Notice("ready".into()), &[]).unwrap();
         assert!(!out.session(b, &steer(b)).unwrap());
         assert!(out.session(a, &steer(a)).unwrap());
-        let mut queue = out.queue.lock().unwrap();
+        let mut queue = lock_queue(&out.queue);
         assert!(matches!(queue.pop(), Some(Frame::Control(_))));
         assert_eq!(queue.pop().unwrap().session(), Some(b));
         assert!(queue.pop().is_none());
@@ -375,7 +381,7 @@ mod tests {
             }
         }
         assert_eq!(next, Some(256));
-        let mut queue = out.queue.lock().unwrap();
+        let mut queue = lock_queue(&out.queue);
         assert!(matches!(queue.pop(), Some(Frame::Control(_))));
         let Some(Frame::Reset(1, data)) = queue.pop() else {
             panic!("missing replay")
@@ -409,7 +415,7 @@ mod tests {
         let events = out.events();
         assert_eq!(events.len(), 301);
         assert!(matches!(events.last(), Some(E::Notice(text)) if text == "after burst"));
-        assert_eq!(out.queue.lock().unwrap().image_bytes, 0);
+        assert_eq!(lock_queue(&out.queue).image_bytes, 0);
 
         let large = vec![b'A'; 40 << 20];
         let big_header = E::Image(naive_protocol::ImageHeader {
@@ -423,7 +429,7 @@ mod tests {
         });
         out.image(&big_header, &large).unwrap();
         out.image(&big_header, &large).unwrap();
-        let mut queue = out.queue.lock().unwrap();
+        let mut queue = lock_queue(&out.queue);
         assert!(matches!(queue.pop(), Some(Frame::Image(_))));
         assert!(queue.pop().is_none());
         assert_eq!(queue.image_bytes, 0);

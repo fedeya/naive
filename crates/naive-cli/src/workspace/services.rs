@@ -23,24 +23,30 @@ pub(crate) fn collect_graphics(value: &Value, keys: &mut Vec<String>) {
     }
 }
 
+pub(crate) fn collect_agent_event_graphics(event: &AgentEvent, images: &mut Vec<String>) {
+    use naive_client::Change;
+    match event {
+        AgentEvent::Turn { change, .. } => match change {
+            Change::Item(item) => collect_graphics(&item.info.data, images),
+            Change::Requested(request) => collect_graphics(&request.data, images),
+            _ => {}
+        },
+        AgentEvent::History {
+            result: Ok(turns), ..
+        } => {
+            for item in turns.iter().flat_map(|turn| &turn.items) {
+                collect_graphics(&item.info.data, images);
+            }
+        }
+        AgentEvent::Signal { data, .. } => collect_graphics(data, images),
+        _ => {}
+    }
+}
+
 pub fn images(event: &E) -> Vec<String> {
     let mut keys = vec![];
     match event {
-        E::AgentEvent(
-            _,
-            AgentEvent::Turn {
-                change: naive_client::Change::Item(item),
-                ..
-            },
-        ) => collect_graphics(&item.info.data, &mut keys),
-        E::AgentEvent(
-            _,
-            AgentEvent::Turn {
-                change: naive_client::Change::Requested(r),
-                ..
-            },
-        ) => collect_graphics(&r.data, &mut keys),
-        E::AgentEvent(_, AgentEvent::Signal { data, .. }) => collect_graphics(data, &mut keys),
+        E::AgentEvent(_, event) => collect_agent_event_graphics(event, &mut keys),
         E::Reply {
             result: Ok(R::Older { turns, .. }),
             ..

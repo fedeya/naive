@@ -81,7 +81,7 @@ pub const VERSION: u32 = 12;
 /// before 12 send raw internal `Turn` indices and legacy draft markers that
 /// the receiver now validates and rebuilds on decode.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 12 && matches!(version, 3..=11))
+    (3..=VERSION).contains(&version)
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -89,7 +89,14 @@ pub fn compatible(version: u32) -> bool {
 pub struct Executable(u64, u64, i64, i64);
 
 impl Executable {
-    pub fn current() -> Option<Self> {
+    pub async fn current() -> Option<Self> {
+        tokio::task::spawn_blocking(Self::metadata)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    fn metadata() -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
         let file = std::env::current_exe().ok()?.metadata().ok()?;
         Some(Self(
@@ -111,9 +118,9 @@ pub struct Handoff {
 }
 
 impl Handoff {
-    pub fn accepts(&self, registry: &Registry) -> bool {
+    pub fn accepts(&self, registry: &Registry, executable: Option<Executable>) -> bool {
         self.executable.is_some()
-            && self.executable == Executable::current()
+            && self.executable == executable
             && registry.names().len() == self.providers.len()
             && self
                 .providers

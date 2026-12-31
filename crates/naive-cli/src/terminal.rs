@@ -11,9 +11,7 @@ use std::{
 
 use crossterm::event::Event;
 use naive_client::{App, Command};
-use naive_tui::{
-    Appearance, ClientId, Console, Events, Farewell, Input, Painter, Picture, Tui, View,
-};
+use naive_tui::{Appearance, ClientId, Console, Events, Input, Painter, Picture, Tui, View};
 use ratatui::layout::Size;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -48,8 +46,6 @@ pub struct LocalTerminal {
     keys: bool,
     eof: bool,
     cwd: PathBuf,
-    _clipboard: mpsc::Receiver<String>,
-    _close: oneshot::Receiver<Farewell>,
 }
 
 impl LocalTerminal {
@@ -66,15 +62,13 @@ impl LocalTerminal {
         tui.appearance = appearance;
         let mut pictures = tui.pictures();
         pictures.mark_unchanged();
-        let (clipboard, _clipboard) = mpsc::channel(1);
-        let (close, _close) = oneshot::channel();
         let view = View {
             size,
             cell,
             directory: cwd.clone(),
             notice: None,
-            clipboard,
-            close,
+            clipboard: mpsc::channel(1).0,
+            close: oneshot::channel().0,
         };
         let _ = inputs.try_send(Input::Attach(CLIENT_ID, view));
         Ok(Self {
@@ -90,8 +84,6 @@ impl LocalTerminal {
             keys: false,
             eof: false,
             cwd,
-            _clipboard,
-            _close,
         })
     }
 
@@ -239,16 +231,14 @@ mod tests {
         let mut tui = Tui::new(rx);
         let mut pictures = tui.pictures();
         pictures.mark_unchanged();
-        let (clipboard, _clipboard) = mpsc::channel(1);
-        let (close, _close) = oneshot::channel();
         let mut size = area((80, 24));
         let view = View {
             size,
             cell: None,
             directory: PathBuf::from("/"),
             notice: None,
-            clipboard,
-            close,
+            clipboard: mpsc::channel(1).0,
+            close: oneshot::channel().0,
         };
         inputs.try_send(Input::Attach(CLIENT_ID, view)).unwrap();
 

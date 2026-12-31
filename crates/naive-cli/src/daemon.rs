@@ -20,45 +20,7 @@ use tokio::{
 
 use crate::workspace::wire;
 use naive_protocol::{ClientFrame, ClientRequest, DaemonEvent, DaemonReply};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-const LEGACY_CELL_PROBE: &[u8] = b"\x00\x00\x00\x00\x0d{\"Cell\":null}";
-
-async fn probe_legacy(path: &Path) -> bool {
-    let Ok(mut probe) = UnixStream::connect(path).await else {
-        return false;
-    };
-    if probe.write_all(LEGACY_CELL_PROBE).await.is_err() || probe.flush().await.is_err() {
-        return false;
-    }
-    let mut header = [0u8; 5];
-    if probe.read_exact(&mut header).await.is_err() || header[0] != 0 {
-        return false;
-    }
-    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
-    let Ok(len) = naive_protocol::frame::checked_len(len) else {
-        return false;
-    };
-    let mut payload = Vec::with_capacity(len.min(64 * 1024));
-    if probe
-        .take(len as u64)
-        .read_to_end(&mut payload)
-        .await
-        .is_err()
-        || payload.len() != len
-    {
-        return false;
-    }
-    serde_json::from_slice::<serde_json::Value>(&payload)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("Refused")
-                .and_then(serde_json::Value::as_str)
-                .map(|_| ())
-        })
-        .is_some()
-}
+use tokio::io::AsyncWriteExt;
 
 pub fn incompatible() -> io::Error {
     io::Error::other(
@@ -69,40 +31,31 @@ pub async fn handshake(
     stream: &mut UnixStream,
     frame: &ClientFrame,
 ) -> io::Result<Result<DaemonReply, String>> {
-    let path = stream.peer_addr()?.as_pathname().map(Path::to_owned);
-    exchange(stream, frame, Endpoint::Local(path)).await
-}
-pub enum Endpoint {
-    Local(Option<PathBuf>),
-    Remote,
+    exchange(stream, frame, false).await
 }
 
 pub async fn exchange(
     stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     frame: &ClientFrame,
-    endpoint: Endpoint,
+    remote: bool,
 ) -> io::Result<Result<DaemonReply, String>> {
-    let remote = matches!(endpoint, Endpoint::Remote);
     stream
         .write_all(&wire::encode(frame, &[])?)
         .await
         .map_err(|error| if remote { error } else { incompatible() })?;
-    let legacy = async {
-        sleep(Duration::from_millis(250)).await;
-        if let Endpoint::Local(Some(path)) = endpoint
-            && probe_legacy(&path).await
-        {
-            return;
-        }
-        std::future::pending().await
-    };
-    tokio::select! {
-        _=legacy=>Err(incompatible()),
-        result=timeout(START,wire::read(stream))=>match result? {
-            Ok(DaemonEvent::Reply{id:0,result})=>Ok(result),
-            Err(error) if remote && error.kind() != io::ErrorKind::InvalidData => Err(error),
-            _=>Err(incompatible()),
-        }
+    read_greeting(stream, remote, START).await
+}
+
+async fn read_greeting(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    remote: bool,
+    wait: Duration,
+) -> io::Result<Result<DaemonReply, String>> {
+    match timeout(wait, wire::read(stream)).await {
+        Ok(Ok(DaemonEvent::Reply { id: 0, result })) => Ok(result),
+        Ok(Err(error)) if remote && error.kind() != io::ErrorKind::InvalidData => Err(error),
+        Err(error) if remote => Err(error.into()),
+        _ => Err(incompatible()),
     }
 }
 
@@ -281,7 +234,7 @@ pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_
                 stream,
                 || source.load_as(naive_runtime::Role::Client),
                 restart,
-                Some(paths.socket.clone()),
+                Some(&paths.socket),
             )
             .await?
         {
@@ -366,6 +319,19 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[tokio::test]
+    async fn only_a_silent_local_daemon_gets_the_upgrade_hint() {
+        let (mut client, _silent) = tokio::io::duplex(1024);
+        let local = read_greeting(&mut client, false, Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert!(local.to_string().contains("naive stop"));
+        let remote = read_greeting(&mut client, true, Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert_eq!(remote.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
     async fn a_remote_drop_during_hello_is_not_a_version_mismatch() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         server.shutdown().await.unwrap();
@@ -373,9 +339,7 @@ mod tests {
             id: 0,
             request: ClientRequest::Hello(naive_protocol::VERSION),
         };
-        let error = exchange(&mut client, &hello, Endpoint::Remote)
-            .await
-            .unwrap_err();
+        let error = exchange(&mut client, &hello, true).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 
@@ -387,32 +351,6 @@ mod tests {
         frame.extend_from_slice(&body);
         stream.write_all(&frame).await.unwrap();
         stream.flush().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn legacy_reader_waiting_for_a_fifth_header_byte_is_identified_promptly() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("old.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let mut client = UnixStream::connect(socket).await.unwrap();
-        let (_old, _) = listener.accept().await.unwrap();
-        let task = tokio::spawn(async move {
-            let (mut probe, _) = listener.accept().await.unwrap();
-            let mut received = vec![0; LEGACY_CELL_PROBE.len()];
-            probe.read_exact(&mut received).await.unwrap();
-            assert_eq!(received, LEGACY_CELL_PROBE);
-            send_legacy_refusal(&mut probe, "old").await;
-        });
-        let hello = ClientFrame::Request {
-            id: 0,
-            request: ClientRequest::Hello(naive_protocol::VERSION),
-        };
-        let error = timeout(Duration::from_secs(2), handshake(&mut client, &hello))
-            .await
-            .unwrap()
-            .unwrap_err();
-        assert!(error.to_string().contains("naive stop"));
-        task.await.unwrap();
     }
 
     #[tokio::test]
