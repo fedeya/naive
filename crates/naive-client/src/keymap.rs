@@ -321,7 +321,12 @@ impl Keymap {
         }
         if let Some(rest) = keys.strip_prefix("<prefix>") {
             let mut seq = vec![Key::Char(self.leader)];
-            seq.extend(parse_tokens(&self.expand(rest))?);
+            for key in parse_tokens(&self.expand(rest))? {
+                if !matches!(key, Key::Char(c) if !c.is_control()) {
+                    return Err("Only printable characters can follow <prefix>".into());
+                }
+                seq.push(key);
+            }
             return Ok(Keys::Global(seq));
         }
         let seq = parse_tokens(&self.expand(keys))?;
@@ -471,8 +476,19 @@ impl Keymap {
         Ok(())
     }
 
+    pub fn normalize_terminal_key(key: &mut String) {
+        match key.as_str() {
+            "<C-4>" => *key = r"<C-\>".into(),
+            "<C-6>" => *key = "<C-^>".into(),
+            _ => {}
+        }
+    }
+
     pub fn set_terminal(&mut self, keys: &str, action: Option<Binding>) -> Result<(), String> {
-        let seq = parse_keys(keys)?;
+        let mut seq = parse_keys(keys)?;
+        for key in &mut seq {
+            Self::normalize_terminal_key(key);
+        }
         if !seq[0].starts_with('<') || seq[0].len() == 1 {
             return Err("Terminal mappings must start with a modified or named key".into());
         }

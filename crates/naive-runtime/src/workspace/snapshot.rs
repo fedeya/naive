@@ -287,12 +287,13 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
         .named_registry_value::<Function>("naive.session_status")?
         .call(&item)?;
     item.raw_set("status", status)?;
-    item.raw_set("unread", s.summary.unread())?;
+    item.raw_set("unread", s.advertised.is_none() && s.summary.unread())?;
     item.raw_set(
         "finished",
         s.summary.result.is_some()
             && s.setup.is_none()
             && s.active_turn().is_none()
+            && s.advertised.is_none()
             && !matches!(s.pagination.history, History::Failed(_)),
     )?;
     item.raw_set("saved", s.meta.conversation.is_some())?;

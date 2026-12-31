@@ -360,6 +360,19 @@ pub(crate) fn control_char(key: KeyEvent) -> Option<char> {
     naive_client::Keymap::control_char(ch, key.modifiers.contains(KeyModifiers::SHIFT))
 }
 
+pub(crate) fn mapping_name(key: &KeyEvent) -> Option<String> {
+    if key.modifiers.contains(KeyModifiers::SUPER)
+        || (key
+            .modifiers
+            .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+            && matches!(key.code, KeyCode::Char(_))
+            && control_char(*key) != Some('^'))
+    {
+        return None;
+    }
+    crate::float::canonical(key)
+}
+
 fn key_command(
     app: &App,
     hits: &Hits,
@@ -414,7 +427,7 @@ fn key_command(
     }
     if app.mode() == Mode::Normal
         && !matches!(key.code, Esc | Enter)
-        && let Some(name) = crate::float::canonical(&key)
+        && let Some(name) = mapping_name(&key)
         && name.starts_with('<')
     {
         if let Some(action) = pending.push_key(&app.keymap, naive_client::Key::canonical(name)) {

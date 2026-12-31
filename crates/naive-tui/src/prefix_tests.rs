@@ -940,3 +940,74 @@ async fn terminal_sequences_resolve_or_replay_the_original_bytes() {
         assert_eq!(bytes, [28, 29]);
     }
 }
+
+#[tokio::test]
+async fn modified_control_keys_do_not_trigger_normal_or_terminal_bindings() {
+    let (mut app, mut tui, tx) = attaching_terminal();
+    app.keymap
+        .set_terminal("<C-h>", Some(naive_client::Binding::Quit))
+        .unwrap();
+    app.keymap.set("<C-h>", Some("quit")).unwrap();
+    for extra in [KeyModifiers::SHIFT, KeyModifiers::SUPER] {
+        press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL | extra);
+    }
+    key(&tx, KeyCode::F(12));
+    assert_eq!(
+        next(&mut tui, &mut app).await,
+        Some(Command::ToggleTerminal)
+    );
+    assert_eq!(tui.terminals.attaching[&ResourceId::Terminal(14)].len(), 2);
+    app.dispatch(Command::Normal);
+    assert_eq!(app.mode(), Mode::Normal);
+    for extra in [KeyModifiers::SHIFT, KeyModifiers::SUPER] {
+        let event = Event::Key(KeyEvent::new(
+            KeyCode::Char('h'),
+            KeyModifiers::CONTROL | extra,
+        ));
+        assert_eq!(
+            input::command(&app, &tui.hits, &mut Default::default(), &event),
+            None
+        );
+    }
+}
+
+#[tokio::test]
+async fn terminal_control_six_and_caret_are_aliases() {
+    let (mut app, mut tui, tx) = attaching_terminal();
+    for (binding, ch) in [("<C-^>", '6'), ("<C-6>", '^')] {
+        app.keymap
+            .set_terminal(binding, Some(naive_client::Binding::Normal))
+            .unwrap();
+        press(&tx, KeyCode::Char(ch), KeyModifiers::CONTROL);
+        key(&tx, KeyCode::F(12));
+        assert_eq!(next(&mut tui, &mut app).await, Some(Command::Normal));
+        assert_eq!(
+            next(&mut tui, &mut app).await,
+            Some(Command::ToggleTerminal)
+        );
+        app.keymap.set_terminal(binding, None).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn terminal_mismatch_replays_only_the_prefix_and_retries_the_key() {
+    let (mut app, mut tui, tx) = attaching_terminal();
+    press(&tx, KeyCode::Char('\\'), KeyModifiers::CONTROL);
+    key(&tx, KeyCode::F(12));
+    assert_eq!(
+        next(&mut tui, &mut app).await,
+        Some(Command::ToggleTerminal)
+    );
+    let (commands, mut rx) = mpsc::unbounded_channel();
+    tui.attach_terminal(&mut app, 14, tui.terminal_size(), commands, &[])
+        .unwrap();
+    press(&tx, KeyCode::Char('\\'), KeyModifiers::CONTROL);
+    press(&tx, KeyCode::Char('\\'), KeyModifiers::CONTROL);
+    press(&tx, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Normal));
+    let mut bytes = vec![];
+    while let Ok(TerminalCommand::Write(14, data)) = rx.try_recv() {
+        bytes.extend(data);
+    }
+    assert_eq!(bytes, [28, 28]);
+}

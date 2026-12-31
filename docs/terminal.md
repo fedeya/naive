@@ -61,7 +61,7 @@ An interactive program can have one visible size at a time. Repeating the shortc
 
 ## Terminal keybindings
 
-Use mode `"t"` for sequences that start with a named or modified key while a program has the keyboard in a pane. For example, `naive.keymap.set("t", "<C-g><C-n>", "normal")` leaves terminal input mode. An incomplete sequence waits for the next key. On a mismatch the program receives the original keys in order. Function keys like `<F12>` also work in normal and insert mode with `"<Cmd>terminal.toggle<CR>"` or a callback. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) bind the four navigation keys. Normal and insert mappings stay independent. For example, to give `Ctrl-h` back to the program, move left with `Ctrl-b` and open the session picker with `Ctrl-s`, add these lines to Naive's `init.lua`.
+Use mode `"t"` for sequences that start with a named or modified key while a program has the keyboard in a pane. For example, `naive.keymap.set("t", "<C-g><C-n>", "normal")` leaves terminal input mode. An incomplete sequence waits for the next key. On a mismatch the program receives the buffered keys in order, and Naive checks the last key again as the start of a new mapping. Function keys like `<F12>` also work in normal and insert mode with `"<Cmd>terminal.toggle<CR>"` or a callback. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) bind the four navigation keys. Normal and insert mappings stay independent. For example, to give `Ctrl-h` back to the program, move left with `Ctrl-b` and open the session picker with `Ctrl-s`, add these lines to Naive's `init.lua`.
 
 ```lua
 naive.keymap.del("t", "<C-h>")

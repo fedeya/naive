@@ -541,11 +541,9 @@ impl Store {
             if edit.record.is_some() {
                 continue;
             }
-            let id = self
-                .keys
-                .get(uuid)
-                .copied()
-                .ok_or(sqlx::Error::RowNotFound)?;
+            let Some(&id) = self.keys.get(uuid) else {
+                continue;
+            };
             if let Some(draft) = &edit.draft
                 && !self.locks.reserved(*uuid)
             {

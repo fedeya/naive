@@ -899,3 +899,50 @@ fn active_turn_and_setup_preserve_prior_result_and_read_watermark() {
     assert_eq!(viewer.app.sessions()[id.index()].setup, setup);
     assert_eq!(viewer.app.sessions()[id.index()].summary, expected);
 }
+
+#[test]
+fn advertised_turn_takes_precedence_over_prior_result_in_lua() {
+    use naive_core::AdvertisedTurn;
+    let (daemon, _) = running();
+    let mut viewer = Viewer::new();
+    let mut summary = SessionSummary::from_session(daemon.workspace(), daemon.current().unwrap());
+    summary.summary = naive_core::Summary {
+        completed_at: 400,
+        read_at: 400,
+        result: Some(LastResult::Completed),
+    };
+    let mut observed = Vec::new();
+    for (turn, read_at) in [
+        (Some(AdvertisedTurn::NeedsInput), 400),
+        (Some(AdvertisedTurn::Running), 321),
+        (None, 321),
+    ] {
+        summary.active_turn = turn;
+        summary.summary.read_at = read_at;
+        let id = viewer.client.summary(&mut viewer.app, summary.clone());
+        assert!(viewer.app.sessions()[id.index()].active_turn().is_none());
+        viewer.runtime.projection_changed();
+        let (_, flags) = viewer
+            .runtime
+            .run_action(
+                &mut viewer.app,
+                "naive.eval",
+                "run",
+                &format!(
+                    r#"local s = naive.sessions.list({{id={}}})[1]
+            return s.finished, s.unread, require("naive.sessions").blocked(s)"#,
+                    id.index() + 1
+                ),
+            )
+            .unwrap();
+        observed.push(flags);
+    }
+    assert_eq!(
+        observed,
+        [
+            "false\tfalse\ttrue",
+            "false\tfalse\tfalse",
+            "true\ttrue\tfalse"
+        ]
+    );
+}

@@ -1108,6 +1108,23 @@ impl Tui {
         self.input.terminal_events.clear();
     }
 
+    fn replay_terminal_prefix(&mut self) {
+        self.input.terminal_keys.clear();
+        let Some(owner) = self.input.terminal_owner.take() else {
+            return;
+        };
+        if let Some(child) = self.terminals.children.get(&owner) {
+            let mut child = child.borrow_mut();
+            for key in self.input.terminal_events.drain(..) {
+                child.input(&key);
+            }
+        } else if let Some(input) = self.terminals.attaching.get_mut(&owner) {
+            input.append(&mut self.input.terminal_events);
+        } else {
+            self.input.terminal_events.clear();
+        }
+    }
+
     fn handle_terminal(&mut self, app: &mut App, mut event: Event) -> EventStep {
         let owner = Self::captured(app);
         if self.input.terminal_owner != owner {
@@ -1116,13 +1133,20 @@ impl Tui {
         if owner.is_some()
             && let Event::Key(key) = &event
             && key.kind != KeyEventKind::Release
-            && let Some(mut name) = float::canonical(key)
+            && let Some(mut name) = input::mapping_name(key)
         {
-            if name == "<C-4>" {
-                name = r"<C-\>".into();
-            }
+            naive_client::Keymap::normalize_terminal_key(&mut name);
             self.input.terminal_keys.push(name);
-            let (partial, binding) = app.keymap.terminal_match(&self.input.terminal_keys);
+            let mut matched = app.keymap.terminal_match(&self.input.terminal_keys);
+            if matched == (false, None)
+                && !self.input.terminal_events.is_empty()
+                && let Some(last) = self.input.terminal_keys.pop()
+            {
+                self.replay_terminal_prefix();
+                self.input.terminal_keys.push(last);
+                matched = app.keymap.terminal_match(&self.input.terminal_keys);
+            }
+            let (partial, binding) = matched;
             if partial {
                 self.input.terminal_owner = owner;
                 self.input.terminal_events.push(event);
@@ -1154,18 +1178,14 @@ impl Tui {
             .and_then(|id| app.window_terminal(id))
         {
             self.cancel_prefix();
-            let buffered = if matches!(event, Event::Key(_) | Event::Paste(_)) {
-                self.input.terminal_keys.clear();
-                std::mem::take(&mut self.input.terminal_events)
-            } else {
-                Vec::new()
-            };
+            if matches!(event, Event::Key(_) | Event::Paste(_)) {
+                self.replay_terminal_prefix();
+            }
             let Some(child) = self.terminals.children.get_mut(&live.resource) else {
                 if live.spec.host.is_some() {
                     if let Some(input) = self.terminals.attaching.get_mut(&live.resource)
                         && matches!(event, Event::Key(_) | Event::Paste(_))
                     {
-                        input.extend(buffered);
                         input.push(event);
                     }
                     return EventStep::Continue;
@@ -1173,9 +1193,6 @@ impl Tui {
                 return EventStep::Return(Some(Command::Normal));
             };
             let mut child = child.borrow_mut();
-            for key in buffered {
-                child.input(&key);
-            }
             return match child.input(&event) {
                 terminal::Action::Redraw => EventStep::Return(None),
                 _ => EventStep::Continue,

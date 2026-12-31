@@ -425,6 +425,8 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
         r#"naive.keymap.set("n", "<prefix>", "<Cmd>quit<CR>")"#,
         r#"naive.keymap.set("n", "a<prefix>b", "<Cmd>quit<CR>")"#,
         r#"naive.keymap.set("n", "<prefix><prefix>", "<Cmd>quit<CR>")"#,
+        r#"naive.keymap.set("n", "<prefix><C-x>", "<Cmd>quit<CR>")"#,
+        r#"naive.keymap.set("n", "<prefix><Tab>", "<Cmd>quit<CR>")"#,
         r#"naive.keymap.set("n", "p", "transcript.follow")"#,
         r#"naive.keymap.set("i", "p", "projects.pick")"#,
         r#"naive.keymap.set("i", "<C-j>", "<Esc>")"#,

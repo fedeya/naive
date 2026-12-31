@@ -2298,3 +2298,37 @@ async fn draft_and_anchor_edits_preserve_other_columns_and_sessions_on_reopen() 
         state
     );
 }
+
+#[tokio::test]
+async fn missing_target_does_not_abort_other_session_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).await.unwrap();
+    let mut state = two_projects();
+    store.save(&SavedState::default(), &state).await.unwrap();
+    let mut previous = store
+        .load()
+        .await
+        .unwrap()
+        .sessions
+        .into_iter()
+        .map(|s| (s.uuid, s))
+        .collect();
+    let edit = |text: &str| naive_core::SessionEdit {
+        draft: Some(text.to_owned()),
+        ..Default::default()
+    };
+    store
+        .save_edits(
+            &mut previous,
+            vec![
+                (Uuid::now_v7(), edit("missing")),
+                (state.sessions[0].uuid, edit("kept")),
+            ],
+            None,
+            vec![],
+        )
+        .await
+        .unwrap();
+    state.sessions[0].draft = "kept".into();
+    assert_eq!(store.load().await.unwrap(), state);
+}
