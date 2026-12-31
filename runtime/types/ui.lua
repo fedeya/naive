@@ -192,7 +192,7 @@
 ---@field badge? Naive.Span
 ---@field hint? string
 ---@field insert_keys? table<string, fun(text: string)>
----@field conceal? fun(text: string): {start: integer, finish: integer, text?: string}[]? Display replacements with zero-based, end-exclusive byte offsets.
+---@field conceal? fun(text: string): {start: integer, finish: integer, text?: string}[]? Modal drafts only. Display replacements with zero-based, end-exclusive byte offsets.
 ---@field on_submit fun(text: string): "consume"? Return "consume" to clear a handled draft.
 
 ---@class Naive.PaneBounds
