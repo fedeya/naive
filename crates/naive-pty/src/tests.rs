@@ -6,20 +6,6 @@ fn host_is_send_and_sync() {
     assert_send_sync::<PtyHost>();
 }
 
-#[test]
-fn replay_keeps_the_exact_suffix_across_wrap_and_oversized_writes() {
-    let mut replay = Replay::default();
-    let data: Vec<_> = (0..REPLAY_BYTES + 123).map(|i| i as u8).collect();
-    for chunk in data.chunks(8191) {
-        replay.append(chunk);
-        assert!(replay.bytes.len() <= REPLAY_BYTES);
-    }
-    assert_eq!(replay.bytes, &data[123..]);
-    assert_eq!(replay.append(&data), data.len() as u64);
-    assert_eq!(replay.bytes, &data[123..]);
-    assert_eq!(replay.next_offset, 2 * data.len() as u64);
-}
-
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -64,30 +50,86 @@ mod unix {
     }
 
     #[test]
+    fn resize_dispatches_off_the_calling_thread() {
+        let (tx, rx) = sync::channel();
+        let spec = PtySpec {
+            cwd: env::temp_dir(),
+            argv: ["/bin/sh", "-c", "read -r line"].map(Into::into).into(),
+            control: None,
+        };
+        let host = PtyHost::spawn(42, spec, PtySize::default(), move |_, event| {
+            let _ = tx.send((thread::current().id(), event));
+        })
+        .unwrap();
+        let size = PtySize {
+            cols: 99,
+            ..Default::default()
+        };
+        host.resize(size).unwrap();
+        let (thread, event) = rx.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(event, PtyEvent::Resized { seq: 0, size });
+        assert_ne!(thread, thread::current().id());
+    }
+
+    #[test]
+    fn kill_after_close_reaches_the_process_group() {
+        let (host, rx) = shell(r#"trap '' HUP; sleep 10 & printf '%d\n' "$!"; wait"#);
+        let output = read_until(&rx, b"\n");
+        let pid = Pid::from_raw(
+            std::str::from_utf8(&output)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(test_kill_process(pid).is_ok());
+        host.close().unwrap();
+        assert!(lock(&host.child).is_some());
+        host.kill().unwrap();
+        assert!(lock(&host.child).is_none());
+        read_until(&rx, b"");
+        let deadline = Instant::now() + TIMEOUT;
+        while test_kill_process(pid).is_ok() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn resize_and_input_reach_the_same_process() {
         let (host, rx) =
             shell(r#"stty -echo; stty size; read -r word; stty size; printf '%s' "$word""#);
-        assert_eq!(read_until(&rx, b"\n"), b"24 80\r\n");
-        let before = host.snapshot();
+        let mut before = Vec::new();
+        let mut seq = 0;
+        while !before.ends_with(b"\n") {
+            let PtyEvent::Output {
+                seq: actual,
+                offset,
+                bytes,
+            } = rx.recv_timeout(TIMEOUT).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(actual, seq);
+            assert_eq!(offset, before.len() as u64);
+            before.extend(bytes);
+            seq += 1;
+        }
+        assert_eq!(before, b"24 80\r\n");
         let size = PtySize {
             rows: 36,
             cols: 120,
             ..Default::default()
         };
         host.resize(size).unwrap();
-        let after = host.snapshot();
-        assert_eq!(after.size, size);
-        assert_eq!(after.next_offset, before.next_offset);
-        assert_eq!(after.next_seq, before.next_seq + 1);
+        assert_eq!(host.size(), size);
         assert_eq!(
             rx.recv_timeout(TIMEOUT).unwrap(),
-            PtyEvent::Resized {
-                seq: before.next_seq,
-                size
-            }
+            PtyEvent::Resized { seq, size }
         );
         host.write(b"hello\r".to_vec()).unwrap();
-        let mut seq = after.next_seq;
+        seq += 1;
         let mut output = Vec::new();
         loop {
             let event = rx.recv_timeout(TIMEOUT).unwrap();
@@ -98,7 +140,7 @@ mod unix {
                     bytes,
                 } => {
                     assert_eq!(actual, seq);
-                    assert_eq!(offset, after.next_offset + output.len() as u64);
+                    assert_eq!(offset, (before.len() + output.len()) as u64);
                     output.extend(bytes);
                     seq += 1;
                 }
@@ -115,11 +157,8 @@ mod unix {
             }
         }
         assert_eq!(output, b"36 120\r\nhello");
-        assert_eq!(host.snapshot().next_seq, seq + 1);
         assert!(host.resize(size).is_err());
-        let snapshot = host.snapshot();
-        assert!(snapshot.exited);
-        assert_eq!((snapshot.size.rows, snapshot.size.cols), (36, 120));
+        assert_eq!(host.size(), size);
         assert!(matches!(
             host.write(vec![1]),
             Err(sync::TrySendError::Disconnected(_))
@@ -128,20 +167,19 @@ mod unix {
     }
 
     #[test]
-    fn nonzero_exit_survives_snapshot_and_repeated_shutdown() {
+    fn nonzero_exit_is_emitted_once_across_repeated_shutdown() {
         let (host, rx) = shell("exit 37");
-        let host = Arc::new(host);
         let status = Some(PtyExitStatus::Code(37));
         assert_eq!(
             rx.recv_timeout(TIMEOUT).unwrap(),
-            PtyEvent::Exited {
-                seq: 0,
-                status: status.clone()
-            }
+            PtyEvent::Exited { seq: 0, status }
         );
         host.close().unwrap();
         host.kill().unwrap();
-        assert_eq!(host.snapshot().status, status);
+        assert!(matches!(
+            rx.recv_timeout(TIMEOUT),
+            Err(sync::RecvTimeoutError::Disconnected)
+        ));
     }
 
     #[test]
@@ -170,53 +208,56 @@ mod unix {
         let (done, resized) = sync::channel();
         thread::spawn(move || done.send(resizer.resize(size)).unwrap());
         resized.recv_timeout(TIMEOUT).unwrap().unwrap();
-        assert_eq!(host.snapshot().next_seq, 2);
+        for _ in 1..MAX_PENDING_RESIZES {
+            host.resize(size).unwrap();
+        }
+        assert_eq!(
+            host.resize(PtySize::default()).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(host.size(), size);
         assert!(matches!(
             rx.recv_timeout(TIMEOUT).unwrap(),
             PtyEvent::Output { seq: 0, .. }
         ));
-        assert_eq!(
-            rx.recv_timeout(TIMEOUT).unwrap(),
-            PtyEvent::Resized { seq: 1, size }
-        );
+        for seq in 1..=MAX_PENDING_RESIZES as u64 {
+            assert_eq!(
+                rx.recv_timeout(TIMEOUT).unwrap(),
+                PtyEvent::Resized { seq, size }
+            );
+        }
     }
 
     #[test]
-    fn queued_output_and_replay_reconstruct_one_raw_stream() {
+    fn output_offsets_reconstruct_one_raw_stream() {
         let (host, rx) =
             shell(r"stty -echo; printf '\033[31m\377'; read -r word; printf 'done\033[0m'");
-        let deadline = Instant::now() + TIMEOUT;
-        let snapshot = loop {
-            let snapshot = host.snapshot();
-            if snapshot.bytes.ends_with(&[255]) {
-                break snapshot;
+        let mut bytes = Vec::new();
+        let mut sent = false;
+        for expected in 0.. {
+            match rx.recv_timeout(TIMEOUT).unwrap() {
+                PtyEvent::Output {
+                    seq,
+                    offset,
+                    bytes: chunk,
+                } => {
+                    assert_eq!(seq, expected);
+                    assert_eq!(offset, bytes.len() as u64);
+                    bytes.extend(chunk);
+                    if !sent && bytes.ends_with(&[255]) {
+                        host.write(vec![b'\r']).unwrap();
+                        sent = true;
+                    }
+                }
+                PtyEvent::Exited { seq, status } => {
+                    assert_eq!(seq, expected);
+                    assert_eq!(status, Some(PtyExitStatus::Code(0)));
+                    break;
+                }
+                _ => panic!(),
             }
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(5));
-        };
-        assert!(!snapshot.exited);
-        host.write(vec![b'\r']).unwrap();
-        let mut bytes = snapshot.bytes;
-        let mut queued = false;
-        while let PtyEvent::Output {
-            offset,
-            bytes: chunk,
-            ..
-        } = rx.recv_timeout(TIMEOUT).unwrap()
-        {
-            if offset < snapshot.next_offset {
-                queued = true;
-                continue;
-            }
-            assert_eq!(offset, bytes.len() as u64);
-            bytes.extend(chunk);
         }
-        assert!(queued);
         assert_eq!(bytes, b"\x1b[31m\xffdone\x1b[0m");
-        let final_snapshot = host.snapshot();
-        assert!(final_snapshot.exited);
-        assert_eq!(final_snapshot.bytes, bytes);
-        assert_eq!(final_snapshot.next_offset, bytes.len() as u64);
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -239,8 +280,14 @@ mod unix {
         read_until(&rx, b"ready");
         host.close().unwrap();
         host.close().unwrap();
-        assert_eq!(read_until(&rx, b""), b"bye");
-        assert_eq!(host.snapshot().status, Some(PtyExitStatus::Code(19)));
+        assert_eq!(read_until(&rx, b"bye"), b"bye");
+        assert!(matches!(
+            rx.recv_timeout(TIMEOUT).unwrap(),
+            PtyEvent::Exited {
+                status: Some(PtyExitStatus::Code(19)),
+                ..
+            }
+        ));
     }
 
     #[test]

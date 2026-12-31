@@ -280,7 +280,7 @@ impl Tunnel {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    /// Carry a local stream until either side ends or the other computer goes silent.
+    /// Drain both directions after a half-close, up to the silence deadline.
     pub async fn carry(
         self,
         net: impl AsyncRead + AsyncWrite,
@@ -306,9 +306,7 @@ impl Tunnel {
                 write(&mut net_out, &seal(&state, sent, &buffer[..len])?).await?;
                 sent += 1;
             }
-            net_out.shutdown().await?;
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            Ok(())
+            net_out.shutdown().await
         };
         let incoming = async {
             loop {
@@ -319,18 +317,26 @@ impl Tunnel {
                     ));
                 };
                 let Some(frame) = frame? else {
-                    return Ok(());
+                    return local_out.shutdown().await;
                 };
                 let bytes = open(&state, received, &frame)?;
                 received += 1;
-                if !bytes.is_empty() && local_out.write_all(&bytes).await.is_ok() {
-                    let _ = local_out.flush().await;
+                if !bytes.is_empty() {
+                    local_out.write_all(&bytes).await?;
+                    local_out.flush().await?;
                 }
             }
         };
+        tokio::pin!(outgoing, incoming);
         tokio::select! {
-            result = outgoing => result,
-            result = incoming => result,
+            result = &mut outgoing => {
+                result?;
+                timeout(SILENCE, incoming).await?
+            }
+            result = &mut incoming => {
+                result?;
+                timeout(SILENCE, outgoing).await?
+            }
         }
     }
 }
@@ -391,6 +397,39 @@ mod tests {
         let host = Identity::generate().unwrap();
         let (call, answer) = meet(Expect::Key(&host.public()), None, &host).await;
         (call.unwrap().tunnel, answer.unwrap().tunnel)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn half_close_drains_a_delayed_reply() {
+        let (near, far) = pair().await;
+        let (net_a, net_b) = duplex(1024);
+        let (mut left, left_end) = duplex(64);
+        let (mut right, right_end) = duplex(64);
+        let a = tokio::spawn(near.carry(net_a, left_end));
+        let b = tokio::spawn(far.carry(net_b, right_end));
+        left.shutdown().await.unwrap();
+        assert_eq!(right.read(&mut [0]).await.unwrap(), 0);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        right.write_all(b"reply").await.unwrap();
+        right.shutdown().await.unwrap();
+        let mut bytes = Vec::new();
+        left.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"reply");
+        a.await.unwrap().unwrap();
+        b.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_write_failure_ends_the_tunnel() {
+        let (near, far) = pair().await;
+        let (mut net, wire) = duplex(1024);
+        let (local, closed) = duplex(64);
+        drop(closed);
+        write(&mut net, &seal(&near.state, near.sent, b"data").unwrap())
+            .await
+            .unwrap();
+        let error = far.carry(wire, local).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[tokio::test]

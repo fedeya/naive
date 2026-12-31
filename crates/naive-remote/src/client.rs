@@ -170,7 +170,7 @@ impl Call {
         tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
                 if !line.trim().is_empty() {
-                    *last.lock().unwrap() = Some(line.trim().to_owned());
+                    *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(line.trim().to_owned());
                 }
             }
         });
@@ -195,7 +195,11 @@ impl Call {
         };
         let _ = timeout(Duration::from_millis(300), call.child.wait()).await;
         tokio::task::yield_now().await;
-        let said = call.complaint.lock().unwrap().take();
+        let said = call
+            .complaint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         with_tcp_error(
             call.failure.as_ref(),
             io::Error::new(kind, said.unwrap_or_else(|| otherwise.into())),
@@ -264,7 +268,14 @@ pub async fn connect(data: &Path, target: &Target) -> io::Result<DuplexStream> {
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    let digits = text.as_bytes().chunks(2);
+    #[expect(
+        clippy::chunks_exact_to_as_chunks,
+        reason = "The hex decoder consumes byte slices and rejects the iterator's remainder before parsing"
+    )]
+    let digits = text.as_bytes().chunks_exact(2);
+    if !digits.remainder().is_empty() || !text.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
     digits
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
         .collect()
@@ -279,6 +290,14 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt, duplex},
         net::{TcpListener, TcpSocket},
     };
+
+    #[test]
+    fn hex_requires_complete_ascii_byte_pairs() {
+        assert_eq!(unhex("00aAFf"), Some(vec![0, 170, 255]));
+        for text in ["abc", "+a", "0x", "é", "ab-1"] {
+            assert_eq!(unhex(text), None, "{text}");
+        }
+    }
 
     async fn answer(listener: &TcpListener, host: &Identity) -> io::Result<(Peer, TcpStream)> {
         let (mut net, _) = timeout(Duration::from_secs(5), listener.accept()).await??;
@@ -327,6 +346,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(received, "hello");
+        workspace.shutdown().await.unwrap();
         task.await.unwrap().unwrap();
     }
 

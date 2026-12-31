@@ -4,11 +4,9 @@ use naive_runtime::{Role, config::Source};
 use std::{
     io::{self, Write},
     path::PathBuf,
+    sync::mpsc,
 };
-use tokio::{
-    runtime::Handle,
-    time::{Instant, sleep_until},
-};
+use tokio::time::{Instant, sleep_until};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -39,28 +37,43 @@ pub fn run(command: Command) -> io::Result<()> {
             name,
             bind,
             authorize,
-        } => naive_remote::serve(&data, (bind, port).into(), socket, name, authorize),
+        } => serve(&data, (bind, port).into(), socket, name, authorize),
         Command::Pair { auto } => pair(data, auto, serde_json::from_reader(io::stdin().lock())?),
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn run_client<T>(client: impl AsyncFnOnce(&Handle) -> io::Result<T>) -> io::Result<T> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()?;
-    let result = client(runtime.handle()).await;
-    runtime.shutdown_background();
-    result
+async fn serve(
+    data: &std::path::Path,
+    address: std::net::SocketAddr,
+    socket: PathBuf,
+    name: Option<String>,
+    authorize: bool,
+) -> io::Result<()> {
+    naive_remote::serve(data, address, socket, name, authorize).await
+}
+
+/// Return the result before runtime shutdown waits for abandoned DNS lookups.
+fn run_client<T: Send + 'static>(
+    client: impl AsyncFnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    #[tokio::main(flavor = "current_thread")]
+    async fn run<T>(
+        client: impl AsyncFnOnce() -> io::Result<T>,
+        result: mpsc::Sender<io::Result<T>>,
+    ) {
+        let _ = result.send(client().await);
+    }
+
+    let (result, done) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("naive-remote-client".into())
+        .spawn(move || run(client, result))?;
+    done.recv().map_err(io::Error::other)?
 }
 
 fn pair(data: PathBuf, auto: bool, invitation: naive_remote::Invitation) -> io::Result<()> {
-    let paired = run_client(async move |transport| {
-        transport
-            .spawn(async move { naive_remote::pair(&data, &invitation, auto).await })
-            .await?
-    })?;
+    let paired = run_client(async move || naive_remote::pair(&data, &invitation, auto).await)?;
     serde_json::to_writer(io::stdout().lock(), &paired)?;
     Ok(())
 }
@@ -124,21 +137,17 @@ async fn resolve(
 }
 
 pub fn connect(source: Source, host: String) -> io::Result<()> {
-    run_client(async move |transport| attach(transport, source, host).await)
+    run_client(async move || attach(source, host).await)
 }
 
-async fn attach(transport: &Handle, source: Source, host: String) -> io::Result<()> {
+async fn attach(source: Source, host: String) -> io::Result<()> {
     crate::require_terminal()?;
     let data = naive_store::data_dir()?;
     naive_store::private_dir(&data)?;
     let mut config = source.load_scoped(Role::Client, true)?;
     let target = resolve(&mut config.runtime, host).await?;
-    let (stream, name) = transport
-        .spawn(async move {
-            let stream = naive_remote::connect(&data, &target).await?;
-            Ok::<_, io::Error>((stream, target.name))
-        })
-        .await??;
+    let stream = naive_remote::connect(&data, &target).await?;
+    let name = target.name;
     match crate::workspace::client::attach(stream, || Ok(config), None, None).await {
         Ok(Some(naive_tui::Farewell::Bye(_))) => Ok(()),
         Ok(_) => Err(io::Error::other("Remote workspace disconnected")),
@@ -156,8 +165,8 @@ mod tests {
     fn client_returns_before_an_abandoned_blocking_lookup_finishes() {
         let (release, wait) = std::sync::mpsc::channel();
         let (started, ready) = tokio::sync::oneshot::channel();
-        run_client(async move |transport| {
-            transport.spawn_blocking(move || {
+        run_client(async move || {
+            tokio::task::spawn_blocking(move || {
                 started.send(()).unwrap();
                 let _ = wait.recv_timeout(std::time::Duration::from_secs(3));
             });

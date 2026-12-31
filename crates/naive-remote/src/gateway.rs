@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream, UnixStream},
-    sync::{Semaphore, mpsc, oneshot, watch},
+    sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot, watch},
     time::{Duration, sleep, timeout},
 };
 
@@ -91,7 +91,7 @@ struct Gateway {
     name: String,
     identity: Identity,
     socket: PathBuf,
-    devices: Mutex<Devices>,
+    devices: Arc<AsyncMutex<Devices>>,
     connected: Mutex<HashMap<String, usize>>,
     /// Changes after every revocation.
     revoked: watch::Sender<()>,
@@ -99,7 +99,6 @@ struct Gateway {
 }
 
 /// Serve until the plugin closes stdin. The transport chooses the listening address.
-#[tokio::main]
 pub async fn serve(
     data: &Path,
     address: SocketAddr,
@@ -123,7 +122,7 @@ pub async fn serve(
         name: name.map_or_else(host_name, |name| crate::clean(&name)),
         identity,
         socket: crate::socket(&socket),
-        devices: Mutex::new(devices),
+        devices: Arc::new(AsyncMutex::new(devices)),
         connected: Mutex::default(),
         revoked: watch::channel(()).0,
         output,
@@ -149,8 +148,7 @@ pub async fn serve(
             } else {
                 "devices"
             };
-            let worker = gateway.clone();
-            if let Err(error) = tokio::task::spawn_blocking(move || worker.receive(input)).await? {
+            if let Err(error) = gateway.receive(input).await {
                 gateway.say(Output::Failed {
                     reply,
                     error: error.to_string(),
@@ -187,7 +185,7 @@ struct Presence<'a>(&'a Gateway, String);
 
 impl Drop for Presence<'_> {
     fn drop(&mut self) {
-        let mut connected = self.0.connected.lock().unwrap();
+        let mut connected = self.0.connected.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(count) = connected.get_mut(&self.1) {
             *count -= 1;
             if *count == 0 {
@@ -202,33 +200,38 @@ impl Gateway {
         let _ = self.output.send(message);
     }
 
-    fn receive(&self, input: Input) -> io::Result<()> {
+    async fn receive(&self, input: Input) -> io::Result<()> {
         match input {
             Input::Code => {
-                let code = self.devices.lock().unwrap().offer(Instant::now())?;
+                let code = self.devices.lock().await.offer(Instant::now())?;
                 self.say(Output::Code { code });
             }
             Input::PairDecision { id, allow } => {
                 if let Some(decisions) = &self.decisions
-                    && let Some(reply) = decisions.lock().unwrap().pending.remove(&id)
+                    && let Some(reply) = decisions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pending
+                        .remove(&id)
                 {
                     let _ = reply.send(allow);
                 }
             }
-            Input::Devices => self.list(),
+            Input::Devices => self.list().await,
             Input::Revoke { key } => {
-                let result = self.devices.lock().unwrap().revoke(&key);
+                let mut devices = self.devices.clone().lock_owned().await;
+                let result = tokio::task::spawn_blocking(move || devices.revoke(&key)).await?;
                 self.revoked.send_replace(());
                 result?;
-                self.list();
+                self.list().await;
             }
         }
         Ok(())
     }
 
-    fn list(&self) {
-        let connected = self.connected.lock().unwrap();
-        let devices = self.devices.lock().unwrap();
+    async fn list(&self) {
+        let devices = self.devices.lock().await;
+        let connected = self.connected.lock().unwrap_or_else(|e| e.into_inner());
         let entry = |device: &crate::devices::Device| Entry {
             key: device.key.clone(),
             name: device.name.clone(),
@@ -261,11 +264,11 @@ impl Gateway {
         };
         let (send, receive) = oneshot::channel();
         let id = {
-            let devices = self.devices.lock().unwrap();
+            let devices = self.devices.lock().await;
             if devices.revoked(key) {
                 return false;
             }
-            let mut decisions = decisions.lock().unwrap();
+            let mut decisions = decisions.lock().unwrap_or_else(|e| e.into_inner());
             decisions.next += 1;
             let id = decisions.next;
             decisions.pending.insert(id, send);
@@ -278,7 +281,11 @@ impl Gateway {
             id
         };
         let result = timeout(self.decision_timeout, receive).await;
-        decisions.lock().unwrap().pending.remove(&id);
+        decisions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending
+            .remove(&id);
         matches!(result, Ok(Ok(true)))
     }
 
@@ -287,7 +294,7 @@ impl Gateway {
         let code = self
             .devices
             .lock()
-            .unwrap()
+            .await
             .offered(Instant::now())
             .map(str::to_owned);
         let greeting = respond(&mut net, &self.identity, code.as_deref());
@@ -305,9 +312,8 @@ impl Gateway {
             let paired = if auto && !self.approved(&key, &name, net.peer_addr()?).await {
                 Ok(false)
             } else {
-                let gateway = self.clone();
+                let mut devices = self.devices.clone().lock_owned().await;
                 tokio::task::spawn_blocking(move || {
-                    let mut devices = gateway.devices.lock().unwrap();
                     if auto {
                         devices.authorize(key, &name)
                     } else {
@@ -343,7 +349,7 @@ impl Gateway {
 
         drop(permit);
         let mut revoked = self.revoked.subscribe();
-        let Some(name) = self.allowed(&key) else {
+        let Some(name) = self.allowed(&key).await else {
             greeting.refused =
                 Some("This computer is no longer paired. Forget it here and pair again".into());
             peer.tunnel.send(&mut net, &greeting).await?;
@@ -356,7 +362,7 @@ impl Gateway {
         };
         peer.tunnel.send(&mut net, &greeting).await?;
         let first = {
-            let mut connected = self.connected.lock().unwrap();
+            let mut connected = self.connected.lock().unwrap_or_else(|e| e.into_inner());
             let count = connected.entry(key.clone()).or_default();
             *count += 1;
             *count == 1
@@ -366,7 +372,7 @@ impl Gateway {
             self.say(Output::Connected { name });
         }
         let gone = async {
-            while self.allowed(&presence.1).is_some() {
+            while self.allowed(&presence.1).await.is_some() {
                 if revoked.changed().await.is_err() {
                     break;
                 }
@@ -378,8 +384,8 @@ impl Gateway {
         }
     }
 
-    fn allowed(&self, key: &str) -> Option<String> {
-        let devices = self.devices.lock().unwrap();
+    async fn allowed(&self, key: &str) -> Option<String> {
+        let devices = self.devices.lock().await;
         devices.find(key).map(|device| device.name.clone())
     }
 }
@@ -416,7 +422,7 @@ mod tests {
                 name: "work".into(),
                 identity: Identity::generate().unwrap(),
                 socket: socket.clone(),
-                devices: Mutex::new(Devices::open(path.clone()).unwrap()),
+                devices: Arc::new(AsyncMutex::new(Devices::open(path.clone()).unwrap())),
                 connected: Mutex::default(),
                 revoked: watch::channel(()).0,
                 decisions: authorize.then(Mutex::default),
@@ -453,7 +459,10 @@ mod tests {
                     assert_eq!(name, "laptop");
                     assert_eq!(peer, source);
                     if let Some(allow) = decision {
-                        gateway.receive(Input::PairDecision { id, allow }).unwrap();
+                        gateway
+                            .receive(Input::PairDecision { id, allow })
+                            .await
+                            .unwrap();
                     }
                 };
                 let (result, ()) =
@@ -463,7 +472,7 @@ mod tests {
                     assert!(matches!(said.recv().await, Some(Output::Paired { .. })));
                 } else {
                     refused(result);
-                    assert!(gateway.allowed(&key).is_none());
+                    assert!(gateway.allowed(&key).await.is_none());
                 }
                 assert!(
                     gateway
@@ -484,14 +493,17 @@ mod tests {
                 .unwrap();
             let _session = workspace.accept().await.unwrap();
             assert!(matches!(said.recv().await, Some(Output::Connected { .. })));
-            gateway.receive(Input::Revoke { key: key.clone() }).unwrap();
+            gateway
+                .receive(Input::Revoke { key: key.clone() })
+                .await
+                .unwrap();
             assert!(matches!(said.recv().await, Some(Output::Devices { .. })));
             let mut reopened = Devices::open(path.clone()).unwrap();
             assert!(reopened.revoked(&key));
             assert!(!reopened.authorize(key.clone(), "late approval").unwrap());
             refused(initiate(&mut dial().await, &laptop, Expect::Auto, "laptop").await);
             assert!(said.try_recv().is_err());
-            gateway.receive(Input::Code).unwrap();
+            gateway.receive(Input::Code).await.unwrap();
             let Some(Output::Code { code }) = said.recv().await else {
                 panic!()
             };
@@ -517,7 +529,9 @@ mod tests {
             name: "work".into(),
             identity: Identity::generate().unwrap(),
             socket,
-            devices: Mutex::new(Devices::open(dir.path().join("devices.json")).unwrap()),
+            devices: Arc::new(AsyncMutex::new(
+                Devices::open(dir.path().join("devices.json")).unwrap(),
+            )),
             connected: Mutex::default(),
             revoked: watch::channel(()).0,
             output,
@@ -533,7 +547,7 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert!(error.to_string().contains("no longer paired"));
 
-        gateway.receive(Input::Code).unwrap();
+        gateway.receive(Input::Code).await.unwrap();
         let Some(Output::Code { code }) = said.recv().await else {
             panic!()
         };
@@ -559,14 +573,14 @@ mod tests {
             said.recv().await,
             Some(Output::Connected { name }) if name == "laptop"
         ));
-        gateway.receive(Input::Devices).unwrap();
+        gateway.receive(Input::Devices).await.unwrap();
         let Some(Output::Devices { devices }) = said.recv().await else {
             panic!()
         };
         assert!(devices[0].connected);
 
         let key = devices[0].key.clone();
-        gateway.receive(Input::Revoke { key }).unwrap();
+        gateway.receive(Input::Revoke { key }).await.unwrap();
         assert_eq!(near.read(&mut bytes).await.unwrap(), 0);
         assert_eq!(inside.read(&mut bytes).await.unwrap(), 0);
     }
