@@ -557,7 +557,7 @@ impl UserData for TestApp {
                 bounds.set("width", pane.bounds.width)?;
                 bounds.set("height", pane.bounds.height)?;
                 row.set("bounds", bounds)?;
-                if let Some(text) = &pane.text {
+                if let Some(text) = pane.text() {
                     let spans = lua.create_table()?;
                     for (span, clickable) in text
                         .lines
@@ -580,7 +580,7 @@ impl UserData for TestApp {
                 row.set("focused", this.app.panel() == pane.id)?;
                 row.set("prompt", this.app.panels.prompt() == pane.id)?;
                 row.set("transcript", this.app.panels.transcript() == pane.id)?;
-                if let Some(view) = &pane.document {
+                if let Some(view) = pane.document() {
                     let shown = lua.create_table()?;
                     for line in &view.rows {
                         let part = lua.create_table()?;
@@ -594,7 +594,7 @@ impl UserData for TestApp {
                 if let Some(panel) = this.app.panels.get(pane.id) {
                     row.set("lines", panel.lines.as_deref())?;
                 }
-                if let Some(input) = &pane.input {
+                if let Some(input) = pane.input() {
                     row.set("vim", input.vim)?;
                     row.set("margin_top", input.margin_top)?;
                 }

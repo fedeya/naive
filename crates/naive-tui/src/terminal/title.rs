@@ -2,14 +2,11 @@ use super::{Endpoint, Terminal};
 use std::rc::Rc;
 
 impl Terminal {
-    pub fn is_local(&self) -> bool {
-        matches!(*self.pty, Endpoint::Local(_))
-    }
-
-    pub fn title(&self) -> String {
-        self.pty
-            .foreground_process()
-            .unwrap_or_else(|| self.osc_title().to_owned())
+    pub fn local_host(&self) -> Option<std::sync::Weak<naive_pty::PtyHost>> {
+        match &*self.pty {
+            Endpoint::Local(host) => Some(std::sync::Arc::downgrade(host)),
+            Endpoint::Shared(..) => None,
+        }
     }
 
     pub fn osc_title(&self) -> &str {

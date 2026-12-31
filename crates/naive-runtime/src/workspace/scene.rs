@@ -89,9 +89,7 @@ impl Scene {
                 if app.current().is_some_and(|s| !s.draft.is_empty())
                     || self.panes.iter().any(|p| {
                         p.id == app.panel()
-                            && p.input
-                                .as_ref()
-                                .is_some_and(|input| !input.conceal.is_empty())
+                            && p.input().is_some_and(|input| !input.conceal.is_empty())
                     })
                 {
                     self.size = None;
@@ -805,7 +803,12 @@ impl Scene {
                 if self.reader_dirty.is_none_or(|id| id == source.id)
                     || group.is_some() && doc.node.get::<Option<Function>>("prepare")? == group
                 {
-                    pane.document = Some(doc.render(lua, app, source.id, source.bounds)?);
+                    pane.content = naive_ui::PaneContent::Document(doc.render(
+                        lua,
+                        app,
+                        source.id,
+                        source.bounds,
+                    )?);
                 }
             }
             return Ok(());
@@ -814,17 +817,17 @@ impl Scene {
         for source in &mut self.sources {
             let id = source.id;
             let bounds = source.bounds;
-            let document = source
-                .document
-                .as_mut()
-                .map(|d| d.render(lua, app, id, bounds))
-                .transpose()?;
+            let content = if let Some(doc) = &mut source.document {
+                naive_ui::PaneContent::Document(doc.render(lua, app, id, bounds)?)
+            } else if let Some(input) = &source.input {
+                naive_ui::PaneContent::Input(input.clone())
+            } else {
+                naive_ui::PaneContent::Panel
+            };
             self.panes.push(Pane {
-                text: None,
                 id,
                 bounds,
-                document,
-                input: source.input.clone(),
+                content,
             });
         }
         Ok(())

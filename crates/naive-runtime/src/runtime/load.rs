@@ -4,7 +4,6 @@ use crate::role::Role;
 use crate::workspace::{Resource, Scene, lend, styled_rows};
 use mlua::{Function, Lua, Table, Value};
 use naive_client::{App, ItemId, Panels};
-use naive_ui::TextFormat;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -278,13 +277,13 @@ impl Runtime {
                 if logical.unwrap_or(false) {
                     let actions =
                         crate::document::stream::read_actions(actions, 0)?.unwrap_or_default();
-                    let lines = TextFormat::markdown_lines_with_actions(&text, &actions);
+                    let lines = naive_ui::markdown_lines_with_actions(&text, &actions);
                     let start = lines.len().saturating_sub(tail.unwrap_or(usize::MAX));
                     crate::workspace::project_rows(lua, &lines[start..], None)
                 } else {
                     let width =
                         width.ok_or_else(|| mlua::Error::runtime("expected a Markdown width"))?;
-                    let rows = TextFormat::markdown_tail(&text, width, tail);
+                    let rows = naive_ui::markdown_tail(&text, width, tail);
                     styled_rows(lua, &rows, width)
                 }
             })?,

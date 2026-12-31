@@ -468,8 +468,8 @@ fn binary_output_can_be_decoded_and_shared_between_workspace_panes() {
         runtime.update(&mut app, Msg::Timer);
     }
     let panes = runtime.compose(&mut app, 40, 8);
-    let lines = &panes[0].text.as_ref().unwrap().lines;
-    let list = &panes[1].document.as_ref().unwrap().rows;
+    let lines = &panes[0].text().unwrap().lines;
+    let list = &panes[1].document().unwrap().rows;
     assert_eq!(list[0].line.spans[0].text, "  ");
     for index in 0..2 {
         let (column, text) = &lines[index].graphics[0];

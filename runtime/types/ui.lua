@@ -177,7 +177,7 @@
 ---@field key string
 ---@field title? string
 ---@field max_rows? integer Grow a modal draft in a column up to this many content rows.
----@field vim? boolean Enable modal multiline editing for a draft.
+---@field vim? boolean Enable modal multiline editing for a local field or a bound draft.
 ---@field buffer? Naive.Draft Mutually exclusive with initial.
 ---@field initial? string
 ---@field placeholder? string

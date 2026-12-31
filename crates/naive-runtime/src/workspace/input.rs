@@ -100,9 +100,6 @@ impl InputSpec {
             return Err(Error::runtime("A bound input cannot have an initial value"));
         }
         let vim = node.get::<bool>("vim")?;
-        if vim && draft.is_none() {
-            return Err(Error::runtime("Vim editing needs a draft buffer"));
-        }
         if let Some(id) = draft
             && app.sessions().get(id.index()).is_none_or(|s| s.deleted)
         {

@@ -22,6 +22,9 @@ pub enum Key {
     LineBreak,
     Left,
     Right,
+    PrevWord,
+    NextWord,
+    DeleteNextWord,
     Up,
     Down,
     Home,
@@ -184,7 +187,17 @@ impl Vim {
             }
         }
         if self.state.text != text {
-            *self = Self::default();
+            self.cancel();
+            self.block_insert = None;
+            self.inserting = false;
+            self.replacing = false;
+            self.goal = None;
+            self.layout = None;
+            self.top = 0;
+            self.changes.recording.clear();
+            self.changes.edited = false;
+            self.undo.clear();
+            self.redo.clear();
             self.state.text = text.into();
             self.state.at = text.len();
         }
@@ -259,6 +272,56 @@ impl Vim {
             return Some(DraftOutcome::Command(cmd));
         }
         Some(DraftOutcome::Applied { inserting: editing })
+    }
+
+    /// Apply single-line input without starting modal key sequences or dot recording.
+    pub fn insert_only(&mut self, input: &Input) -> Option<()> {
+        let at = self.state.at;
+        let s = self.state.text.as_str();
+        match input {
+            Input::Key(Key::Esc | Key::Up | Key::Down | Key::Tab | Key::Other) => return None,
+            Input::Key(Key::Ctrl('b')) => self.state.at = prev(s, at),
+            Input::Key(Key::Ctrl('f')) => self.state.at = next(s, at),
+            Input::Key(Key::Ctrl('h')) => self.replace(prev(s, at), at, "", true),
+            Input::Key(Key::Ctrl('u' | 'k' | 'w') | Key::DeleteNextWord) => {
+                let range = match input {
+                    Input::Key(Key::Ctrl('u')) => 0..s.len(),
+                    Input::Key(Key::Ctrl('k')) => at..s.len(),
+                    Input::Key(Key::Ctrl('w')) => vim::word(s, at, 'B')..at,
+                    _ => at..vim::word(s, at, 'W'),
+                };
+                self.register = s[range.clone()].into();
+                self.register_kind = Kind::Character;
+                self.replace(range.start, range.end, "", true);
+            }
+            Input::Key(Key::Ctrl('y')) => {
+                let text = std::mem::take(&mut self.register);
+                self.replace(at, at, &text, true);
+                self.register = text;
+            }
+            Input::Key(Key::Ctrl(c)) if !matches!(c, 'a' | 'e') => return None,
+            Input::Key(Key::PrevWord) => self.state.at = vim::word(s, at, 'B'),
+            Input::Key(Key::NextWord) => self.state.at = vim::word(s, at, 'W'),
+            _ => {
+                self.apply_key(true, false, input)?;
+            }
+        }
+        Some(())
+    }
+
+    /// Return the first visible byte and the caret column in a single-line field.
+    pub fn field_window(&self, width: usize) -> (usize, usize) {
+        let before = &self.text()[..self.cursor()];
+        let mut start = 0;
+        let mut column = before.width();
+        for (byte, glyph) in before.grapheme_indices(true) {
+            if column < width {
+                break;
+            }
+            column = column.saturating_sub(glyph.width());
+            start = byte + glyph.len();
+        }
+        (start, column)
     }
 
     /// Edit a standalone field. Returns whether the buffer is in insert mode afterwards.
@@ -1276,6 +1339,33 @@ mod tests {
         *h.modal.custom_range.borrow_mut() = Some((1, 5));
         h.type_keys("dz");
         assert_eq!(h.vim.text(), "ab");
+    }
+
+    #[test]
+    fn plain_fields_scroll_and_delete_at_grapheme_boundaries() {
+        let mut vim = Vim::default();
+        vim.insert_only(&Input::Paste("a界e\u{301}b".into()))
+            .unwrap();
+        assert_eq!(vim.field_window(4), ("a界".len(), 2));
+        vim.insert_only(&Input::Key(Key::Left)).unwrap();
+        vim.insert_only(&Input::Key(Key::Backspace)).unwrap();
+        assert_eq!(vim.text(), "a界b");
+        assert_eq!(vim.cursor(), "a界".len());
+        assert!(vim.insert_only(&Input::Key(Key::Esc)).is_none());
+        assert!(vim.changes.recording.is_empty());
+    }
+
+    #[test]
+    fn sync_preserves_grammar_register_and_find() {
+        let mut h = Harness::new();
+        h.type_keys("x\x1b0vy");
+        h.vim.find = Some(('f', 'x'));
+        assert_eq!(h.vim.register(), "x");
+        h.vim.sync("new");
+        assert!(h.vim.grammar.is_some());
+        assert_eq!(h.vim.register(), "x");
+        assert_eq!(h.vim.find, Some(('f', 'x')));
+        assert_eq!(h.vim.cursor(), 3);
     }
 
     #[test]

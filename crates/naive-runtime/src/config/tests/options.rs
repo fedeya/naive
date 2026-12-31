@@ -402,9 +402,9 @@ fn composer_shows_backend_options_without_session_status() {
         (81, 50, "Codex · LARGE · LOW · WORKSPACE"),
     ] {
         let panes = rt.compose(&mut app, width, 24);
-        let pane = panes.iter().find(|p| p.input.is_some()).unwrap();
+        let pane = panes.iter().find(|p| p.input().is_some()).unwrap();
         assert_eq!(pane.bounds.width, composer_width);
-        let footer = pane.input.as_ref().unwrap().footer.as_ref().unwrap();
+        let footer = pane.input().unwrap().footer.as_ref().unwrap();
         let label: String = footer.right.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(label, expected);
         assert!(footer.left.is_empty());

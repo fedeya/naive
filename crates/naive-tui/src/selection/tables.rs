@@ -53,13 +53,13 @@ impl Reply {
                 let panes = self.ui.compose(&mut self.app, width, AREA.height);
                 let pane = panes
                     .iter()
-                    .find(|p| p.document.is_some() && self.app.panels.window(p.id).is_some())
+                    .find(|p| p.document().is_some() && self.app.panels.window(p.id).is_some())
                     .unwrap();
                 hits.panels.push((pane.id, region));
                 crate::document::draw(
                     frame,
                     pane.id,
-                    pane.document.as_ref().unwrap(),
+                    pane.document().unwrap(),
                     region,
                     &mut hits,
                     &palette,
@@ -110,7 +110,7 @@ impl Shot<'_> {
             .iter()
             .find(|p| p.id == self.hits.panels[0].0)
             .unwrap();
-        let view = pane.document.as_ref().unwrap();
+        let view = pane.document().unwrap();
         for ((_, _, hit), row) in self.hits.documents.iter_mut().zip(&view.rows) {
             *hit = row.geometry.clone();
         }

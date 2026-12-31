@@ -1,7 +1,7 @@
 //! cargo run --locked --release -p naive-ui --example table_source
-//! Lay out prose and a large table without the prefix cache, then find
+//! Lay out prose and a large table, then find
 //! characters of the table by column and by byte. Times are the fastest of 41 runs.
-use naive_ui::{TextFormat, TextRow};
+use naive_ui::TextRow;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     hint::black_box,
@@ -70,9 +70,8 @@ fn table() -> String {
 fn main() {
     println!("body,width,rows,layout_ms,live_kib,allocations");
     for (name, text) in [("prose", prose()), ("table", table())] {
-        let text = format!("{text}\n\n[x]: y");
         for width in [160, 100, 34] {
-            let layout = || TextFormat::Markdown.message_rows(&text, width);
+            let layout = || naive_ui::markdown_rows(&text, width);
             let (live, calls) = (LIVE.load(Relaxed), CALLS.load(Relaxed));
             let rows = layout();
             let (live, calls) = (LIVE.load(Relaxed) - live, CALLS.load(Relaxed) - calls);
@@ -92,7 +91,7 @@ fn main() {
 
 fn long_cell() {
     let text = format!("| A |\n|---|\n| {} |", "word ".repeat(800));
-    let rows = TextFormat::markdown_lines(&text);
+    let rows = naive_ui::markdown_lines(&text);
     let count = rows[0].cell_positions().count();
     let all = fastest(41, || {
         black_box(rows[0].cell_positions().count());

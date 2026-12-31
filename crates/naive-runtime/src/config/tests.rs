@@ -53,7 +53,7 @@ fn image_rows_project_each_readers_cell_into_the_drawn_strips() {
     let panes = runtime.compose(&mut app, 78, 10);
     assert_eq!(panes.len(), 2);
     for (pane, (cell, width)) in panes.iter().zip([((10, 24), 24), ((1, 2), 20)]) {
-        let lines = &pane.document.as_ref().unwrap().rows;
+        let lines = &pane.document().unwrap().rows;
         assert_eq!(lines.len(), 10);
         for (index, line) in lines.iter().enumerate() {
             let (column, strip) = &line.line.graphics[0];
@@ -89,7 +89,14 @@ fn changing_highlights_swaps_complete_snapshots_and_preserves_layout() {
         .exec()
         .unwrap();
     let light = runtime.theme();
-    assert_eq!(light.gutter, 3);
+    assert_eq!(
+        runtime
+            .lua
+            .load("return naive.transcript.gutter")
+            .eval::<u16>()
+            .unwrap(),
+        3
+    );
     assert_eq!(light.styles["base"].bg, Some([255; 3]));
     assert_eq!(before.styles["base"].bg, Some([22, 21, 29]));
     assert!(light.styles["markdown.link"].underline);
@@ -974,7 +981,7 @@ fn document_pane<'a>(
 ) -> Option<(naive_client::PanelId, &'a naive_ui::DocumentView)> {
     panes.iter().find_map(|pane| {
         let panel = app.panels.get(pane.id)?;
-        let view = pane.document.as_ref()?;
+        let view = pane.document()?;
         (panel.local_key() == Some(key)).then_some((pane.id, view))
     })
 }

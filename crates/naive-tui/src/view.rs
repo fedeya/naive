@@ -1,5 +1,6 @@
 use crate::palette::Palette;
-use naive_ui::{InputView, Workspace};
+use naive_ui::vim::buffer::Vim;
+use naive_ui::{InputView, PaneContent, Workspace};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -8,7 +9,6 @@ use ratatui::{
     text::Line,
     widgets::{Block, Paragraph},
 };
-use tui_input::Input;
 
 use crate::{
     Appearance,
@@ -51,11 +51,13 @@ pub fn render(
     }
 
     workspace(frame, app, layout, editors, children, titles, &mut hits);
+    hits.fill_history = layout.fill_history(app);
     hits.report(app);
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance, &hits) {
         hits = Hits {
             dialog: Some(dialog),
             redraw_at: hits.redraw_at,
+            local_titles: hits.local_titles,
             ..Hits::default()
         };
     } else {
@@ -144,8 +146,6 @@ fn dim_background(palette: &Palette, buffer: &mut Buffer, area: Rect, skip: Rect
     }
 }
 
-/// Blend the backgrounds of the panels that lack focus. The conversation that owns
-/// the draft counts as one panel, including what it shows between both.
 fn dim_inactive(
     palette: &Palette,
     buffer: &mut Buffer,
@@ -162,10 +162,9 @@ fn dim_inactive(
     let bg_scale = ((amount * 0.75).clamp(0.0, 1.0) * 256.0).round() as u16;
     let lit = palette.lit();
     let chrome = ["base", "panel"].map(|name| palette.bg(name));
-    let active = registry.transcript();
-    let conversation = |id| registry.home_window(id) == active;
+    let active = registry.home_window(focus);
     for (i, &(id, area)) in panels.iter().enumerate() {
-        if id == focus || conversation(focus) && conversation(id) {
+        if registry.home_window(id) == active {
             continue;
         }
         let program = registry
@@ -303,40 +302,30 @@ fn workspace(
     let body = frame.area();
     let mode = naive_ui::EffectiveMode::current(app);
     let panel = app.panel();
-    let prompt = panel == app.panels.prompt();
     let (cursor, mode) = if let Some(float) = app.float() {
         (
             naive_ui::DraftCursor::Inactive,
             editors.float(float).effective_mode(mode),
         )
-    } else if (prompt
-        || app
-            .panels
-            .get(panel)
-            .is_some_and(|p| matches!(p.input, Some(naive_client::InputBuffer::Draft(_)))))
-        && let Some(editor) = editors.vim_for(app, panel)
-    {
+    } else if let Some(editor) = editors.vim_for(app, panel) {
         let cursor = editor.draft_cursor(Some(app.mode()));
         (cursor, editor.effective_mode(mode))
     } else {
         (naive_ui::DraftCursor::Inactive, mode)
     };
-    let mut polls_local_titles = false;
     let panes = layout.compose_with_titles(app, body.width, body.height, cursor, mode, &mut |id| {
         let shared = titles.get(&id);
-        if let Some(process) = shared.and_then(|title| title.process.as_ref()) {
-            return Some(process.clone());
+        let term = children.get(&id).map(|child| child.borrow());
+        if term.as_ref().is_some_and(|t| t.local_host().is_some())
+            && !hits.local_titles.contains(&id)
+        {
+            hits.local_titles.push(id);
         }
-        if let Some(term) = children.get(&id) {
-            let term = term.borrow();
-            polls_local_titles |= term.is_local();
-            return Some(term.title());
-        }
-        shared.map(|title| title.detached_osc.clone())
+        shared
+            .and_then(|title| title.process.clone())
+            .or_else(|| term.map(|t| t.osc_title().to_owned()))
+            .or_else(|| shared.map(|title| title.detached_osc.clone()))
     });
-    if polls_local_titles {
-        hits.redraw_after(std::time::Duration::from_secs(1));
-    }
     editors.prune(app);
     let layers = app.layout_overlays();
     let cover_rect = |bounds: naive_client::Bounds| {
@@ -421,7 +410,7 @@ fn draw_layer<'a>(
             bounds.width,
             bounds.height,
         );
-        if let Some(text) = &pane.text {
+        if let PaneContent::Text(text) = &pane.content {
             styled_text(frame, palette, hits, id, area, text);
             continue;
         }
@@ -430,32 +419,8 @@ fn draw_layer<'a>(
             hits.targets.push((area, Command::EnterTerminal(id)));
             hits.enter.push((id, Command::EnterTerminal(id)));
             hits.terminal_scroll(id, area);
-        } else if let Some(doc) = &pane.document {
-            if app.panels.window(id).is_some()
-                && let Some(session) = app.window_session(id)
-            {
-                if session.has_older()
-                    && !session.loading_older
-                    && !session.older_failed
-                    && app.current().is_some_and(|s| s.id == session.id)
-                    && doc.top == 0
-                    && (!doc.following || doc.rows.len() < usize::from(area.height))
-                {
-                    let free = usize::from(area.height)
-                        .saturating_sub(doc.rows.len())
-                        .max(1);
-                    let limit = (free * session.turns.len())
-                        .div_ceil(doc.rows.len().max(1))
-                        .clamp(1, 8);
-                    if !matches!(hits.fill_history, Some(Command::FillHistory {limit:n,..}) if n>=limit)
-                    {
-                        hits.fill_history = Some(Command::FillHistory {
-                            session: session.id,
-                            revision: session.history_revision,
-                            limit,
-                        });
-                    }
-                }
+        } else if let PaneContent::Document(doc) = &pane.content {
+            if app.panels.window(id).is_some() && app.window_session(id).is_some() {
                 hits.interrupt = app.interrupt_target().map(Command::Interrupt);
             }
             crate::document::draw(frame, id, doc, area, hits, palette);
@@ -519,10 +484,10 @@ fn emergency_history(frame: &mut Frame, palette: &Palette, app: &App, hits: &mut
         } else {
             "Running"
         };
-        let label = match hits.interrupt {
-            None => state.into(),
-            Some(_) if area.width < 30 => "Ctrl-a x interrupt".into(),
-            Some(_) => format!("{state} · Ctrl-a x interrupt"),
+        let label = match (&hits.interrupt, app.keymap.prefix) {
+            (Some(_), Some(prefix)) if area.width < 30 => format!("Ctrl-{prefix} x interrupt"),
+            (Some(_), Some(prefix)) => format!("{state} · Ctrl-{prefix} x interrupt"),
+            _ => state.into(),
         };
         let status = Line::from(vec![
             spinner[frame.count() % spinner.len()].fg(palette.fg("accent")),
@@ -561,7 +526,7 @@ fn widget(
     let id = pane.id;
     let mut cursor = None;
     if let Some(panel) = app.panels.get(id) {
-        if let Some(view) = &pane.input {
+        if let PaneContent::Input(view) = &pane.content {
             let visual = view.vim
                 && id == app.panel()
                 && editors.vim_for(app, id).is_some_and(|e| e.visual());
@@ -570,9 +535,7 @@ fn widget(
                 input_footer(palette, frame, id, row, footer, hits);
             }
             if view.vim {
-                if app.panels.prompt() == id {
-                    hits.vim = Some(id);
-                }
+                hits.vim.push(id);
                 if let Some(editor) = editors.vim_for(app, id) {
                     cursor = editor.draw(
                         frame,
@@ -583,7 +546,7 @@ fn widget(
                         palette,
                     );
                 }
-            } else if let Some(input) = editors.input(app, id) {
+            } else if let Some(input) = editors.vim_for(app, id) {
                 cursor = field(
                     palette,
                     frame,
@@ -717,7 +680,7 @@ fn input_footer(
 fn field(
     palette: &Palette,
     frame: &mut Frame,
-    input: &Input,
+    input: &Vim,
     area: Rect,
     hint: &str,
     focused: bool,
@@ -725,14 +688,14 @@ fn field(
     if area.is_empty() {
         return None;
     }
-    let scroll = input.visual_scroll(usize::from(area.width - 1));
-    let line = if input.value().is_empty() {
+    let (start, column) = input.field_window(area.width.into());
+    let line = if input.text().is_empty() {
         hint.fg(palette.fg("muted"))
     } else {
-        input.value().fg(palette.fg("text"))
+        input.text()[start..].fg(palette.fg("text"))
     };
-    frame.render_widget(Paragraph::new(line).scroll((0, scroll as u16)), area);
-    focused.then(|| Position::new(area.x + (input.visual_cursor() - scroll) as u16, area.y))
+    frame.render_widget(Paragraph::new(line), area);
+    focused.then(|| Position::new(area.x + column as u16, area.y))
 }
 
 #[cfg(test)]
@@ -860,7 +823,7 @@ pub(super) mod tests {
                 app.dispatch(Command::Normal);
             } else if expected == palette.fg("special") {
                 let key = Event::Key(crossterm::event::KeyCode::Char('v').into());
-                editors.vim(&app).unwrap().handle(&app, &hits, &key);
+                editors.vim(&app).unwrap().handle(&mut app, &hits, &key);
             }
             terminal
                 .draw(|frame| {
@@ -1876,11 +1839,9 @@ pub(super) mod tests {
             ..Default::default()
         };
         let pane = naive_ui::Pane {
-            text: None,
             id,
             bounds: naive_ui::Bounds::default(),
-            document: None,
-            input: Some(view.clone()),
+            content: PaneContent::Input(view.clone()),
         };
         for area in [
             Rect::new(0, 0, 12, 0),

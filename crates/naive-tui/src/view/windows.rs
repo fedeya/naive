@@ -18,8 +18,7 @@ fn cursor_row(runtime: &mut Runtime, app: &mut App, height: u16) -> usize {
         .iter()
         .find(|p| p.id == app.panel())
         .unwrap()
-        .document
-        .as_ref()
+        .document()
         .unwrap();
     view.top
         + view
@@ -923,6 +922,9 @@ fn broken_layout_keeps_the_latest_turn_visible_and_interruptible() {
     );
     assert_eq!(hits.interrupt, Some(Command::Interrupt(run)));
     assert!(hits.redraw_at.is_some());
+    screen.app.keymap.prefix = Some('z');
+    assert!(screen.render(80).1.join("").contains("Ctrl-z x interrupt"));
+    screen.app.keymap.prefix = Some('a');
     say(
         &mut screen,
         run,
@@ -3717,7 +3719,7 @@ fn check_overlay_input_cursor(vim: bool) {
                 &Default::default(),
             );
             assert_eq!(hits.overlays.len(), 1);
-            assert_eq!(hits.vim, vim.then_some(panel));
+            assert_eq!(hits.vim, vim.then_some(panel).as_slice());
         })
         .unwrap();
         assert_eq!(
@@ -3751,4 +3753,55 @@ fn failing_layout_renders_the_core_notice_in_the_emergency_row() {
         "{row}"
     );
     assert!(lines.join("").contains("Prompt"));
+}
+
+#[test]
+fn plugin_vim_input_edits_its_local_buffer_and_leaves_the_draft_alone() {
+    let mut screen = Screen::new();
+    screen.lua(r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.column {
+            ui.input { key = "notes", vim = true, height = 3, on_submit = function() end },
+            ui.input { key = "draft", buffer = ctx.draft, vim = true, height = 3, on_submit = function() end }
+          }
+        end)
+    "#);
+    let mut tui = Tui::new(tokio::sync::mpsc::channel(1).1);
+    tui.hits = screen.render_with_editors(80, &mut tui.editors).0;
+    let panel = tui
+        .hits
+        .panels
+        .iter()
+        .map(|p| p.0)
+        .find(|&id| {
+            matches!(
+                screen.app.panels.get(id).and_then(|p| p.input.as_ref()),
+                Some(naive_client::InputBuffer::Local(_))
+            )
+        })
+        .unwrap();
+    assert_ne!(panel, screen.app.panels.prompt());
+    assert!(tui.hits.vim.contains(&panel));
+    assert!(tui.hits.vim.contains(&screen.app.panels.prompt()));
+    screen.app.dispatch(Command::EditField(panel));
+    for code in [
+        KeyCode::Char('界'),
+        KeyCode::Char('b'),
+        KeyCode::Esc,
+        KeyCode::Char('x'),
+    ] {
+        if let crate::Dispatch::Return(Some(cmd)) =
+            tui.handle_editor_or_keymap(&mut screen.app, Event::Key(KeyEvent::from(code)))
+        {
+            screen.runtime.update(&mut screen.app, Msg::Command(cmd));
+        }
+        tui.hits = screen.render_with_editors(80, &mut tui.editors).0;
+        assert_eq!(screen.app.panel(), panel);
+    }
+    assert_eq!(screen.app.mode(), Mode::Normal);
+    assert_eq!(screen.app.current().unwrap().draft, "");
+    assert!(
+        matches!(&screen.app.panels.get(panel).unwrap().input, Some(naive_client::InputBuffer::Local(text)) if text == "界")
+    );
 }

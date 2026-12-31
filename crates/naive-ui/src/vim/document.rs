@@ -20,13 +20,19 @@ impl Line {
         self.base + self.text.len()
     }
     fn index(&self, p: usize) -> usize {
-        self.stops.partition_point(|&(b, _)| b <= p) - 1
+        self.stops
+            .partition_point(|&(b, _)| b <= p)
+            .saturating_sub(1)
     }
     fn col(&self, p: usize) -> usize {
         self.stops[self.index(p)].1
     }
     fn at(&self, col: usize) -> usize {
-        self.stops[self.stops.partition_point(|&(_, x)| x <= col) - 1].0
+        self.stops[self
+            .stops
+            .partition_point(|&(_, x)| x <= col)
+            .saturating_sub(1)]
+        .0
     }
     fn block(&self, left: usize, right: usize) -> Range<usize> {
         let end = self.stops.partition_point(|&(_, x)| x < right);
@@ -168,7 +174,7 @@ impl Source for Document {
         let target = cmd.target.primitive();
         let n = cmd.count.max(1);
         let line = self.number(i);
-        let last = self.line_count - 1;
+        let last = self.line_count.checked_sub(1)?;
         let goal = c.goal.take();
         Some(match target {
             "first" | "last" | "unit" => {
@@ -405,9 +411,12 @@ impl Document {
         let mapping = if self.segments.is_empty() {
             &self.mapping
         } else {
-            &self.segments[self.segments.partition_point(|s| s.byte <= at) - 1]
-                .index
-                .mapping
+            &self.segments[self
+                .segments
+                .partition_point(|s| s.byte <= at)
+                .saturating_sub(1)]
+            .index
+            .mapping
         };
         mapping
             .as_ref()
@@ -504,7 +513,7 @@ impl Document {
                 boundary = Some((b, display.len(), x));
             }
             let mut w = if g == "\t" {
-                (4 - col % 4).min(width.max(1))
+                crate::text::tab_width(col, width)
             } else {
                 g.width().max(1)
             };
@@ -523,7 +532,7 @@ impl Document {
             stops.push((base + b, col));
             if g == "\t" {
                 w = w.min(width);
-                display.push_str(&" ".repeat(w))
+                display.push_str(&crate::TAB[..w])
             } else if g.width() == 0 || w > width || g.chars().any(char::is_control) {
                 w = 1;
                 display.push('�')
@@ -664,7 +673,7 @@ impl Document {
         let first = other.row(line.base);
         let last = other.rows[..other.row_count - other.trailing]
             .partition_point(|r| r.start <= line.end())
-            - 1;
+            .saturating_sub(1);
         self.rows.extend(
             other.rows[first..=last]
                 .iter()
@@ -719,7 +728,10 @@ impl Document {
     }
     pub fn first_row(&self, n: usize) -> usize {
         if !self.segments.is_empty() {
-            let s = &self.segments[self.segments.partition_point(|s| s.line <= n) - 1];
+            let s = &self.segments[self
+                .segments
+                .partition_point(|s| s.line <= n)
+                .saturating_sub(1)];
             return s.row + s.index.first_row(n - s.line);
         }
         if let Some(m) = &self.mapping {
@@ -731,19 +743,41 @@ impl Document {
         self.number(self.range(row).start)
     }
     pub fn segment(&self, row: usize) -> (usize, usize, usize) {
-        let i = self.segments.partition_point(|s| s.row <= row) - 1;
+        if self.segments.is_empty() {
+            return (0, 0, 0);
+        }
+        let i = self
+            .segments
+            .partition_point(|s| s.row <= row)
+            .saturating_sub(1);
         let s = &self.segments[i];
         (i, s.row, s.line)
     }
     pub fn segment_start(&self, i: usize) -> (usize, usize) {
-        let s = &self.segments[i];
-        (s.row, s.line)
+        self.segments.get(i).map_or((0, 0), |s| (s.row, s.line))
     }
     pub(super) fn logical(&self, n: usize) -> Located<'_> {
         let (line, shift) = if self.segments.is_empty() {
-            (&self.lines[n], 0)
+            static EMPTY: std::sync::LazyLock<Line> = std::sync::LazyLock::new(|| Line {
+                base: 0,
+                text: Arc::default(),
+                media: None,
+                insets: [0; 2],
+                stops: vec![(0, 0)],
+            });
+            (
+                if self.lines.is_empty() {
+                    &*EMPTY
+                } else {
+                    &self.lines[n]
+                },
+                0,
+            )
         } else {
-            let s = &self.segments[self.segments.partition_point(|s| s.line <= n) - 1];
+            let s = &self.segments[self
+                .segments
+                .partition_point(|s| s.line <= n)
+                .saturating_sub(1)];
             (&s.index.lines[n - s.line], s.byte)
         };
         Located {
@@ -754,7 +788,11 @@ impl Document {
     }
     pub(super) fn range(&self, n: usize) -> Range<usize> {
         if self.segments.is_empty() {
-            return self.rows[n].clone();
+            return if self.rows.is_empty() {
+                0..0
+            } else {
+                self.rows[n].clone()
+            };
         }
         let (i, row, _) = self.segment(n);
         let s = &self.segments[i];
@@ -777,24 +815,36 @@ impl Document {
     }
     pub(super) fn number(&self, p: usize) -> usize {
         if !self.segments.is_empty() {
-            let s = &self.segments[self.segments.partition_point(|s| s.byte <= p) - 1];
+            let s = &self.segments[self
+                .segments
+                .partition_point(|s| s.byte <= p)
+                .saturating_sub(1)];
             return s.line + s.index.number(p - s.byte);
         }
-        self.lines.partition_point(|l| l.base <= p) - 1
+        self.lines
+            .partition_point(|l| l.base <= p)
+            .saturating_sub(1)
     }
     pub(super) fn line(&self, p: usize) -> Located<'_> {
         self.logical(self.number(p))
     }
     pub(super) fn row(&self, p: usize) -> usize {
+        if self.row_count == 0 {
+            return 0;
+        }
         if !self.segments.is_empty() {
-            let s = &self.segments[self.segments.partition_point(|s| s.byte <= p) - 1];
+            let s = &self.segments[self
+                .segments
+                .partition_point(|s| s.byte <= p)
+                .saturating_sub(1)];
             return s.row + s.index.row(p - s.byte);
         }
         if let Some(m) = &self.mapping {
             return m.positions[p].unwrap_or_else(|| m.fallback[self.number(p)]);
         }
-        let last =
-            self.rows[..self.row_count - self.trailing].partition_point(|r| r.start <= p) - 1;
+        let last = self.rows[..self.row_count - self.trailing]
+            .partition_point(|r| r.start <= p)
+            .saturating_sub(1);
         if self.rows[last].is_empty() && last > self.padding && self.rows[last - 1].start == p {
             self.rows.partition_point(|r| r.start < p).max(self.padding)
         } else {
@@ -926,6 +976,19 @@ mod tests {
     use super::*;
     use crate::vim::{motion, object};
     use naive_client::modal::{Op, Target};
+
+    #[test]
+    fn empty_document_has_no_cells_or_offsets() {
+        for doc in [Document::default(), Document::joined(std::iter::empty())] {
+            assert_eq!(doc.position(0), (0, 0));
+            assert_eq!(doc.first_row(0), 0);
+            assert_eq!(doc.segment(0), (0, 0, 0));
+            assert_eq!(doc.offset(0, 0), None);
+            assert_eq!(doc.text(0), "");
+            assert!(doc.cells(0).is_empty());
+            assert!(doc.last_stop(0, 1));
+        }
+    }
 
     #[test]
     fn segmented_sources_match_flat_offsets_cells_and_visual_exports() {
