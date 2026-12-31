@@ -740,7 +740,7 @@ impl Hub {
                                 control: if remote {
                                     None
                                 } else {
-                                    control.map(|p| naive_protocol::HostPath(p.to_owned()))
+                                    control.map(naive_protocol::HostPath)
                                 },
                                 sync_history: !remote,
                                 search_turns: !remote,
