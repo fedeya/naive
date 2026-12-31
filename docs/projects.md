@@ -495,11 +495,12 @@ Both ways to continue retry the original checkout and send the queued prompt whe
 
 Use the optional [Worktrees plugin](#worktrees) to inspect disk usage or run a project’s cache cleaner. Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
 
-To replace the whole setup lifecycle, register a provider on the daemon. The last registration replaces the previous table. For example, this provider waits for a program or prompt and then uses the project directory.
+To replace the whole setup lifecycle, register a provider on the daemon. The latest active provider handles requests. Pass the returned cleanup function to a scope to restore the previous provider when the scope closes. For example, this provider waits for a program or prompt and then uses the project directory.
 
 ```lua
 naive.on_daemon(function()
-  naive.sessions.set_checkout({
+  local scope = naive.scope("my-checkout", { clear = true })
+  scope:defer(naive.sessions.set_checkout({
     created = function(id, terminal)
       if terminal then naive.sessions.prepare(id) end
     end,
@@ -507,7 +508,7 @@ naive.on_daemon(function()
     prepare = function(id, path)
       naive.sessions.place(id, { cwd = path })
     end,
-  })
+  }))
 end)
 ```
 

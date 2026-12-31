@@ -125,9 +125,8 @@ pub fn index(lua: &Lua, path: String) -> mlua::Result<Function> {
             }
         })
         .map_err(mlua::Error::external)?;
-    let guard = CancelGuard(cancelled);
+    let guard = Arc::new(CancelGuard(cancelled));
     lua.create_function(move |lua, (query, limit): (String, usize)| {
-        let _ = &guard;
         if limit == 0 {
             return Err(mlua::Error::runtime(
                 "Expected a positive file search limit",
@@ -142,7 +141,7 @@ pub fn index(lua: &Lua, path: String) -> mlua::Result<Function> {
                 reply,
             },
         ));
-        let mut result = Some(result);
+        let mut result = Some((result, Arc::clone(&guard)));
         lua.create_function_mut(
             move |_, (cancel, wake): (bool, Option<mlua::AnyUserData>)| {
                 if cancel {
@@ -152,7 +151,7 @@ pub fn index(lua: &Lua, path: String) -> mlua::Result<Function> {
                 let wake = wake.ok_or_else(|| mlua::Error::runtime("Missing file search waker"))?;
                 let wake = wake.borrow::<std::task::Waker>()?;
                 let mut cx = std::task::Context::from_waker(&wake);
-                let Some(rx) = &mut result else {
+                let Some((rx, _guard)) = &mut result else {
                     return Ok((true, None));
                 };
                 match std::pin::Pin::new(rx).poll(&mut cx) {

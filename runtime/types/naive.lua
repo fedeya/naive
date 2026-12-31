@@ -235,8 +235,8 @@
 ---@class Naive.Sessions
 ---@field events Naive.SessionEvents
 ---@field before_submit Naive.Hook<Naive.SubmitEvent>
----@field set_checkout fun(provider: {prepare: fun(id: Naive.SessionId, path: string), created?: fun(id: Naive.SessionId, terminal: boolean), on_submit?: fun(id: Naive.SessionId)})
----@field set_pickers fun(provider: {projects: fun(), new_session: fun()})
+---@field set_checkout fun(provider: {prepare: fun(id: Naive.SessionId, path: string), created?: fun(id: Naive.SessionId, terminal: boolean), on_submit?: fun(id: Naive.SessionId)}): fun()
+---@field set_pickers fun(provider: {projects: fun(), new_session: fun()}): fun()
 ---@field before_prepare Naive.Hook<Naive.PrepareEvent>
 ---@field before_backend_change Naive.Hook<Naive.BackendChange>
 ---@field before_enter Naive.Hook<Naive.SessionEnterEvent>

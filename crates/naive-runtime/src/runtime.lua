@@ -737,17 +737,37 @@ function naive.sessions.interrupt(id)
 end
 
 local hooks = {}
+local providers = { checkout = {}, pickers = {} }
+
+local function register_provider(name, provider)
+  outside("session provider registration")
+  local stack = providers[name]
+  local entry = { provider = provider }
+  stack[#stack + 1] = entry
+  hooks[name] = provider
+  return function()
+    outside("session provider cleanup")
+    for i, registered in ipairs(stack) do
+      if registered == entry then
+        table.remove(stack, i)
+        local active = stack[#stack]
+        hooks[name] = active and active.provider
+        return
+      end
+    end
+  end
+end
 
 function naive.sessions.set_checkout(provider)
   assert(type(provider.prepare) == "function", "expected a checkout prepare callback")
   assert(provider.created == nil or type(provider.created) == "function", "expected a checkout created callback")
   assert(provider.on_submit == nil or type(provider.on_submit) == "function", "expected a checkout submit callback")
-  hooks.checkout = provider
+  return register_provider("checkout", provider)
 end
 
 function naive.sessions.set_pickers(provider)
   assert(type(provider.projects) == "function" and type(provider.new_session) == "function", "expected session pickers")
-  hooks.pickers = provider
+  return register_provider("pickers", provider)
 end
 
 naive.restarted = naive.stream.new({ name = "restarted" })

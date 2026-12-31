@@ -649,3 +649,34 @@ fn conflicting_navigation_rejects_the_action_before_editing() {
     assert!(app.notice().unwrap().contains("Cannot focus a session"));
     assert_eq!(app.mode(), Mode::Normal);
 }
+
+#[tokio::test]
+async fn pending_worker_keeps_a_temporary_file_index_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..256 {
+        std::fs::create_dir(dir.path().join(i.to_string())).unwrap();
+    }
+    std::fs::write(dir.path().join("needle.txt"), "").unwrap();
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+            found = naive.fs.index(root)("needle", 1)[1]
+        end)
+    "#,
+    );
+    runtime.lua.globals().set("root", dir.path()).unwrap();
+    run(&mut runtime, &mut app, key);
+    assert!(runtime.workers_pending());
+    runtime.lua.gc_collect().unwrap();
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(5), runtime.worker_ready())
+        .await
+        .unwrap();
+    runtime.update(&mut app, msg);
+    assert!(!runtime.workers_pending());
+    let found = runtime
+        .lua
+        .globals()
+        .get::<Option<String>>("found")
+        .unwrap();
+    assert_eq!(found.as_deref(), Some("needle.txt"), "{:?}", app.notice());
+}
