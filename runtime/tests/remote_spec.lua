@@ -154,7 +154,8 @@ local function fixture(files)
   }
   api.answers["remote pair"] = { code = 0, stderr = "", stdout = '{"key":"aa11","name":"work"}' }
   package.loaded["naive.bridge"] = nil
-  naive.bridge = require("naive.bridge")
+  naive.bridge = require("naive.bridge")(t.host)
+  package.loaded["naive.bridge"] = naive.bridge
   naive.config_args = {}
   api.remote = require("naive.remote")
   function api.tick(ms)
@@ -519,7 +520,7 @@ local function local_client(files)
     table.insert(app.dials, target)
     app.reply = function(ok, reason)
       if ok then
-        naive.hosts._changed("work", "Work")
+        t.host.hosts.changed("work", "Work")
         naive.sleep()
       end
       done(ok, reason)
@@ -533,7 +534,7 @@ local function local_client(files)
   end
   function app.drop(reason)
     app.online = false
-    naive.hosts._changed("work", nil, reason)
+    t.host.hosts.changed("work", nil, reason)
     naive.sleep()
   end
   function app.key(key)
@@ -621,7 +622,7 @@ local function restored()
       mounted = { k = true },
     },
   }
-  naive.bridge._attach(function() end)
+  t.host.bridge.attach(function() end)
   naive.sleep()
   t.eq("k", app.dials[1].key)
   return app
@@ -668,7 +669,7 @@ t.it("restores quietly, backs off, retries on Enter and resets after a stable co
   assert(app.items[1].detail:find("reconnecting…"))
   assert(not next(app.timers) and #app.dials == 8)
   app.reply(false, "offline")
-  naive.bridge._attach(nil)
+  t.host.bridge.attach(nil)
   assert(not next(app.timers) and app.saved().mounted.k)
 end)
 

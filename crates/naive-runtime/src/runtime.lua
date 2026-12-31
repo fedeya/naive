@@ -70,7 +70,13 @@ function naive.ui.loader(load, limit)
   end, function(key) return queued[key] ~= nil end
 end
 
-local roles = require("naive.roles")
+local function boot(name)
+  local api = require(name)(lent)
+  package.loaded[name] = api
+  return api
+end
+
+local roles = boot("naive.roles")
 naive.on_daemon, naive.on_client = roles.on_daemon, roles.on_client
 lent.session_status = require("naive.activity").of
 
@@ -187,7 +193,7 @@ function lent.key_action(run, ctx, valid, finish)
     ctx.window = naive.windows.get(ctx.host)
     if not ctx.window then return end
   end
-  local result, last = naive.commands._invoke_key(run, ctx)
+  local result, last = lent.invoke_key(run, ctx)
   if valid then naive.ui.redraw() end
   local current = ctx.reader and ctx.mode == "o" and lent.resume_motion(ctx, result) or nil
   if not valid or valid() or current then
@@ -218,12 +224,14 @@ end
 
 local events = require("naive.events")
 events.outside_render = outside
-naive.state = require("naive.state")
-naive.ui.demand = naive.state._demand
-function naive.ui._track(root, render, ...)
-  return naive.state._render(lent.load, root, render, ...)
+naive.state = boot("naive.state")
+naive.ui.demand = lent.state.demand
+function lent.track(root, render, ...)
+  return lent.state.render(lent.load, root, render, ...)
 end
+naive.ui.highlight = boot("naive.ui.theme")
 naive.scope = require("naive.scope")
+naive.hook = require("naive.hook")
 naive.stream = require("naive.stream")
 local tasks = require("naive.task")
 naive.task = tasks
@@ -287,14 +295,14 @@ function naive.restart(opts)
   opts = opts or {}
   assert(opts.data == nil or (type(opts.data) == "string" and #opts.data <= 65536
     and not opts.data:find("%z")), "invalid restart data")
-  request("restart", { force = opts.force, data = naive.resources._pack(opts.data) })
+  request("restart", { force = opts.force, data = lent.resources.pack(opts.data) })
 end
 
-naive.bridge = require("naive.bridge")
+naive.bridge = boot("naive.bridge")
 guard(naive.bridge, "naive.bridge", { "emit", "on", "handle", "call", "shared" })
-naive.host = require("naive.host")
+naive.host = boot("naive.host")
 if naive.role ~= "daemon" then
-  naive.hosts = require("naive.hosts")
+  naive.hosts = boot("naive.hosts")
   guard(naive.hosts, "naive.hosts", { "connect", "disconnect" })
 end
 naive.instructions = require("naive.instructions")
@@ -303,7 +311,7 @@ naive.skills = require("naive.skills")
 naive.pack = require("naive.pack")(lent.optional)
 local options = require("naive.options")
 naive.o, naive.bo = options.global, options.buffer
-naive.commands = require("naive.commands")
+naive.commands = boot("naive.commands")
 naive.agent = require("naive.agent")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
@@ -726,20 +734,11 @@ function naive.sessions.interrupt(id)
 end
 
 local hooks = {}
-local function hook(name)
-  return function(handler)
-    assert(type(handler) == "function", "expected a callback")
-    outside("listener registration")
-    local previous = hooks[name]
-    hooks[name] = handler
-    return previous
-  end
-end
 
-naive.on_restart = hook("restart_data")
+naive.restarted = naive.stream.new({ name = "restarted" })
 function hooks.restart(data)
-  local payload = naive.resources._unpack(data)
-  if payload and hooks.restart_data then hooks.restart_data(payload) end
+  local payload = lent.resources.unpack(data)
+  if payload then naive.restarted:emit(payload) end
 end
 function hooks.net(id, kind, value, peer)
   local entry = sockets[id]
@@ -761,31 +760,46 @@ function hooks.net(id, kind, value, peer)
   if handler then return handler(value, peer) end
 end
 
-naive.windows.handles_split = hook("handles_split")
-naive.windows.on_open = hook("open_group")
-naive.windows.on_close = hook("close_group")
+naive.windows.before_split = naive.hook.new({ name = "windows.before_split" })
+naive.windows.open_group = naive.hook.new({ name = "windows.open_group", reverse = true })
+naive.windows.close_group = naive.hook.new({ name = "windows.close_group", reverse = true })
 local opened = {}
 local function register_window(session, key, startup)
   opened[key] = opened[key] or session
   naive.windows.opened:emit({ session = session, key = key, startup = startup })
 end
+function hooks.handles_split(key, candidate)
+  local event = naive.windows.before_split:run({ key = key, candidate = candidate, handled = false })
+  return event.handled == true
+end
 function hooks.open(session, key, startup, target, direction)
   register_window(session, key, startup)
-  if hooks.open_group then hooks.open_group(session, key, startup, target, direction) end
+  naive.windows.open_group:run({ session = session, key = key, startup = startup, target = target, direction = direction })
 end
 function hooks.close(key)
   local session = opened[key] or 0
   opened[key] = nil
   naive.windows.closed:emit({ session = session, key = key })
-  if hooks.close_group then hooks.close_group(session, key) end
+  naive.windows.close_group:run({ session = session, key = key })
 end
-naive.sessions.on_enter = hook("enter")
-naive.sessions.on_delete = hook("delete_session")
+naive.sessions.before_enter = naive.hook.new({ name = "sessions.before_enter" })
+naive.sessions.before_delete = naive.hook.new({ name = "sessions.before_delete" })
+function hooks.enter(event)
+  if naive.role == "daemon" then return true end
+  naive.sessions.before_enter:run(event)
+  return event.start
+end
 function hooks.delete(session)
   naive.sessions.events.deleted:emit({ session_id = session })
-  if hooks.delete_session then return hooks.delete_session(session) end
+  if naive.role == "daemon" then return {} end
+  local event = naive.sessions.before_delete:run({ session_id = session, release = {} })
+  return event.release
 end
-naive.terminals.on_toggle = hook("toggle")
+naive.terminals.toggle = naive.hook.new({ name = "terminals.toggle", reverse = true })
+function hooks.toggle(session)
+  if naive.role == "daemon" then return end
+  naive.terminals.toggle:run({ session_id = session })
+end
 
 local function layout(callback)
   assert(pending, "call this function from an action callback")
@@ -797,11 +811,7 @@ local workspace
 naive.resources, workspace = require("naive.resources")(lent, function(spec)
   request("window", spec)
 end, layout)
-if naive.role == "daemon" then
-  hooks.enter = function() return true end
-  hooks.delete_session = function() return {} end
-  hooks.toggle = function() end
-else
+if naive.role ~= "daemon" then
   naive.tabs, naive.display = workspace.tabs, workspace.display
   workspace.opened = register_window
 end
@@ -1215,7 +1225,7 @@ function naive.sessions.create(opts, done)
     assert(host == nil or host == source.host, "parent belongs to another host")
     host = source.host
   end
-  if host then assert(naive.hosts and naive.hosts._connected(host), "unknown host") end
+  if host then assert(lent.hosts and lent.hosts.connected(host), "unknown host") end
   if opts.backend and not host then check_backend(opts.backend) end
   if not opts.cwd then
     assert(parent and not opts.project, "expected a directory or a parent session")
@@ -1364,7 +1374,6 @@ local function invoke(callback, requests, float, tool, ...)
   return result
 end
 
-naive.hook = require("naive.hook")
 naive.sessions.before_submit = naive.hook.new({ name = "sessions.before_submit" })
 naive.sessions.before_prepare = naive.hook.new({ name = "sessions.before_prepare" })
 naive.sessions.before_backend_change = naive.hook.new({ name = "sessions.before_backend_change" })
@@ -1389,7 +1398,7 @@ naive.sessions.events = {
   deleted = naive.stream.new({ name = "sessions.events.deleted", deferred = true }),
 }
 options._bind()
-naive.workspace = require("naive.workspace")
+naive.workspace = boot("naive.workspace")
 naive.remote = require("naive.remote")
 if naive.role ~= "daemon" then naive.locations = require("naive.locations") end
 
@@ -1408,20 +1417,6 @@ function hooks.cancel_submit(state)
   state.task:cancel()
 end
 
-function naive.sessions.on_finish(callback)
-  assert(type(callback) == "function", "expected a turn callback")
-  return naive.sessions.events.finished:on(function(event)
-    callback(event.session.id, event.outcome)
-  end)
-end
-
-function naive.sessions.on_request(callback)
-  assert(type(callback) == "function", "expected a turn callback")
-  return naive.sessions.events.request:on(function(event)
-    callback(event.session.id, event.request_id)
-  end)
-end
-
 local impulses = {
   ["terminal.bell"] = naive.terminals.bell,
   ["terminal.notification"] = naive.terminals.notification,
@@ -1436,7 +1431,7 @@ local impulses = {
   ["session.directory"] = naive.sessions.events.directory_requested,
 }
 
-function naive._route(name, event)
+local function route(name, event)
   local stream = impulses[name]
   if stream then return stream:emit(event) end
   naive.defer(0, function()
@@ -1452,10 +1447,12 @@ function naive._route(name, event)
     elseif name == "backend.options" then
       roles.options_received(event.backend)
     else
-      naive.workspace._update(name:sub(9), event)
+      lent.workspace.update(name:sub(9), event)
     end
   end, true)
 end
+hooks.route = route
+lent.route = route
 
 local fields = {
   ["session.start"] = "untitled", ["session.backend_changed"] = "from", ["session.request"] = "request_id",
@@ -1473,5 +1470,5 @@ return invoke, function(name, session, value, extra, third)
   if fields[name] then event[fields[name]] = value end
   if extras[name] then event[extras[name]] = extra end
   if more[name] then event[more[name]] = third end
-  naive._route(name, event)
+  route(name, event)
 end, hooks

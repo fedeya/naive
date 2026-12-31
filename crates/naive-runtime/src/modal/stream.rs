@@ -1,6 +1,6 @@
 //! One text input stream per focused reader or draft. Keep the parsed
 //! register/count/operator separate from keys still eligible for mapping.
-use super::{Grammar, Scope, checked_range};
+use super::{Grammar, checked_range};
 use mlua::{Error, Value};
 use mlua::{Function, Result, Table};
 use naive_client::modal::{ModalAction, Mode, Op, Surface, Target};
@@ -52,16 +52,6 @@ impl Grammar {
                             .replace("<CR>", "\r"),
                         &entry,
                     );
-                }
-            } else if matches!(mode, "x" | "o")
-                && let Some(local) = self
-                    .bindings
-                    .maps
-                    .borrow()
-                    .get(&(Scope::Draft, mode == "o"))
-            {
-                for (key, entry) in local {
-                    offer(key, entry);
                 }
             }
         } else {
@@ -481,7 +471,6 @@ impl Stream {
                 },
                 keys,
                 mode,
-                false,
             ),
         }
     }
@@ -684,13 +673,6 @@ impl Stream {
                     }
                     claimed = true;
                     self.queue.drain(..lhs.chars().count());
-                    if frame.is_none() && entry.get::<bool>("scope")? {
-                        self.base.push_str(&lhs);
-                        let Some(cmd) = g.parser(Scope::Draft).resolve(&self.base, mode)? else {
-                            return Ok(Step::Action(ModalAction::new(Op::Ignore)));
-                        };
-                        return self.finish(None, cmd);
-                    }
                     let mut rhs = entry.get::<Value>(2)?;
                     let recursive = entry.get::<bool>("remap")?;
                     if let Some(motion) = entry.get::<Option<String>>("motion")? {

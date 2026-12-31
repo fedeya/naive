@@ -399,7 +399,7 @@ impl Preview {
                     ResourceId::Terminal(id) => json!({"kind":"terminal", "id":id}),
                 });
                 Some(json!({
-                    "id":id.get(), "key":panel.key, "title":panel.title,
+                    "id":id.get(), "key":panel.key.as_ref().map(ToString::to_string), "title":panel.title,
                     "bounds":[rect.x,rect.y,rect.width,rect.height], "resource":resource
                 }))
             })
@@ -421,6 +421,12 @@ impl UserData for Preview {
             p.drive(update.effect)?;
             p.draw()?;
             Ok(output)
+        });
+        m.add_method_mut("pack_restart", |_, p, ()| p.runtime.pack_resources(&p.app));
+        m.add_method_mut("unpack_restart", |_, p, data: String| {
+            p.runtime.unpack_resources(data)?;
+            p.runtime.projection_changed();
+            p.draw()
         });
         m.add_method_mut("terminal", |_, p, (id, bytes): (u64, mlua::LuaString)| {
             if bytes.as_bytes().is_empty()

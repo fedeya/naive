@@ -115,13 +115,13 @@ t.it("redraws only the tracked suggestion and releases it on invalidation or sco
   offer(s, "Try it")
   t.eq(1, count)
   s.background = 1
-  naive._route("session.background", { session = s })
+  t.host.route("session.background", { session = s })
   t.eq(nil, suggestions.for_draft(s))
   t.eq(2, count)
   s.background = 0
-  naive._route("session.background", { session = s })
+  t.host.route("session.background", { session = s })
   offer(s, "Another")
-  naive._route("session.backend_changed", { session = s })
+  t.host.route("session.backend_changed", { session = s })
   t.eq(nil, suggestions.for_draft(s))
   offer(s, "Last")
   naive.scope("suggestions", { clear = true }):close()

@@ -91,11 +91,7 @@ fn inbound(lua: &Lua, message: &PluginMessage) -> Result<Table> {
 
 impl Runtime {
     fn bridge_hook(&self, name: &str) -> Result<Function> {
-        self.lua
-            .globals()
-            .get::<Table>("naive")?
-            .get::<Table>("bridge")?
-            .get(name)
+        self.lent.get::<Table>("bridge")?.get(name)
     }
 
     /// Attach once per daemon or on each client connection. Client attach queues
@@ -120,7 +116,7 @@ impl Runtime {
                     });
                     Ok(())
                 })?;
-        let receive = self.bridge_hook("_attach")?.call(send)?;
+        let receive = self.bridge_hook("attach")?.call(send)?;
         self.bridge = Some(Bridge {
             receive,
             outbound: outbound_queue,
@@ -129,7 +125,7 @@ impl Runtime {
     }
 
     pub fn detach_bridge(&mut self) -> Result<()> {
-        self.bridge_hook("_attach")?.call::<()>(Value::Nil)?;
+        self.bridge_hook("attach")?.call::<()>(Value::Nil)?;
         self.bridge = None;
         Ok(())
     }
@@ -140,12 +136,12 @@ impl Runtime {
         self.connect_scoped_peer(peer_id, false)
     }
     pub fn connect_scoped_peer(&mut self, peer_id: u64, remote: bool) -> Result<()> {
-        self.bridge_hook("_peer")?
+        self.bridge_hook("peer")?
             .call((peer_id.to_string(), true, remote))
     }
 
     pub fn disconnect_peer(&mut self, peer_id: u64) -> Result<()> {
-        self.bridge_hook("_peer")?
+        self.bridge_hook("peer")?
             .call::<()>((peer_id.to_string(), false))?;
         if let Some(bridge) = &self.bridge {
             bridge
@@ -157,7 +153,7 @@ impl Runtime {
     }
 
     pub fn set_peer_focus(&mut self, peer_id: u64, session: Option<Uuid>) -> Result<()> {
-        self.bridge_hook("_focus")?
+        self.bridge_hook("focus")?
             .call((peer_id.to_string(), session.map(|id| id.to_string())))
     }
 
@@ -198,17 +194,13 @@ impl Runtime {
             .call(())
     }
     pub fn host_providers(&self, name: &str, names: Vec<String>) -> Result<()> {
-        self.hosts_hook("_providers")?.call((name, names))
+        self.hosts_hook("providers")?.call((name, names))
     }
     fn hosts_hook(&self, name: &str) -> Result<Function> {
-        self.lua
-            .globals()
-            .get::<Table>("naive")?
-            .get::<Table>("hosts")?
-            .get(name)
+        self.lent.get::<Table>("hosts")?.get(name)
     }
     pub fn host_requests(&self) -> Result<Vec<(String, Option<serde_json::Value>)>> {
-        let requests: Vec<Table> = self.hosts_hook("_drain")?.call(())?;
+        let requests: Vec<Table> = self.hosts_hook("drain")?.call(())?;
         requests
             .into_iter()
             .map(|request| {
@@ -223,7 +215,7 @@ impl Runtime {
             .collect()
     }
     pub fn host_changed(&self, name: &str, label: Option<&str>, error: Option<&str>) -> Result<()> {
-        self.hosts_hook("_changed")?.call((name, label, error))
+        self.hosts_hook("changed")?.call((name, label, error))
     }
     pub fn drain_plugins(&mut self) -> Vec<OutboundPlugin> {
         self.bridge

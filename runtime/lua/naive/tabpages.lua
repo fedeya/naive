@@ -90,39 +90,44 @@ function M.shell_only(id)
   return tree ~= nil and not tree:get(home_key(id))
 end
 
-naive.sessions.on_delete(function(id)
-  local tree, release = sessions[id], {}
+naive.sessions.before_delete:add(function(event)
+  local id = event.session_id
+  local tree = sessions[id]
   sessions[id] = nil
   if selected == id then selected = nil end
   walk(tree and tree.root, function(node)
     if node.kind == "window" then
       windows.untrack(node)
-      table.insert(release, node.key)
+      table.insert(event.release, node.key)
     elseif node.kind == "split" then
       naive.defer(0, function() windows.release_split(node.key) end)
     end
   end)
-  return release
 end)
 
-naive.sessions.on_enter(function(session)
-  local id = session.id
+naive.sessions.before_enter:add(function(event)
+  local id = event.id
   selected, entering = id, true
   if not sessions[id] and naive.g.default_tab == "shell"
-    and not session.parent and not session.saved and session.turns == 0
-    and not session.has_draft and not session.backend then
-    return {}
+    and not event.parent and not event.saved and event.turns == 0
+    and not event.has_draft and not event.backend then
+    event.start = {}
+    return
   end
   state(id)
-  return not M.shell_only(id)
+  event.start = not M.shell_only(id)
 end)
 
-windows.handles_split(function(key, candidate)
-  local tree = M.bundled() and locate(key)
-  return tree and (not candidate or tree:get(candidate) ~= nil) or false
+windows.before_split:add(function(event)
+  if event.handled then return end
+  local tree = M.bundled() and locate(event.key)
+  if tree and (not event.candidate or tree:get(event.candidate) ~= nil) then
+    event.handled = true
+  end
 end)
 
-windows.on_open(function(id, key, startup, target, direction)
+windows.open_group:add(function(event)
+  local id, key, startup, target, direction = event.session, event.key, event.startup, event.target, event.direction
   local tree, owner = locate(key)
   selected = owner or (startup and id) or selected or id
   tree = tree or state(selected, startup)
@@ -133,10 +138,10 @@ windows.on_open(function(id, key, startup, target, direction)
   ui.redraw()
 end)
 
-windows.on_close(function(_, key)
-  local tree, id = locate(key)
+windows.close_group:add(function(event)
+  local tree, id = locate(event.key)
   if not tree then return end
-  tree:forget(key, function(split)
+  tree:forget(event.key, function(split)
     naive.defer(0, function() windows.release_split(split) end)
   end)
   state(id)
@@ -155,8 +160,8 @@ local function select_item(tree, item, deferred)
   ui.redraw()
 end
 
-naive.terminals.on_toggle(function(id)
-  local tree = state(selected or id)
+naive.terminals.toggle:add(function(event)
+  local tree = state(selected or event.session_id)
   local set = tree.root
   local item = set.children[set.history or (set.active == 1 and 2 or 1)]
   if item then select_item(tree, item, true) end
@@ -236,9 +241,7 @@ local function compose(ctx)
   return ui.root()(ctx)
 end
 
-function ui.compose(ctx)
-  return naive.ui._track(true, compose, ctx)
-end
+workspace.compose = compose
 
 function M.render(ctx, render, bar)
   ui.layout_owner = M

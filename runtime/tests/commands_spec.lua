@@ -143,7 +143,7 @@ t.it("refreshes the open model picker on every catalog publication", function(ap
   check_model()
   for _, next_model in ipairs({ "first", "second" }) do
     model = next_model
-    naive._route("backend.options", { backend = "codex" })
+    t.host.route("backend.options", { backend = "codex" })
     app:timers()
     t.eq(true, naive.backends.options_ready:get().codex)
     check_model()

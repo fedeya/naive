@@ -28,7 +28,7 @@ local function resume(id)
   end
 end
 
-naive.on_restart(function(data)
+naive.restarted:on(function(data)
   local ids = data:match("^update:(.+)$")
   if not ids then return end
   local wanted = {}

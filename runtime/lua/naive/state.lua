@@ -1,3 +1,4 @@
+return function(lent)
 local outside = require("naive.events").outside_render
 local tasks = require("naive.task")
 local M = {}
@@ -113,7 +114,7 @@ function refresh(c)
   c.failed = false
 end
 
-function M._tracking()
+local function is_tracking()
   return tracking[coroutine.running()] ~= nil
 end
 
@@ -230,7 +231,7 @@ function Atom:set(value)
   end
 end
 
-function M._publish(atom, value)
+local function publish(atom, value)
   if write(atom, value) and next(pending) and depth == 0 then
     naive.defer(0, flush, true)
   end
@@ -282,7 +283,7 @@ end
 
 local demands, staged = {}, nil
 local frame
-function M._render(load, root, render, ...)
+local function render_tracked(load, root, render, ...)
   local saved = frame
   local requests, deps = {}, {}
   frame = requests
@@ -306,7 +307,7 @@ function M._render(load, root, render, ...)
   return result
 end
 
-function M._finish_demands()
+local function finish_demands()
   if not staged then
     return
   end
@@ -322,12 +323,12 @@ function M._finish_demands()
   end
 end
 
-function M._demand(opts)
+local function demand(opts)
   local target = M.atom(nil, opts)
   local request, queued = naive.ui.loader(function(_, value)
     target:set(value)
   end)
-  local function publish(key, value)
+  local function emit_demand(key, value)
     if queued(key) or not target.equals(target.value, value) then
       request(key, value)
     end
@@ -335,10 +336,18 @@ function M._demand(opts)
   return target,
     function(value)
       if frame then
-        frame[publish] = value
+        frame[emit_demand] = value
       else
-        publish("target", value)
+        emit_demand("target", value)
       end
     end
 end
+lent.state = {
+  tracking = is_tracking,
+  publish = publish,
+  render = render_tracked,
+  finish_demands = finish_demands,
+  demand = demand,
+}
 return M
+end

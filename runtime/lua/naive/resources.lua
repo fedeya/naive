@@ -197,16 +197,17 @@ return function(lent, request, layout)
     return view
   end
 
-  function ui._check_window(resource, session)
+  local function check_window(resource, session)
     local entry = entry_for(resource)
     assert(not entry.disposed, "resource disposed")
     assert(not session or not entry.session or entry.session == session, "resource belongs to another session")
   end
+  lent.check_window = check_window
 
   local guards = setmetatable({}, { __mode = "k" })
 
   function windows.track(spec, validate)
-    ui._check_window(spec.resource)
+    check_window(spec.resource)
     tracked[spec.key], guards[spec] = spec, validate
   end
 
@@ -220,7 +221,7 @@ return function(lent, request, layout)
     local primary = documents.buffer(resource)
     if primary then resource = primary.resource end
     if resource == win.resource and (not primary or primary == win.primary) then return end
-    ui._check_window(resource, windows.session())
+    check_window(resource, windows.session())
     local spec = tracked[win.group]
     if spec and guards[spec] then guards[spec](resource) end
     request {
@@ -266,7 +267,7 @@ return function(lent, request, layout)
     assert(not opts.float or primary, "expected a buffer for a floating window")
     assert(not (opts.tab and (opts.split or opts.replace)), "choose a tab, a split or a replacement")
     assert(not opts.state or type(opts.state) == "table", "expected initial window state")
-    ui._check_window(resource, windows.session())
+    check_window(resource, windows.session())
     if opts.reuse and not opts.split then
       local win = windows.find { resource = resource, primary = primary }
       if win then return windows.focus(win.id) end
@@ -292,9 +293,9 @@ return function(lent, request, layout)
   end
 
   local restart = require("naive.resources_restart")(provider_for, specs, views, enter_owner)
-  M._pack, M._unpack = restart.pack, restart.unpack
+  lent.resources = { pack = restart.pack, unpack = restart.unpack }
 
-  function ui._finish_windows(live, retained, session, drawn, frames, composed)
+  function lent.finish_windows(live, retained, session, drawn, frames, composed)
     local visible_resources = {}
     for id, resource in pairs(live) do
       local view = attach(id, resource)
@@ -311,7 +312,7 @@ return function(lent, request, layout)
       if visible ~= entry.visible then
         entry.visible = visible
         local visibility = entry.visibility
-        if visibility then naive.state._publish(visibility, visible) end
+        if visibility then lent.state.publish(visibility, visible) end
         entry.events.emit(visible and "visible" or "hidden", { resource = resource })
       end
       if not next(entry.states) and not pins[resource] and not retained(resource) then
@@ -327,8 +328,8 @@ return function(lent, request, layout)
       end
     end
     if composed then
-      naive.state._finish_demands()
-      naive.workspace._present(session and session.id)
+      lent.state.finish_demands()
+      lent.workspace.present(session and session.id)
     end
     if session then restart.resume(session) end
   end
@@ -337,7 +338,7 @@ return function(lent, request, layout)
     return "@window:" .. win.id .. ":" .. name
   end
 
-  function M._prepare(win)
+  local function prepare(win)
     if naive.tabs and naive.tabs.bundled() then workspace.decorate(win) end
     local pane = tracked[win.group]
     local view = attach(win.id, win.resource, pane and pane.initial)
@@ -366,8 +367,32 @@ return function(lent, request, layout)
     end
   end
 
+  local function default_view(win)
+    return win:view()
+  end
+
+  function lent.prepare_window(win, ctx, scopes, scope)
+    local peers = scope and scopes[scope] or {}
+    if scope then scopes[scope] = peers end
+    win.context = ctx
+    prepare(win)
+    peers[#peers + 1] = win
+    return peers
+  end
+
+  function lent.render_window(render, win, peers)
+    local node = lent.track(false, render or default_view, win, peers)
+    assert(not win.view, "a split layout must include win:view()")
+    return node
+  end
+
   M.register("anonymous", { open = function(uri) return anonymous[uri] end })
   require("naive.native_resources")(M)
-  if naive.role ~= "daemon" then workspace = require("naive.tabpages") end
+  if naive.role ~= "daemon" then
+    workspace = require("naive.tabpages")
+    function ui.compose(ctx)
+      return lent.track(true, workspace.compose, ctx)
+    end
+  end
   return M, workspace
 end

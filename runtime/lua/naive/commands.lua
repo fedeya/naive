@@ -1,3 +1,4 @@
+return function(lent)
 ---@class Naive.Commands
 local M = {}
 local draft_options = require("naive.options")
@@ -50,7 +51,7 @@ function M.add(name, run, opts)
   }
 end
 
-function M._invoke_key(run, ctx)
+function lent.invoke_key(run, ctx)
   for _, command in ipairs(commands) do
     if command.run == run then run(); return end
   end
@@ -239,3 +240,4 @@ function M.open()
 end
 
 return M
+end

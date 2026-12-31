@@ -137,7 +137,10 @@ end)
 t.it("lets a plugin show a keyed window from ordinary styled text", function(app)
   local ui = require("naive.ui")
   local key, visible
-  naive.windows.on_open(function(_, opened) key = opened end)
+  local stop = naive.windows.open_group:add(function(event)
+    key = event.key
+    event.cancelled = true
+  end)
   local root = ui.root()
   ui.root(function(ctx)
     if not key then return root(ctx) end
@@ -163,10 +166,11 @@ t.it("lets a plugin show a keyed window from ordinary styled text", function(app
   t.eq("Back", shell[1].spans[2].text)
   app:click_span("switcher", 2)
   assert(app:panes(100, 24)[5].transcript)
+  stop()
 end)
 
 t.it("uses a custom startup program as the first tab and appends manual shells", function(app)
-  naive.sessions.on_enter(function() return { "nvim", "." } end)
+  local stop = naive.sessions.before_enter:add(function(event) event.start = { "nvim", "." } end)
   app:open("/work")
   local editor = t.tab(app)
   assert(editor.terminal)
@@ -177,4 +181,27 @@ t.it("uses a custom startup program as the first tab and appends manual shells",
   t.eq(editor, t.tab(app))
   app:feed("gac")
   t.eq({ number = 3, name = "" }, t.tab(app))
+  stop()
+end)
+
+t.it("composes plugin window and restart listeners without overwriting bundled handlers", function(app)
+  local seen, payloads = {}, {}
+  local stop_open = naive.windows.open_group:add(function(event)
+    seen[#seen + 1] = event.key
+  end)
+  local stop_first = naive.restarted:on(function(data)
+    payloads[#payloads + 1] = "first:" .. data
+  end)
+  local stop_second = naive.restarted:on(function(data)
+    payloads[#payloads + 1] = "second:" .. data
+  end)
+  app:open("/work")
+  app:terminal_tab()
+  t.eq(1, #seen)
+  t.eq(2, t.tab(app).number)
+  naive.restarted:emit("demo")
+  t.eq({ "first:demo", "second:demo" }, payloads)
+  stop_open()
+  stop_first()
+  stop_second()
 end)

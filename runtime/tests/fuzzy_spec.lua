@@ -111,7 +111,8 @@ t.describe("naive.fuzzy", function()
     local prompt_values = naive.commands.complete("set model=opus", options, true)
     t.eq("claude-opus-4-6", prompt_values[1].label)
 
-    local static = { { label = "alpha", text = "x alpha", detail = "" }, { label = "beta", text = "x beta", detail = "" } }
+    local static =
+      { { label = "alpha", text = "x alpha", detail = "" }, { label = "beta", text = "x beta", detail = "" } }
     local filtered = naive.commands.filter(static, "bt")
     t.eq("beta", filtered[1].label)
     t.eq({ 1, 3 }, filtered[1].positions)

@@ -321,8 +321,8 @@ fn turn_listeners_skip_duplicate_requests_and_stale_events() {
         naive.sessions.events.request:on(function(event)
           table.insert(events, event.session.id .. "/" .. event.request_id .. "/" .. #event.session.requests)
         end)
-        naive.sessions.on_finish(function(id, outcome)
-          table.insert(events, id .. "/" .. outcome)
+        naive.sessions.events.finished:on(function(event)
+          table.insert(events, event.session.id .. "/" .. event.outcome)
         end)
         "#,
     )

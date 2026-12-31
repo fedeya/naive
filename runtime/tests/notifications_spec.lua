@@ -61,7 +61,7 @@ t.it("identifies completed background turns and ignores interruptions", function
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local session = { id = 1, title = "Review parser", active = false }
   for _, outcome in ipairs({ "failed", "interrupted", "completed" }) do
-    naive._route("session.finish", { session = session, outcome = outcome })
+    t.host.route("session.finish", { session = session, outcome = outcome })
   end
   local views = render()
   t.eq(1, #views)
@@ -76,10 +76,10 @@ t.it("waits silently for background work to finish", function()
   naive.scope("sounds", { clear = true }):close()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local session = { id = 1, title = "Review parser", active = false, background = 1 }
-  naive._route("session.finish", { session = session, outcome = "completed" })
+  t.host.route("session.finish", { session = session, outcome = "completed" })
   t.eq(nil, render())
   session.background = 0
-  naive._route("session.background", { session = session })
+  t.host.route("session.background", { session = session })
   t.eq("Agent finished · Review parser", render()[1].view[2].text)
 end)
 
@@ -93,12 +93,12 @@ t.it("keeps subagent results silent even after a report", function()
   local delegated = {}
   naive.scope("spec"):on(naive.sessions.events.idle, function(event) delegated[#delegated + 1] = event.delegated end)
   local session = { id = 1, title = "Review parser", active = false, background = 0, links = { ["naive:report"] = "pending" } }
-  local function finish() naive._route("session.finish", { session = session, outcome = "completed" }) end
+  local function finish() t.host.route("session.finish", { session = session, outcome = "completed" }) end
   finish()
   session.background = 1
   finish()
   session.links["naive:report"], session.background = "sent", 0
-  naive._route("session.background", { session = session })
+  t.host.route("session.background", { session = session })
   t.eq(nil, render())
   session.parent, session.links["naive:subagent"] = 2, "spawn"
   finish()
@@ -147,7 +147,7 @@ t.it("uses the installed provider for commands and agent completions", function(
   app:feed(":")
   app:filter("sounds")
   app:feed("<CR>")
-  naive._route("session.finish", { session = { id = 1, active = true }, outcome = "completed" })
+  t.host.route("session.finish", { session = { id = 1, active = true }, outcome = "completed" })
   t.eq({ { "Agent sounds off" }, { "Agent finished", "success" } }, seen)
   t.eq(nil, render())
 end)
@@ -168,7 +168,7 @@ end)
 t.it("shows what a background program reports and skips the focused one", function()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local function notify(focused, title, body)
-    naive._route("terminal.notification", {
+    t.host.route("terminal.notification", {
       terminal = { id = 1, visible = true, focused = focused }, title = title, body = body,
     })
   end
@@ -190,14 +190,14 @@ t.it("drops a pending idle announcement on revision change and daemon scope clea
   naive.sessions.events.idle:on(function(event) turns[#turns + 1] = event.turn_uuid end)
   local function finish(turn)
     session.background = 1
-    naive._route("session.finish", { session = session, outcome = "completed", turn_uuid = turn })
+    t.host.route("session.finish", { session = session, outcome = "completed", turn_uuid = turn })
   end
   local function drain()
     session.background = 0
-    naive._route("session.background", { session = session })
+    t.host.route("session.background", { session = session })
   end
   finish("replaced")
-  naive._route("session.start", { session = session })
+  t.host.route("session.start", { session = session })
   drain()
   finish("completed")
   drain()

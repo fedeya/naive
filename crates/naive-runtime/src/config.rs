@@ -121,12 +121,14 @@ fn parse_scoped(
     remote: bool,
 ) -> mlua::Result<Config> {
     let lua = lua_for(file)?;
+    let lent = lua.create_table()?;
     let (settings, finish): (Table, Function) = lua.load(include_str!("keymap.lua")).call((
         DEFAULT_LEADER.to_string(),
         Keymap::DEFAULT_INSERT_TIMEOUT_MS,
         lua.create_function(|_, name: String| Ok(naive_client::Binding::named(&name).is_ok()))?,
+        &lent,
     ))?;
-    let mut runtime = Runtime::load_scoped(lua.clone(), role, remote)?;
+    let mut runtime = Runtime::load_scoped(lua.clone(), role, remote, lent)?;
     naive_backend::Registry::install(&lua)?;
     let bundled = settings.get::<String>("backend")?;
     lua.load("require('naive.roles').install_backends()")

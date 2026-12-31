@@ -20,18 +20,8 @@ enum Scope {
     Field,
 }
 
-impl Scope {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Draft => "draft",
-            Self::Field => "field",
-        }
-    }
-}
-
 #[derive(Default)]
 struct Bindings {
-    maps: RefCell<HashMap<(Scope, bool), HashMap<String, Table>>>,
     registers: RefCell<HashMap<char, Table>>,
     leader: Cell<char>,
 }
@@ -48,47 +38,6 @@ impl Bindings {
         }
         registers.insert('"', value);
     }
-
-    fn mapping(&self, scope: Scope, operator: bool, key: &str) -> Result<Function> {
-        self.maps
-            .borrow()
-            .get(&(scope, operator))
-            .and_then(|map| map.get(key))
-            .ok_or_else(|| mlua::Error::runtime("Mapping removed"))?
-            .get(2)
-    }
-
-    fn range(
-        &self,
-        lua: &Lua,
-        scope: Scope,
-        cmd: &ModalAction,
-        pos: Position,
-        text: Option<&str>,
-    ) -> Result<Option<(usize, usize)>> {
-        let Target::Mapping(key) = &cmd.target else {
-            return Err(mlua::Error::runtime("Expected a range mapping"));
-        };
-        let operator = cmd.action != Op::Select;
-        let reader = self.mapping(scope, operator, key)?;
-        let ctx = lua.create_table()?;
-        ctx.set("scope", scope.name())?;
-        ctx.set("mode", if operator { "o" } else { "x" })?;
-        ctx.set("count", cmd.count.max(1))?;
-        ctx.set("cursor", pos.cursor)?;
-        ctx.set("anchor", pos.anchor)?;
-        ctx.set("size", pos.size)?;
-        ctx.set("text", text)?;
-        ctx.set("register", cmd.register.map(|c| c.to_string()))?;
-        ctx.set("operator", cmd.operator.map(|c| c.to_string()))?;
-        checked_range(reader.call(ctx)?, pos.size)
-    }
-}
-
-struct Position {
-    cursor: usize,
-    anchor: Option<usize>,
-    size: usize,
 }
 
 fn checked_range(
@@ -201,31 +150,24 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
     let bindings = Rc::new(Bindings::default());
     let text = lua.create_table()?;
     api.set("registers", registers(lua, bindings.clone())?)?;
-    let bank = bindings.clone();
     let draft = text.clone();
     let dispatch = lua.create_function(move |lua, invocation: AnyUserData| {
         let Invocation { cmd, selection } = invocation.take()?;
         let Some(value) = selection else {
             return Ok((false, None));
         };
-        let run = if let (Op::Callback, Target::Mapping(key)) = (cmd.action, &cmd.target) {
-            bank.mapping(Scope::Draft, false, key)?
-                .bind((value.text, value.kind))?
-        } else {
-            let v = snapshot(lua, value)?;
-            let windows: Table = lua.globals().get::<Table>("naive")?.get("windows")?;
-            v.set(
-                "session",
-                windows.get::<Function>("session")?.call::<usize>(())?,
-            )?;
-            if cmd.action == Op::Yank {
-                let copied = draft.get::<Option<Function>>("copied")?;
-                let name = cmd.register.map(|ch| ch.to_string());
-                return Ok((true, copied.map(|run| run.bind((v, name))).transpose()?));
-            }
-            return Err(mlua::Error::runtime("Missing operator callback"));
-        };
-        Ok((true, Some(run)))
+        let v = snapshot(lua, value)?;
+        let windows: Table = lua.globals().get::<Table>("naive")?.get("windows")?;
+        v.set(
+            "session",
+            windows.get::<Function>("session")?.call::<usize>(())?,
+        )?;
+        if cmd.action == Op::Yank {
+            let copied = draft.get::<Option<Function>>("copied")?;
+            let name = cmd.register.map(|ch| ch.to_string());
+            return Ok((true, copied.map(|run| run.bind((v, name))).transpose()?));
+        }
+        Err(mlua::Error::runtime("Missing operator callback"))
     })?;
     let dispatch = yieldable(lua, dispatch)?;
     Ok(Rc::new(Grammar {
@@ -251,7 +193,6 @@ impl Grammar {
 
     pub fn reader_command(&self, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
         Parser {
-            bindings: None,
             scope: Scope::Draft,
             spec: &self.reader,
         }
@@ -259,13 +200,11 @@ impl Grammar {
     }
 
     pub fn apply_maps(&self, edits: Table, leader: char) -> Result<()> {
-        let mut maps = self.bindings.maps.borrow().clone();
         let mut layers = self.layers.borrow().clone();
         for edit in edits.sequence_values::<Table>() {
             let edit = edit?;
             let mode = edit.get::<String>("mode")?;
-            let scope: Option<String> = edit.get("scope")?;
-            if scope.is_none() && matches!(mode.as_str(), "n" | "x" | "o") {
+            if matches!(mode.as_str(), "n" | "x" | "o") {
                 let key = edit
                     .get::<String>(1)?
                     .replace("<leader>", &leader.to_string());
@@ -279,59 +218,27 @@ impl Grammar {
                 } else {
                     key
                 };
-                let slot = (default, mode.clone(), key);
+                let slot = (default, mode, key);
                 if edit.get::<mlua::Value>(2)?.is_nil() {
                     layers.remove(&slot);
                 } else {
-                    layers.insert(slot, edit.clone());
+                    layers.insert(slot, edit);
                 }
-            }
-            let operator = match mode.as_str() {
-                "x" => false,
-                "o" => true,
-                _ => continue,
-            };
-            let key = edit
-                .get::<String>(1)?
-                .replace("<leader>", &leader.to_string());
-            let callback = edit.get::<mlua::Value>(2)?.is_function()
-                && !edit.get::<bool>("expr")?
-                && !edit.get::<bool>("motion")?;
-            let map = maps.entry((Scope::Draft, operator)).or_default();
-            if edit.get::<bool>("default")?
-                && let Some(existing) = map.get(&key)
-                && !existing.get::<bool>("default")?
-            {
-                continue;
-            }
-            if callback && scope.is_some() {
-                map.retain(|old, _| !key.starts_with(old) && !old.starts_with(&key));
-                map.insert(key, edit);
-            } else {
-                map.remove(&key);
             }
         }
         self.layers.replace(layers);
-        self.bindings.maps.replace(maps);
         self.bindings.leader.set(leader);
         Ok(())
     }
 
     fn parser(&self, scope: Scope) -> Parser<'_> {
         Parser {
-            bindings: Some(&self.bindings),
             scope,
             spec: &self.text,
         }
     }
 
-    fn resolve(
-        &self,
-        surface: Surface,
-        keys: &str,
-        mode: Mode,
-        mappings: bool,
-    ) -> Result<Option<ModalAction>> {
+    fn resolve(&self, surface: Surface, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
         let scope = match surface {
             Surface::Draft { empty } => {
                 if empty
@@ -347,7 +254,7 @@ impl Grammar {
             }
             Surface::Field => Scope::Field,
         };
-        let cmd = self.parser(scope).parse(keys, mode, mappings)?;
+        let cmd = self.parser(scope).resolve(keys, mode)?;
         if cmd.is_none()
             && matches!(mode, Mode::Visual(_))
             && !keys.starts_with(self.bindings.leader.get())
@@ -362,26 +269,18 @@ impl Grammar {
         cmd: &ModalAction,
         text: &str,
         cursor: usize,
-        anchor: Option<usize>,
     ) -> Result<Option<(usize, usize)>> {
-        let result = if let Target::Object(key) = &cmd.target {
-            let reader = self
-                .text
-                .get::<Table>("objects")?
-                .get::<Function>(key.as_str())?;
-            checked_range(
-                reader.call((text, cursor + 1, cmd.count.max(1)))?,
-                text.len(),
-            )?
-        } else {
-            let pos = Position {
-                cursor: cursor + 1,
-                anchor: anchor.map(|i| i + 1),
-                size: text.len(),
-            };
-            self.bindings
-                .range(&self.lua, Scope::Draft, cmd, pos, Some(text))?
+        let Target::Object(key) = &cmd.target else {
+            return Err(mlua::Error::runtime("Expected a text object target"));
         };
+        let reader = self
+            .text
+            .get::<Table>("objects")?
+            .get::<Function>(key.as_str())?;
+        let result = checked_range(
+            reader.call((text, cursor + 1, cmd.count.max(1)))?,
+            text.len(),
+        )?;
         Ok(result.map(|(a, b)| (a - 1, b)))
     }
 }
@@ -408,7 +307,7 @@ impl Modal for Grammar {
         keys: &str,
         mode: Mode,
     ) -> std::result::Result<Option<ModalAction>, String> {
-        self.resolve(surface, keys, mode, true)
+        self.resolve(surface, keys, mode)
             .map_err(|err| err.to_string())
     }
     fn range(
@@ -416,9 +315,9 @@ impl Modal for Grammar {
         cmd: &ModalAction,
         text: &str,
         cursor: usize,
-        anchor: Option<usize>,
+        _anchor: Option<usize>,
     ) -> std::result::Result<Option<(usize, usize)>, String> {
-        self.text_range(cmd, text, cursor, anchor)
+        self.text_range(cmd, text, cursor)
             .map_err(|err| err.to_string())
     }
     fn read(&self, name: Option<char>) -> std::result::Result<Option<TextSelection>, String> {

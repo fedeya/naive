@@ -1,3 +1,4 @@
+return function(lent)
 local tasks = require("naive.task")
 local outside = require("naive.events").outside_render
 
@@ -279,7 +280,7 @@ function M.shared(name, changed)
   function S.get(key, host)
     if key == nil then return end
     local values = tables[host or false]
-    if not naive.state._tracking() then return values and values[key] end
+    if not lent.state.tracking() then return values and values[key] end
     local cells = observed[host or false]
     if not cells then
       cells = setmetatable({}, { __mode = "v" })
@@ -425,7 +426,7 @@ function M.remote(peer)
   return peer ~= nil and (not peers[peer] or peers[peer].remote) or false
 end
 
-function M._host(host, connected)
+local function host_changed(host, connected)
   assert(not daemon)
   peers[host] = connected and {remote=true} or nil
   if not connected then abandon(host) end
@@ -434,7 +435,7 @@ function M._host(host, connected)
   end
 end
 
-function M._peer(peer, connected, remote)
+local function peer_changed(peer, connected, remote)
   assert(daemon and send, "expected an attached daemon")
   if connected then
     assert(not peers[peer], "already connected")
@@ -445,7 +446,7 @@ function M._peer(peer, connected, remote)
   end
 end
 
-function M._focus(peer, uuid)
+local function peer_focus(peer, uuid)
   assert(peers[peer], "unknown client").focus = uuid
 end
 
@@ -469,7 +470,7 @@ end
 ---replaces it, and what arrives from an earlier one is ignored.
 ---@param to? fun(message: Naive.BridgeMessage, peer?: unknown)
 ---@return fun(message: Naive.BridgeMessage, peer?: unknown)?
-function M._attach(to)
+local function attach(to)
   assert(not combined, "a single process needs no connection")
   if send or not to then
     abandon()
@@ -529,4 +530,12 @@ function M._attach(to)
   end
 end
 
+lent.bridge = {
+  attach = attach,
+  peer = peer_changed,
+  focus = peer_focus,
+  host = host_changed,
+}
+
 return M
+end

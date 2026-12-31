@@ -22,11 +22,11 @@ t.it("waits for the first turn of a session whose earlier turns are not loaded",
     saved = relation
     done(relation)
   end
-  naive._route("session.start", { session = session })
+  t.host.route("session.start", { session = session })
   t.eq(nil, saved)
   t.eq("my:kind:" .. from, links["naive:source"])
   session.has_older = false
-  naive._route("session.start", { session = session })
+  t.host.route("session.start", { session = session })
   t.eq({ from = from, to = to, kind = "my:kind" }, saved)
   t.eq(nil, links["naive:source"])
 end)
