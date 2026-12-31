@@ -167,7 +167,7 @@ t.it("reaches the sessions of a folded computer once the last other one leaves",
   app:feed("[s")
   t.eq(active, app:current().id)
   act(app, function()
-    naive.hosts._changed("studio", nil, "Disconnected")
+    t.host.hosts.changed("studio", nil, "Disconnected")
   end)
   app:feed("[s")
   assert(app:current().id ~= active)

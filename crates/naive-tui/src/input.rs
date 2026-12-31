@@ -33,7 +33,7 @@ pub struct Hits {
     pub(crate) overlays: Vec<OverlayHits>,
     pub panels: Vec<(PanelId, Rect)>,
     /// Text that dims with the view of a key.
-    pub(crate) captions: Vec<(String, Rect)>,
+    pub(crate) captions: Vec<(naive_client::PanelKey, Rect)>,
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
     pub enter: Vec<(PanelId, Command)>,

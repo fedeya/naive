@@ -79,7 +79,7 @@ The separate roles are ready for a daemon that serves local and remote clients. 
 
 Most of `init.lua` needs no changes. Registering something for the other side does nothing, and what would undo it is a harmless function.
 
-- A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.panel`, `naive.ui.highlight`, `naive.resources.register` and `naive.defaults.setup`.
+- A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.highlight`, `naive.statusline.setup`, `naive.resources.register` and `naive.defaults.setup`.
 - A client ignores `naive.backends.register`, `naive.backends.setup`, `naive.tools.register` and `naive.instructions.add`. It never runs schedules or [checkout sources and hooks](projects.md#where-new-sessions-run). It keeps the `describe` function of a schedule action, because `:schedules` shows it.
 - `naive.g`, `naive.o`, `naive.runtimepath.add` and `naive.pack.add` work on both. Changes to `naive.transcript` load on both too, and only a client uses them.
 
@@ -420,7 +420,7 @@ For plugins that run other actions, `naive.try_action(callback)` returns success
 
 Plugins can call `naive.restart()` from an action or process exit callback to [restart the workspace](server.md#update-and-restart), for example after changing configuration or installing a new build. Open terminals and long-running programs prevent it. `naive.keeps_agents` is true when running turns continue through a restart, as they do in the shared workspace. Read it from an action, since it is set after `init.lua` runs. A plugin can use it to decide whether to wait for agents before restarting or warn about them. `naive.executable` is the absolute path of the workspace executable at startup, or nil when unavailable. Use it for diagnostics or to locate a development checkout as the [update command](../runtime/lua/naive/update.lua) does.
 
-A command name can end in `!` to offer a separate action such as `:update!`. Passing `force = true` to `naive.restart({ force = true, data = "example" })` ends terminals and programs, losing unsaved edits. It also ends agent turns unless `naive.keeps_agents` is true. The optional `data` string travels in process arguments, so keep it short (at most 64 KiB) and free of secrets. Register `naive.on_restart(function(data) ... end)` to receive it in the new workspace after startup. Restarting discards suspended Lua tasks. Use the hook to start fresh work from the supplied data. The hook returns the previous handler, which you can call for data your plugin does not recognize. Plugins can use this for restoring views or continuing a workflow.
+A command name can end in `!` to offer a separate action such as `:update!`. Passing `force = true` to `naive.restart({ force = true, data = "example" })` ends terminals and programs, losing unsaved edits. It also ends agent turns unless `naive.keeps_agents` is true. The optional `data` string travels in process arguments, so keep it short (at most 64 KiB) and free of secrets. Subscribe to `naive.restarted:on(function(data) ... end)` to receive it in the new workspace after startup. Restarting discards suspended Lua tasks. Use the listener to start fresh work from the supplied data. Plugins can use this for restoring views or continuing a workflow.
 
 Call `naive.sessions.interrupt()` from an action such as a command or a custom stop button. Pass a session ID to stop a session in the background. It returns `true` when it requests interruption of the active turn and `false` when there is no active turn or the provider lacks interrupt support. Listen for `naive.sessions.events.finished` to learn the outcome.
 
@@ -906,7 +906,7 @@ naive.terminals.notification:on(function(event)
 end)
 ```
 
-The session helpers `naive.sessions.on_request(function(id, request_id) ... end)` and `naive.sessions.on_finish(function(id, outcome) ... end)` keep their positional arguments.
+Listen to `naive.sessions.events.request:on(function(event) ... end)` and `naive.sessions.events.finished:on(function(event) ... end)` for turn requests and completions.
 
 Plugins can share a stream by exporting it from a module. With `deferred = true`, each listener gets its own action. Listeners start in registration order as separate actions and can suspend or fail independently. Set `once = true` to handle only the first emission, even when several arrive before the callback starts.
 
@@ -1252,7 +1252,7 @@ naive.keymap.set("n", "<leader>b", function() launch(1) end, { desc = "Start the
 
 - The callback receives the session once its directory exists, or nil and why it was refused. Without a callback, Naive shows the reason. Make one call per action and start the next one from the callback.
 - `prepare = true` lets [naive.checkouts](projects.md#where-new-sessions-run) choose the directory, such as a new worktree. The callback runs before that. The prompt waits, and if preparing fails it returns to the session's draft.
-- Set `title` and `links` to recognize the session later in `naive.sessions.list()`. Listen with `naive.sessions.on_finish` to learn when its agent stops.
+- Set `title` and `links` to recognize the session later in `naive.sessions.list()`. Listen to `naive.sessions.events.finished` to learn when its agent stops.
 - A choice in `options` must be one that the backend has already listed. Call `naive.sessions.connect(name)` first if no session has used that backend yet.
 - Typing cancels a new session while its directory resolves, but not if you set `prompt`, `background` or a callback.
 - [Agent tools](agent-tools.md#create-a-child-from-a-tool) can only create children of their own session.
@@ -1362,31 +1362,13 @@ end, { desc = "Follow the builds channel" })
 - The module does not reconnect, compress messages or use the system's proxy. Connect again from `on_close`.
 - Call it from an action, like the sockets. In `init.lua`, wrap it in `naive.defer(0, callback)`.
 
-## Text panels available today
+## Panel focus and dimming
 
-Add a panel to [your startup configuration](guide.md#lua-keybindings) with `naive.ui.panel`. Each call registers a separate instance and returns its numeric ID.
-
-```lua
-local review = naive.ui.panel {
-  title = "Checklist",
-  text = "Review public API\nCheck migrations\nRun tests",
-}
-local release = naive.ui.panel {
-  title = "Checklist",
-  text = "Update changelog\nTag release",
-}
-assert(review ~= release)
-```
-
-At 98 columns or wider, the default layout stacks text panels to the right of the conversation in creation order. Each needs at least three rows. A narrower or shorter layout hides panels that no longer fit. Widening the terminal restores them with their scroll positions.
-
-Press `Ctrl-l` from the transcript to focus the first panel, then `Ctrl-j` or `Ctrl-k` to move between panels. Use `j` and `k` to scroll the focused panel and `G` to jump to the end. Clicking focuses a panel. The wheel scrolls the panel under the pointer.
+Press `Ctrl-l` from the transcript to focus the right panel, then `Ctrl-j` or `Ctrl-k` to move between panels. Use `j` and `k` to scroll the focused panel and `G` to jump to the end. Clicking focuses a panel. The wheel scrolls the panel under the pointer.
 
 The TUI uses the same panel rectangles for navigation and [focus dimming](guide.md#panel-focus). The prompt and current transcript keep their background together when either has focus. The TUI darkens every background of the other inactive panels after drawing their contents, so plugins can use their normal colors regardless of focus. It blends code, diffs and fills like `base` and `panel` toward the background of the `dim` highlight. Text colors, the header, the status line, images and [groups with `dim = false`](#colors-and-message-layout) such as the current session stay unchanged. In a terminal window, only the default background dims.
 
 The [registry](../crates/naive-client/src/panels.rs) allocates a `PanelId` for each instance, including Sessions, Transcript, and Prompt. An ID lasts for the instance's lifetime in this client. Titles may repeat. Removing a panel retires its ID, so a late focus command cannot select its replacement. IDs are local to the running client and stay out of SQLite.
-
-You can register a panel from `init.lua` or an action callback. The current text surface displays literal lines clipped to the available width.
 
 ## Initial primitives
 
@@ -2023,7 +2005,7 @@ When a command fails or loses its target, the stream discards the remaining mapp
 
 **Pre-release breaking changes.** The list widget, row builder, selection snapshot helper, mutable modal module and native transcript surface have been removed. Create a resource and a buffer with `naive.buffers.get_or_create`, publish items with stable IDs and mount them with `ui.document`. Use `naive.keymap.set` with `{ buffer = buf }` for local bindings and `naive.registers.get` for completed yanks. Use `ctx.reader:copy()` in Visual mode. It returns nil for stale or unavailable selections and leaves registers untouched. Replace native transcript mounts with `ui.windows` over the conversation resource. Existing sessions and saved reading positions remain readable.
 
-Replace command strings like `"transcript.follow"` with `"<Cmd>transcript.follow<CR>"` or functions. Use `{ default = true }` when removing a bundled binding. Only draft callbacks in Visual and operator-pending mode support `scope = "draft"`.
+Replace command strings like `"transcript.follow"` with `"<Cmd>transcript.follow<CR>"` or functions. Use `{ default = true }` when removing a bundled binding. The legacy `scope = "draft"` option has been removed; use standard `x` and `o` callbacks or `naive.registers.yank`.
 
 ```lua
 local opts = {buffer = tests}
@@ -2206,12 +2188,12 @@ The [tab plugin](../runtime/lua/naive/tabpages.lua) remembers tab order, names a
 To build a different switcher, store window keys in Lua and return the selected window from the layout. The [switcher test](../runtime/tests/tabs_spec.lua) uses `ui.stack`, a click handler and a custom layout. No selection command is required.
 
 - `naive.terminals.open { window = true }` starts a new process in its own window. The existing `tab = true` option is an alias.
-- `naive.windows.on_open(function(id, key, startup, target, direction) ... end)` receives a new independent group or the key of a group containing a resumed terminal, including a split in the workspace. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or its process exits. A hidden session can receive this event.
-- A custom layout can register `naive.windows.handles_split(function(key, candidate) return managed[key] ~= nil and (not candidate or managed[key] == managed[candidate]) end)` where `managed` maps group keys to their owning tree. With only a target key, true requests an independent group. When a hidden window already holds the requested PTY, the callback also receives its key as `candidate`. Return true to reveal that group through `on_open` and reuse its window. The open callback receives the target key and direction so the plugin can mount the new group alongside that target. Without a handler accepting the target, a new split fails before the process starts. The bundled layout adopts the key with `tree:adopt(key, target, direction)` and calls `tree:bind(key, ctx.windows[key])` before rendering. If the resource is already available, pass it as the fourth argument of `tree:adopt`. Both paths check terminal uniqueness and validate future replacements. Use `tree:activate(key)` for selection outside actions and `tree:forget(key, release_split)` after an external group closes. During composition `ctx.restore_group` can request focus on the next mount.
+- `naive.windows.open_group:add(function(event) ... end)` runs synchronously for a new independent group or a group containing a resumed terminal, including a split in the workspace. `event` carries `session`, `key`, `startup`, `target` and `direction`. `startup` is true only for a program returned by `naive.sessions.before_enter`. Newest listeners run first; set `event.cancelled = true` to claim the group before the bundled tab switcher adopts it. `naive.windows.close_group:add(function(event) ... end)` runs when a key is released or its process exits (`event.session`, `event.key`). A hidden session can receive this event.
+- A custom layout can register `naive.windows.before_split:add(function(event) if managed[event.key] and (not event.candidate or managed[event.key] == managed[event.candidate]) then event.handled = true end end)` where `managed` maps group keys to their owning tree. With only a target key, setting `event.handled = true` requests an independent group. When a hidden window already holds the requested PTY, `event.candidate` carries its key; setting `event.handled = true` reveals that group through `open_group` and reuses its window. Without a listener accepting the target, a new split fails before the process starts. The bundled layout adopts the key with `tree:adopt(key, target, direction)` and calls `tree:bind(key, ctx.windows[key])` before rendering. If the resource is already available, pass it as the fourth argument of `tree:adopt`. Both paths check terminal uniqueness and validate future replacements. Use `tree:activate(key)` for selection outside actions and `tree:forget(key, release_split)` after an external group closes. During composition `ctx.restore_group` can request focus on the next mount.
 - `naive.windows.on_reveal(function(win) ... end)` lets a layout show the group of a hidden window when an action focuses it. The bundled tab switcher selects the matching entry after the action succeeds.
-- `naive.terminals.on_toggle(function(id) ... end)` handles F12 from any tab. The bundled handler selects the previous tab. `naive.sessions.on_delete(function(id) ... end)` lets a plugin forget a session and optionally return an array of tree keys to release.
-- `naive.sessions.on_enter(function(session) ... end)` runs when entering a session. Inspect `id`, `parent`, `saved`, `turns`, `has_draft` and `backend`. Return true or nil to connect the agent, false to stay disconnected, or an argument array such as `{ "nvim", "." }` to launch a program when the checkout is ready. An empty array starts the shell.
-- Each of these registration functions returns the previous callback. Wrap it to retain the default behavior. The session ID is zero for Home.
+- `naive.terminals.toggle:add(function(event) ... end)` handles F12 from any tab (`event.session_id`). Newest listeners run first; set `event.cancelled = true` to replace the bundled tab toggle. `naive.sessions.before_delete:add(function(event) ... end)` lets a plugin forget `event.session_id` and append tree keys to `event.release`.
+- `naive.sessions.before_enter:add(function(event) ... end)` runs when entering a session. Inspect `id`, `parent`, `saved`, `turns`, `has_draft` and `backend`. Set `event.start` to `true` or `nil` to connect the agent, `false` to stay disconnected, or an argument array such as `{ "nvim", "." }` to launch a program when the checkout is ready. An empty array starts the shell.
+- All lifecycle hooks compose through `naive.hook` and return an unsubscribe function so plugins can extend or override behavior without silently replacing bundled tabs. The session ID is zero for Home.
 - From an action, `naive.windows.session()` returns the active session ID. `naive.sessions.edit()` connects the agent and focuses its prompt. Use `naive.after_action(callback)` to commit a Lua state change only if the calling action returns successfully. Callbacks run in registration order. Outside an action they run immediately.
 
 ### Session options
@@ -2736,7 +2718,7 @@ bar.add("right", "sessions", { index = 1 })
 - Renderers run on each frame. Return a span list, a list of variants from richest to shortest, or nil to hide the item. A second numeric return sets its priority for this frame. Higher priorities fit first, with ties in display order and a default of 50. The row measures spans and separators in cells. The path, notice and host reserve a short form and expand into unused space.
 - The render context extends the workspace snapshot with the actual row width, `scope`, `panel`, `terminal`, `notice` and the Git snapshot `repo` when enabled. The path follows the focused terminal or session. A core notice replaces it and hides secondary details. Click the terminal count to resume a terminal.
 
-**Migration.** Replace `ui.surface(ctx.surfaces.statusline)` with `bar.render(ctx)` in custom roots. Replace `ctx.surfaces.mode` with the `"mode"` component or draw your own label in `ui.text(function(width) ... end, { height = 1 })`. Only a failed workspace layout uses the emergency native error row.
+**Migration.** Replace `ui.surface(ctx.surfaces.statusline)` with `bar.render(ctx)` and `ui.surface(ctx.surfaces.header)` with `require("naive.components.header")(ctx)` in custom roots. Replace `ctx.surfaces.mode` with the `"mode"` component or draw your own label in `ui.text(function(width) ... end, { height = 1 })`. Only a failed workspace layout uses the emergency native error row.
 
 These reads work in layout, dynamic text and action callbacks. Use dynamic text to follow changes without waiting for a new layout.
 

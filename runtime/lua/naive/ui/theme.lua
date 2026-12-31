@@ -1,3 +1,4 @@
+return function(lent)
 local color = require("naive.ui.color")
 local schemes = require("naive.ui.schemes")
 local highlights = require("naive.ui.highlights")
@@ -100,7 +101,7 @@ function M.on_change(fn)
   return function() listeners[fn] = nil end
 end
 
-function M._attach(callback)
+function lent.attach_theme(callback)
   callback(resolved)
   publish = callback
 end
@@ -157,3 +158,4 @@ end
 
 naive.colorscheme("naive")
 return M
+end

@@ -1,3 +1,4 @@
+return function(lent)
 local M = {}
 local daemon, client = naive.role ~= "client", naive.role ~= "daemon"
 
@@ -98,6 +99,25 @@ local function forward_notices()
   end
 end
 
+local function ignored_hook()
+  return {
+    add = ignored,
+    has = function()
+      return false
+    end,
+    run = function(_, event)
+      return event
+    end,
+  }
+end
+
+local function ignored_stream()
+  return {
+    on = ignored,
+    emit = nothing,
+  }
+end
+
 local function without_client()
   naive.hosts = unavailable("naive.hosts")
   naive.keymap.set, naive.keymap.del, naive.keymap.hint = nothing, nothing, nothing
@@ -110,7 +130,7 @@ local function without_client()
   naive.markdown.on_change = ignored
 
   local ui = naive.ui
-  ui.root, ui.redraw, ui.float, ui.panel = nothing, nothing, ignored, nothing
+  ui.root, ui.redraw, ui.float = nothing, nothing, ignored
   ui.highlight = setmetatable({}, {
     __index = function()
       return nothing
@@ -124,22 +144,43 @@ local function without_client()
     end
     return input(spec)
   end
-  guard(ui, "naive.ui", { "select", "prompt", "picker", "command_line", "close", "is_open", "cursor", "set_cursor" })
+  guard(ui, "naive.ui", { "select", "command_line", "close", "is_open", "cursor", "set_cursor", "pane_bounds", "draft_cursor" })
 
-  naive.windows = unavailable("naive.windows", { handles_split = nothing, on_open = nothing, on_close = nothing, on_reveal = nothing })
+  naive.windows = unavailable("naive.windows", {
+    before_split = ignored_hook(),
+    open_group = ignored_hook(),
+    close_group = ignored_hook(),
+    opened = ignored_stream(),
+    closed = ignored_stream(),
+    on_reveal = nothing,
+  })
   naive.buffers = unavailable("naive.buffers")
   naive.display = unavailable("naive.display", { register = ignored, remove_context = nothing })
   naive.tabs = unavailable("naive.tabs")
   naive.panels = unavailable("naive.panels")
+  naive.locations = unavailable("naive.locations", {
+    jump = setmetatable({
+      add = ignored,
+      has = function()
+        return false
+      end,
+      run = function(_, event)
+        return event
+      end,
+    }, { __call = wrong("naive.locations.jump") }),
+  })
+  naive.statusline = unavailable("naive.statusline", {
+    setup = nothing,
+    register = nothing,
+    add = nothing,
+  })
   naive.clipboard = unavailable("naive.clipboard")
   naive.registers = unavailable("naive.registers")
   naive.resources = unavailable("naive.resources", {
     register = ignored,
-    _pack = naive.resources._pack,
-    _unpack = naive.resources._unpack,
   })
-  naive.terminals.on_toggle = nothing
-  guard(naive.terminals, "naive.terminals", { "open", "title", "current" })
+  naive.terminals.toggle = ignored_hook()
+  guard(naive.terminals, "naive.terminals", { "open", "close", "title", "text", "list", "current" })
   guard(naive.sessions, "naive.sessions", { "focus", "edit", "draft", "set_draft", "submit", "prefetch" })
   guard(naive.requests, "naive.requests", { "list", "approve", "decline" })
   naive.quit = wrong("naive.quit")
@@ -200,7 +241,7 @@ function M.install_backends()
   end
   backends.setup = nothing
   function backends.list(host)
-    if host then return naive.hosts._backends(host) end
+    if host then return lent.hosts.backends(host) end
     local names, seen = list(), {}
     for _, name in ipairs(names) do
       seen[name] = true
@@ -216,3 +257,4 @@ function M.install_backends()
 end
 
 return M
+end

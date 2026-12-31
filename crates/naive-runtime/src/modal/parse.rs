@@ -1,5 +1,5 @@
 //! Parse a prefix against the live binding tables. Readers never run here.
-use super::{Bindings, Scope};
+use super::Scope;
 use mlua::{Result, Table, Value};
 use naive_client::modal::{ModalAction, Mode, Op, Shape, Target};
 
@@ -47,43 +47,12 @@ fn partial(table: &Table, prefix: &str) -> Result<bool> {
 }
 
 pub(super) struct Parser<'a> {
-    pub bindings: Option<&'a Bindings>,
     pub scope: Scope,
     pub spec: &'a Table,
 }
 
 impl Parser<'_> {
-    fn mapped(&self, mode: Mode, prefix: &str, cmd: &mut ModalAction) -> Result<bool> {
-        let Some(bindings) = self.bindings else {
-            return Ok(false);
-        };
-        let maps = bindings.maps.borrow();
-        let Some(map) = maps.get(&(self.scope, mode == Mode::OperatorPending)) else {
-            return Ok(false);
-        };
-        if let Some(entry) = map.get(prefix) {
-            cmd.target = Target::Mapping(prefix.into());
-            if entry.get::<bool>("object")? {
-                if matches!(mode, Mode::Visual(_)) {
-                    cmd.action = Op::Select;
-                }
-            } else {
-                cmd.action = Op::Callback;
-            }
-            return Ok(true);
-        }
-        let matched = map.keys().any(|key| key.starts_with(prefix));
-        if matched {
-            cmd.action = Op::Pending(mode);
-        }
-        Ok(matched)
-    }
-
-    pub fn resolve(&self, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
-        self.parse(keys, mode, true)
-    }
-
-    pub fn parse(&self, mut keys: &str, mode: Mode, mappings: bool) -> Result<Option<ModalAction>> {
+    pub fn resolve(&self, mut keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
         let visual = matches!(mode, Mode::Visual(_));
         if keys.ends_with('\x1b') {
             return Ok(if keys.len() > 1 {
@@ -107,9 +76,6 @@ impl Parser<'_> {
         let Some(first) = keys.chars().next() else {
             return Ok(Some(cmd));
         };
-        if visual && mappings && self.mapped(mode, keys, &mut cmd)? {
-            return Ok(Some(cmd));
-        }
 
         let head = &keys[..first.len_utf8()];
         let operator = {
@@ -134,13 +100,9 @@ impl Parser<'_> {
             if cmd.count != 0 || second != 0 {
                 cmd.count = (cmd.count.max(1) * second.max(1)).min(MAX_COUNT);
             }
-            let mapped = mappings && self.mapped(Mode::OperatorPending, keys, &mut cmd)?;
             if keys.is_empty() {
                 cmd.pending_operator = Some(op);
                 cmd.action = Op::Pending(Mode::OperatorPending);
-                return Ok(Some(cmd));
-            }
-            if mapped {
                 return Ok(Some(cmd));
             }
             if keys == head {
@@ -224,7 +186,6 @@ mod tests {
     struct Fixture {
         _lua: Lua,
         spec: Table,
-        bindings: Bindings,
     }
 
     impl Fixture {
@@ -244,16 +205,11 @@ mod tests {
         "#,
                 )
                 .eval()?;
-            Ok(Self {
-                _lua: lua,
-                spec,
-                bindings: Bindings::default(),
-            })
+            Ok(Self { _lua: lua, spec })
         }
 
         fn parser(&self) -> Parser<'_> {
             Parser {
-                bindings: Some(&self.bindings),
                 scope: Scope::Draft,
                 spec: &self.spec,
             }

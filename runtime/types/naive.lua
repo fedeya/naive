@@ -32,7 +32,6 @@
 
 ---Use <prefix> at the start for a global shortcut. Normal-mode <leader> mappings are independent.
 ---@alias Naive.MapMode "n"|"i"|"t"|"v"|"x"|"o"
----@alias Naive.Scope "draft"
 
 ---@class Naive.MapOptions
 ---@field desc? string
@@ -41,7 +40,6 @@
 ---@field expr? boolean
 ---@field remap? boolean
 ---@field repeat_ms? integer
----@field scope? Naive.Scope Draft-only callbacks in x or o mode.
 ---@field target? "item"
 
 ---@class Naive.Keymap
@@ -239,16 +237,14 @@
 ---@field before_submit Naive.Hook<Naive.SubmitEvent>
 ---@field before_prepare Naive.Hook<Naive.PrepareEvent>
 ---@field before_backend_change Naive.Hook<Naive.BackendChange>
+---@field before_enter Naive.Hook<Naive.SessionEnterEvent>
+---@field before_delete Naive.Hook<Naive.SessionDeleteEvent>
 ---@field state fun(session: Naive.Session): Naive.Observable<Naive.SessionState>
 ---@field search fun(query: string, opts?: Naive.SearchOptions|Naive.SearchCallback, done?: Naive.SearchCallback): Naive.SearchPage?, string?
 ---@field relate_turns fun(relation: Naive.NewTurnRelation, done?: Naive.RelateCallback): Naive.TurnRelation?, string? Save a directed relation between two saved local turns.
 ---@field turn_relations fun(query: Naive.TurnRelationQuery, done?: Naive.TurnRelationsCallback): Naive.TurnRelation[]?, string? One page with the relations of the selected turns, oldest first.
----@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
----@field on_delete fun(callback: fun(id: integer): string[]?): function?
 ---@field edit fun()
 ---@field list fun(opts?: {writable?: boolean, link_prefix?: string, id?: Naive.SessionId, active?: boolean, uuid?: string}): Naive.Session[] In creation order.
----@field on_request fun(callback: fun(id: Naive.SessionId, request: string)): fun() When a new request arrives.
----@field on_finish fun(callback: fun(id: Naive.SessionId, outcome: Naive.Outcome)): fun() After an agent finishes a turn.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean, offsets?: table<integer,table>}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
 ---@field revisions fun(id: Naive.SessionId): integer, integer Current session and history revisions.
 ---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
@@ -375,7 +371,7 @@
 ---@field bell Naive.Topic<Naive.TerminalEvent>
 ---@field notification Naive.Topic<Naive.TerminalNotification>
 ---@field open_requested Naive.Topic<Naive.TerminalOpenEvent>
----@field on_toggle fun(callback: fun(id: integer)): function?
+---@field toggle Naive.Hook<Naive.TerminalToggleEvent>
 ---@field text fun(resource: Naive.TerminalResource, opts?: {lines?: integer}): string? Trimmed active screen, or nil without a live emulator. Read from an action or picker preview.
 ---@field close fun(resource: Naive.TerminalResource): boolean Request process shutdown from an action. False for an expired handle.
 ---@field title fun(resource: Naive.TerminalResource): string? Read the foreground title during text rendering.
@@ -636,6 +632,38 @@
 ---@field anchor_turn? integer
 ---@field selection_start? integer
 
+---@class Naive.SessionEnterEvent: Naive.SessionEntry
+---@field start? boolean|string[] Set false to stay idle, true/nil to connect, or an argv list to launch a program.
+---@field cancelled? boolean
+
+---@class Naive.SessionDeleteEvent
+---@field session_id Naive.SessionId
+---@field release string[] Window group keys to release.
+---@field cancelled? boolean
+
+---@class Naive.WindowSplitEvent
+---@field key string
+---@field candidate? string
+---@field handled boolean
+---@field cancelled? boolean
+
+---@class Naive.WindowOpenEvent
+---@field session integer
+---@field key string
+---@field startup boolean
+---@field target? string
+---@field direction? Naive.Split
+---@field cancelled? boolean
+
+---@class Naive.WindowCloseEvent
+---@field session integer
+---@field key string
+---@field cancelled? boolean
+
+---@class Naive.TerminalToggleEvent
+---@field session_id integer
+---@field cancelled? boolean
+
 ---@class Naive.SessionEntry
 ---@field id integer
 ---@field parent? integer
@@ -668,10 +696,10 @@
 ---@field on_reveal fun(callback: fun(win: Naive.Window)): function?
 ---@field visible fun(id: integer): boolean
 ---@field resource fun(key: string): Naive.WindowResource? Current resource of the single window mounted at this key.
----@field handles_split fun(callback: fun(key: string, candidate?: string): boolean): function? Accept a terminal split or identify a reusable window in the same tree.
+---@field before_split Naive.Hook<Naive.WindowSplitEvent> Accept a terminal split or identify a reusable window in the same tree.
 ---@field split_size fun(key: string): number?, string?
----@field on_open fun(callback: fun(session: integer, key: string, startup: boolean, target?: string, direction?: Naive.Split)): function?
----@field on_close fun(callback: fun(session: integer, key: string)): function?
+---@field open_group Naive.Hook<Naive.WindowOpenEvent>
+---@field close_group Naive.Hook<Naive.WindowCloseEvent>
 ---@field session fun(): integer Focused session ID, zero on Home.
 ---@field focus_group fun(key: string) Restore focus on the next composition if mounted.
 ---@field release_split fun(key: string) Forget the size of a workspace split.
@@ -881,7 +909,7 @@
 ---@field has fun(self: Naive.Hook<T>): boolean
 
 ---@class Naive.Hooks
----@field new fun(opts?: { name?: string }): Naive.Hook<any>
+---@field new fun(opts?: { name?: string, reverse?: boolean }): Naive.Hook<any>
 
 ---@class Naive.JumpHook: Naive.Hook<Naive.JumpEvent>
 ---@overload fun(loc: Naive.Location): boolean
@@ -1076,7 +1104,6 @@
 ---@field [integer] Naive.DraftOptions
 
 ---@class Naive.Host
----@field _route fun(name: string, event?: table) Internal host callback.
 ---@field role "daemon"|"client"|"combined" Which side of the workspace this Lua state is. A single process is both.
 ---@field on_daemon fun(fn: fun(): ...): ... Run now if this side has the sessions, agents and tools. Otherwise do nothing.
 ---@field on_client fun(fn: fun(): ...): ... Run now if this side has a screen and a keyboard. Otherwise do nothing.
@@ -1142,7 +1169,7 @@
 ---@field socket? string Workspace socket in a running daemon.
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field keeps_agents boolean Whether running turns continue through naive.restart. Set after init.lua.
----@field on_restart fun(callback: fun(data: string)): function? Handle data passed across a restart.
+---@field restarted Naive.Stream<string> Emits data passed across a restart.
 ---@field restart fun(opts?: {force?: boolean, data?: string}) Restart the workspace. Force ends active turns, programs and terminals.
 ---@field quit fun() Leave the workspace as with the normal quit key.
 ---@field notify fun(content: string|Naive.Node, opts?: Naive.NotificationOptions): Naive.Notification? Replaceable notification provider.

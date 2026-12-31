@@ -1,3 +1,4 @@
+return function(lent)
 local state = naive.state
 local M = {
   attached = state.atom(naive.role ~= "daemon"),
@@ -41,7 +42,7 @@ function naive.sessions.state(session)
   return item
 end
 
-function M._update(name, event)
+local function update(name, event)
   local s = event.session
   local item = sessions[key(s)]
   if name == "enter" then
@@ -65,7 +66,7 @@ local scope = naive.scope("session_state")
 local events = naive.sessions.events
 local function track(stream, name)
   scope:on(stream, function(event)
-    M._update(name, event)
+    update(name, event)
   end)
 end
 track(events.synced, "synced")
@@ -75,11 +76,11 @@ track(events.started, "start")
 track(events.finished, "finish")
 track(events.request, "request")
 scope:hook(naive.sessions.before_submit, function(event)
-  M._update("before_submit", event)
+  update("before_submit", event)
 end)
 
 local pending
-function M._present(id)
+local function present(id)
   if pending and pending.id == id then
     return
   end
@@ -98,4 +99,10 @@ function M._present(id)
   naive.defer(0, publish, true)
 end
 
+lent.workspace = {
+  update = update,
+  present = present,
+}
+
 return M
+end

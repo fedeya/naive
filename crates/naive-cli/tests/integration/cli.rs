@@ -2243,7 +2243,7 @@ with sqlite3.connect("data/naive.db") as db:
             end)
           end)
           naive.on_client(function()
-            naive.sessions.on_finish(function(_, outcome) naive.notify("client-" .. outcome) end)
+            naive.sessions.events.finished:on(function(event) naive.notify("client-" .. event.outcome) end)
           end)
         "#,
         );

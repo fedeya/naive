@@ -81,8 +81,6 @@ const DEFAULTS: &[(&str, Binding)] = &[
     ("<C-j>", Binding::Panel(Direction::Down)),
     ("<C-k>", Binding::Panel(Direction::Up)),
     ("<C-l>", Binding::Panel(Direction::Right)),
-    ("[s", Binding::Previous),
-    ("]s", Binding::Next),
     ("za", Binding::ToggleFold),
 ];
 

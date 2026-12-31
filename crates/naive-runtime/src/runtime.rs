@@ -263,13 +263,19 @@ impl Runtime {
     /// Load the bundled modules of one side. The rest of the API either ignores
     /// what the other side registers or says where the call belongs.
     pub fn load_as(lua: Lua, role: Role) -> mlua::Result<Self> {
-        Self::load_scoped(lua, role, false)
+        let lent = lua.create_table()?;
+        Self::load_scoped(lua, role, false, lent)
     }
-    pub(crate) fn load_scoped(lua: Lua, role: Role, remote: bool) -> mlua::Result<Self> {
+    pub(crate) fn load_scoped(
+        lua: Lua,
+        role: Role,
+        remote: bool,
+        lent: Table,
+    ) -> mlua::Result<Self> {
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         api.set("role", role.name())?;
-        api.set("remote_host", remote)?;
+        lent.set("remote_host", remote)?;
         let modal = crate::modal::install(&lua, &api)?;
         api.set(
             "executable",
@@ -347,22 +353,6 @@ impl Runtime {
             "cells",
             lua.create_function(|_, (value, available): (f64, u16)| {
                 Ok(crate::workspace::extent(value)?.resolve(available))
-            })?,
-        )?;
-        ui.set(
-            "panel",
-            lua.create_function(|lua, spec: Table| {
-                let title = spec.get::<String>("title")?;
-                if title.trim().is_empty() || title.chars().any(char::is_control) {
-                    return Err(mlua::Error::runtime(
-                        "Panel titles must be nonempty single lines",
-                    ));
-                }
-                let text = spec.get::<String>("text")?;
-                let mut panels = lua
-                    .app_data_mut::<Panels>()
-                    .ok_or_else(|| mlua::Error::runtime("Panel registration unavailable"))?;
-                Ok(panels.add_text(title, text).get())
             })?,
         )?;
         ui.set(
@@ -504,18 +494,21 @@ impl Runtime {
                     return Ok(None);
                 };
                 let entry = match key.as_deref() {
-                    Some(key) => state
-                        .panes
-                        .iter()
-                        .find(|entry| entry.key.as_deref() == Some(key)),
+                    Some(key) => {
+                        let target = naive_client::PanelKey::parse(key);
+                        state
+                            .panes
+                            .iter()
+                            .find(|entry| entry.key.as_ref() == Some(&target))
+                    }
                     None => state.panes.iter().find(|entry| entry.focused),
                 };
                 let Some(entry) = entry else {
                     return Ok(None);
                 };
                 let bounds = lua.create_table_with_capacity(0, 8)?;
-                if let Some(key) = entry.key.as_deref() {
-                    bounds.raw_set("key", key)?;
+                if let Some(key) = entry.key.as_ref() {
+                    bounds.raw_set("key", key.to_string())?;
                 }
                 bounds.raw_set("x", entry.bounds.x)?;
                 bounds.raw_set("y", entry.bounds.y)?;
@@ -546,7 +539,7 @@ impl Runtime {
                     return Ok(None);
                 };
                 let id = match key {
-                    Some(key) => panels.list_id(&key),
+                    Some(key) => panels.list_id(&naive_client::PanelKey::parse(&key)),
                     None => Some(panels.focused()),
                 };
                 let Some(panel) = id.and_then(|id| panels.get(id)) else {
@@ -556,7 +549,7 @@ impl Runtime {
                     return Ok(None);
                 };
                 let item = lua.create_table()?;
-                item.set("list", panel.key.as_deref())?;
+                item.set("list", panel.key.as_ref().map(ToString::to_string))?;
                 for (name, id) in [("id", &list.cursor), ("anchor", &list.anchor)] {
                     match id {
                         Some(ItemId::Integer(id)) => item.set(name, *id)?,
@@ -641,7 +634,6 @@ impl Runtime {
         for namespace in ["projects", "windows", "requests", "sessions"] {
             api.set(namespace, lua.create_table()?)?;
         }
-        let lent = lua.create_table()?;
         lent.set(
             "outside_render",
             lua.create_function(|lua, name: String| outside_render(lua, &name))?,
@@ -790,14 +782,13 @@ impl Runtime {
     }
 
     pub fn storage_ready(&self) -> mlua::Result<()> {
-        let api: Table = self.lua.globals().get("naive")?;
-        api.get::<Function>("_route")?.call("storage.ready")
+        self.hooks.get::<Function>("route")?.call("storage.ready")
     }
 
     pub fn workspace_start(&self, socket: &std::path::Path) -> mlua::Result<()> {
         let api: Table = self.lua.globals().get("naive")?;
         api.set("socket", socket.to_str())?;
-        api.get::<Function>("_route")?.call("workspace.start")
+        self.hooks.get::<Function>("route")?.call("workspace.start")
     }
     /// Agents run in another process, so `naive.restart` leaves them working.
     pub fn keep_agents(&self) -> mlua::Result<()> {
@@ -811,6 +802,16 @@ impl Runtime {
     ) -> mlua::Result<std::collections::BTreeMap<String, naive_backend::runtimepath::Replacement>>
     {
         naive_backend::runtimepath::replacements(&self.lua)
+    }
+
+    pub fn pack_resources(&self, app: &App) -> mlua::Result<Option<String>> {
+        let pack: Function = self.lent.get::<Table>("resources")?.get("pack")?;
+        lend(&self.lua, &self.lent, app, || pack.call(()))
+    }
+
+    pub fn unpack_resources(&self, data: String) -> mlua::Result<Option<String>> {
+        let unpack: Function = self.lent.get::<Table>("resources")?.get("unpack")?;
+        unpack.call(data)
     }
 
     pub fn restarted(&self, data: String) -> mlua::Result<()> {
@@ -868,8 +869,6 @@ impl Runtime {
         }
         let mut updated = map.clone();
         let mut added = HashMap::new();
-        let projects = self.picker("projects")?;
-        let new_session = self.picker("new_session")?;
         for edit in edits.sequence_values::<Table>() {
             let edit = edit?;
             let keys = edit.get::<String>(1)?;
@@ -892,16 +891,9 @@ impl Runtime {
                     Some(Binding::Expression(id))
                 }
                 Value::Function(callback) => {
-                    let binding = if callback == projects {
-                        Binding::Pick
-                    } else if callback == new_session {
-                        Binding::NewSession
-                    } else {
-                        let id = self.next_callback + added.len();
-                        added.insert(id, callback);
-                        Binding::Callback(id)
-                    };
-                    Some(binding)
+                    let id = self.next_callback + added.len();
+                    added.insert(id, callback);
+                    Some(Binding::Callback(id))
                 }
                 Value::String(_) if mode == "i" => {
                     updated
@@ -960,13 +952,9 @@ impl Runtime {
         }
         let hints = self.lua.create_table()?;
         for (binding, hint) in updated.hints() {
-            let function = match binding {
-                Binding::NewSession => &new_session,
-                Binding::Pick => &projects,
-                Binding::Callback(id) => &callbacks[&id],
-                _ => continue,
-            };
-            hints.set(function, hint)?;
+            if let Binding::Callback(id) = binding {
+                hints.set(&callbacks[&id], hint)?;
+            }
         }
         for (name, hint) in updated.command_hints() {
             hints.set(name, hint)?;
@@ -1177,8 +1165,7 @@ impl Runtime {
                 "terminal.notification"
             }
         };
-        let api: Table = self.lua.globals().get("naive")?;
-        api.get::<Function>("_route")?.call((name, table))
+        self.hooks.get::<Function>("route")?.call((name, table))
     }
 
     pub fn projection_changed(&mut self) {
@@ -1386,8 +1373,8 @@ impl Runtime {
             let emit = || -> mlua::Result<()> {
                 let event = self.lua.create_table()?;
                 event.set("backend", name.as_str())?;
-                let api: Table = self.lua.globals().get("naive")?;
-                api.get::<Function>("_route")?
+                self.hooks
+                    .get::<Function>("route")?
                     .call(("backend.options", event))
             };
             if let Err(error) = emit() {
@@ -1950,8 +1937,8 @@ impl Runtime {
             UiEvent::Selected(text) => {
                 let event = self.lua.create_table()?;
                 event.set("text", text)?;
-                let api: Table = self.lua.globals().get("naive")?;
-                api.get::<Function>("_route")?
+                self.hooks
+                    .get::<Function>("route")?
                     .call::<()>(("selection.finish", event))?;
                 Ok(Effect::None)
             }
@@ -2695,7 +2682,9 @@ impl Runtime {
             Effect::None
         };
         if let Some(cursor) = pending.get::<Option<Table>>("list_cursor")?
-            && let Some(panel) = app.panels.list_id(&cursor.get::<String>("list")?)
+            && let Some(panel) = app.panels.list_id(&naive_client::PanelKey::parse(
+                &cursor.get::<String>("list")?,
+            ))
             && app.panel_available(panel)
         {
             let target = crate::workspace::item_key(cursor.get("id")?)?;
@@ -2850,7 +2839,7 @@ fn direction(name: &str) -> mlua::Result<Direction> {
 }
 
 pub(crate) struct PaneBoundsEntry {
-    pub key: Option<String>,
+    pub key: Option<naive_client::PanelKey>,
     pub bounds: naive_ui::Bounds,
     pub focused: bool,
     pub margin_top: u8,

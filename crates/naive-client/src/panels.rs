@@ -27,9 +27,75 @@ pub enum InputBuffer {
     Draft(SessionId),
 }
 
+/// Typed panel key distinguishing global keys from window-scoped keys.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PanelKey {
+    window: Option<WindowId>,
+    local: String,
+}
+
+impl PanelKey {
+    pub fn global(local: impl Into<String>) -> Self {
+        Self {
+            window: None,
+            local: local.into(),
+        }
+    }
+
+    pub fn window(window: WindowId, local: impl Into<String>) -> Self {
+        Self {
+            window: Some(window),
+            local: local.into(),
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        if let Some((window, local)) = raw
+            .strip_prefix("@window:")
+            .and_then(|rest| rest.split_once(':'))
+            && let Ok(id) = window.parse::<u64>()
+        {
+            return Self {
+                window: Some(WindowId(id)),
+                local: local.into(),
+            };
+        }
+        Self::global(raw)
+    }
+
+    pub fn window_id(&self) -> Option<WindowId> {
+        self.window
+    }
+
+    pub fn local(&self) -> &str {
+        &self.local
+    }
+}
+
+impl From<&str> for PanelKey {
+    fn from(value: &str) -> Self {
+        Self::global(value)
+    }
+}
+
+impl From<String> for PanelKey {
+    fn from(value: String) -> Self {
+        Self::global(value)
+    }
+}
+
+impl std::fmt::Display for PanelKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.window {
+            Some(id) => write!(f, "@window:{}:{}", id.get(), self.local),
+            None => f.write_str(&self.local),
+        }
+    }
+}
+
 pub struct Panel {
     pub title: String,
-    pub key: Option<String>,
+    pub key: Option<PanelKey>,
     pub input: Option<InputBuffer>,
     pub view: Option<ViewState>,
     /// A plugin window may contain several independently focusable widgets.
@@ -43,15 +109,7 @@ pub struct Panel {
 
 impl Panel {
     pub fn local_key(&self) -> Option<&str> {
-        let key = self.key.as_deref()?;
-        if self.owner.is_some()
-            && let Some(local) = key
-                .strip_prefix("@window:")
-                .and_then(|key| key.split_once(':'))
-        {
-            return Some(local.1);
-        }
-        Some(key)
+        self.key.as_ref().map(PanelKey::local)
     }
 }
 
@@ -103,8 +161,6 @@ impl Registry {
 /// share the same registry, regardless of their title or renderer.
 pub struct Panels {
     registry: Registry,
-    header: PanelId,
-    statusline: PanelId,
     transcript: PanelId,
     current_view: Option<WindowId>,
     prompt: PanelId,
@@ -118,8 +174,6 @@ impl Default for Panels {
         let transcript = registry.insert("Transcript".into(), None);
         let prompt = registry.insert("Prompt".into(), None);
         Self {
-            header: registry.insert("Header".into(), None),
-            statusline: registry.insert("Status".into(), None),
             registry,
             transcript,
             current_view: None,
@@ -131,16 +185,8 @@ impl Default for Panels {
 }
 
 impl Panels {
-    pub fn header(&self) -> PanelId {
-        self.header
-    }
-
-    pub fn statusline(&self) -> PanelId {
-        self.statusline
-    }
-
     pub fn focusable(&self, id: PanelId) -> bool {
-        ![self.header, self.statusline].contains(&id) && self.get(id).is_some_and(|p| !p.passive)
+        self.get(id).is_some_and(|p| !p.passive)
     }
 
     pub fn transcript(&self) -> PanelId {
@@ -185,10 +231,9 @@ impl Panels {
     }
 
     /// The window that qualifies a key, or its panel that has the focus.
-    pub fn window_for_key(&self, key: &str) -> Option<PanelId> {
-        let window = key.strip_prefix("@window:")?.split_once(':')?.0;
-        let window = window.parse::<u64>().ok()?;
-        let (id, _) = self.iter().find(|(id, _)| id.get() == window)?;
+    pub fn window_for_key(&self, key: &PanelKey) -> Option<PanelId> {
+        let id = key.window_id()?;
+        self.registry.entries.contains_key(&id).then_some(())?;
         let focus = self.focused();
         Some(if self.owner(focus) == id { focus } else { id })
     }
@@ -241,29 +286,29 @@ impl Panels {
 
     fn view(
         &mut self,
-        key: &str,
+        key: PanelKey,
         title: String,
         matches: impl Fn(&Panel) -> bool,
     ) -> (PanelId, &mut Panel) {
         let existing = self
             .iter()
-            .find(|(_, p)| p.key.as_deref() == Some(key) && matches(p))
+            .find(|(_, p)| p.key.as_ref() == Some(&key) && matches(p))
             .map(|(id, _)| id);
         let id = existing.unwrap_or_else(|| self.register(String::new()));
         let panel = self.registry.entries.get_mut(&id).unwrap();
-        panel.key = Some(key.into());
+        panel.key = Some(key);
         panel.title = title;
         (id, panel)
     }
 
     pub fn text(
         &mut self,
-        key: &str,
+        key: impl Into<PanelKey>,
         title: String,
         text: Option<&str>,
         scrollable: bool,
     ) -> PanelId {
-        let (id, panel) = self.view(key, title, |p| p.lines.is_some());
+        let (id, panel) = self.view(key.into(), title, |p| p.lines.is_some());
         panel.passive = text.is_none();
         let lines = text.map(text_lines).unwrap_or_default();
         panel.offset = if scrollable {
@@ -276,17 +321,22 @@ impl Panels {
         id
     }
 
-    pub fn input(&mut self, key: &str, title: String, initial: String) -> PanelId {
-        let (id, panel) = self.view(key, title, |p| {
+    pub fn input(&mut self, key: impl Into<PanelKey>, title: String, initial: String) -> PanelId {
+        let (id, panel) = self.view(key.into(), title, |p| {
             matches!(p.input, Some(InputBuffer::Local(_)))
         });
         panel.input.get_or_insert(InputBuffer::Local(initial));
         id
     }
 
-    pub fn draft(&mut self, key: &str, title: String, session: SessionId) -> PanelId {
+    pub fn draft(
+        &mut self,
+        key: impl Into<PanelKey>,
+        title: String,
+        session: SessionId,
+    ) -> PanelId {
         let (id, panel) = self.view(
-            key,
+            key.into(),
             title,
             |p| matches!(p.input, Some(InputBuffer::Draft(bound)) if bound == session),
         );
@@ -307,24 +357,24 @@ impl Panels {
     }
 
     /// Let a primary document share the lifetime and focus identity of its window.
-    pub fn window_document(&mut self, id: WindowId, key: Option<&str>) {
+    pub fn window_document(&mut self, id: WindowId, key: Option<PanelKey>) {
         if let Some(p) = self.registry.entries.get_mut(&id)
             && p.view.is_some()
-            && p.key.as_deref() != key
+            && p.key != key
         {
-            p.list = key.map(|_| ListState::default());
-            p.key = key.map(String::from);
+            p.list = key.as_ref().map(|_| ListState::default());
+            p.key = key;
         }
     }
 
-    pub fn list_id(&self, key: &str) -> Option<PanelId> {
+    pub fn list_id(&self, key: &PanelKey) -> Option<PanelId> {
         self.iter()
-            .find(|(_, p)| p.list.is_some() && p.key.as_deref() == Some(key))
+            .find(|(_, p)| p.list.is_some() && p.key.as_ref() == Some(key))
             .map(|(id, _)| id)
     }
 
-    pub fn document_panel(&mut self, key: &str, title: String) -> PanelId {
-        let (id, panel) = self.view(key, title, |p| p.list.is_some());
+    pub fn document_panel(&mut self, key: impl Into<PanelKey>, title: String) -> PanelId {
+        let (id, panel) = self.view(key.into(), title, |p| p.list.is_some());
         panel.list.get_or_insert_default();
         id
     }
@@ -442,7 +492,7 @@ impl Panels {
     }
 
     pub(crate) fn retire(&mut self, id: PanelId) -> bool {
-        if [self.transcript, self.prompt, self.header, self.statusline].contains(&id) {
+        if [self.transcript, self.prompt].contains(&id) {
             return false;
         }
         let Some(panel) = self.registry.entries.remove(&id) else {

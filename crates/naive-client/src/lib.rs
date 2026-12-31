@@ -17,7 +17,7 @@ pub use float::{
 pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Key, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
 pub use net::{HttpHead, HttpResult, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec, UdpSpec};
-pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
+pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, PanelKey, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use terminals::{
     Foreground, LiveTerminal, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalScroll,

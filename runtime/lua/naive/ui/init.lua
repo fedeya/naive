@@ -2,7 +2,7 @@
 local ui = naive.ui
 ui.color = require("naive.ui.color")
 ui.parts = require("naive.ui.parts")
-ui.highlight = require("naive.ui.theme")
+ui.highlight = naive.ui.highlight
 ---@type Naive.Root
 local root
 
@@ -129,30 +129,8 @@ ui.completion = require("naive.ui.completion")
 ui.field = constructor("field")
 ui.image = constructor("image")
 
-local function default_view(win)
-  return win:view()
-end
-
 function ui.responsive(render)
   return { kind = "responsive", render = render }
-end
-
-function ui._prepare_window(win, ctx, scopes, scope)
-  local peers = scope and scopes[scope] or {}
-  if scope then scopes[scope] = peers end
-  win.context = ctx
-  naive.resources._prepare(win)
-  peers[#peers + 1] = win
-  return peers
-end
-
----@param render? Naive.WindowRenderer
----@param win Naive.WindowLeaf
----@param peers Naive.WindowLeaf[]
-function ui._render_window(render, win, peers)
-  local node = ui._track(false, render or default_view, win, peers)
-  assert(not win.view, "a split layout must include win:view()")
-  return node
 end
 
 ---@param item Naive.TranscriptItem

@@ -42,7 +42,6 @@ fn block(spec: Table) -> Result<MessageStyle> {
 pub(super) fn install(runtime: &super::Runtime) -> Result<()> {
     let lua = &runtime.lua;
     let api: Table = lua.globals().get("naive")?;
-    let highlights: Table = api.get::<Table>("ui")?.get("highlight")?;
     let transcript: Table = api.get("transcript")?;
     transcript
         .get::<mlua::Function>("_validate")?
@@ -81,5 +80,8 @@ pub(super) fn install(runtime: &super::Runtime) -> Result<()> {
         );
         Ok(())
     })?;
-    highlights.get::<mlua::Function>("_attach")?.call(publish)
+    runtime
+        .lent
+        .get::<mlua::Function>("attach_theme")?
+        .call(publish)
 }

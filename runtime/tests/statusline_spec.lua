@@ -162,8 +162,8 @@ end)
 t.it("ignores late Git output and counts only numeric unstaged changes", function()
   local segment = require("naive.components.status_git")
   local function git(cwd, host)
-    local value = naive.ui._track(true, segment, cwd, host)
-    naive.state._finish_demands()
+    local value = t.host.track(true, segment, cwd, host)
+    t.host.state.finish_demands()
     return value
   end
   local timers, calls, redraws = {}, {}, 0
@@ -295,11 +295,11 @@ t.it("releases mounted Git work on detach, narrow layouts and disable", function
   })
   local function draw(width)
     load = nil
-    naive.ui._track(true, render, {
+    t.host.track(true, render, {
       active = 1, session = session, sessions = { session }, terminals = {},
       width = width, height = 24,
     })
-    naive.state._finish_demands()
+    t.host.state.finish_demands()
     if load then load() end
   end
   draw(120)

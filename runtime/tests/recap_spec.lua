@@ -17,7 +17,7 @@ naive.agent.providers[""] = function(question)
 end
 
 local function focus(app, state)
-  naive._route("workspace.focus", { attached = state ~= nil, focused = state == true })
+  t.host.route("workspace.focus", { attached = state ~= nil, focused = state == true })
   app:feed("Z")
 end
 
@@ -144,7 +144,7 @@ end)
 
 t.it("cancels automatic work on backend change and named policy replacement", function(app)
   start(app)
-  naive._route("session.backend_changed", {session=app:current(), from="test"})
+  t.host.route("session.backend_changed", {session=app:current(), from="test"})
   app:feed("Z")
   assert(cancelled[timers[1]])
   turn(app, "Another")

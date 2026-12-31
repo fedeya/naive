@@ -5,7 +5,7 @@ use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserDa
 
 use naive_client::{
     AdvertisedTurn, AgentEvent, App, Change, Command, History, InputAction, Item, ItemId,
-    ItemStatus, LastResult, LayoutSlot, LiveTerminal, Msg, OptionSpec, Outcome, PanelId,
+    ItemStatus, LastResult, LayoutSlot, LiveTerminal, Msg, OptionSpec, Outcome, PanelId, PanelKey,
     ResourceId, RunId, Session, Setup, SplitSize, Status, Turn,
 };
 use naive_ui::{
@@ -141,7 +141,7 @@ enum TextSource {
 
 struct Source {
     text: Option<TextSource>,
-    dim_with: Option<String>,
+    dim_with: Option<PanelKey>,
     id: PanelId,
     bounds: Bounds,
     document: Option<Mount>,
@@ -293,6 +293,7 @@ impl Scene {
     fn rebuild(
         &mut self,
         lua: &Lua,
+        lent: &Table,
         app: &mut App,
         width: u16,
         height: u16,
@@ -343,7 +344,6 @@ impl Scene {
             .iter()
             .filter(|(id, p)| {
                 *id != app.panels.native_transcript()
-                    && *id != app.panels.statusline()
                     && p.key.is_none()
                     && p.view.is_none()
                     && (*id != app.panels.native_prompt() || app.current().is_some())
@@ -372,7 +372,7 @@ impl Scene {
             check_bounds(bounds)?;
             match leaf {
                 Leaf::Responsive(render, depth) => {
-                    let child = ui.get::<Function>("_track")?.call::<Table>((
+                    let child = lent.get::<Function>("track")?.call::<Table>((
                         false,
                         render,
                         bounds.width,
@@ -424,7 +424,7 @@ impl Scene {
                         (false, size) => SplitSize::Cells(size.resolve(available)),
                     };
                     let key = format!("@divider:{key}");
-                    if !seen.insert(key.clone()) {
+                    if !seen.insert(PanelKey::global(key.clone())) {
                         return Err(Error::runtime("Repeated divider key"));
                     }
                     let (id, [first, divider, second]) = app
@@ -450,7 +450,8 @@ impl Scene {
                     projection,
                     scope,
                 } => {
-                    ui.get::<Function>("_check_window")?.call::<()>(&resource)?;
+                    lent.get::<Function>("check_window")?
+                        .call::<()>(&resource)?;
                     let root = resource.borrow::<Resource>()?.id;
                     if reveal {
                         app.reveal_resource(&key, root).map_err(Error::runtime)?;
@@ -467,8 +468,8 @@ impl Scene {
                     win.set("focused", focused == id)?;
                     win.set("width", bounds.width)?;
                     win.set("height", bounds.height)?;
-                    let peers = ui
-                        .get::<Function>("_prepare_window")?
+                    let peers = lent
+                        .get::<Function>("prepare_window")?
                         .call::<Table>((&win, &ctx, &scopes, scope))?;
                     ready.push((
                         Leaf::Prepared {
@@ -502,8 +503,8 @@ impl Scene {
                     win,
                     peers,
                 } => {
-                    let node = ui
-                        .get::<Function>("_render_window")?
+                    let node = lent
+                        .get::<Function>("render_window")?
                         .call((render, win, peers))?;
                     let actual = app.panels.window(id).unwrap().resource;
                     if let ResourceId::Terminal(key) = actual
@@ -546,17 +547,20 @@ impl Scene {
                     (id, None)
                 }
                 Leaf::Document(key, title, node) => {
+                    let panel_key =
+                        owner.map_or_else(|| PanelKey::global(&key), |w| PanelKey::window(w, &key));
+                    let qualified = panel_key.to_string();
                     let id = if let Some(id) = owner
                         && node.get::<Option<u64>>("_window")? == Some(id.get())
                     {
-                        app.panels.window_document(id, Some(&key));
+                        app.panels.window_document(id, Some(panel_key));
                         id
                     } else {
-                        app.panels.document_panel(&key, title)
+                        app.panels.document_panel(panel_key, title)
                     };
                     document = Some(Mount {
                         node,
-                        key,
+                        key: qualified,
                         owner,
                         cell,
                         frame: lua.create_table()?,
@@ -603,7 +607,14 @@ impl Scene {
                         }
                     };
                     dims = dim_with;
-                    (app.panels.text(&key, title, plain.as_deref(), scroll), None)
+                    let panel_key = match owner {
+                        Some(w) => PanelKey::window(w, key),
+                        None => PanelKey::global(key),
+                    };
+                    (
+                        app.panels.text(panel_key, title, plain.as_deref(), scroll),
+                        None,
+                    )
                 }
                 Leaf::Input(mut spec) => {
                     spec.layout(bounds)?;
@@ -614,9 +625,14 @@ impl Scene {
                         {
                             return Err(Error::runtime("Only one draft view can be mounted"));
                         }
-                        app.panels.draft(&spec.key, spec.title, session)
+                        app.panels
+                            .draft(PanelKey::global(spec.key), spec.title, session)
                     } else {
-                        app.panels.input(&spec.key, spec.title, spec.initial)
+                        let panel_key = match owner {
+                            Some(w) => PanelKey::window(w, spec.key),
+                            None => PanelKey::global(spec.key),
+                        };
+                        app.panels.input(panel_key, spec.title, spec.initial)
                     };
                     input = Some(spec.view);
                     (id, Some(spec.actions))
@@ -703,8 +719,13 @@ impl Scene {
             .map(|pane| pane.id)
     }
 
-    fn sync_resources(&self, lua: &Lua, app: &App, session: Option<Table>) -> Result<()> {
-        let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
+    fn sync_resources(
+        &self,
+        lua: &Lua,
+        lent: &Table,
+        app: &App,
+        session: Option<Table>,
+    ) -> Result<()> {
         let live = lua.create_table()?;
         for (id, panel) in app.panels.iter() {
             if let Some(view) = &panel.view {
@@ -739,7 +760,7 @@ impl Scene {
             let retained = scope.create_function(|_, handle: AnyUserData| {
                 Ok(handle.borrow::<Resource>()?.retained(app))
             })?;
-            ui.get::<Function>("_finish_windows")?.call::<()>((
+            lent.get::<Function>("finish_windows")?.call::<()>((
                 live,
                 retained,
                 session,
@@ -926,7 +947,7 @@ impl Workspace for Runtime {
         self.scene.covered = Some(frame);
         self.scene.refresh();
         self.scene.retire();
-        if let Err(error) = self.scene.sync_resources(&self.lua, app, None) {
+        if let Err(error) = self.scene.sync_resources(&self.lua, &self.lent, app, None) {
             app.notify(format!("Lua · {error}"));
         }
     }
@@ -941,11 +962,11 @@ impl Workspace for Runtime {
         }
         self.scene.focus = focus;
         let emit = || -> Result<()> {
-            let api: Table = self.lua.globals().get("naive")?;
             let event = self.lua.create_table()?;
             event.set("attached", focus.is_some())?;
             event.set("focused", focus == Some(true))?;
-            api.get::<Function>("_route")?
+            self.lent
+                .get::<Function>("route")?
                 .call(("workspace.focus", event))
         };
         if let Err(error) = emit() {
@@ -1130,7 +1151,11 @@ impl Workspace for Runtime {
                 }
                 scene.data_dirty &= scene.size == size;
                 let mut layout = (scene.size != size)
-                    .then(|| rendering(lua, || scene.rebuild(lua, app, width, height, self.cell)))
+                    .then(|| {
+                        rendering(lua, || {
+                            scene.rebuild(lua, &self.lent, app, width, height, self.cell)
+                        })
+                    })
                     .transpose()?;
                 scene.prepare(lua, &self.lent, app)?;
                 rendering(lua, || scene.render(lua, app))?;
@@ -1152,8 +1177,9 @@ impl Workspace for Runtime {
                     scene.reader_dirty = None;
                     self.lent.set("staged_readers", staged)?;
                     let next = (|| -> Result<Table> {
-                        let ctx =
-                            rendering(lua, || scene.rebuild(lua, app, width, height, self.cell))?;
+                        let ctx = rendering(lua, || {
+                            scene.rebuild(lua, &self.lent, app, width, height, self.cell)
+                        })?;
                         scene.prepare(lua, &self.lent, app)?;
                         rendering(lua, || scene.render(lua, app))?;
                         Ok(ctx)
@@ -1163,7 +1189,7 @@ impl Workspace for Runtime {
                 }
                 if layout.is_some() || scene.sources.iter().any(|s| s.document.is_some()) {
                     if let Some(ctx) = layout {
-                        scene.sync_resources(lua, app, ctx.get("session")?)?
+                        scene.sync_resources(lua, &self.lent, app, ctx.get("session")?)?
                     } else {
                         for source in &scene.sources {
                             if let Some(doc) = &source.document {
@@ -1229,19 +1255,32 @@ impl Workspace for Runtime {
                         .panes
                         .push(pane(app.panels.native_prompt(), prompt, status - prompt));
                 }
-                scene
-                    .panes
-                    .push(pane(app.panels.statusline(), status, height - status));
+                let status_id = app.panels.text(
+                    PanelKey::global("@emergency:status"),
+                    "Status".into(),
+                    None,
+                    false,
+                );
+                scene.panes.push(pane(status_id, status, height - status));
                 let restore = app.focused_group().map(str::to_owned);
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
                 if let Some(key) = restore {
                     app.focus_group(key);
                 }
-                if let Err(cleanup) = scene.sync_resources(lua, app, None) {
+                if let Err(cleanup) = scene.sync_resources(lua, &self.lent, app, None) {
                     app.notify(format!("Lua · {error} (cleanup: {cleanup})"));
                 }
             }
             FrameState::sync(&self.lua, app, None);
+        }
+        if scene.sources.is_empty()
+            && let Some(status_pane) = scene.panes.last_mut().filter(|pane| {
+                app.panels
+                    .get(pane.id)
+                    .is_some_and(|panel| panel.local_key() == Some("@emergency:status"))
+            })
+        {
+            status_pane.text = Some(emergency_status_text(app));
         }
         let vim = scene.modal_input(app.panel());
         for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
@@ -2352,7 +2391,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     }
     ctx.set("sessions", sessions)?;
     let surfaces = lua.create_table()?;
-    surfaces.set("header", app.panels.header().get())?;
     if let Some(session) = active {
         ctx.set(
             "draft",
@@ -2416,7 +2454,7 @@ enum Leaf {
         text: Value,
         scroll: bool,
         context: Option<String>,
-        dim_with: Option<String>,
+        dim_with: Option<PanelKey>,
     },
     Input(Box<InputSpec>),
 }
@@ -2446,7 +2484,7 @@ fn separator_lines(
 fn layout_window(
     app: &App,
     node: Table,
-    seen: &mut HashSet<String>,
+    seen: &mut HashSet<PanelKey>,
     id: PanelId,
     area: Bounds,
     cursor: DraftCursor,
@@ -2472,12 +2510,12 @@ fn layout_window(
                 {
                     mounted = true;
                 }
-                Some(key)
+                Some(key.as_str())
             }
-            Leaf::Text { key, .. } => Some(key),
-            Leaf::Input(input) if input.draft.is_none() => Some(&mut input.key),
+            Leaf::Text { key, .. } => Some(key.as_str()),
+            Leaf::Input(input) if input.draft.is_none() => Some(input.key.as_str()),
             Leaf::Input(input) => {
-                if !seen.insert(input.key.clone()) {
+                if !seen.insert(PanelKey::global(input.key.clone())) {
                     return Err(Error::runtime("Duplicate draft key"));
                 }
                 None
@@ -2488,11 +2526,10 @@ fn layout_window(
                 ));
             }
         };
-        if let Some(key) = local {
-            *key = format!("@window:{}:{key}", id.get());
-            if !seen.insert(key.clone()) {
-                return Err(Error::runtime("Duplicate window widget key"));
-            }
+        if let Some(key) = local
+            && !seen.insert(PanelKey::window(id, key))
+        {
+            return Err(Error::runtime("Duplicate window widget key"));
         }
         rect.x += area.x;
         rect.y += area.y;
@@ -2567,7 +2604,12 @@ pub(crate) fn node_extent(node: &Table, key: &str) -> Result<Option<Extent>> {
     node.get::<Option<f64>>(key)?.map(extent).transpose()
 }
 
-fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node<Leaf>> {
+fn parse_node(
+    app: &App,
+    node: Table,
+    seen: &mut HashSet<PanelKey>,
+    depth: u8,
+) -> Result<Node<Leaf>> {
     if depth > 32 {
         return Err(Error::runtime("Workspace layout exceeds 32 levels"));
     }
@@ -2601,7 +2643,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                 None if kind == "text" => format!("@text:{}", seen.len()),
                 _ => return Err(Error::runtime("Expected a nonempty view key")),
             };
-            if !seen.insert(key.clone()) {
+            if !seen.insert(PanelKey::global(key.clone())) {
                 return Err(Error::runtime(format!("Duplicate view key: {key}")));
             }
             let title = node
@@ -2678,7 +2720,9 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                     text: node.get("text")?,
                     scroll: node.get("scroll")?,
                     context: node.get("context")?,
-                    dim_with: node.get("dim_with")?,
+                    dim_with: node
+                        .get::<Option<String>>("dim_with")?
+                        .map(|key| PanelKey::parse(&key)),
                 },
             })
         }
@@ -2689,6 +2733,25 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
         height: node_extent(&node, "height")?,
         view,
     })
+}
+
+fn emergency_status_text(app: &App) -> naive_ui::StyledText {
+    naive_ui::StyledText {
+        lines: vec![naive_ui::Line {
+            graphics: vec![],
+            spans: vec![Span {
+                text: app
+                    .notice()
+                    .unwrap_or_default()
+                    .replace(char::is_control, " "),
+                style: "text".into(),
+                ..Default::default()
+            }],
+            background: Some("panel".into()),
+        }],
+        clickable: vec![false],
+        ..Default::default()
+    }
 }
 
 fn turn_error(error: Error) -> naive_ui::StyledText {

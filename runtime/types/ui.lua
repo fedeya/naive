@@ -260,7 +260,7 @@
 ---@field focused_group? string Requested group for this frame, otherwise the focused window's group.
 ---@field selected table<string, Naive.WindowResource> Current resource by window key.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
----@field surfaces {header: integer, prompt?: integer}
+---@field surfaces {prompt?: integer}
 
 ---@class Naive.KeyContext
 ---@field visual boolean
@@ -542,10 +542,7 @@
 ---@field title? string
 
 ---@class Naive.UI
----@field _prepare_window fun(win: Naive.WindowLeaf, ctx: Naive.Context, scopes: table, scope?: table): Naive.WindowLeaf[]
----@field _render_window fun(render: Naive.WindowRenderer?, win: Naive.WindowLeaf, peers: Naive.WindowLeaf[]): Naive.Node
 ---@field selection Naive.Topic<Naive.SelectionEvent>
----@field _track fun(root: boolean, fn: function, ...): any
 ---@field demand fun(opts?: {equals?: function}): Naive.Observable<any>, fun(value: any)
 ---@field loader fun(load: fun(key: string|integer, value: any), limit?: integer): (fun(key: string|integer, value?: any)), (fun(key: string|integer): boolean)
 ---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
@@ -563,7 +560,6 @@
 ---@field window_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
 ---@field highlight Naive.Highlights
 ---@field color Naive.Color
----@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root, owner?: table))
 ---@field layout_owner? table
 ---@field overlay fun(spec: Naive.Children): Naive.Node Base and floating child in paint order.
