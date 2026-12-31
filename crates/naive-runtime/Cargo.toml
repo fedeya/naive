@@ -9,6 +9,7 @@ publish.workspace = true
 live-lua = []
 
 [dependencies]
+tokio.workspace = true
 ignore.workspace = true
 nucleo-matcher.workspace = true
 mlua = { workspace = true, features = ["serde"] }
@@ -23,4 +24,3 @@ unicode-width.workspace = true
 [dev-dependencies]
 naive-client = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
-tokio.workspace = true

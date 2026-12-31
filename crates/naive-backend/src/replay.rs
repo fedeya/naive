@@ -201,7 +201,7 @@ fn setup_delivers_boolean_flags_to_plugins_before_initialization() {
     )
     .exec()
     .unwrap();
-    let registry = crate::Registry::finish(&lua).unwrap();
+    let registry = crate::Registry::finish(&lua, true).unwrap();
     assert_eq!(
         registry.options["demo"].values,
         [("model".into(), "small".into())].into()

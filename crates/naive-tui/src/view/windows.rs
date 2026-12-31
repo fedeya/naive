@@ -105,9 +105,11 @@ impl Screen {
 
     fn event(&mut self, hits: &Hits, event: Event) {
         let cmd = input::command(&self.app, hits, &mut PendingKeys::default(), &event).unwrap();
-        assert_eq!(
-            self.runtime.update(&mut self.app, Msg::Command(cmd)).effect,
-            Effect::None
+        assert!(
+            self.runtime
+                .update(&mut self.app, Msg::Command(cmd))
+                .effects
+                .is_empty()
         );
     }
 
@@ -129,9 +131,11 @@ impl Screen {
                 Event::Key(KeyEvent::from(KeyCode::Char(token.chars().next().unwrap())))
             };
             if let Some(cmd) = input::command(&self.app, &hits, &mut pending, &event) {
-                assert_eq!(
-                    self.runtime.update(&mut self.app, Msg::Command(cmd)).effect,
-                    Effect::None
+                assert!(
+                    self.runtime
+                        .update(&mut self.app, Msg::Command(cmd))
+                        .effects
+                        .is_empty()
                 );
                 handled = true;
             }
@@ -148,10 +152,12 @@ impl Screen {
                 text: text.into(),
             }),
         );
-        let Effect::Agent(Action::Submit(submission)) = self
+        let [Effect::Agent(Action::Submit(submission))]: [Effect; 1] = self
             .runtime
             .update(&mut self.app, Msg::Command(Command::Submit))
-            .effect
+            .effects
+            .try_into()
+            .unwrap()
         else {
             panic!("expected one submit")
         };
@@ -737,7 +743,9 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
     let cmd = input::command(&screen.app, &hits, &mut PendingKeys::default(), &enter).unwrap();
     let update = screen.runtime.update(&mut screen.app, Msg::Command(cmd));
     assert!(update.redraw);
-    let Effect::Agent(Action::Submit(submission)) = update.effect else {
+    let [Effect::Agent(Action::Submit(submission))]: [Effect; 1] =
+        update.effects.try_into().unwrap()
+    else {
         panic!()
     };
     let run = submission.run;
@@ -980,7 +988,7 @@ async fn broken_layout_still_routes_the_interrupt_chord() {
     send(Event::Key(KeyCode::Char('x').into()));
     let command = tui.next_command(&mut app).await.unwrap();
     let update = runtime.update(&mut app, Msg::Command(command));
-    assert_eq!(update.effect, Effect::Agent(Action::Interrupt(run)));
+    assert_eq!(update.effects, [Effect::Agent(Action::Interrupt(run))]);
 }
 
 #[test]
@@ -1113,7 +1121,7 @@ fn footer_click_targets_the_displayed_turn_even_after_a_new_submission() {
     let update = screen
         .runtime
         .update(&mut screen.app, Msg::Command(click.clone()));
-    assert_eq!(update.effect, Effect::Agent(Action::Interrupt(run)));
+    assert_eq!(update.effects, [Effect::Agent(Action::Interrupt(run))]);
     screen.runtime.update(
         &mut screen.app,
         Msg::Agent(AgentEvent::turn(
@@ -1123,7 +1131,7 @@ fn footer_click_targets_the_displayed_turn_even_after_a_new_submission() {
     );
     screen.start("Second");
     let update = screen.runtime.update(&mut screen.app, Msg::Command(click));
-    assert_eq!(update.effect, Effect::None);
+    assert!(update.effects.is_empty());
 }
 
 #[test]
@@ -1445,10 +1453,12 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
             }
         };
         let cmd = input::command(&screen.app, &hits, &mut PendingKeys::default(), &event).unwrap();
-        let Effect::Agent(Action::Respond(reply)) = screen
+        let [Effect::Agent(Action::Respond(reply))]: [Effect; 1] = screen
             .runtime
             .update(&mut screen.app, Msg::Command(cmd))
-            .effect
+            .effects
+            .try_into()
+            .unwrap()
         else {
             panic!()
         };
@@ -2016,7 +2026,7 @@ fn custom_conversations_bind_projection_and_live_actions_to_each_split() {
     });
     let click = input::command(&screen.app, &hits, &mut PendingKeys::default(), &event).unwrap();
     let update = screen.runtime.update(&mut screen.app, Msg::Command(click));
-    assert_eq!(update.effect, Effect::Agent(Action::Interrupt(run)));
+    assert_eq!(update.effects, [Effect::Agent(Action::Interrupt(run))]);
 }
 
 #[test]
@@ -2239,7 +2249,7 @@ async fn slash_menu_completes_the_draft_before_running_a_command() {
         send(event);
         if let Some(cmd) = tui.next_command(app).now_or_never().unwrap() {
             let update = runtime.update(app, Msg::Command(cmd));
-            assert_eq!(update.effect, Effect::None);
+            assert!(update.effects.is_empty());
         }
         tui.draw(app, &mut runtime);
         !tui.hits.passive_views.is_empty()
@@ -2294,7 +2304,7 @@ async fn slash_menu_mouse_scroll_and_click_route_through_tui() {
             .unwrap()
             .expect("expected command from Tui::next_command");
         let update = runtime.update(app, Msg::Command(cmd));
-        assert_eq!(update.effect, Effect::None);
+        assert!(update.effects.is_empty());
         tui.draw(app, &mut runtime);
         tui.hits
             .passive_views
@@ -3420,7 +3430,10 @@ fn every_way_to_the_first_turn_asks_for_older_ones() {
             .runtime
             .update(&mut screen.app, Msg::Command(command));
         assert!(
-            matches!(update.effect, Effect::Agent(Action::LoadHistory { .. })),
+            matches!(
+                update.effects.as_slice(),
+                [Effect::Agent(Action::LoadHistory { .. })]
+            ),
             "{keys}"
         );
         page(&mut screen, None, 5);

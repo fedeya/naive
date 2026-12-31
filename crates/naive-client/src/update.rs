@@ -74,6 +74,7 @@ impl App {
             | Msg::Related(..)
             | Msg::Incomplete(_)
             | Msg::Backfilled(_)
+            | Msg::Worker(_)
             | Msg::Wake
             | Msg::Terminal(_) => Effect::None,
             Msg::Timer => Effect::Ui(UiEvent::Timer),

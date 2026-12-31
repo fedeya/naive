@@ -325,12 +325,19 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
         prefix(&tx);
         key(&tx, KeyCode::Char('c'));
         let cmd = next(&mut tui, &mut app).await.unwrap();
-        let effect = runtime.update(&mut app, Msg::Command(cmd)).effect;
+        let [effect]: [Effect; 1] = runtime
+            .update(&mut app, Msg::Command(cmd))
+            .effects
+            .try_into()
+            .unwrap();
         let effect = match effect {
             Effect::Open(serial, path) => {
-                runtime
+                let [resolved]: [Effect; 1] = runtime
                     .update(&mut app, Msg::Resolved(serial, Ok(path)))
-                    .effect
+                    .effects
+                    .try_into()
+                    .unwrap();
+                resolved
             }
             other => other,
         };

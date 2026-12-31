@@ -19,7 +19,7 @@ type Paths = Result<Vec<String>, String>;
 struct Search {
     query: String,
     limit: usize,
-    reply: mpsc::Sender<Paths>,
+    reply: tokio::sync::oneshot::Sender<Paths>,
 }
 
 struct FileIndex {
@@ -114,6 +114,9 @@ pub fn index(lua: &Lua, path: String) -> mlua::Result<Function> {
         .spawn(move || {
             let index = FileIndex::open(path, &worker_cancel);
             for request in receive {
+                if request.reply.is_closed() {
+                    continue;
+                }
                 let result = match &index {
                     Ok(index) => Ok(index.search(&request.query, request.limit)),
                     Err(err) => Err(err.clone()),
@@ -130,19 +133,44 @@ pub fn index(lua: &Lua, path: String) -> mlua::Result<Function> {
                 "Expected a positive file search limit",
             ));
         }
-        let (reply, result) = mpsc::channel();
-        send.send(Search {
-            query,
-            limit,
-            reply,
-        })
-        .map_err(|_| mlua::Error::runtime("File index closed"))?;
-        lua.create_function(move |_, ()| match result.try_recv() {
-            Ok(Ok(paths)) => Ok(Some(paths)),
-            Ok(Err(err)) => Err(mlua::Error::runtime(err)),
-            Err(mpsc::TryRecvError::Empty) => Ok(None),
-            Err(mpsc::TryRecvError::Disconnected) => Err(mlua::Error::runtime("File index closed")),
-        })
+        let (reply, result) = tokio::sync::oneshot::channel();
+        let mut request = Some((
+            send.clone(),
+            Search {
+                query,
+                limit,
+                reply,
+            },
+        ));
+        let mut result = Some(result);
+        lua.create_function_mut(
+            move |_, (cancel, wake): (bool, Option<mlua::AnyUserData>)| {
+                if cancel {
+                    result.take();
+                    return Ok((true, None));
+                }
+                let wake = wake.ok_or_else(|| mlua::Error::runtime("Missing file search waker"))?;
+                let wake = wake.borrow::<std::task::Waker>()?;
+                let mut cx = std::task::Context::from_waker(&wake);
+                let Some(rx) = &mut result else {
+                    return Ok((true, None));
+                };
+                match std::pin::Pin::new(rx).poll(&mut cx) {
+                    std::task::Poll::Pending => {
+                        if let Some((send, request)) = request.take() {
+                            send.send(request)
+                                .map_err(|_| mlua::Error::runtime("File index closed"))?;
+                        }
+                        Ok((false, None))
+                    }
+                    std::task::Poll::Ready(paths) => {
+                        result.take();
+                        let paths = paths.map_err(|_| mlua::Error::runtime("File index closed"))?;
+                        Ok((true, Some(paths.map_err(mlua::Error::runtime)?)))
+                    }
+                }
+            },
+        )
     })
 }
 

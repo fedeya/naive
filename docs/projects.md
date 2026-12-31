@@ -495,6 +495,24 @@ Both ways to continue retry the original checkout and send the queued prompt whe
 
 Use the optional [Worktrees plugin](#worktrees) to inspect disk usage or run a project’s cache cleaner. Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
 
+To replace the whole setup lifecycle, register a provider on the daemon. The last registration replaces the previous table. For example, this provider waits for a program or prompt and then uses the project directory.
+
+```lua
+naive.on_daemon(function()
+  naive.sessions.set_checkout({
+    created = function(id, terminal)
+      if terminal then naive.sessions.prepare(id) end
+    end,
+    on_submit = naive.sessions.prepare,
+    prepare = function(id, path)
+      naive.sessions.place(id, { cwd = path })
+    end,
+  })
+end)
+```
+
+The optional `created(id, terminal)` and `on_submit(id)` callbacks run for sessions that request setup, such as `naive.sessions.create({ cwd = path, prepare = true })`. The runtime reserves the session before calling the required `prepare(id, path)` with the project path. Finish by calling `naive.sessions.place` or `naive.sessions.fail`. A replacement owns the decision to run `before_prepare`. The bundled picker still uses the configured checkout source to decide whether to request setup.
+
 A custom checkout source can pause for a choice with `checkouts.approval(session, title, actions, review)`. Pass the session supplied to the source, the full text to review and a list of `{ id, label }` actions. Naive returns the chosen ID. Set `review` to `{ view = "my-tool", data = … }` with plain data. When the user opens the details, the client calls `checkouts.views["my-tool"](item, answer)`, which can show a dialog from `item.data` and call `answer(index)` with a one-based action index. A `review(answer)` function also works while Naive runs as a single process. Closing it without answering leaves the request available. A custom requests component can read `checkouts.pending(ctx.session)` and call its `open()` for details or `open(index)` to choose a visible action.
 
 `checkouts.worktree(command, opts)` supports any other program that creates a Git worktree for a branch. Naive then asks Git for the path.

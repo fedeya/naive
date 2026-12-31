@@ -63,7 +63,7 @@ impl Team {
 
     pub fn change(&mut self, run: RunId, change: Change) -> Effect {
         let event = AgentEvent::turn(run, change);
-        self.rt.update(&mut self.app, Msg::Agent(event)).effect
+        self.rt.update(&mut self.app, Msg::Agent(event)).single()
     }
 
     pub fn start(&mut self, run: RunId) {
@@ -100,7 +100,7 @@ impl Team {
     /// Delegate or create, and return the ID with the first prompt.
     pub fn spawn(&mut self, tool: &str, args: Value) -> (Value, Submission) {
         let reply = self.call(self.lead, tool, args).unwrap();
-        let effect = self.rt.update(&mut self.app, Msg::Wake).effect;
+        let effect = self.rt.update(&mut self.app, Msg::Wake).single();
         let Effect::Agent(Action::Submit(submit)) = effect else {
             panic!("{effect:?}")
         };
@@ -169,7 +169,7 @@ impl Team {
             ..Default::default()
         };
         let msg = Msg::Process(id, ProcessEvent::Exited(result));
-        (spec.argv, self.rt.update(&mut self.app, msg).effect)
+        (spec.argv, self.rt.update(&mut self.app, msg).single())
     }
 }
 
@@ -189,7 +189,7 @@ fn answer(team: &mut Team, reply: &Reply) -> Result<Value, String> {
             let next = team
                 .rt
                 .update(&mut team.app, Msg::Resolved(id, path))
-                .effect;
+                .single();
             if next != Effect::None {
                 effects.push(next);
             }
@@ -307,7 +307,7 @@ fn a_cancelled_import_attaches_nothing_else() {
             opened.push(path.clone());
             team.change(team.turn, Change::Finished(Outcome::Interrupted));
             let resolved = Msg::Resolved(id, Ok(path));
-            effects.push(team.rt.update(&mut team.app, resolved).effect);
+            effects.push(team.rt.update(&mut team.app, resolved).single());
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -324,7 +324,7 @@ fn an_isolated_task_waits_for_its_own_worktree() {
     );
     let args = json!({"task":"Fix it","isolation":"worktree"});
     let reply = team.call(team.lead, "delegate_task", args).unwrap();
-    let effect = team.rt.update(&mut team.app, Msg::Wake).effect;
+    let effect = team.rt.update(&mut team.app, Msg::Wake).single();
     assert!(!matches!(effect, Effect::Agent(_)), "{effect:?}");
     let reply = reply.try_recv().unwrap().unwrap();
     assert_eq!(
@@ -350,7 +350,7 @@ fn an_isolated_task_waits_for_its_own_worktree() {
     let effect = team
         .rt
         .update(&mut team.app, Msg::Resolved(id, Ok(path)))
-        .effect;
+        .single();
     let Effect::Agent(Action::Submit(task)) = effect else {
         panic!("{effect:?}")
     };
@@ -611,7 +611,7 @@ fn a_turn_that_ends_during_a_save_retries_it_once_if_it_fails() {
     let effect = team
         .rt
         .update(&mut team.app, Msg::Related(token, locked()))
-        .effect;
+        .single();
     let Effect::Relations(token, naive_client::RelationRequest::Save(again)) = effect else {
         panic!("{effect:?}")
     };
@@ -619,7 +619,7 @@ fn a_turn_that_ends_during_a_save_retries_it_once_if_it_fails() {
     let effect = team
         .rt
         .update(&mut team.app, Msg::Related(token, locked()))
-        .effect;
+        .single();
     assert_eq!(effect, Effect::None, "waits for another turn");
     assert_eq!(settle(&mut team.rt, &mut team.app), []);
     assert!(team.source(child).is_some());
@@ -851,4 +851,27 @@ fn delegated_message_waiting_on_sync_is_delivered_when_sync_ends() {
     let next = team.submitted();
     assert_eq!(next.run.session, id);
     assert!(next.text.ends_with("After sync"));
+}
+
+#[test]
+fn two_ready_tools_submit_both_children_in_one_update() {
+    let mut team = Team::new("");
+    let replies = ["One", "Two"].map(|task| {
+        team.call(team.lead, "delegate_task", json!({"task": task}))
+            .unwrap()
+    });
+    let update = team.rt.update(&mut team.app, Msg::Wake);
+    let [
+        Effect::Agent(Action::Submit(first)),
+        Effect::Agent(Action::Submit(second)),
+    ] = update.effects.as_slice()
+    else {
+        panic!("{:?}", update.effects);
+    };
+    assert!(first.text.contains("One"));
+    assert!(second.text.contains("Two"));
+    assert_ne!(first.run.session, second.run.session);
+    for reply in replies {
+        reply.try_recv().unwrap().unwrap();
+    }
 }

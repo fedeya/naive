@@ -3,6 +3,7 @@ local scope = naive.scope("defaults.commands", { clear = true })
 local function add(...) scope:defer(naive.commands.add(...)) end
 local function command(...) scope:defer(arguments.command(...)) end
 local pickers = require("naive.pickers")
+naive.sessions.set_pickers(pickers)
 local sessions = require("naive.sessions")
 local windows = require("naive.defaults.window_actions")
 

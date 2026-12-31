@@ -3,7 +3,8 @@
 ---@field outside_render fun(name: string)
 ---@field load fun(publish: function, key: string|integer, value: any)
 ---@field optional table<string, Naive.PluginSource>
----@field file_index fun(path: string): fun(query: string, limit: integer): fun(): string[]?
+---@field file_index fun(path: string): fun(query: string, limit: integer): function
+---@field worker fun(done: function): userdata, fun()
 ---@field pending fun(): Naive.Pending?
 ---@field hints table<Naive.Mapping, string>
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
@@ -256,21 +257,29 @@ naive.image = { cached = lent.image_cached }
 function lent.image_visibility(pending)
   if naive.image.on_missing then naive.image.on_missing(pending) end
 end
-local function decoded(poll)
+local function await_worker(poll)
   local guard <close> = setmetatable({}, { __close = function() poll(true) end })
   while true do
-    local done, image = poll()
-    if done then return image end
-    naive.sleep(10)
+    local ready, value = tasks.wait(function(done)
+      local wake, cancel = lent.worker(done)
+      local ok, finished, result = pcall(poll, false, wake)
+      if not ok or finished then
+        cancel()
+        if not ok then error(finished, 0) end
+        done(true, result)
+      end
+      return cancel
+    end)
+    if ready then return value end
   end
 end
 function naive.image.decode(source)
   outside("naive.image.decode")
-  return decoded(lent.decode_image(source))
+  return await_worker(lent.decode_image(source))
 end
 function naive.image.original(thumbnail)
   outside("naive.image.original")
-  return decoded(lent.original_image(thumbnail))
+  return await_worker(lent.original_image(thumbnail))
 end
 naive.image.resolution = lent.image_resolution
 
@@ -280,13 +289,7 @@ function naive.fs.index(path)
   local search = lent.file_index(path)
   return function(query, limit)
     outside("file search")
-    local poll = search(query, limit)
-    local paths = poll()
-    while not paths do
-      naive.sleep(10)
-      paths = poll()
-    end
-    return paths
+    return await_worker(search(query, limit))
   end
 end
 
@@ -734,6 +737,18 @@ function naive.sessions.interrupt(id)
 end
 
 local hooks = {}
+
+function naive.sessions.set_checkout(provider)
+  assert(type(provider.prepare) == "function", "expected a checkout prepare callback")
+  assert(provider.created == nil or type(provider.created) == "function", "expected a checkout created callback")
+  assert(provider.on_submit == nil or type(provider.on_submit) == "function", "expected a checkout submit callback")
+  hooks.checkout = provider
+end
+
+function naive.sessions.set_pickers(provider)
+  assert(type(provider.projects) == "function" and type(provider.new_session) == "function", "expected session pickers")
+  hooks.pickers = provider
+end
 
 naive.restarted = naive.stream.new({ name = "restarted" })
 function hooks.restart(data)

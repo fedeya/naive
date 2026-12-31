@@ -1,4 +1,4 @@
-//! Run Lua specs against the bundled configuration without a terminal or workers.
+//! Run Lua specs against the bundled configuration without a terminal.
 use super::*;
 use mlua::{Error, Result, UserData, UserDataMethods};
 use naive_client::{ItemId, ResourceId, TerminalPlacement, TerminalSpec};
@@ -11,25 +11,24 @@ struct TestApp {
 
 impl TestApp {
     fn dispatch(&mut self, command: Command) -> Result<Option<&'static str>> {
-        let effect = run(&mut self.runtime, &mut self.app, command);
+        self.update(Msg::Command(command))
+    }
+
+    fn update(&mut self, msg: Msg) -> Result<Option<&'static str>> {
+        let update = self.runtime.update(&mut self.app, msg);
         self.check_error()?;
-        self.apply(effect)
+        let mut outcome = None;
+        for effect in update.effects {
+            outcome = self.apply(effect)?.or(outcome);
+        }
+        Ok(outcome)
     }
 
     fn apply(&mut self, effect: Effect) -> Result<Option<&'static str>> {
         match effect {
-            Effect::Open(token, path) => {
-                let effect = self
-                    .runtime
-                    .update(&mut self.app, Msg::Resolved(token, Ok(path)))
-                    .effect;
-                self.check_error()?;
-                self.apply(effect)
-            }
+            Effect::Open(token, path) => self.update(Msg::Resolved(token, Ok(path))),
             Effect::Relations(token, _) => {
-                let reply = Msg::Related(token, Err("No local storage".into()));
-                let effect = self.runtime.update(&mut self.app, reply).effect;
-                self.apply(effect)
+                self.update(Msg::Related(token, Err("No local storage".into())))
             }
             Effect::None | Effect::Connect(..) => Ok(None),
             Effect::Terminal(
@@ -113,6 +112,13 @@ impl TestApp {
 
 impl UserData for TestApp {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("workers", |_, this, ()| {
+            while this.runtime.workers_pending() {
+                let msg = this.runtime.wait_worker();
+                this.update(msg)?;
+            }
+            Ok(())
+        });
         methods.add_method_mut("timers", |_, this, ()| {
             this.runtime.update(&mut this.app, Msg::Timer);
             this.check_error()

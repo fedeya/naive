@@ -1328,3 +1328,44 @@ fn client_lua_actions_record_workspace_edits_in_order() {
         ]
     );
 }
+
+#[test]
+fn plugins_can_replace_session_pickers_and_checkout_setup() {
+    let mut side = Side::new(
+        r#"
+        ran = {}
+        naive.sessions.set_pickers({
+            projects = function() ran[#ran+1] = "projects" end,
+            new_session = function() ran[#ran+1] = "new" end,
+        })
+        naive.sessions.set_checkout({
+            created = function(id, terminal) ran[#ran+1] = {id, terminal} end,
+            on_submit = naive.sessions.prepare,
+            prepare = function(id, path)
+                ran[#ran+1] = path
+                naive.sessions.place(id, {cwd = path .. "/sandbox"})
+            end,
+        })
+    "#,
+        Role::Combined,
+    );
+    run(&mut side.runtime, &mut side.app, Command::Pick);
+    run(&mut side.runtime, &mut side.app, Command::Insert);
+    let new = naive_client::NewSession {
+        prompt: Some("go".into()),
+        prepare: true,
+        ..Default::default()
+    };
+    let (token, _) = side.app.launch("/work".into(), new).unwrap();
+    let update = side
+        .runtime
+        .update(&mut side.app, Msg::Resolved(token, Ok("/work".into())));
+    side.check();
+    side.lua(r#"eq({"projects","new",{1,false},"/work"},ran)"#);
+    assert!(
+        update
+            .effects
+            .iter()
+            .any(|e| matches!(e,Effect::Open(_,path) if path == Path::new("/work/sandbox")))
+    );
+}

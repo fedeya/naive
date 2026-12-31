@@ -182,6 +182,7 @@ pub enum Effect {
 pub enum Msg {
     /// Drain work queued by a host callback.
     Wake,
+    Worker(u64),
     Command(Command),
     Searched(Uuid, Result<SearchPage, String>),
     /// The saved relation, or those that a query found.
