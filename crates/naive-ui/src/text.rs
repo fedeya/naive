@@ -820,7 +820,7 @@ impl Writer {
         source: usize,
         parts: impl IntoIterator<Item = (&'a str, TextStyle)>,
         background: Option<&'static str>,
-    ) {
+    ) -> &mut TextRow {
         let next = self
             .rows
             .last()
@@ -838,7 +838,7 @@ impl Writer {
                 _ => row.marks.push((row.text.len(), style)),
             }
         }
-        self.rows.push(row);
+        self.rows.push_mut(row)
     }
 
     /// The last row is a decoration, without text of the source.
