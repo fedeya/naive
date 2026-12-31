@@ -254,6 +254,95 @@ t.it("shows unpushed commits and context use while they fit", function()
   t.eq("", draw(node, 10))
 end)
 
+t.it("lists clickable PR numbers once per status and keeps open numbers when space runs out", function()
+  local git = mock_git()
+  git.setup({ left = { "prs" }, center = {}, right = {} })
+  local ctx = context()
+  local url = "https://github.com/demo/app/pull/"
+  ctx.session.links = {
+    [url .. "361"] = "open", [url .. "372"] = "open", [url .. "400"] = "merged",
+    [url .. "421"] = "merged", [url .. "422"] = "merged",
+  }
+  local opened = {}
+  local opener <close> = t.stub(require("naive.links"), {
+    open = function(link) table.insert(opened, link) end,
+  })
+  local node = git.render(ctx)
+  local text, spans = draw(node, 80)
+  t.eq(" #361, #372 open · #400, #421, #422 merged ", text)
+  for _, span in ipairs(spans) do if span.on_click then span.on_click() end end
+  t.eq({ url .. "361", url .. "372", url .. "400", url .. "421", url .. "422" }, opened)
+  t.eq(" #361, #372 open · 3 merged ", draw(node, 32))
+  t.eq(" #361, #372 open +3 ", draw(node, 21))
+  t.eq(" #361 open +4 ", draw(node, 15))
+end)
+
+t.it("colors PR numbers and collapsed groups by status", function()
+  local git = mock_git()
+  git.setup({ left = { "prs" }, center = {}, right = {} })
+  local ctx = context()
+  local url = "https://github.com/demo/app/pull/"
+  ctx.session.links = {}
+  for i, state in ipairs({ "open", "open", "linked", "merged", "merged", "closed", "closed" }) do
+    ctx.session.links[url .. i] = state
+  end
+  local node = git.render(ctx)
+  local function styles(width)
+    local _, spans = draw(node, width)
+    local result = {}
+    for _, span in ipairs(spans) do
+      if span.on_click then result[span.text] = span.style end
+    end
+    return result
+  end
+  t.eq({
+    ["#1"] = "statusline.pr.open", ["#2 open"] = "statusline.pr.open", ["#3 linked"] = "statusline.pr.linked",
+    ["#4"] = "statusline.pr.merged", ["#5 merged"] = "statusline.pr.merged", ["#6"] = "statusline.pr.closed", ["#7 closed"] = "statusline.pr.closed",
+  }, styles(80))
+  t.eq({
+    ["#1"] = "statusline.pr.open", ["#2 open"] = "statusline.pr.open", ["#3 linked"] = "statusline.pr.linked",
+    ["2 merged"] = "statusline.pr.merged", ["2 closed"] = "statusline.pr.closed",
+  }, styles(52))
+  t.eq({ ["#1 open"] = "statusline.pr.open", [" +6"] = "statusline.pr.more" }, styles(14))
+end)
+
+t.it("groups linked PRs by status and opens the chosen link at either width", function()
+  local git = mock_git()
+  git.setup({ left = { "prs" }, center = {}, right = {} })
+  local ctx = context()
+  local url = "https://github.com/demo/app/pull/"
+  local links = { [url .. "1"] = "open", [url .. "2"] = "open", [url .. "3"] = "unlinked" }
+  for i = 100, 349 do links[url .. i] = "merged" end
+  ctx.session.links = links
+  local conflicts <close> = t.stub(require("naive.github").conflicts, {
+    get = function(key) return key == url .. "2" end,
+  })
+  local opened, choices, format, choose
+  local opener <close> = t.stub(require("naive.links"), { open = function(link) opened = link end })
+  local picker <close> = t.stub(naive.ui, {
+    select = function(items, opts, done) choices, format, choose = items, opts.format_item, done end,
+  })
+  local node = git.render(ctx)
+  local text, spans = draw(node, 80)
+  t.eq(" #2 conflicts · #1 open · 250 merged ", text)
+  t.eq("statusline.pr.conflicts", spans[2].style)
+  spans[6].on_click()
+  t.eq(250, #choices)
+  choose(nil)
+  t.eq(nil, opened)
+  spans[6].on_click()
+  t.eq("#349 merged  demo/app", format(choices[250]))
+  choose(choices[250])
+  t.eq(url .. "349", opened)
+  local compact, small = draw(node, 10)
+  t.eq(" #2 +251 ", compact)
+  t.eq("statusline.pr.conflicts", small[2].style)
+  small[3].on_click()
+  t.eq(251, #choices)
+  choose(choices[1])
+  t.eq(url .. "1", opened)
+end)
+
 t.it("routes every visible action including each PR and Git statistic", function()
   local git = mock_git()
   local ctx = context()
@@ -271,7 +360,7 @@ t.it("routes every visible action including each PR and Git statistic", function
   end
   local _, spans = draw(git.render(ctx), 180)
   for _, span in ipairs(spans) do if span.on_click then span.on_click() end end
-  t.eq({ "diff", "diff", "diff", "diff", url .. "1", url .. "3", "projects", "requests", "terminals", "sessions", "sessions" }, opened)
+  t.eq({ "diff", "diff", "diff", "diff", url .. "3", url .. "1", "projects", "requests", "terminals", "sessions", "sessions" }, opened)
   ctx.session.status = "needs_input"
   local activity = git.components.activity(ctx)
   activity[1].on_click()

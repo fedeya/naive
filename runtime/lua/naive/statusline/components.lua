@@ -54,21 +54,95 @@ function M.git(ctx)
   return { full, { branch, ahead }, { branch } }
 end
 
+local pr_order = { conflicts = 1, open = 2, linked = 3, merged = 4, closed = 5 }
+
+local function pr_state(entry)
+  return entry.conflicting and "conflicts" or entry.state
+end
+
+local function pr_number(entry, label)
+  local state = pr_state(entry)
+  return link(label, pr_order[state] and "statusline.pr." .. state or "special", function()
+    require("naive.links").open(entry.url)
+  end)
+end
+
+local function pr_count(label, state, get_items)
+  return link(label, "statusline.pr." .. state, function()
+    local items = get_items()
+    local links = require("naive.links")
+    if #items == 1 then return links.open(items[1].url) end
+    local pattern = require("naive.github.api").pull_url
+    ui.select(items, {
+      preset = "dropdown", prompt = "Pull requests", action = "open",
+      format_item = function(entry)
+        return entry.label .. "  " .. entry.url:match(pattern)
+      end,
+    }, function(entry)
+      if entry then links.open(entry.url) end
+    end)
+  end)
+end
+
 function M.prs(ctx)
-  if not ctx.session then
-    return
-  end
-  local spans = {}
-  for _, entry in ipairs(github.pull_requests(ctx.session)) do
-    if #spans > 0 then
-      spans[#spans + 1] = ui.span(" · ", "muted")
+  if not ctx.session then return end
+  local entries = github.pull_requests(ctx.session)
+  if #entries == 0 then return end
+  if #entries == 1 then return { pr_number(entries[1], entries[1].label) } end
+  local groups, order = {}, {}
+  for _, entry in ipairs(entries) do
+    local state = pr_state(entry)
+    if not groups[state] then
+      groups[state] = {}
+      order[#order + 1] = state
     end
-    local style = entry.conflicting and "warning" or "special"
-    spans[#spans + 1] = link(entry.label, style, function()
-      require("naive.links").open(entry.url)
+    table.insert(groups[state], entry)
+  end
+  table.sort(order, function(a, b) return (pr_order[a] or 6) < (pr_order[b] or 6) end)
+
+  local first = groups[order[1]]
+  local function overflow(shown)
+    return pr_count(" +" .. (#entries - shown), "more", function()
+      local items = table.move(first, shown + 1, #first, 1, {})
+      for i = 2, #order do
+        local group = groups[order[i]]
+        table.move(group, 1, #group, #items + 1, items)
+      end
+      return items
     end)
   end
-  return spans
+
+  local variants = {}
+  local function add_groups(compact, limit)
+    local spans = {}
+    for index = 1, limit do
+      local state = order[index]
+      local group = groups[state]
+      if index > 1 then spans[#spans + 1] = ui.span(" · ", "muted") end
+      if compact and #group > 1 and (state == "merged" or state == "closed") then
+        spans[#spans + 1] = pr_count(#group .. " " .. state, state, function() return group end)
+      else
+        if ctx.width and #group * 2 > ctx.width then return end
+        for i, entry in ipairs(group) do
+          if i > 1 then spans[#spans + 1] = ui.span(", ", "muted") end
+          local label = i == #group and entry.label or "#" .. entry.number
+          spans[#spans + 1] = pr_number(entry, label)
+        end
+      end
+    end
+    if limit < #order then
+      spans[#spans + 1] = overflow(#first)
+    end
+    variants[#variants + 1] = spans
+  end
+  add_groups(false, #order)
+  if (groups.merged and #groups.merged > 1) or (groups.closed and #groups.closed > 1) then add_groups(true, #order) end
+  if #order > 1 and #first > 1 then add_groups(false, 1) end
+  local lead = pr_number(first[1], first[1].label)
+  local more = overflow(1)
+  variants[#variants + 1] = { lead, more }
+  variants[#variants + 1] = { pr_number(first[1], "#" .. first[1].number), more }
+  return variants
 end
 
 function M.notice(ctx)
