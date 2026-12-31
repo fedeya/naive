@@ -547,30 +547,32 @@ function M.show(images, index)
             restored = decoded
           end
         end
-        if not (ui.is_open(spec) and index == wanted) then break end
-        local anim
-        if preview.graphic and naive.image.frames then
-          local ok, decoded = pcall(naive.image.frames, animation_source(preview.graphic))
-          if ok and type(decoded) == "table" and type(decoded.frames) == "table" and #decoded.frames > 1 then
-            anim = decoded
+        if not ui.is_open(spec) then break end
+        if index == wanted then
+          local anim
+          if preview.graphic and naive.image.frames then
+            local ok, decoded = pcall(naive.image.frames, animation_source(preview.graphic))
+            if ok and type(decoded) == "table" and type(decoded.frames) == "table" and #decoded.frames > 1 then
+              anim = decoded
+            end
           end
-        end
-        if anim then
-          if ui.is_open(spec) and index == wanted then
-            animation, loaded_index = anim, wanted
-            playing, frame_index, started_ms, paused_elapsed = true, 1, now_ms(), 0
-            ui.redraw()
-          elseif anim.release then
-            anim:release()
-          end
-        else
-          if not cell then break end
-          local image = naive.image.original(restored or preview)
-          if ui.is_open(spec) then
-            original, loaded_index = image, wanted
-            ui.redraw()
-          elseif image then
-            image.graphic:release()
+          if anim then
+            if ui.is_open(spec) and index == wanted then
+              animation, loaded_index = anim, wanted
+              playing, frame_index, started_ms, paused_elapsed = true, 1, now_ms(), 0
+              ui.redraw()
+            elseif anim.release then
+              anim:release()
+            end
+          elseif ui.is_open(spec) and index == wanted then
+            if not cell then break end
+            local image = naive.image.original(restored or preview)
+            if ui.is_open(spec) and index == wanted then
+              original, loaded_index = image, wanted
+              ui.redraw()
+            elseif image then
+              image.graphic:release()
+            end
           end
         end
       end
