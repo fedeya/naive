@@ -15,7 +15,7 @@ use naive_core::{
     AgentEvent, Capabilities, ContextWindow, LastResult, OptionSpec, Origin, Session, SessionMeta,
     Settings, Setup, SharedHistoryTurn, Status, Workspace,
 };
-pub use naive_core::{SharedLiveTurn, Uuid};
+pub use naive_core::{ImageHeader, SharedLiveTurn, Uuid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -150,19 +150,6 @@ pub struct SessionSnapshot {
     pub queued_prompt: Option<String>,
     pub live: Option<Box<SharedLiveTurn>>,
     pub has_older: bool,
-}
-
-/// Same metadata as an agents image transfer. Immediately followed by png
-/// bytes then source bytes, outside the JSON frame.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ImageHeader {
-    pub key: String,
-    pub original: (u32, u32),
-    pub size: (u32, u32),
-    pub rgba: String,
-    pub dimensions: (u32, u32),
-    pub png: u32,
-    pub source: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

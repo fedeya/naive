@@ -5,7 +5,10 @@ use pool::Pool;
 use stream::Incoming;
 
 use super::*;
-use crate::{Frames, server};
+use crate::{
+    Frames,
+    terminal::{LocalTerminal, TerminalEvent},
+};
 use naive_client::{ResourceId, SessionId, TerminalPlacement, TerminalSpec, WorkspaceCommand};
 use naive_protocol::Terminal;
 use naive_runtime::config;
@@ -127,20 +130,17 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         .map_or(Command::NewSession, |s| Command::Focus(s.id));
     let (incoming, mut events) = mpsc::channel(64);
     let connection = stream::drive(stream, 0, &incoming, rx);
-    let (server_side, console) = tokio::io::duplex(65536);
-    let (mut connections, mut tui) =
-        server::Connections::open(server::Listener::Once(Some(server_side)), None)?;
-    tui.appearance = config.appearance;
-    let mut pool = Pool::new(client, &app);
-    for t in terminals {
-        pool.register(0, &mut app, &mut tui, t);
-    }
     let mut queued = VecDeque::new();
     let (mut processes, jobs) = crate::process::Processes::interactive();
+    let mut terminal = LocalTerminal::open(config.appearance, jobs)?;
+    let mut pool = Pool::new(client, &app);
+    for t in terminals {
+        pool.register(0, &mut app, terminal.tui_mut(), t);
+    }
+    let shutdown = crate::signals()?;
     let ui = async {
         let mut frames = Frames::default();
         let mut batch = Vec::new();
-
         let mut sockets = crate::net::Net::new();
         let mut restart = None;
         let mut msg = Msg::Command(first);
@@ -150,20 +150,13 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             if update.redraw {
                 frames.request(Instant::now(), immediate);
             }
-            for request in runtime.process_requests() {
-                processes.apply(
-                    request,
-                    tui.directory().unwrap_or(std::path::Path::new(".")),
-                );
-            }
-            for request in runtime.net_requests() {
-                sockets.apply(request);
-            }
-            if let Some(text) = runtime.take_clipboard()
-                && let Err(reason) = tui.copy(text)
-            {
-                app.notify(reason.into());
-            }
+            crate::apply_interactive_requests(
+                &mut app,
+                &mut runtime,
+                &mut processes,
+                &mut sockets,
+                &mut terminal,
+            );
             pool.sync(&mut app, &update.effect, Tui::terminal_colors(&runtime))?;
             match update.effect {
                 Effect::Search(token, _) if !capabilities.iter().any(|c| c == "search_turns") => {
@@ -193,7 +186,7 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 Effect::Restart { force: false, data } if processes.len() > 0 => {
                     restart = Some((Instant::now() + crate::PATIENCE, data))
                 }
-                effect => pool.effect(&mut app, &mut tui, effect, &mut queued)?,
+                effect => pool.effect(&mut app, terminal.tui_mut(), effect, &mut queued)?,
             }
             for message in runtime.drain_plugins() {
                 if let Some(client) = pool.get(message.host.as_deref()) {
@@ -204,7 +197,14 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 if let Some(target) = target {
                     pool.connect(name, target, incoming.clone());
                 } else if let Some(id) = pool.id(Some(&name)) {
-                    pool.detach(id, &mut app, &mut runtime, &mut tui, &mut queued, None)?;
+                    pool.detach(
+                        id,
+                        &mut app,
+                        &mut runtime,
+                        terminal.tui_mut(),
+                        &mut queued,
+                        None,
+                    )?;
                 }
             }
             msg = loop {
@@ -224,17 +224,14 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         frames.request(Instant::now(), true);
                     }
                 }
-                if tui.is_attached() {
-                    connections.finished(true, false);
-                }
                 if frames.take_due(Instant::now()) {
-                    tui.draw(&mut app, &mut runtime);
-                    pool.sync_terminals(&app, &mut tui)?;
+                    terminal.draw(&mut app, &mut runtime)?;
+                    pool.sync_terminals(&app, terminal.tui_mut())?;
                 }
                 let timer = runtime.next_timer().map(Instant::from_std);
+                let pause_input = terminal.tui().awaiting_terminal(&app);
                 tokio::select! {
                     _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |p| p.0)), if restart.is_some() => {}
-                    _ = connections.next() => {}
                     _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
                     _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                     (id, event) = processes.next() => break Msg::Process(id, event),
@@ -246,43 +243,55 @@ pub async fn attach<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         }
                         let result = match event {
                             Incoming::Lost(e) => Err(e),
-                            Incoming::Ready(welcome) => pool.mount(id, *welcome, &mut app, &mut runtime, &mut tui),
+                            Incoming::ImageCached => {
+                                runtime.projection_changed();
+                                Ok(Msg::Wake)
+                            }
+                            Incoming::Ready(welcome) => {
+                                pool.mount(id, *welcome, &mut app, &mut runtime, terminal.tui_mut())
+                            }
                             Incoming::Frame(event, bytes) => match *event {
                                 E::Bye(text) if id == 0 => return Ok(Some(Farewell::Bye(text))),
                                 E::Bye(text) => Err(other(text)),
                                 E::Window { .. } if remote || id != 0 => continue,
                                 E::Restart(..) if remote || id != 0 => Err(other("Remote workspace restarted")),
                                 E::Restart(path, data) => return Ok(Some(Farewell::Restart(path.0, data))),
-                                event => pool.event(id, &mut app, &mut runtime, &mut tui, event, bytes),
+                                event => pool.event(id, &mut app, &mut runtime, terminal.tui_mut(), event, bytes),
                             },
                         };
                         match result {
                             Ok(msg) => break msg,
                             Err(e) if id == 0 => return Err(e),
                             Err(e) => {
-                                pool.detach(id, &mut app, &mut runtime, &mut tui, &mut queued, Some(e.to_string()))?;
+                                pool.detach(
+                                    id,
+                                    &mut app,
+                                    &mut runtime,
+                                    terminal.tui_mut(),
+                                    &mut queued,
+                                    Some(e.to_string()),
+                                )?;
                                 break Msg::Timer;
                             }
                         }
                     },
-                    command = tui.next_command(&mut app), if !tui.awaiting_terminal(&app) => match command {
-                        Some(command) => break Msg::Command(command),
-                        None => frames.request(Instant::now(), true),
+                    event = terminal.next(&mut app, pause_input) => match event? {
+                        TerminalEvent::Command(command) => break Msg::Command(command),
+                        TerminalEvent::Redraw => frames.request(Instant::now(), true),
+                        TerminalEvent::Closed => return Ok(Some(Farewell::Bye(String::new()))),
                     }
                 }
             };
         }
     };
-    let shutdown = crate::signals()?;
-    crate::attach::attach(console, jobs, async {
-        tokio::select! {
-            biased;
-            result = ui => result,
-            result = shutdown => { result?; Ok(Some(Farewell::Bye(String::new()))) }
-            result = connection => { result?; Err(other("Naive stopped unexpectedly")) }
-        }
-    })
-    .await
+    let result = tokio::select! {
+        biased;
+        result = ui => result,
+        result = shutdown => { result?; Ok(Some(Farewell::Bye(String::new()))) }
+        result = connection => { result?; Err(other("Naive stopped unexpectedly")) }
+    };
+    terminal.close().await;
+    result
 }
 fn register(app: &mut App, tui: &mut Tui, t: Terminal, host: Option<String>) {
     app.register_terminal(

@@ -9,11 +9,15 @@ use std::io::{self, ErrorKind};
 
 pub const LIMIT: u32 = 64 << 20;
 
-fn checked_len(len: u32) -> io::Result<usize> {
+pub fn checked_len(len: u32) -> io::Result<usize> {
     if len > LIMIT {
         return Err(io::Error::new(ErrorKind::InvalidData, "oversized frame"));
     }
     Ok(len as usize)
+}
+
+pub fn decode_body<T: DeserializeOwned>(json: &[u8]) -> io::Result<T> {
+    serde_json::from_slice(json).map_err(io::Error::from)
 }
 
 pub fn encode(message: &impl Serialize) -> io::Result<Vec<u8>> {
@@ -33,7 +37,7 @@ pub fn decode<T: DeserializeOwned>(input: &mut &[u8]) -> io::Result<Option<T>> {
     let Some((json, rest)) = rest.split_at_checked(len) else {
         return Ok(None);
     };
-    let message = serde_json::from_slice(json)?;
+    let message = decode_body(json)?;
     *input = rest;
     Ok(Some(message))
 }

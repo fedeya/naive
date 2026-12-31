@@ -1,6 +1,6 @@
 #[cfg(unix)]
 pub mod client;
-mod services;
+pub(crate) mod services;
 mod terminal;
 pub mod wire;
 use crate::Agents;
@@ -83,6 +83,12 @@ impl Peer {
             return;
         }
         self.failed = self.out.send(event, data).is_err();
+    }
+    fn send_image(&mut self, event: &E, data: &[u8]) {
+        if self.failed {
+            return;
+        }
+        self.failed = self.out.image(event, data).is_err();
     }
     fn reply(&mut self, id: u64, answer: Answer) {
         let (result, data) = match answer {
@@ -181,6 +187,84 @@ pub struct Hub {
     runs: HashSet<RunId>,
     resets: HashSet<(u64, Uuid)>,
     pub restart: Option<(bool, Option<String>)>,
+}
+
+/// How long a new daemon waits for its first client before exiting when idle.
+#[cfg(unix)]
+const GRACE: tokio::time::Duration = tokio::time::Duration::from_secs(10);
+
+#[cfg(unix)]
+pub enum ServerEvent {
+    Peer(Box<Input>),
+    Output(u64, naive_pty::PtyEvent),
+    Accepted,
+}
+
+#[cfg(unix)]
+pub struct Server {
+    listener: Option<crate::daemon::Listener>,
+    grace: Option<tokio::time::Instant>,
+    tasks: tokio::task::JoinSet<()>,
+    last_id: u64,
+    pub hub: Hub,
+}
+
+#[cfg(unix)]
+impl Server {
+    pub fn open(lock: &crate::daemon::Lock) -> io::Result<Self> {
+        Ok(Self {
+            listener: Some(lock.listen()?),
+            grace: Some(tokio::time::Instant::now() + GRACE),
+            tasks: tokio::task::JoinSet::new(),
+            last_id: 0,
+            hub: Hub::new(),
+        })
+    }
+
+    pub async fn next_event(&mut self) -> ServerEvent {
+        let Some(listener) = &self.listener else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            Some(input) = self.hub.rx.recv() => ServerEvent::Peer(Box::new(input)),
+            Some((id, event)) = self.hub.output.recv() => ServerEvent::Output(id, event),
+            (stream, remote) = listener.accept() => {
+                while self.tasks.try_join_next().is_some() {}
+                self.last_id += 1;
+                let id = self.last_id;
+                let tx = self.hub.tx.clone();
+                self.tasks.spawn(async move {
+                    let _ = wire::serve(stream, id, tx, remote).await;
+                });
+                ServerEvent::Accepted
+            }
+            _ = tokio::time::sleep_until(self.grace.unwrap_or_else(tokio::time::Instant::now)), if self.grace.is_some() => {
+                ServerEvent::Accepted
+            }
+        }
+    }
+
+    pub fn finished(&mut self, idle: bool) -> bool {
+        let attached = self.hub.attached();
+        if attached
+            || self
+                .grace
+                .is_some_and(|until| until <= tokio::time::Instant::now())
+        {
+            self.grace = None;
+        }
+        !attached && self.grace.is_none() && idle
+    }
+
+    /// Notify connected peers, unlink sockets, and wait briefly for peer tasks to flush.
+    pub async fn close(mut self) {
+        self.hub.close();
+        self.listener = None;
+        let _ = tokio::time::timeout(tokio::time::Duration::from_secs(1), async {
+            while self.tasks.join_next().await.is_some() {}
+        })
+        .await;
+    }
 }
 impl Hub {
     pub fn new() -> Self {
@@ -434,11 +518,9 @@ impl Hub {
                 }
                 if let Some(turn) = s.active_turn()
                     && self.runs.insert(turn.id)
+                    && let Some(shared) = s.shared_turn(&app.default_backend)
                 {
-                    let event = E::TurnStarted(
-                        uuid,
-                        Box::new(s.shared_turn(&app.default_backend).unwrap()),
-                    );
+                    let event = E::TurnStarted(uuid, Box::new(shared));
                     for (&peer, p) in &mut self.peers {
                         if p.sessions.contains_key(&uuid)
                             && self
@@ -665,9 +747,9 @@ impl Hub {
                 }
             }
             Input::Frame(peer, frame, data) => {
-                if !self.peers.contains_key(&peer) {
+                let Some(remote) = self.peers.get(&peer).map(|p| p.remote) else {
                     return false;
-                }
+                };
                 let ClientFrame::Request { id, request } = frame else {
                     let ClientFrame::Plugin(message) = frame else {
                         unreachable!()
@@ -677,7 +759,6 @@ impl Hub {
                     }
                     return false;
                 };
-                let remote = self.peers[&peer].remote;
                 let control = if remote { None } else { control };
                 match request {
                     C::Stop { .. }
@@ -688,18 +769,19 @@ impl Hub {
                     | C::SyncHistory(_)
                         if remote =>
                     {
-                        self.peers.get_mut(&peer).unwrap().reply(
-                            id,
-                            Err("Local workspace control is unavailable remotely".into()),
-                        );
+                        if let Some(p) = self.peers.get_mut(&peer) {
+                            p.reply(
+                                id,
+                                Err("Local workspace control is unavailable remotely".into()),
+                            );
+                        }
                     }
                     C::Detach => {
                         let message = work
                             .map_or_else(String::new, |w| format!("Detached · {w} still running"));
-                        self.peers
-                            .get_mut(&peer)
-                            .unwrap()
-                            .send(&E::Bye(message), &[]);
+                        if let Some(p) = self.peers.get_mut(&peer) {
+                            p.send(&E::Bye(message), &[]);
+                        }
                         self.disconnect(peer, runtime);
                     }
                     C::ListProjects | C::ResolvePath(_) => {
@@ -710,10 +792,9 @@ impl Hub {
                         });
                     }
                     C::SearchTurns(_) | C::TurnRelations(_) if app.storage_failed() => {
-                        self.peers
-                            .get_mut(&peer)
-                            .unwrap()
-                            .reply(id, Err("Local history storage is unavailable".into()));
+                        if let Some(p) = self.peers.get_mut(&peer) {
+                            p.reply(id, Err("Local history storage is unavailable".into()));
+                        }
                     }
                     C::SearchTurns(query) => {
                         let token = Uuid::now_v7();
@@ -749,8 +830,12 @@ impl Hub {
                         if app.session_by_uuid(uuid).is_some() =>
                     {
                         let older = matches!(request, C::LoadOlder(_));
-                        let sid = app.session_by_uuid(uuid).unwrap();
-                        let p = self.peers.get_mut(&peer).unwrap();
+                        let Some(sid) = app.session_by_uuid(uuid) else {
+                            return false;
+                        };
+                        let Some(p) = self.peers.get_mut(&peer) else {
+                            return false;
+                        };
                         let count = p.sessions.entry(uuid).or_default();
                         let s = &app.sessions()[sid.index()];
                         let load = if matches!(request, C::SubscribeSession { follow: true, .. }) {
@@ -781,7 +866,9 @@ impl Hub {
                     | C::TerminalInput { .. }
                     | C::TerminalResize { .. } => {
                         let result = self.terminal(peer, request, data, control, app).await;
-                        self.peers.get_mut(&peer).unwrap().reply(id, result);
+                        if let Some(p) = self.peers.get_mut(&peer) {
+                            p.reply(id, result);
+                        }
                     }
                     _ => {
                         let edited = match &request {
@@ -847,11 +934,15 @@ impl Hub {
                 return ok();
             }
             C::UnsubscribeSession(uuid) => {
-                self.peers.get_mut(&peer).unwrap().sessions.remove(&uuid);
+                if let Some(p) = self.peers.get_mut(&peer) {
+                    p.sessions.remove(&uuid);
+                }
                 return ok();
             }
             C::CachedImages(keys) => {
-                services::cached(self.peers.get_mut(&peer).unwrap(), keys)?;
+                if let Some(p) = self.peers.get_mut(&peer) {
+                    services::cached(p, keys)?;
+                }
                 return ok();
             }
             C::Connect(name) => {

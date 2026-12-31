@@ -619,18 +619,7 @@ pub fn reuse_image(key: &str) -> bool {
     entry.original == (graphic.width, graphic.height) || source(key).is_some()
 }
 
-/// A cache transfer on the private agent connection. The PNG is already
-/// terminal-ready. Only scaled previews need a second, compressed source.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct ImageHeader {
-    key: String,
-    original: (u32, u32),
-    size: (u32, u32),
-    rgba: String,
-    dimensions: (u32, u32),
-    png: usize,
-    source: usize,
-}
+pub use naive_core::ImageHeader;
 
 pub struct ImageTransfer {
     pub header: ImageHeader,
@@ -649,8 +638,8 @@ pub fn export_image(key: &str) -> Option<ImageTransfer> {
             size: entry.size,
             rgba: entry.rgba.clone(),
             dimensions: (graphic.width, graphic.height),
-            png: graphic.png.len(),
-            source: source.as_ref().map_or(0, |bytes| bytes.len()),
+            png: u32::try_from(graphic.png.len()).ok()?,
+            source: u32::try_from(source.as_ref().map_or(0, |bytes| bytes.len())).ok()?,
         },
         png: graphic.png.clone(),
         source,
@@ -665,77 +654,79 @@ fn is_base64_alphabet(bytes: &[u8]) -> bool {
     })
 }
 
-impl ImageHeader {
-    fn validate(&self) -> std::io::Result<()> {
-        use std::io::ErrorKind::InvalidData;
-        let (w, h) = self.original;
-        if !(1..=MAX_SIDE).contains(&w)
-            || !(1..=MAX_SIDE).contains(&h)
-            || self.dimensions != scaled_size(w, h, GRAPHIC_SIZE)
-            || self.size != scaled_size(self.dimensions.0, self.dimensions.1, SAMPLE_SIZE)
-            || self.rgba.len() != ((self.size.0 * self.size.1 * 4) as usize).div_ceil(3) * 4
-            || self.png == 0
-            || self.png > CACHE_BYTES
-            || self.source > MAX_BYTES as usize
-        {
+fn validate_header(header: &ImageHeader) -> std::io::Result<()> {
+    use std::io::ErrorKind::InvalidData;
+    let (w, h) = header.original;
+    if !(1..=MAX_SIDE).contains(&w)
+        || !(1..=MAX_SIDE).contains(&h)
+        || header.dimensions != scaled_size(w, h, GRAPHIC_SIZE)
+        || header.size != scaled_size(header.dimensions.0, header.dimensions.1, SAMPLE_SIZE)
+        || header.rgba.len() != ((header.size.0 * header.size.1 * 4) as usize).div_ceil(3) * 4
+        || header.png == 0
+        || header.png as usize > CACHE_BYTES
+        || u64::from(header.source) > MAX_BYTES
+    {
+        return Err(InvalidData.into());
+    }
+    Ok(())
+}
+
+pub fn restore_image(header: ImageHeader, payload: &[u8]) -> std::io::Result<()> {
+    validate_header(&header)?;
+    let total = header
+        .png
+        .checked_add(header.source)
+        .ok_or(std::io::ErrorKind::InvalidData)?;
+    if payload.len() != total as usize {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let (png, source) = payload.split_at(header.png as usize);
+    install_image(header, png, source)
+}
+
+pub async fn receive_image(
+    header: ImageHeader,
+    input: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    validate_header(&header)?;
+    let mut png = vec![0; header.png as usize];
+    input.read_exact(&mut png).await?;
+    let mut source = vec![0; header.source as usize];
+    input.read_exact(&mut source).await?;
+    if png.len() + source.len() >= 256 << 10 {
+        tokio::task::spawn_blocking(move || install_image(header, &png, &source))
+            .await
+            .map_err(std::io::Error::other)?
+    } else {
+        install_image(header, &png, &source)
+    }
+}
+
+fn install_image(header: ImageHeader, png: &[u8], source: &[u8]) -> std::io::Result<()> {
+    use std::io::ErrorKind::InvalidData;
+    let png = std::str::from_utf8(png).map_err(|_| InvalidData)?;
+    if !is_base64_alphabet(png.as_bytes()) {
+        return Err(InvalidData.into());
+    }
+    if !source.is_empty() {
+        if blake3::hash(source).to_hex().as_str() != header.key {
             return Err(InvalidData.into());
         }
-        Ok(())
+        remember(&header.key, source);
     }
-
-    pub fn restore(self, payload: &[u8]) -> std::io::Result<()> {
-        self.validate()?;
-        if payload.len() != self.png + self.source {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
-        let (png, source) = payload.split_at(self.png);
-        self.install(png, source)
-    }
-
-    pub async fn receive(
-        self,
-        input: &mut (impl tokio::io::AsyncRead + Unpin),
-    ) -> std::io::Result<()> {
-        use tokio::io::AsyncReadExt;
-        self.validate()?;
-        let mut png = vec![0; self.png];
-        input.read_exact(&mut png).await?;
-        let mut source = vec![0; self.source];
-        input.read_exact(&mut source).await?;
-        if png.len() + source.len() >= 256 << 10 {
-            tokio::task::spawn_blocking(move || self.install(&png, &source))
-                .await
-                .map_err(std::io::Error::other)?
-        } else {
-            self.install(&png, &source)
-        }
-    }
-
-    fn install(self, png: &[u8], source: &[u8]) -> std::io::Result<()> {
-        use std::io::ErrorKind::InvalidData;
-        let png = std::str::from_utf8(png).map_err(|_| InvalidData)?;
-        if !is_base64_alphabet(png.as_bytes()) {
-            return Err(InvalidData.into());
-        }
-        if !source.is_empty() {
-            if blake3::hash(source).to_hex().as_str() != self.key {
-                return Err(InvalidData.into());
-            }
-            remember(&self.key, source);
-        }
-        cache_preview(Arc::new(Entry {
-            key: self.key,
-            original: self.original,
-            size: self.size,
-            rgba: self.rgba,
-            graphic: Some(Graphic {
-                width: self.dimensions.0,
-                height: self.dimensions.1,
-                png: png.into(),
-            }),
-        }));
-        Ok(())
-    }
+    cache_preview(Arc::new(Entry {
+        key: header.key,
+        original: header.original,
+        size: header.size,
+        rgba: header.rgba,
+        graphic: Some(Graphic {
+            width: header.dimensions.0,
+            height: header.dimensions.1,
+            png: png.into(),
+        }),
+    }));
+    Ok(())
 }
 
 fn scaled_size(w: u32, h: u32, (width, height): (u32, u32)) -> (u32, u32) {
@@ -1026,7 +1017,13 @@ mod tests {
             }
             evict(key);
             SOURCES.lock().unwrap().remove(key);
-            transfer.header.receive(&mut wire.as_slice()).await.unwrap();
+            receive_image(transfer.header.clone(), &mut wire.as_slice())
+                .await
+                .unwrap();
+            assert!(image_cached(key).0);
+            evict(key);
+            SOURCES.lock().unwrap().remove(key);
+            restore_image(transfer.header, &wire).unwrap();
             assert!(image_cached(key).0);
             evict(key);
             let scaled = width > GRAPHIC_SIZE.0;
@@ -1092,11 +1089,14 @@ mod tests {
         let image = encode(&DynamicImage::new_rgb8(11, 7)).unwrap();
         let entry = preview(&STANDARD.decode(&*image.png).unwrap()).unwrap();
         let header = || export_image(&entry.key).unwrap().header;
-        for len in [0, CACHE_BYTES + 1] {
+        for len in [0, CACHE_BYTES as u32 + 1] {
             let mut invalid = header();
             invalid.png = len;
             assert_eq!(
-                invalid.receive(&mut &[][..]).await.unwrap_err().kind(),
+                receive_image(invalid, &mut &[][..])
+                    .await
+                    .unwrap_err()
+                    .kind(),
                 InvalidData
             );
         }
@@ -1105,31 +1105,39 @@ mod tests {
         let mut payload = image.png.as_bytes().to_vec();
         payload.push(0);
         assert_eq!(
-            mismatched
-                .receive(&mut payload.as_slice())
+            receive_image(mismatched, &mut payload.as_slice())
                 .await
                 .unwrap_err()
                 .kind(),
             InvalidData
         );
         let mut oversized = header();
-        oversized.source = MAX_BYTES as usize + 1;
+        oversized.source = MAX_BYTES as u32 + 1;
         assert_eq!(
-            oversized.receive(&mut &[][..]).await.unwrap_err().kind(),
+            receive_image(oversized, &mut &[][..])
+                .await
+                .unwrap_err()
+                .kind(),
             InvalidData
         );
         assert_eq!(
-            header().receive(&mut &[][..]).await.unwrap_err().kind(),
+            receive_image(header(), &mut &[][..])
+                .await
+                .unwrap_err()
+                .kind(),
             UnexpectedEof
         );
         let mut unsafe_png = image.png.as_bytes().to_vec();
         unsafe_png[0] = 0x1b;
         assert_eq!(
-            header()
-                .receive(&mut unsafe_png.as_slice())
+            receive_image(header(), &mut unsafe_png.as_slice())
                 .await
                 .unwrap_err()
                 .kind(),
+            InvalidData
+        );
+        assert_eq!(
+            restore_image(header(), &[]).unwrap_err().kind(),
             InvalidData
         );
     }
