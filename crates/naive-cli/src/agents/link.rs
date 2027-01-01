@@ -140,19 +140,32 @@ async fn dial(path: &Path) -> io::Result<Option<UnixStream>> {
     }
 }
 
-async fn welcome(stream: &mut UnixStream) -> io::Result<u32> {
+async fn welcome(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> io::Result<u32> {
     match receive(stream).await? {
         Reply::Welcome(version) => Ok(version),
         _ => Err(io::Error::other("Missing agent greeting")),
     }
 }
 
+/// Legacy JSON greetings have a zero kind byte before the length. A compact
+/// Welcome(u32) is 13–22 bytes, so only a legacy prefix reads as length zero.
 async fn find(path: &Path) -> io::Result<Option<Found>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     let Some(mut stream) = dial(path).await? else {
         return Ok(None);
     };
-    let version = welcome(&mut stream).await?;
-    if !compatible(version) {
+    let mut prefix = [0; 4];
+    stream.read_exact(&mut prefix).await?;
+    let legacy = prefix == [0; 4];
+    if legacy {
+        prefix[3] = stream.read_u8().await?;
+    }
+    let version = welcome(&mut prefix.as_slice().chain(&mut stream)).await?;
+    if legacy || !compatible(version) {
+        if legacy {
+            stream.write_u8(0).await?;
+        }
         wire::send(&mut stream, &Request::Stop).await?;
         return Ok(None);
     }
@@ -1029,6 +1042,31 @@ mod tests {
         ));
     }
 
+    fn legacy_host(path: &Path) -> JoinHandle<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream
+                .write_all(b"\0\0\0\0\x0e{\"Welcome\":12}")
+                .await
+                .unwrap();
+            let mut reply = Vec::new();
+            stream.read_to_end(&mut reply).await.unwrap();
+            assert_eq!(reply, b"\0\0\0\0\x06\"Stop\"");
+        })
+    }
+
+    #[tokio::test]
+    async fn legacy_greeting_is_stopped_without_attaching() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("ws-12.agents");
+        let server = legacy_host(&path);
+        assert!(find(&path).await.unwrap().is_none());
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn incompatible_hosts_are_never_attached() {
         for version in [VERSION - 1, VERSION + 1] {
@@ -1166,6 +1204,7 @@ mod tests {
     async fn reconnecting_in_open_reconciles_mcp_grants_immediately() {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let prefix = dir.path().join("ws");
+        let legacy = legacy_host(&dir.path().join("ws-12.agents"));
         let path = dir.path().join("ws-1.agents");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let mut app = App::default();
@@ -1203,7 +1242,10 @@ mod tests {
         let (links, _, _) = Links::open(&registry, &prefix, dir.path(), &mut app)
             .await
             .unwrap();
+        assert!(!links.unavailable);
+        assert_eq!(links.links.len(), 1);
         links.close(false).await;
+        legacy.await.unwrap();
         server.await.unwrap();
     }
 }
