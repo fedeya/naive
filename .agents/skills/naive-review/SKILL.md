@@ -1,31 +1,29 @@
 ---
 name: naive-review
-description: Review Naive implementations before delivery or investigate a design concern, especially Lua plugin boundaries, shared Rust mechanics, and interaction regressions. Use for questions about underlying design even when tests pass.
+description: Judge whether a Naive design is worth maintaining and verify implementations before delivery. Use for design questions, API and architecture reviews, and review of local changes or PRs.
 ---
 
 # Review a Naive change
 
-Start with the requested behavior and the diff, including uncommitted edits. For a branch review, inspect the merge base with the target branch and scan recent upstream changes for overlapping work. Read the relevant callers and tests. Scale the review to the risk.
+Start from the outcome the user asked for. Honor explicit product choices. Separate them from mechanisms introduced by the implementation. A design question calls for analysis. During an implementation, fix in-scope problems and verify the revised result.
 
-## Evaluate the design
+For a branch review, compare against the target's merge base, include task-owned local edits and check recent upstream changes for overlap. Read the affected callers and tests. For a design question without a patch, inspect the existing behavior and label any proposed calls.
 
-When asked whether something is wrong “de fondo”, lead with the design judgment. Separate API quality from correctness. Compare the current design and a concrete alternative against the same criteria. Explain what the evidence supports, even when the best choice is to keep the design.
+## Decide what to maintain
 
-- Trace one interaction from user input through state, effects and rendering. Identify who owns each decision and how a third-party plugin could change it. Check the public API available in that Lua context.
-- Check how a real caller would compose the API. Could a custom input use completion without the bundled composer? Could a plugin replace the whole activity row, including its actions and spacing? Verify the Lua call against source or tests. Watch for flags, mandatory wrappers and privileged callbacks.
-- Compare the work in the host and in plugins. Look for callers guessing host state, duplicating checks or coordinating operations with timers. Check whether the owner can provide the information or operation directly. One real caller can justify a primitive. Keep speculative use cases out of the rationale.
-- Check for obsolete APIs and duplicate paths, including ones recently added on the base branch. Follow callers through bundled plugins, examples, documentation and tests. Keep persisted user data readable.
+For a new capability, a design question or a change to a shared contract, use the [evaluation framework](references/evaluation-framework.md). During implementation, make the comparison before committing to a mechanism and revisit it against the completed diff. For a local fix within a settled contract, establish the expected behavior and go straight to verification.
 
-## Try to break the change
+Review the public API first, then ownership and behavior. Read the applicable guides where the change crosses these boundaries.
 
-Reproduce the exact gesture or command. Pick a failure case the happy path misses. For example, try a multibyte selection followed by undo, change focus during an async reply, close a split with a pending action, or exercise a second caller of a shared primitive.
+- [Public API](references/public-api.md) for Lua callers, plugin replacement and lifecycle.
+- [Architecture](references/architecture.md) for shared state, Rust and Lua responsibilities, persistence and protocol changes.
 
-Ask which checks would still pass if the new handler returned immediately or an effect were dropped. Exercise a second input and verify the observable outcome. For regressions, run the new test against the old implementation when practical and check why it fails. Confirm the test actually ran.
+For a change that introduces a shared contract, lead the assessment with what it buys over the best existing path. Trace the first use and a change of context from the caller's side. Identify which assumptions about scope, timing or ownership must hold for both to work, and check them against the source. A list of local bugs leaves this decision open.
 
-Review new `unsafe` blocks, production `unwrap` and `expect` calls, and clones on frequently executed paths. Check the invariant or ownership requirement at each site. Verify that a closed view stops subscriptions and timers, stale callbacks cannot change its replacement, and repeated rendering reuses cached data.
+If a design issue would invalidate the implementation, address it before spending time on details. In a review, lead with that issue and say which checks you deferred. During implementation, resolve it within scope and continue through verification. Surface any product choice that genuinely requires the user.
 
-Inspect removed assertions, changed fixtures, silent fallbacks and preview-only paths. When a change also edits its own checks, compare with the base independently and explain any lost coverage. Check dynamic imports and product-specific Rust flags even when the policy check passes.
+## Verify the implementation
 
-Use the smallest relevant test first. Run Lua specs with `cargo test --locked -p naive-runtime lua_specs -- --nocapture`. Test mechanics in the owning Rust crate. For broad cross-crate changes run `cargo test --locked --workspace`. Use the headless preview for visible behavior. For tooling changes, exercise the tool on representative inputs.
+Use the [correctness review](references/correctness.md) for implementation reviews and before delivery. Check documentation against observable behavior, exercise the change, inspect the tests and review the code. Keep a design recommendation separate from what actually ran.
 
-During implementation, fix in-scope findings and rerun affected checks before delivery. For a review-only request, report findings with locations, impact and reproduction steps. State any meaningful gaps. Avoid unrelated rewrites.
+For a design or PR review, lead with the decision, the strongest evidence and the next action. Give file and symbol locations, impact and reproduction steps for actionable findings. State meaningful gaps. For routine delivery, include material tradeoffs and verification in the normal report. Skip empty sections and unrelated cleanup.
