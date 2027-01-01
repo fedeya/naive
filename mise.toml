@@ -27,3 +27,19 @@ run = "mbx nextest run --locked --workspace"
 
 [tasks.ci]
 run = [{task = "fmt"}, {task = "lint"}, {task = "test"}]
+
+[tasks.guidelines]
+description = "Find engineering guidelines for the selected files"
+usage = '''
+flag "--modified" help="Select local changes since HEAD, including untracked files"
+flag "--base <ref>" help="Include branch changes since the merge base with this ref"
+'''
+run = 'scripts/check-policy --guidelines ${usage_modified:+--modified} ${usage_base:+--base="$usage_base"}'
+
+[tasks.verify]
+description = "Check the selected files against engineering policy"
+usage = '''
+flag "--modified" help="Select local changes since HEAD, including untracked files"
+flag "--base <ref>" help="Include branch changes since the merge base with this ref"
+'''
+run = 'scripts/check-policy --verify ${usage_modified:+--modified} ${usage_base:+--base="$usage_base"}'
