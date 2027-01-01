@@ -319,14 +319,14 @@
 ---@class Naive.TabOptions
 ---@field scope? "root"|"focused" Defaults to the focused pane's nearest tab group. Root selects numbered session windows.
 
----@alias Naive.DisplayRule fun(request: Naive.PaneRequest): Naive.PanePlacement?
+---@alias Naive.DisplayRule fun(request: Naive.PaneRequest): Naive.PanePlacement|false|nil
 
 ---@class Naive.DisplayOptions
 ---@field scope? Naive.Lifetime Remove the rule when this scope closes or is replaced.
 ---@field desc? string Description shown in :events.
 
 ---@class Naive.Display
----@field register fun(rule: Naive.DisplayRule, opts?: Naive.DisplayOptions): fun() Newest rule runs first. Return nil to delegate. Call the returned function to unregister early.
+---@field register fun(rule: Naive.DisplayRule, opts?: Naive.DisplayOptions): fun() Newest rule runs first. Return nil to delegate, false to cancel opening, or a placement table. Call the returned function to unregister early.
 ---@field remove_context fun() Disable the default right-hand context group for PRs, Goals and local diffs.
 
 ---@class Naive.Tabs
@@ -587,6 +587,9 @@
 ---@field tab? boolean
 ---@field replace? integer ID of a visible window.
 ---@field reuse? boolean Reveal an existing view before attempting placement.
+---@field focus? boolean Set false to open without moving focus, switching root tabs or clearing zoom.
+---@field session? Naive.SessionId Target session layout. Defaults to the active session.
+---@field origin? string Who initiated opening the window, such as `"agent"`.
 ---@field state? table Initial state for a new window.
 
 ---@class Naive.ResourceProvider
@@ -599,6 +602,7 @@
 ---@class Naive.NamedResource
 ---@field uri string
 ---@field scope? "session"|"client"
+---@field session? Naive.SessionId Session owning the resource when scope is "session". Defaults to the active session.
 ---@field title? string
 ---@field render? fun(win: Naive.ResourceView): Naive.Node Omit to use the registered provider.
 ---@field setup? fun(resource: Naive.WindowResource)

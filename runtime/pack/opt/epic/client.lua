@@ -1,4 +1,5 @@
 local epic = require("naive.epic")
+local agent_panels = require("naive.agent_panels")
 local ui = require("naive.ui")
 local requests = require("naive.epic.requests")
 local compose = require("naive.epic.composer")
@@ -450,6 +451,10 @@ local resource = {
       naive.cancel_timer(poll)
     end
     refresh()
+    if not coordinator and not host then
+      local current = naive.sessions.list({ id = naive.windows.session() })[1]
+      host = current and current.host or nil
+    end
     read(update)
     if failed then
       return
@@ -745,6 +750,7 @@ function M.setup(opts)
     end
   end, { context = true, desc = "Group epic notes with other context" })
   naive.resources.register("epic", resource)
+  agent_panels.register("epic", { scheme = "epic" })
   naive.commands.add("epic", function(text)
     if not text or text == "" then
       local session = active()

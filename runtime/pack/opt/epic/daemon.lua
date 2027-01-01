@@ -1,4 +1,5 @@
 local epic = require("naive.epic")
+local agent_panels = require("naive.agent_panels")
 local conversation = require("naive.conversation")
 local github = require("naive.github")
 local link, known_link = epic.links.notes, epic.links.known
@@ -375,6 +376,7 @@ local function register()
       assert(ctx.links["naive:subagent"] ~= "spawn", "A delegated task cannot start an epic")
       local id = assert(begin(ctx.session, args.title, args.items))
       naive.sessions.set_link(ctx.session, known_link, (select(2, epic.changes("", assert(read(id))))))
+      agent_panels.present(ctx.session, "epic://" .. id, "epic")
       return {
         notes = read(id),
         instructions = guide(epic.coordinator, "coordinator", ctx.cwd) .. "\n\n" .. epic.staffing(),
@@ -500,6 +502,16 @@ function M.setup(opts)
     end
     return begin(session.id, args.title)
   end)
+  agent_panels.register("epic", {
+    scheme = "epic",
+    description = "Notes and tasks of this session's epic (opens automatically on start_epic).",
+    resolve = function(ctx, target)
+      assert(target == nil, "The epic panel takes no target")
+      local _, id = epic.find(naive.sessions.list(), ctx.session)
+      assert(id, "This session is not part of an epic")
+      return "epic://" .. id
+    end,
+  })
   naive.instructions.add("epic", instruct)
   local group = naive.scope("epic", { clear = true })
   group:on(naive.sessions.events.signal, usage, { desc = "Count reported tokens for each epic session" })

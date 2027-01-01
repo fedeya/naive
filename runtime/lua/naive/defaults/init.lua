@@ -16,6 +16,7 @@ require("naive.clipboard")
 require("naive.jumplist")
 require("naive.diff")
 require("naive.mermaid")
+require("naive.defaults.panel_tools")
 
 ---@param opts? Naive.Components
 function M.setup(opts)

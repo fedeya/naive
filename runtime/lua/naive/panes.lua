@@ -397,6 +397,27 @@ function Tree:close(key)
   ui.redraw()
 end
 
+local function reveal_background(tree, node)
+  local _, path = locate(tree.root, node.key)
+  if not path then
+    return selected(node)
+  end
+  local focused = windows.current()
+  local focused_key = focused and focused.group or nil
+  for i = #path, 1, -1 do
+    local step = path[i]
+    if
+      step.parent.kind == "tabs"
+      and step.parent ~= tree.root
+      and not (focused_key and locate(step.parent, focused_key))
+    then
+      activate(step.parent, step.index)
+    end
+  end
+  ui.redraw()
+  return selected(node)
+end
+
 local function insert(tree, target, child, opts, moving, external)
   local tab = opts.group ~= nil
   check_destination(tree, target, child, tab, moving and child)
@@ -406,7 +427,7 @@ local function insert(tree, target, child, opts, moving, external)
     pair = {
       kind = opts.overlay and "overlay" or "split",
       children = { target, child },
-      active = 2,
+      active = opts.focus == false and 1 or 2,
       direction = opts.split or "right",
       size = opts.size,
       sizing = opts.sizing,
@@ -421,13 +442,14 @@ local function insert(tree, target, child, opts, moving, external)
   if pair then
     local _, path = locate(tree.root, target.key)
     replace(tree, path, pair)
-    if opts.overlay and tree.zoomed == target.key then
+    if opts.overlay and tree.zoomed == target.key and opts.focus ~= false then
       pair.return_zoom, tree.zoomed = tree.zoomed, pair.key
     end
   else
     table.insert(target.children, child)
   end
   if moving then repair_zoom(tree) end
+  if opts.focus == false then return reveal_background(tree, child) end
   if external then return tree:activate(child.key) end
   return tree:focus(child.key)
 end
@@ -596,14 +618,19 @@ local function route(tree, resource, opts)
     resource = resource,
     uri = resource.uri,
     kind = resource.kind,
-    source = opts.source or windows.current(),
+    source = opts.source or (not opts.background and windows.current()) or nil,
     session = opts.session or windows.session(),
     split = opts.split,
     overlay = opts.overlay,
+    focus = opts.focus,
+    origin = opts.origin,
   }
   local placement = {}
   for _, rule in ipairs(tree.rules) do
     local result = rule.route(request)
+    if result == false then
+      return false, request.source
+    end
     if result then
       for k, v in pairs(result) do
         placement[k] = v
@@ -611,8 +638,15 @@ local function route(tree, resource, opts)
       break
     end
   end
+  local ruled_focus = placement.focus
   for k, v in pairs(opts) do
     placement[k] = v
+  end
+  if ruled_focus ~= nil then
+    placement.focus = ruled_focus
+  end
+  if opts.background then
+    placement.focus = false
   end
   if opts.target then
     placement.group, placement.overlay, placement.split = nil, opts.overlay, opts.split
@@ -624,14 +658,24 @@ local function route(tree, resource, opts)
   return placement, request.source
 end
 
+local function finish_existing(tree, node, focus)
+  if focus == false then
+    return reveal_background(tree, node)
+  end
+  return tree:focus(node.key)
+end
+
 function Tree:open(resource, opts)
   local placement, source = route(self, resource, opts or {})
+  if placement == false then
+    return nil
+  end
   if resource.kind == "terminal" and not placement.duplicate then
     local existing = find(self.root, function(n)
       return n.resource == resource
     end, {})
     if existing then
-      return self:focus(existing.key)
+      return finish_existing(self, existing, placement.focus)
     end
   end
   local name = placement.group
@@ -649,7 +693,15 @@ function Tree:open(resource, opts)
       return n.resource == resource
     end, {})
     if hit then
-      return self:focus(hit.key)
+      return finish_existing(self, hit, placement.focus)
+    end
+  end
+  if placement.reuse and not explicit and not placement.duplicate then
+    local existing = find(self.root, function(n)
+      return n.resource == resource and (not placement.primary or n.primary == placement.primary)
+    end, {})
+    if existing then
+      return finish_existing(self, existing, placement.focus)
     end
   end
   local leaf = prepare(self, {
@@ -674,11 +726,16 @@ function Tree:open(resource, opts)
   if not self.root then
     track(self, child)
     self.root = child
+    if placement.focus == false then
+      ui.redraw()
+      return leaf
+    end
     return self:focus(leaf.key)
   end
   local target = (opts and opts.target)
     or (group and group.children[group.active].key)
     or placement.target
+    or (opts and opts.fallback and self:get(opts.fallback) and opts.fallback)
     or (source and self:get(source.group) and source.group)
     or current(self).key
   placement.split = placement.split or placement.direction

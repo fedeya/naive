@@ -1499,7 +1499,18 @@ The numbered bar shows root windows. The unnumbered bar belongs to its pane. Cli
 
 `:totab` moves a live split or overlay to its enclosing tab group. `:toright`, `:tobelow` and `:tofloat` move it beside or over its sibling. From a tab they use the previous tab as the destination. For example, select PR #141, then PR #155, and run `:toright` to compare them. Lua can call `naive.windows.move("right")`, `"down"`, `"float"` or `"tab"`. Moving keeps the reader, folds and selection.
 
-`naive.display.register(rule, opts)` runs rules newest first in every bundled tree. The first placement wins. Return nil to try the next rule. Pass `{ context = true }` to register a fallback after ordinary rules. Context fallbacks run in registration order. PRs and local diffs use this group, and the optional epic plugin adds its own rule when enabled. Call `naive.display.remove_context()` to disable all context fallbacks, including those added later.
+`naive.display.register(rule, opts)` runs rules newest first in every bundled tree. The first placement wins. Return nil to try the next rule, or return `false` to cancel opening the window. Pass `{ context = true }` to register a fallback after ordinary rules. Context fallbacks run in registration order. PRs and local diffs use this group, and the optional epic plugin adds its own rule when enabled. Call `naive.display.remove_context()` to disable all context fallbacks, including those added later.
+
+The request carries `resource`, `uri`, `kind`, `source`, `session`, `split`, `overlay`, `focus` and `origin`. Agent-initiated opens set `origin = "agent"` and `focus = false`, so one rule can block or redirect them across every plugin:
+
+```lua
+naive.display.register(function(request)
+  if request.origin == "agent" then
+    naive.notify("Panel ready · " .. request.uri)
+    return false
+  end
+end, { desc = "Notify instead of opening agent panels" })
+```
 
 Pass a [scope](state.md) to remove the rule on `scope:close()`, `scope:clear()` or a named reload. The returned function also removes just this rule. This plugin sends reports to the shared pane and respects explicit splits and overlays.
 
@@ -1625,10 +1636,10 @@ Request one window operation per callback. A failed callback discards the staged
 
 ### Opening and finding windows
 
-From an action, `naive.windows.open(resource, opts)` accepts a conversation from any live session, a running terminal or a plugin resource. Use `ui.input` for a draft. Use the same resource handle to inspect identity, look up windows and subscribe to events.
+From an action, `naive.windows.open(resource, opts)` accepts a conversation from any live session, a running terminal or a plugin resource. Pass `focus = false` to insert or reveal the window without taking focus, switching root tabs or clearing zoom. Pass `session = id` to target another session's pane tree, and `origin = "agent"` to tag requests for `naive.display` rules. Use `ui.input` for a draft. Use the same resource handle to inspect identity, look up windows and subscribe to events.
 
 - `resource.id` is an opaque client-local string. Repeated reads of a live resource return the same Lua table key. Use `resource.uri` for lookup and `resource.kind` for its scheme.
-- `naive.resources.get_or_create { uri = resource.uri }` asks the registered provider for that resource in the active session. Pass the original scope for a client-scoped plugin. The [native providers](../runtime/lua/naive/native_resources.lua) resolve `conversation://<session UUID>`, `draft://<session UUID>` and `terminal://<terminal ID>` without creating sessions or starting processes. Terminal IDs are local to the running client. Each session exposes `conversation` and `draft_resource`. Use the latter as the buffer of a single bound input.
+- `naive.resources.get_or_create { uri = resource.uri, session = id }` asks the registered provider for that resource in the active session, or in `session` when given. Pass `scope = "client"` for a client-scoped plugin. The [native providers](../runtime/lua/naive/native_resources.lua) resolve `conversation://<session UUID>`, `draft://<session UUID>` and `terminal://<terminal ID>` without creating sessions or starting processes. Terminal IDs are local to the running client. Each session exposes `conversation` and `draft_resource`. Use the latter as the buffer of a single bound input.
 - `naive.resources.visible(resource)`, `states(resource)`, `title(resource)` and `resource:on(event, callback)` work with every provider. A draft’s state is keyed by its mounted input ID.
 - During pre-release, replace `resource.plugin` with `resource.id` for identity. Named resources report their URI scheme (for example `github`) as their kind. Handles from `create` use the `anonymous` scheme.
 

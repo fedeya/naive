@@ -50,13 +50,28 @@ return function(lent, request, layout)
     return providers[uri:match("^([%a][%w+.-]*):")]
   end
 
+  local function enter_owner(owner)
+    if owner.id == lent.session then return end
+    local session, conversation = lent.session, lent.conversation
+    lent.session, lent.conversation = owner.id, owner.conversation
+    return setmetatable({}, { __close = function()
+      lent.session, lent.conversation = session, conversation
+    end })
+  end
+
   function M.get_or_create(opts)
     local uri, scope = opts.uri, opts.scope or "session"
     assert(type(uri) == "string" and uri:match("^[%a][%w+.-]*:.+"), "expected a resource URI")
     assert(scope == "session" or scope == "client", "expected session or client scope")
-    local session = scope == "session" and windows.session() or nil
+    assert(opts.session == nil or scope == "session", "session requires session scope")
+    local owner
+    if opts.session ~= nil then
+      owner = assert(naive.sessions.list({ id = opts.session })[1], "unknown session")
+    end
+    local session = scope == "session" and (owner and owner.id or windows.session()) or nil
     local key = (session or "client") .. ":" .. uri
     if named[key] then return named[key] end
+    local guard <close> = owner and enter_owner(owner) or nil
     local provider = provider_for(uri)
     assert(not (opts.render and provider), "registered scheme owns this URI")
     local spec = opts
@@ -278,8 +293,17 @@ return function(lent, request, layout)
     assert(not opts.float or primary, "expected a buffer for a floating window")
     assert(not (opts.tab and (opts.split or opts.replace)), "choose a tab, a split or a replacement")
     assert(not opts.state or type(opts.state) == "table", "expected initial window state")
-    check_window(resource, windows.session())
-    if opts.reuse and not opts.split then
+    assert(opts.focus == nil or type(opts.focus) == "boolean", "expected a boolean for focus")
+    assert(opts.origin == nil or type(opts.origin) == "string", "expected a string for origin")
+    local target_session = opts.session or windows.session()
+    check_window(resource, target_session)
+    if
+      opts.reuse
+      and not opts.split
+      and opts.focus ~= false
+      and not opts.origin
+      and target_session == windows.session()
+    then
       local win = windows.find { resource = resource, primary = primary }
       if win then return windows.focus(win.id) end
     end
@@ -293,15 +317,6 @@ return function(lent, request, layout)
     if views[id] then return views[id].visible == true end
     local win = lent.windows and windows.get(id)
     return win ~= nil and win.visible
-  end
-
-  local function enter_owner(owner)
-    if owner.id == lent.session then return end
-    local session, conversation = lent.session, lent.conversation
-    lent.session, lent.conversation = owner.id, owner.conversation
-    return setmetatable({}, { __close = function()
-      lent.session, lent.conversation = session, conversation
-    end })
   end
 
   local restart = require("naive.resources_restart")(provider_for, specs, views, enter_owner)

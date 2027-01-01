@@ -96,7 +96,15 @@ async fn exercise() {
     assert_eq!(info["serverInfo"]["name"], "naive");
     let list = request(2, "tools/list", json!({})).await;
     let listed_tools = list["tools"].as_array().unwrap();
-    assert_eq!(listed_tools.len(), 27);
+    assert_eq!(listed_tools.len(), 28);
+    let open_panel = listed_tools
+        .iter()
+        .find(|tool| tool["name"] == "open_panel")
+        .unwrap();
+    assert_eq!(open_panel["inputSchema"]["required"], json!(["panel"]));
+    assert_eq!(open_panel["annotations"]["readOnlyHint"], json!(true));
+    assert_eq!(open_panel["annotations"]["destructiveHint"], json!(false));
+    assert_eq!(open_panel["annotations"]["idempotentHint"], json!(true));
     let move_project = listed_tools
         .iter()
         .find(|tool| tool["name"] == "move_to_project")

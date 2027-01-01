@@ -227,6 +227,42 @@ The sidebar shows `linked` immediately. Naive then checks its state through the 
 
 If the agent skips the call, Naive can still discover PRs in separate worktrees. Automatic discovery respects an explicit unlink. Run `:pr` to link open PRs for the current branch again.
 
+## Open panels
+
+Ask an agent to show a panel beside the conversation, such as "open the diff" or "open PR #355". The `open_panel` tool opens registered panels in the calling session's right-hand `"context"` tab group without taking focus, switching root tabs or unzooming. If you are viewing another session, Naive adds the panel to the calling session's layout so it is ready when you return.
+
+| Panel | Target |
+| --- | --- |
+| `diff` | Optional Git base ref (for example `main`) or `--staged`. Omit for uncommitted changes. |
+| `pull_request` | Full `https://github.com/owner/repo/pull/number` URL. Optional when the session has one linked PR. |
+| `epic` | Available when the optional [epic](../runtime/pack/opt/epic/README.md) pack is enabled. Takes no target. `start_epic` also opens the epic panel automatically once on creation. |
+
+The agent instructions tell the model to call `open_panel` only when you ask to view a panel or when presenting a requested review or artifact. Remove the tool with `naive.tools.remove("open_panel")`.
+
+Every agent-opened panel (including `start_epic`) routes through `naive.display.register` with `origin = "agent"` and `focus = false`. Return `false` from a display rule in `init.lua` to block them globally, filter by `request.kind`, or turn them into a notice:
+
+```lua
+naive.display.register(function(req)
+  if req.origin == "agent" then return false end
+end)
+```
+
+Third-party plugins can expose their own resource schemes to `open_panel` and `present` with `require("naive.agent_panels")`:
+
+```lua
+local agent_panels = require("naive.agent_panels")
+agent_panels.register("board", {
+  scheme = "board",
+  description = "Open the project board.",
+  target = "Optional column name.",
+  resolve = function(ctx, target)
+    return "board://" .. ctx.project .. (target and "/" .. target or "")
+  end,
+})
+```
+
+The client only opens URI schemes explicitly registered through `agent_panels`, so the daemon cannot open terminals or arbitrary schemes.
+
 ## Share skills
 
 A [skill](https://agentskills.io) is a folder with a `SKILL.md` that teaches an agent one kind of task. Its front matter has a `name` and a `description` that says when to use it. Put the folder in `skills/` beside `init.lua` and every agent can use it. A [plugin directory](ui.md#plugin-directories) can bring skills the same way. Their descriptions become part of the instructions, so add only plugins you trust.

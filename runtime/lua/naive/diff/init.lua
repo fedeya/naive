@@ -195,7 +195,8 @@ end
 local function open_resource(uri)
   local base, ok = state.parse_uri(uri)
   assert(ok, "Invalid diff URI")
-  local session = naive.sessions.list({ active = true })[1]
+  local session = naive.sessions.list({ id = windows.session() })[1]
+    or naive.sessions.list({ active = true })[1]
   local model = {
     uri = uri,
     base = base,
