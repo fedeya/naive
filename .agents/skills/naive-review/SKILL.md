@@ -1,31 +1,37 @@
 ---
 name: naive-review
-description: Review Naive implementations before delivery or investigate a design concern, especially Lua plugin boundaries, shared Rust mechanics, and interaction regressions. Use for questions about underlying design even when tests pass.
+description: Judge whether a Naive design is worth maintaining and verify implementations before delivery. Use for design questions, API and architecture reviews, and review of local changes or PRs.
 ---
 
-# Review a Naive change
+# Review a Naive change as a maintainer
 
-Start with the requested behavior and the diff, including uncommitted edits. For a branch review, inspect the merge base with the target branch and scan recent upstream changes for overlapping work. Read the relevant callers and tests. Scale the review to the risk.
+Decide which solution is worth maintaining and what evidence supports that decision. Preserve the outcome and constraints the user chose. Distinguish those choices from implementation assumptions.
 
-## Evaluate the design
+## Choose the review
 
-When asked whether something is wrong “de fondo”, lead with the design judgment. Separate API quality from correctness. Compare the current design and a concrete alternative against the same criteria. Explain what the evidence supports, even when the best choice is to keep the design.
+- **Question, issue or proposal.** Assess the design from available evidence. Give a recommendation even when the best option is to keep the existing design. Label proposed APIs. Leave the checkout and remote unchanged.
+- **PR or local review.** Assess the need and design, then inspect the implementation that would land. Report findings and limits. A request for analysis alone does not trigger delivery or delegated implementation review.
+- **Implementation.** Compare designs before introducing a capability or changing a contract. Revisit the decision on the actual diff. Use [final review](references/final-review.md) before delivery. For a local fix under an established contract, start with the failing behavior and go directly to final review.
 
-- Trace one interaction from user input through state, effects and rendering. Identify who owns each decision and how a third-party plugin could change it. Check the public API available in that Lua context.
-- Check how a real caller would compose the API. Could a custom input use completion without the bundled composer? Could a plugin replace the whole activity row, including its actions and spacing? Verify the Lua call against source or tests. Watch for flags, mandatory wrappers and privileged callbacks.
-- Compare the work in the host and in plugins. Look for callers guessing host state, duplicating checks or coordinating operations with timers. Check whether the owner can provide the information or operation directly. One real caller can justify a primitive. Keep speculative use cases out of the rationale.
-- Check for obsolete APIs and duplicate paths, including ones recently added on the base branch. Follow callers through bundled plugins, examples, documentation and tests. Keep persisted user data readable.
+## Establish the target
 
-## Try to break the change
+Read the original request, explicit follow-ups and any linked report that supplies evidence. Identify what each source establishes. Distinguish a proposed remedy from a constraint. Check current callers and tests even if the PR description sounds conclusive.
 
-Reproduce the exact gesture or command. Pick a failure case the happy path misses. For example, try a multibyte selection followed by undo, change focus during an async reply, close a split with a pending action, or exercise a second caller of a shared primitive.
+For a PR, establish the target branch, merge base and exact head. Review the full delta, including changes since earlier feedback. For local changes include committed, staged, unstaged and task-owned untracked files. Check recent upstream work for overlapping fixes or new capabilities. Compare against the version that produced existing user data when compatibility is at stake.
 
-Ask which checks would still pass if the new handler returned immediately or an effect were dropped. Exercise a second input and verify the observable outcome. For regressions, run the new test against the old implementation when practical and check why it fails. Confirm the test actually ran.
+## Make the design decision
 
-Review new `unsafe` blocks, production `unwrap` and `expect` calls, and clones on frequently executed paths. Check the invariant or ownership requirement at each site. Verify that a closed view stops subscriptions and timers, stale callbacks cannot change its replacement, and repeated rendering reuses cached data.
+Use the [evaluation framework](references/evaluation-framework.md) in order. Keep the investigation proportional to what could change the decision.
 
-Inspect removed assertions, changed fixtures, silent fallbacks and preview-only paths. When a change also edits its own checks, compare with the base independently and explain any lost coverage. Check dynamic imports and product-specific Rust flags even when the policy check passes.
+1. Reconstruct an observable scenario and try the strongest supported path on the base. State the first unmet requirement and the evidence for it.
+2. Identify what the proposed contract buys. Compare a concrete alternative under the same constraints, including first use and a change of context. Check [public API](references/public-api.md) for plugin contracts and [architecture](references/architecture.md) for shared state, process boundaries, persistence or ownership.
+3. Decide whether the gap justifies the permanent cost. When the mechanism fails this test, explain which capability to keep and what to replace. Defer details that would disappear with the mechanism. During implementation, resolve in-scope issues and continue through verification.
+4. For a viable patch, use the [correctness review](references/correctness.md). Evaluate the affected behavior beyond the example that motivated the patch. Check documentation, tests and code against the contract.
 
-Use the smallest relevant test first. Run Lua specs with `cargo test --locked -p naive-runtime lua_specs -- --nocapture`. Test mechanics in the owning Rust crate. For broad cross-crate changes run `cargo test --locked --workspace`. Use the headless preview for visible behavior. For tooling changes, exercise the tool on representative inputs.
+## Communicate the decision
 
-During implementation, fix in-scope findings and rerun affected checks before delivery. For a review-only request, report findings with locations, impact and reproduction steps. State any meaningful gaps. Avoid unrelated rewrites.
+Lead with the recommendation and decisive evidence. Mark it preliminary when a missing fact could reverse it. Explain the impact of the original problem separately from regressions the patch could introduce. For PRs, distinguish code quality from readiness to merge.
+
+For each actionable finding, give a location, reachable starting state, action, observed or predicted effect, and the smallest useful correction or check. Distinguish an actual run from a source trace. State what remains unverified or was deferred. If the implementation is sound, explain the strongest challenge it survived.
+
+For routine delivery, include material decisions and verification in the existing report. Avoid a second report or empty fields. A review verdict grants no permission to post, close, publish or merge.
