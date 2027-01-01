@@ -161,7 +161,8 @@ local function validate(field, value, name)
     assert(type(value) == "string", invalid)
     if field.pattern == "\\S" then assert(value:find("%S"), invalid) end
     if field.minLength or field.maxLength then
-      assert(between(utf8.len(value), field.minLength, field.maxLength), invalid)
+      local len = utf8.len(value)
+      assert(len and between(len, field.minLength, field.maxLength), invalid)
     end
   elseif kind == "number" or kind == "integer" then
     assert(type(value) == "number" and (kind == "number" or math.type(value) == "integer")

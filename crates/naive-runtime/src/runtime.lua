@@ -234,6 +234,7 @@ local registries = {}
 function naive.registry(name, init)
   assert(type(name) == "string" and name ~= "", "expected a registry name")
   if not registries[name] then
+    assert(type(init) == "function", "expected a registry initializer")
     local value = init()
     assert(type(value) == "table", "expected a registry table")
     registries[name] = value
