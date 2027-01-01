@@ -26,6 +26,9 @@
 
 ---@class Naive.PanePlacement: Naive.PaneView
 ---@field duplicate? boolean Force a separate tab.
+---@field reuse? boolean Reveal an existing view of the same resource in this tree.
+---@field focus? boolean Set false to insert or reveal without moving focus, switching root tabs or clearing zoom.
+---@field origin? string Who initiated opening the pane, such as `"agent"`.
 ---@field group? string Named tab group, including the bundled context group for PRs, Goals and local diffs.
 ---@field target? string Key of the subtree to wrap.
 ---@field direction? Naive.Split First placement of a named group.
@@ -44,6 +47,8 @@
 ---@field session Naive.SessionId
 ---@field split? Naive.Split
 ---@field overlay? boolean
+---@field focus? boolean
+---@field origin? string
 
 ---@class Naive.PaneSnapshot
 ---@field prefix string
@@ -64,8 +69,8 @@
 ---@field zoomed? string
 ---@field get fun(self: Naive.PaneTree, key: string): Naive.Pane?
 ---@field group fun(self: Naive.PaneTree, name: string): Naive.Pane?
----@field register fun(self: Naive.PaneTree, rule: fun(request: Naive.PaneRequest): Naive.PanePlacement?): fun()
----@field open fun(self: Naive.PaneTree, resource: Naive.WindowResource, opts?: Naive.PanePlacement): Naive.Pane
+---@field register fun(self: Naive.PaneTree, rule: fun(request: Naive.PaneRequest): Naive.PanePlacement|false|nil): fun()
+---@field open fun(self: Naive.PaneTree, resource: Naive.WindowResource, opts?: Naive.PanePlacement): Naive.Pane?
 ---@field split fun(self: Naive.PaneTree, target: string, subtree: Naive.Pane, opts?: Naive.PanePlacement): Naive.Pane
 ---@field overlay fun(self: Naive.PaneTree, target: string, subtree: Naive.Pane): Naive.Pane
 ---@field place fun(self: Naive.PaneTree, key: string, mode: "right"|"down"|"float"|"maximized"|"tab"): boolean Reposition a live pane. Returns false without a suitable target.

@@ -394,7 +394,20 @@ function provider.destination(resource)
 end
 
 function provider.open(resource, opts, primary)
-  local tree = M.tree()
+  local target_session = opts.session or selected
+  local active_session = target_session == selected
+  local tree
+  if opts.session then
+    local owner = naive.sessions.list({ id = target_session })[1]
+    if not owner then return false end
+    tree = state(target_session)
+    local home = tree:get(home_key(target_session))
+    if home and home.kind == "window" and not home.resource and owner.conversation then
+      tree:bind(home.key, owner.conversation)
+    end
+  else
+    tree = M.tree()
+  end
   if not tree or not tree.root then return false end
   if resource.kind == "terminal" then
     local live
@@ -402,7 +415,7 @@ function provider.open(resource, opts, primary)
       if term.resource == resource then live = true break end
     end
     assert(live, "Terminal has exited")
-    if not opts.tab and not opts.replace then
+    if not opts.tab and not opts.replace and active_session and opts.focus ~= false and not opts.origin then
       local existing = windows.find { resource = resource }
       if existing and tree:get(existing.group) then
         windows.focus(existing.id)
@@ -410,23 +423,46 @@ function provider.open(resource, opts, primary)
       end
     end
   end
-  local win = windows.current()
+  local win = active_session and windows.current() or nil
   if opts.replace then
     win = assert(windows.get(opts.replace), "window closed")
     if not tree:get(win.group) then return false end
     windows.set_resource(win.id, primary or resource, opts.state)
-    tree:focus(win.group)
+    if active_session and opts.focus ~= false then tree:focus(win.group) end
     return true
   end
-  if win and not tree:get(win.group) then return false end
+  if win and not tree:get(win.group) then
+    if opts.session or opts.focus == false then
+      win = nil
+    else
+      return false
+    end
+  end
+  local explicit_target = (opts.split or opts.float) and win and win.group or nil
+  local fallback
+  if not explicit_target and not opts.tab and (opts.focus == false or not active_session) then
+    local home = home_key(target_session)
+    if tree:get(home) then fallback = home end
+  end
   local leaf = tree:open(resource, {
-    target = (opts.split or opts.float) and win and win.group or nil,
-    split = opts.split, overlay = opts.float, group = opts.tab and "session" or nil,
+    target = explicit_target,
+    fallback = fallback,
+    split = opts.split,
+    overlay = opts.float,
+    group = opts.tab and "session" or nil,
     duplicate = opts.tab,
+    focus = opts.focus,
+    origin = opts.origin,
+    reuse = opts.reuse,
+    primary = primary,
+    session = target_session,
+    source = win,
+    background = not active_session,
   })
+  if not leaf then return true end
   leaf.initial, leaf.primary = opts.state or leaf.initial, primary or leaf.primary
-  if opts.tab then workspace.opened(selected, leaf.key, false) end
-  if opts.maximized then tree.zoomed = leaf.key end
+  if opts.tab then workspace.opened(target_session, leaf.key, false) end
+  if opts.maximized and active_session and opts.focus ~= false then tree.zoomed = leaf.key end
   return true
 end
 

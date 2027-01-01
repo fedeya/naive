@@ -267,6 +267,11 @@ fn with_epics(script: &str) -> String {
 }
 
 #[test]
+fn agent_panels_open_without_stealing_focus() {
+    with_epics("agent_panels.lua");
+}
+
+#[test]
 fn epic_motions_leave_conversation_history_idle() {
     let output = with_epics("epic_latency.lua");
     for pane in ["epic", "conversation"] {

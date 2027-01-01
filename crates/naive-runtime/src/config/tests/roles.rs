@@ -1183,6 +1183,41 @@ fn enabling_a_plugin_from_a_client_also_enables_it_in_the_daemon() {
 }
 
 #[test]
+fn agent_panel_opens_cross_the_daemon_client_bridge_with_client_session_id() {
+    let mut pair = Pair::with_sessions("");
+    pair.client.lua(
+        r#"
+        opened = {}
+        naive.resources.get_or_create = function(opts)
+          return { uri = opts.uri, session = opts.session, kind = opts.uri:match("^([^:]+):") }
+        end
+        naive.windows.open = function(resource, opts)
+          opened[#opened + 1] = { uri = resource.uri, resource_session = resource.session, opts = opts }
+        end
+        "#,
+    );
+    pair.daemon.lua(
+        r#"
+        local res = naive.tools.call(sessions[1], nil, "open_panel", { panel = "diff", target = "main" })
+        eq("diff://base/main", res.uri)
+        naive.bridge.emit("naive.panel.open", { session = "s1", uri = "terminal://9", panel = "terminal" })
+        "#,
+    );
+    pair.wait("return #opened >= 1");
+    pair.client.lua(
+        r#"
+        eq(1, #opened)
+        eq("diff://base/main", opened[1].uri)
+        eq(7, opened[1].resource_session)
+        eq(7, opened[1].opts.session)
+        eq(false, opened[1].opts.focus)
+        eq("agent", opened[1].opts.origin)
+        eq(true, opened[1].opts.reuse)
+        "#,
+    );
+}
+
+#[test]
 fn a_third_party_package_loads_one_file_per_role() {
     let dir = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {

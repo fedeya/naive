@@ -6,7 +6,7 @@ local function route(request)
   local rules = routes:run {}
   for i = #rules, 1, -1 do
     local placement = rules[i](request)
-    if placement then
+    if placement ~= nil then
       return placement
     end
   end
