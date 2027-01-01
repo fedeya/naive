@@ -107,7 +107,6 @@ impl Runtime {
                     f.call::<()>((id(session), key, startup, target, direction))
                 }),
                 WindowClosed(key) => hook("close").and_then(|f| f.call(key)),
-                TerminalToggle(session) => hook("toggle").and_then(|f| f.call(id(session))),
                 SessionClosed(session) => {
                     return hook("delete")
                         .and_then(|f| f.call::<Option<Vec<String>>>(id(Some(session))))

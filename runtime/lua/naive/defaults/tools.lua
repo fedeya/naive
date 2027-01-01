@@ -25,8 +25,7 @@ naive.tools.register("unlink_pull_request", {
 naive.tools.register("list_links", {
   description = "List the current Naive session's links and their last known states.",
   annotations = { title = "List session links", read_only = true, destructive = false, idempotent = true, open_world = false },
-  run = function(ctx, args)
-    assert(next(args) == nil, "list_links takes no arguments")
+  run = function(ctx)
     local links = {}
     for key, state in pairs(ctx.links) do
       if state ~= "unlinked" and key:sub(1, 6) ~= "naive:" then links[key] = state end
@@ -45,7 +44,6 @@ naive.tools.register("rename_session", {
     } },
   },
   run = function(ctx, args)
-    for key in pairs(args) do assert(key == "title", "Only title is accepted") end
     return { title = naive.sessions.set_title(ctx.session, args.title) }
   end,
 })

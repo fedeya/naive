@@ -78,3 +78,68 @@ t.it("includes runtime identity and orchestration guardrails in bundled instruct
   assert(instructions:find("gh --watch", 1, true), instructions)
   assert(instructions:find("unwatch_pull_request", 1, true), instructions)
 end)
+
+t.it("checks the advertised schema before running a plugin tool", function(app)
+  app:open("/one")
+  local calls = 0
+  naive.tools.register("probe", {
+    description = "Check arguments",
+    input_schema = {
+      type = "object", required = { "enabled" }, additionalProperties = false,
+      properties = {
+        enabled = { type = "boolean" },
+        label = { type = "string", minLength = 1, maxLength = 2 },
+        options = { type = "object", additionalProperties = { type = "string" } },
+        days = { type = "array", minItems = 1, maxItems = 2,
+          items = { type = "integer", minimum = 1, maximum = 7 } },
+        mode = { type = "string", enum = { "left", "right" } },
+      },
+    },
+    run = function() calls = calls + 1 end,
+  })
+  local function call(args) return naive.tools.call(app:current(), nil, "probe", args) end
+  local function reject(args, reason)
+    local ok, err = pcall(call, args)
+    assert(not ok and err:find(reason, 1, true), tostring(err))
+  end
+  reject({}, "Expected enabled")
+  reject({ enabled = false, extra = true }, "Unknown argument: extra")
+  reject({ enabled = 0 }, "Invalid enabled")
+  reject({ enabled = false, mode = "other" }, "Invalid mode")
+  reject({ enabled = false, options = { key = 1 } }, "Invalid key")
+  reject({ enabled = true, options = naive.json.decode("[]") }, "Invalid options")
+  for _, days in ipairs({ {}, { 0 }, { 8 }, { 1.5 }, { 1, 2, 3 }, { [2] = 3 }, { day = 1 } }) do
+    reject({ enabled = true, days = days }, "Invalid days")
+  end
+  reject({ enabled = false, label = "" }, "Invalid label")
+  reject({ enabled = false, label = "abc" }, "Invalid label")
+  t.eq(0, calls)
+  call({ enabled = false, mode = "left", label = "é界", options = { key = "one" }, days = { 1, 7 } })
+  t.eq(1, calls)
+  for _, case in ipairs({
+    { "list_links", { extra = true }, "Unknown argument: extra" },
+    { "pull_request_read", { include = { "typo" } }, "Invalid include" },
+    { "list_sessions", { project = "  " }, "Invalid project" },
+    { "delegate_task", {}, "Expected task" },
+    { "import_sessions", { ids = { 1 } }, "Invalid ids" },
+  }) do
+    local ok, err = pcall(naive.tools.call, app:current(), nil, case[1], case[2])
+    assert(not ok and err:find(case[3], 1, true), tostring(err))
+  end
+end)
+
+t.it("reuses named registries and their registrations across module reloads", function(app)
+  app:open("/one")
+  local state = naive.registry("test.plugin", function() return {} end)
+  assert(naive.registry("test.plugin", error) == state)
+  assert(naive.registry("test.other", function() return {} end) ~= state)
+  naive.tools.register("reload_probe", { description = "Probe", run = function() return "kept" end })
+  local schedules = require("naive.schedules")
+  local added = schedules.added
+  schedules.register("probe", { run = function() end, describe = function() return "kept" end })
+  package.loaded["naive.schedules"], package.loaded["naive.tools"] = nil, nil
+  local reloaded = require("naive.schedules")
+  assert(reloaded == schedules and reloaded.added == added)
+  t.eq("kept", reloaded.describe({ action = "probe", next = 1 }).what)
+  t.eq("kept", require("naive.tools").call(app:current(), nil, "reload_probe", {}))
+end)

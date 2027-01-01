@@ -749,6 +749,7 @@ pub struct Workspace {
     sessions: Vec<Session>,
     summary_revision: u64,
     project_revision: u64,
+    save_revision: u64,
 }
 
 impl Workspace {
@@ -760,7 +761,22 @@ impl Workspace {
         self.project_revision
     }
 
+    /// Changes that may affect a saved session, independent of display revisions.
+    pub fn save_revision(&self) -> u64 {
+        self.save_revision
+    }
+
+    /// Flush changes made outside the current update, such as imported history.
+    pub fn request_save(&mut self) {
+        self.save_revision += 1;
+    }
+
     pub(crate) fn touch_summary(&mut self, id: SessionId) {
+        self.request_save();
+        self.touch_status(id);
+    }
+
+    fn touch_status(&mut self, id: SessionId) {
         if let Some(session) = self.sessions.get_mut(id.0) {
             self.summary_revision += 1;
             session.summary_revision += 1;
@@ -897,6 +913,7 @@ impl Workspace {
         self.sessions
             .push(Session::new(id, host, directory, record));
         self.summary_revision += 1;
+        self.save_revision += 1;
         id
     }
 
@@ -913,6 +930,7 @@ impl Workspace {
             *session = Session::new(id, session.host.take(), PathBuf::new(), record);
             session.summary_revision = next_summary;
             self.summary_revision += 1;
+            self.save_revision += 1;
             for child in &mut self.sessions {
                 if child.parent == Some(id) {
                     child.parent = None;
@@ -940,13 +958,6 @@ impl Workspace {
         }
     }
 
-    pub fn clear_title(&mut self, id: SessionId) {
-        if let Some(s) = self.sessions.get_mut(id.0)
-            && s.meta.title.take().is_some()
-        {
-            self.touch_summary(id);
-        }
-    }
     pub fn set_title(&mut self, id: SessionId, title: String) {
         if let Some(session) = self.sessions.get_mut(id.0)
             && session.meta.title.as_deref() != Some(title.as_str())
@@ -1091,6 +1102,7 @@ impl Workspace {
         let session = self.sessions.get_mut(id.0)?;
         session.local.draft_revision += 1;
         session.local.draft = text;
+        self.save_revision += 1;
         Some(())
     }
 
@@ -1100,8 +1112,9 @@ impl Workspace {
             session.dirty_options.insert(option.clone());
             session.meta.options.insert(option, value);
             session.options_revision += 1;
+            self.request_save();
             if changed {
-                self.touch_summary(id);
+                self.touch_status(id);
             }
         }
     }
@@ -1400,6 +1413,7 @@ impl Workspace {
             s.finish_window(page.turns);
         }
         s.revision += 1;
+        self.save_revision += 1;
         if s.summary_revision != before_summary || page.recovered.is_some() {
             self.summary_revision += 1;
         }
@@ -1426,7 +1440,11 @@ impl Workspace {
                 };
                 let before = s.summary_revision;
                 let run = s.local_run(run);
+                let steered = matches!(change, Change::Steered(Ok(())));
                 let applied = s.apply(run, change, duration_ms);
+                if applied && (s.summary_revision != before || steered) {
+                    self.save_revision += 1;
+                }
                 if applied
                     && (native_turn_id.is_some() || joined_uuid.is_some())
                     && let Some(turn) = s.turns.last_mut().filter(|t| t.id == run)
@@ -1447,7 +1465,7 @@ impl Workspace {
                     .map(|s| s.background.1 = count)
                     .is_some();
                 if changed {
-                    self.touch_summary(run.session);
+                    self.touch_status(run.session);
                 }
                 changed
             }
@@ -1521,6 +1539,7 @@ impl Workspace {
                         let Pagination::Provider(next) = &mut s.pagination.pages else {
                             return false;
                         };
+                        self.save_revision += 1;
                         let cursor = next.take().unwrap_or_else(|| HistoryCursor {
                             segment: s.previous_conversations.len(),
                             ..Default::default()
@@ -1556,6 +1575,7 @@ impl Workspace {
     }
 
     pub fn disconnected(&mut self, provider: &str, default: &str, reason: &str) {
+        self.save_revision += 1;
         let mut touched = false;
         for session in &mut self.sessions {
             let before = session.summary_revision;

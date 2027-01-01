@@ -11,7 +11,6 @@ local failing = {
   ACTION_REQUIRED = true,
 }
 local skipped = { SKIPPED = true, NEUTRAL = true, STALE = true }
-local sections = { body = true, checks = true, threads = true, comments = true, files = true }
 
 local function step(deadline, work, after)
   local result
@@ -68,7 +67,7 @@ end
 
 local function resolve_pr(ctx, url)
   if url ~= nil then
-    assert(type(url) == "string" and #url <= 512, "Expected https://github.com/owner/repo/pull/number")
+    assert(#url <= 512, "Expected https://github.com/owner/repo/pull/number")
     local repo, number = url:match(pr_pattern)
     assert(repo and number, "Expected https://github.com/owner/repo/pull/number")
     return { url = url, repo = repo, number = number }
@@ -274,18 +273,8 @@ naive.tools.register("pull_request_read", {
   input_schema = { type = "object", properties = read_props, additionalProperties = false },
   run = function(ctx, args)
     assert(naive.g.github ~= false, "The user has disabled GitHub checks")
-    for key in pairs(args) do
-      assert(read_props[key], "Unknown argument: " .. key)
-    end
-    assert(args.include_resolved == nil or type(args.include_resolved) == "boolean", "Invalid include_resolved")
     local wanted = {}
-    if args.include ~= nil then
-      assert(type(args.include) == "table", "Invalid include")
-      for _, name in ipairs(args.include) do
-        assert(type(name) == "string" and sections[name], "Unknown include section: " .. tostring(name))
-        wanted[name] = true
-      end
-    end
+    for _, name in ipairs(args.include or {}) do wanted[name] = true end
     local pr = resolve_pr(ctx, args.url)
     local deadline = os.time() + 40
     return step(deadline, function(done)
@@ -406,7 +395,7 @@ naive.tools.register("pull_request_read", {
 
 local logs_props = {
   url = read_props.url,
-  check = { type = "string", description = "Check name (exact or substring). Defaults to all failing checks." },
+  check = { type = "string", pattern = "\\S", description = "Check name (exact or substring). Defaults to all failing checks." },
   tail_lines = {
     type = "integer",
     minimum = 1,
@@ -421,12 +410,7 @@ naive.tools.register("ci_logs", {
   input_schema = { type = "object", properties = logs_props, additionalProperties = false },
   run = function(ctx, args)
     assert(naive.g.github ~= false, "The user has disabled GitHub checks")
-    for key in pairs(args) do
-      assert(logs_props[key], "Unknown argument: " .. key)
-    end
-    assert(args.check == nil or (type(args.check) == "string" and args.check:find("%S") ~= nil), "Invalid check")
     local tail_lines = args.tail_lines or 200
-    assert(math.type(tail_lines) == "integer" and tail_lines >= 1 and tail_lines <= 1000, "Invalid tail_lines")
     local pr = resolve_pr(ctx, args.url)
     local deadline = os.time() + 40
     return step(deadline, function(done)

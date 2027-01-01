@@ -1319,7 +1319,7 @@ fn client_lua_actions_record_workspace_edits_in_order() {
         [
             WorkspaceCommand::SetTitle {
                 session,
-                title: Some("review".into())
+                title: "review".into()
             },
             WorkspaceCommand::SetStage {
                 session,
@@ -1340,7 +1340,6 @@ fn plugins_can_replace_session_pickers_and_checkout_setup() {
         r#"
         ran = {}
         naive.sessions.set_pickers({
-            projects = function() ran[#ran+1] = "projects" end,
             new_session = function() ran[#ran+1] = "new" end,
         })
         naive.sessions.set_checkout({
@@ -1354,7 +1353,6 @@ fn plugins_can_replace_session_pickers_and_checkout_setup() {
     "#,
         Role::Combined,
     );
-    run(&mut side.runtime, &mut side.app, Command::Pick);
     run(&mut side.runtime, &mut side.app, Command::Insert);
     let new = naive_client::NewSession {
         prompt: Some("go".into()),
@@ -1366,7 +1364,7 @@ fn plugins_can_replace_session_pickers_and_checkout_setup() {
         .runtime
         .update(&mut side.app, Msg::Resolved(token, Ok("/work".into())));
     side.check();
-    side.lua(r#"eq({"projects","new",{1,false},"/work"},ran)"#);
+    side.lua(r#"eq({"new",{1,false},"/work"},ran)"#);
     assert!(
         update
             .effects
@@ -1421,7 +1419,7 @@ fn closing_picker_scopes_out_of_order_skips_removed_providers() {
         r#"
         local function register(label)
             local function pick() picked = label end
-            return naive.sessions.set_pickers({projects = pick, new_session = pick})
+            return naive.sessions.set_pickers({new_session = pick})
         end
         register("base")
         remove_older = register("older")
@@ -1430,7 +1428,7 @@ fn closing_picker_scopes_out_of_order_skips_removed_providers() {
         "#,
         Role::Client,
     );
-    run(&mut side.runtime, &mut side.app, Command::Pick);
+    run(&mut side.runtime, &mut side.app, Command::NewSession);
     side.lua(r#"eq("newer", picked) remove_newer() remove_older()"#);
     run(&mut side.runtime, &mut side.app, Command::Insert);
     side.lua(r#"eq("base", picked)"#);

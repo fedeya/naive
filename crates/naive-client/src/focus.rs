@@ -180,14 +180,6 @@ impl App {
         }
     }
 
-    pub fn adjacent_session(&self, step: isize) -> Option<SessionId> {
-        let sessions: Vec<_> = self.live_sessions().map(|s| s.id).collect();
-        let index = sessions
-            .iter()
-            .position(|id| Some(*id) == self.view.active)?;
-        let offset = step.rem_euclid(sessions.len() as isize) as usize;
-        Some(sessions[(index + offset) % sessions.len()])
-    }
     pub fn close_float(&mut self) {
         self.view.opening = None;
         self.view.scan = None;

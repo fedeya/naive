@@ -146,31 +146,7 @@ end
 
 ---@class Naive.SessionSection
 ---@field name string
----@field match? fun(session: Naive.Session): boolean
 ---@field folded? boolean Start folded. The current session stays visible.
----@field mark? Naive.Span Count its sessions on the row of a folded project.
-
----Where the open sessions of a project go, in display order. A session joins
----the first section that matches. Edit the list or call `add_section`.
----@type Naive.SessionSection[]
-M.sections = {
-  {
-    name = "Needs you", mark = conversation.icons.needs_input,
-    match = function(session)
-      if session.send_failed or (session.unread and not session.waiting) then return true end
-      return not session.finished and (conversation.status(session) == "needs_input" or session.status == "error")
-    end,
-  },
-  {
-    name = "Working", mark = conversation.icons.working,
-    match = function(session) return busy[session.status] end,
-  },
-  {
-    name = "Waiting", mark = conversation.icons.waiting,
-    match = function(session) return session.waiting end,
-  },
-  { name = "Idle", match = function() return true end },
-}
 
 ---Whether a session is blocked on human input, an error or a failed send.
 ---@param session Naive.Session
@@ -204,22 +180,6 @@ M.older_limit = 12
 ---@type Naive.SessionSection
 M.settled = { name = "Settled", folded = true }
 
-local unmatched = { name = "Other" }
-
----Add a section before the one called `before`, or at the end. A section
----with the same name is replaced, so a module can load again.
----@param section Naive.SessionSection
----@param before? string
-function M.add_section(section, before)
-  for i, other in ipairs(M.sections) do
-    if other.name == section.name then table.remove(M.sections, i) break end
-  end
-  for i, other in ipairs(M.sections) do
-    if other.name == before then return table.insert(M.sections, i, section) end
-  end
-  table.insert(M.sections, section)
-end
-
 ---What open sessions share a heading in the sidebar. Replace it to group
 ---them by something other than their project. Each computer has its own groups.
 ---@param session Naive.Session
@@ -238,19 +198,6 @@ function M.located(session)
   return session.host and session.host .. ":" .. key or key, label
 end
 
----@class Naive.SessionGroup
----@field section Naive.SessionSection
----@field sessions Naive.Session[]
-
----@class Naive.ProjectGroup
----@field key string
----@field label string
----@field host? string Mounted computer that has it.
----@field folded boolean Until you fold or unfold it. Every project starts folded but the one on view.
----@field viewed boolean The sidebar is showing it: the current project, or the one you moved the view to.
----@field groups Naive.SessionGroup[] Sections that have sessions.
----@field sessions Naive.Session[] In the order of its sections.
-
 local folds = {}
 local displayed = setmetatable({}, { __mode = "k" })
 
@@ -259,75 +206,22 @@ function M.unfreeze()
   for owner in pairs(displayed) do displayed[owner] = nil end
 end
 
----A computer in the sidebar.
----@class Naive.HostGroup
----@field computer string|false False for the primary.
----@field label string
----@field projects Naive.ProjectGroup[]
-
----@param target Naive.SessionSection|Naive.ProjectGroup|Naive.HostGroup
-local function fold_key(target)
-  if target.computer ~= nil then return "host:" .. (target.computer or "") end
-  return target.key and "project:" .. target.key or "section:" .. target.name
-end
-
----@param target Naive.SessionSection|Naive.ProjectGroup|Naive.HostGroup
+---@param target Naive.SessionSection
 ---@return boolean
 function M.folded(target)
-  local fold = folds[fold_key(target)]
+  local fold = folds[target.name]
   if fold == nil then return target.folded == true end
   return fold
 end
 
----Fold or unfold a section, a project or a computer. Without a value, toggle it.
----@param target Naive.SessionSection|Naive.ProjectGroup|Naive.HostGroup
+---Fold or unfold a section. Without a value, toggle it.
+---@param target Naive.SessionSection
 ---@param fold? boolean
 function M.fold(target, fold)
   if fold == nil then fold = not M.folded(target) end
-  folds[fold_key(target)] = fold
+  folds[target.name] = fold
   M.unfreeze()
 end
-
----@param sessions Naive.Session[] Open sessions.
----@return Naive.SessionGroup[]
-local function sectioned(sessions)
-  local last = #M.sections + 1
-  ---@type table<Naive.SessionId, Naive.Session>, table<Naive.SessionId, integer>
-  local by_id, own = {}, {}
-  for _, session in ipairs(sessions) do
-    by_id[session.id], own[session.id] = session, last
-    for i, section in ipairs(M.sections) do
-      if section.match(session) then own[session.id] = i break end
-    end
-    session.section = M.sections[own[session.id]] or unmatched
-  end
-  ---@type table<Naive.SessionId, Naive.SessionId>, table<Naive.SessionId, integer>
-  local roots, first = {}, {}
-  for _, session in ipairs(sessions) do
-    local root = session
-    while root.parent and by_id[root.parent] do root = by_id[root.parent] end
-    roots[session.id] = root.id
-    first[root.id] = math.min(first[root.id] or last, own[session.id])
-  end
-  local lists = {}
-  for _, session in ipairs(sessions) do
-    local index = first[roots[session.id]]
-    lists[index] = lists[index] or {}
-    table.insert(lists[index], session)
-  end
-  local groups = {}
-  for i = 1, last do
-    if lists[i] then groups[#groups + 1] = { section = M.sections[i] or unmatched, sessions = nested(lists[i]) } end
-  end
-  return groups
-end
-
----@class Naive.SessionOutline
----@field projects Naive.ProjectGroup[] Those with open sessions, by name. The ones here come before each mounted computer.
----@field rooted boolean The sidebar shows one project alone.
----@field root? Naive.ProjectGroup That project, while it has open sessions.
----@field settled Naive.Session[]
----@field done Naive.Session[] Sessions left out of the sidebar.
 
 ---@type string?
 local viewing
@@ -353,62 +247,6 @@ naive.scope("session_view", { clear = true, role = "client" }):watch(naive.works
   end
   entered = key
 end)
-
----What the sidebar shows, from the top.
----@param sessions Naive.Session[]
----@return Naive.SessionOutline
-function M.outline(sessions)
-  local current = viewing
-  for _, session in ipairs(sessions) do
-    if current then break end
-    if session.active then current = M.located(session) end
-  end
-  local open, settled, done = M.split(sessions)
-  ---@type table<string, Naive.ProjectGroup>, Naive.ProjectGroup[]
-  local by_key, list = {}, {}
-  for _, session in ipairs(open) do
-    local key, label = M.located(session)
-    if not by_key[key] then
-      by_key[key] = {
-        key = key, label = label, host = session.host, folded = key ~= current, viewed = key == current, groups = {}, sessions = {},
-      }
-      list[#list + 1] = by_key[key]
-    end
-    table.insert(by_key[key].sessions, session)
-  end
-  for _, project in ipairs(list) do
-    project.groups, project.sessions = sectioned(project.sessions), {}
-    for _, group in ipairs(project.groups) do
-      table.move(group.sessions, 1, #group.sessions, #project.sessions + 1, project.sessions)
-    end
-  end
-  table.sort(list, function(a, b)
-    if a.host ~= b.host then return (a.host or "") < (b.host or "") end
-    if a.label ~= b.label then return a.label < b.label end
-    return a.key < b.key
-  end)
-  return { projects = list, rooted = rooted, root = rooted and by_key[current] or nil, settled = settled, done = done }
-end
-
----The computers that the sidebar names, or nothing while all sessions are here.
----@param outline Naive.SessionOutline
----@return Naive.HostGroup[]?
-function M.computers(outline)
-  local groups, by_name = {}, {}
-  local function add(name)
-    local key = name or ""
-    if not by_name[key] then
-      by_name[key] = { computer = name or false, label = name or "This computer", projects = {} }
-      groups[#groups + 1] = by_name[key]
-    end
-    return by_name[key]
-  end
-  for _, host in ipairs(naive.hosts.list()) do add(host.name) end
-  for _, project in ipairs(outline.projects) do table.insert(add(project.host).projects, project) end
-  if #groups < 2 then return end
-  table.sort(groups, function(a, b) return (a.computer or "") < (b.computer or "") end)
-  return groups
-end
 
 ---@class Naive.SidebarFilter
 ---@field key string
@@ -671,16 +509,6 @@ function M.arranged(ctx)
   if state and state.focused then plan = apply_freeze(displayed[owner], plan) end
   displayed[owner] = plan
   return plan
-end
-
-local outlines = setmetatable({}, { __mode = "k" })
-
----@param ctx Naive.Context
----@return Naive.SessionOutline
-function M.sidebar_outline(ctx)
-  local sessions = ctx.sessions
-  if not outlines[sessions] then outlines[sessions] = M.outline(sessions) end
-  return outlines[sessions]
 end
 
 ---The sessions that the sidebar shows as rows, in its order. The current

@@ -18,7 +18,7 @@
 ---@field github_review? boolean Open GitHub PR links inside Naive.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.
 ---@field mapleader string Printable character for <leader> in normal mode.
----@field default_tab "agent"|"shell"
+---@field default_tab? "agent"|"shell" Defaults to "agent" in the client and standalone runtime.
 ---@field prefix? string Global Ctrl chord for <prefix>, or nil to disable.
 ---@field backend string
 ---@field recap? boolean Prepare a recap when away from a conversation.
@@ -89,7 +89,6 @@
 ---@field parent? Naive.SessionId Direct parent in this client.
 ---@field depth? integer Indentation assigned by the bundled session list.
 ---@field waiting? boolean Work continues automatically, assigned by the bundled session list.
----@field section? Naive.SessionSection Which one it matches, assigned by the bundled session list.
 ---@field active boolean
 ---@field title? string
 ---@field preview? string
@@ -235,7 +234,7 @@
 ---@field events Naive.SessionEvents
 ---@field before_submit Naive.Hook<Naive.SubmitEvent>
 ---@field set_checkout fun(provider: {prepare: fun(id: Naive.SessionId, path: string), created?: fun(id: Naive.SessionId, terminal: boolean), on_submit?: fun(id: Naive.SessionId)}): fun()
----@field set_pickers fun(provider: {projects: fun(), new_session: fun()}): fun()
+---@field set_pickers fun(provider: {new_session: fun()}): fun()
 ---@field before_prepare Naive.Hook<Naive.PrepareEvent>
 ---@field before_backend_change Naive.Hook<Naive.BackendChange>
 ---@field before_enter Naive.Hook<Naive.SessionEnterEvent>
@@ -667,7 +666,7 @@
 ---@field cancelled? boolean
 
 ---@class Naive.TerminalToggleEvent
----@field session_id integer
+---@field session_id integer Zero on Home.
 ---@field cancelled? boolean
 
 ---@class Naive.SessionEntry
@@ -886,7 +885,7 @@
 ---@field program? string Fixed absolute executable. Requires cwd and a run callback returning argument strings.
 ---@field description string
 ---@field annotations? Naive.ToolAnnotations MCP tool annotations.
----@field input_schema? table JSON Schema for the tool arguments.
+---@field input_schema? table Object JSON Schema checked before run. Omit to accept no arguments.
 ---@field instructions? string|fun(ctx: Naive.AgentContext): string?
 ---@field run fun(ctx: Naive.AgentContext, args: table): unknown
 
@@ -1147,6 +1146,7 @@
 ---@field traceback fun(message: string): string
 ---@field task Naive.Tasks
 ---@field state Naive.State
+---@field registry fun(name: string, init: fun(): table): table Initialize a named table once per Lua VM. Module reloads reuse it. Use a plugin-qualified name.
 ---@field scope fun(name?: string, opts?: {clear?: boolean, role?: "client"|"daemon"}): Naive.Lifetime
 ---@field hook Naive.Hooks
 ---@field stream Naive.Streams

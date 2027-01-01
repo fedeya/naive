@@ -222,6 +222,26 @@ impl App {
     }
 }
 
+/// A constant-time checkpoint for a batch of client and Lua actions.
+#[derive(PartialEq, Eq)]
+pub struct SavePoint {
+    revision: u64,
+    pub active: Option<SessionId>,
+    previous: Option<SessionId>,
+    anchor: Option<Anchor>,
+}
+
+impl App {
+    pub fn save_point(&self) -> SavePoint {
+        SavePoint {
+            revision: self.workspace().save_revision(),
+            active: self.view.active,
+            previous: self.view.previous,
+            anchor: self.view.active.and_then(|id| self.anchor(id)),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct SaveTracker {
     slots: Vec<Stamp>,

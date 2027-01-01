@@ -346,18 +346,6 @@ impl App {
             self.projection.read_only.remove(&id);
         }
     }
-    pub fn clear_title(&mut self, id: SessionId) -> bool {
-        if self.claim(id) {
-            self.projection.workspace.clear_title(id);
-            self.record(id, |s| WorkspaceCommand::SetTitle {
-                session: s.uuid,
-                title: None,
-            });
-            self.projection.organized += 1;
-            return true;
-        }
-        false
-    }
     pub fn read_only(&self, id: SessionId) -> bool {
         self.reserved(id)
     }
@@ -407,11 +395,11 @@ impl App {
         if self.projection.workspace.get(id).is_none() || !self.claim(id) {
             return false;
         }
-        self.projection.workspace.set_title(id, title);
         self.record(id, |s| WorkspaceCommand::SetTitle {
             session: s.uuid,
-            title: s.meta.title.clone(),
+            title: title.clone(),
         });
+        self.projection.workspace.set_title(id, title);
         self.projection.organized += 1;
         true
     }

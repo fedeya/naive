@@ -15,7 +15,6 @@ pub enum Event {
         split: Option<(String, bool)>,
     },
     WindowClosed(String),
-    TerminalToggle(Option<SessionId>),
     SessionClosed(SessionId),
 }
 
@@ -67,13 +66,10 @@ pub struct DocumentSelection {
 pub enum Command {
     SelectDocument(PanelId, Box<DocumentSelection>),
     ModalError(String),
-    ToggleTerminal,
     EnterTerminal(WindowId),
-    /// Handled by the frontend that owns the terminal.
     ScrollTerminal(WindowId, TerminalScroll),
     Quit,
     Normal,
-    Pick,
     NewSession,
     Float(FloatId, FloatAction),
     PassiveFloat(usize, FloatAction),
@@ -138,13 +134,13 @@ pub enum Command {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    ScrollTerminal(WindowId, TerminalScroll),
     SelectDocument(PanelId, Box<DocumentSelection>),
     Selected(String),
     Activate(PanelId, Option<ItemId>, Option<u16>),
     ListKey(PanelId, String),
     ReaderAction(u64),
     Input(PanelId, InputAction),
-    Projects,
     NewSession,
     Callback(usize),
     Modal(ModalAction, Option<TextSelection>),

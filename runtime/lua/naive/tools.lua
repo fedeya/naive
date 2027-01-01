@@ -1,6 +1,8 @@
 ---@class Naive.Tools
 local M = {}
-local tools = require("naive.tools.registry")
+local tools = naive.registry("naive.tools", function()
+  return { specs = {}, names = naive.bridge.shared("naive.tools") }
+end)
 local registry, names = tools.specs, tools.names
 
 local annotation_fields = {
@@ -69,6 +71,10 @@ function M.program(name)
   return registry[name] and registry[name].program
 end
 
+local function schema(spec)
+  return spec.input_schema or { type = "object", properties = {}, additionalProperties = false }
+end
+
 function M.list(cwd)
   local tools = {}
   if naive.g.mcp == false then return tools end
@@ -76,7 +82,7 @@ function M.list(cwd)
     if not spec.cwd or spec.cwd == cwd then
       tools[#tools + 1] = {
         name = name, description = spec.description,
-        inputSchema = spec.input_schema or { type = "object", properties = {}, additionalProperties = false },
+        inputSchema = schema(spec),
         annotations = wire_annotations(spec.annotations),
       }
     end
@@ -115,10 +121,63 @@ function M.active()
   end
 end
 
+local function between(value, minimum, maximum)
+  return (not minimum or value >= minimum) and (not maximum or value <= maximum)
+end
+
+local function validate(field, value, name)
+  local kind = field.type
+  local invalid = "Invalid " .. name
+  if field.enum then
+    local found = false
+    for _, choice in ipairs(field.enum) do
+      if value == choice then found = true break end
+    end
+    assert(found, invalid)
+  end
+  if kind == "object" then
+    assert(type(value) == "table" and not naive.json.is_array(value), invalid)
+    for key, item in pairs(value) do
+      assert(type(key) == "string", invalid)
+      local child = field.properties and field.properties[key]
+      if child == nil then child = field.additionalProperties end
+      assert(child ~= false, "Unknown argument: " .. key)
+      if type(child) == "table" then validate(child, item, key) end
+    end
+    for _, key in ipairs(field.required or {}) do
+      assert(value[key] ~= nil, "Expected " .. key)
+    end
+  elseif kind == "array" then
+    assert(type(value) == "table" and between(#value, field.minItems, field.maxItems), invalid)
+    assert(next(value) ~= nil or naive.json.is_array(value), invalid)
+    local count = 0
+    for key, item in pairs(value) do
+      assert(math.type(key) == "integer" and between(key, 1, #value), invalid)
+      count = count + 1
+      if field.items then validate(field.items, item, name) end
+    end
+    assert(count == #value, invalid)
+  elseif kind == "string" then
+    assert(type(value) == "string", invalid)
+    if field.pattern == "\\S" then assert(value:find("%S"), invalid) end
+    if field.minLength or field.maxLength then
+      assert(between(utf8.len(value), field.minLength, field.maxLength), invalid)
+    end
+  elseif kind == "number" or kind == "integer" then
+    assert(type(value) == "number" and (kind == "number" or math.type(value) == "integer")
+      and between(value, field.minimum, field.maximum), invalid)
+  elseif kind == "null" then
+    assert(value == naive.json.null, invalid)
+  elseif kind then
+    assert(type(value) == kind, invalid)
+  end
+end
+
 function M.call(session, model, name, args)
   local spec = registry[name]
   assert(naive.g.mcp ~= false and spec, "Unknown Naive tool")
   assert(not spec.cwd or spec.cwd == session.cwd, "Tool unavailable in this directory")
+  validate(schema(spec), args, "arguments")
   local result = spec.run(M.context(session, model), args)
   if result == nil then return "OK" end
   return result

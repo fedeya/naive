@@ -774,16 +774,6 @@ impl Tui {
 
     /// None requests a redraw for a local change (another size or cursor movement).
     pub async fn next_command(&mut self, app: &mut App) -> Option<Command> {
-        match self.next_input_command(app).await {
-            Some(Command::ScrollTerminal(id, scroll)) => {
-                self.scroll_terminal(app, id, scroll);
-                None
-            }
-            command => command,
-        }
-    }
-
-    async fn next_input_command(&mut self, app: &mut App) -> Option<Command> {
         loop {
             if let Dispatch::Return(cmd) = self.take_pending_work(app) {
                 return cmd;

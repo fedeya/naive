@@ -78,7 +78,6 @@ fn edits_survive_intervening_changes_and_failed_edits_stay_local() {
     assert!(!app.set_title(id, "blocked".into()));
     app.set_read_only(id, false);
     assert!(app.set_title(id, "new".into()));
-    assert!(app.clear_title(id));
     assert!(app.set_stage(id, Some("done".into())));
     assert!(app.set_stage(id, None));
     assert!(app.promote(id));
@@ -121,11 +120,7 @@ fn edits_survive_intervening_changes_and_failed_edits_stay_local() {
         [
             SetTitle {
                 session,
-                title: Some("new".into())
-            },
-            SetTitle {
-                session,
-                title: None
+                title: "new".into()
             },
             SetStage {
                 session,

@@ -3,7 +3,7 @@
 ---@field edits? Naive.KeyEdit[]
 local leader, timeout, host = ...
 host.hints = {}
-local settings = { mapleader = leader, default_tab = "agent", prefix = "<C-a>", insert_timeout = timeout }
+local settings = { mapleader = leader, prefix = "<C-a>", insert_timeout = timeout }
 ---@type Naive.KeyBatch?
 local startup = {}
 local motions, primitive = {}, {}
@@ -148,8 +148,7 @@ end
 host.resolve_keys = resolve
 
 return settings, function(lent)
-    assert(settings.default_tab == "agent" or settings.default_tab == "shell",
-        "naive.g.default_tab must be 'agent' or 'shell'")
+    if lent.validate_config then lent.validate_config() end
     if lent.finish_buffers then lent.finish_buffers() end
     local edits = assert(startup).edits or {}
     startup = nil

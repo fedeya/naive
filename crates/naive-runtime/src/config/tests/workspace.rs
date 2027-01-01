@@ -923,7 +923,7 @@ fn lua_can_mount_a_live_terminal_without_a_session_and_detect_replacement() {
         let resource = app.terminals()[0].resource;
         assert_ne!(Some(resource), previous);
         previous = Some(resource);
-        run(&mut rt, &mut app, Command::ToggleTerminal);
+        lua_action(&mut rt, &mut app, "naive.terminals.toggle()");
         let id = rt.compose(&mut app, 80, 20)[0].id;
         assert_eq!(app.window_terminal(id).map(|t| &t.spec), Some(&shell));
         run(&mut rt, &mut app, window_key(&config.keymap, "r"));
@@ -985,7 +985,7 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
     };
     app.show_terminal(spec.clone(), TerminalPlacement::Reuse)
         .unwrap();
-    run(&mut rt, &mut app, Command::ToggleTerminal);
+    lua_action(&mut rt, &mut app, "naive.terminals.toggle()");
     let left = rt.compose(&mut app, 100, 24)[0].id;
     let first = app.terminals()[0].resource;
     let split = TerminalSplit {
@@ -1435,10 +1435,10 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
     assert!(!app.terminal_visible(first));
-    run(&mut rt, &mut app, Command::ToggleTerminal);
+    lua_action(&mut rt, &mut app, "naive.terminals.toggle()");
     rt.compose(&mut app, 100, 24);
     assert!(app.terminal_visible(next));
-    run(&mut rt, &mut app, Command::ToggleTerminal);
+    lua_action(&mut rt, &mut app, "naive.terminals.toggle()");
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
     assert!(!app.terminal_visible(first));
@@ -1561,7 +1561,7 @@ fn shell_exit_renumbers_the_agent_and_the_last_exit_leaves_a_usable_prompt() {
     app.terminal_exited(first);
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, second);
-    run(&mut rt, &mut app, Command::ToggleTerminal);
+    lua_action(&mut rt, &mut app, "naive.terminals.toggle()");
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.terminal_windows().count(), 1);
     assert!(!app.terminal_layout());

@@ -20,6 +20,16 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Msg) -> Update {
+        let before = self.save_point();
+        let (effect, redraw) = self.apply_message(msg);
+        Update {
+            effect,
+            redraw,
+            persist: before != self.save_point(),
+        }
+    }
+
+    fn apply_message(&mut self, msg: Msg) -> (Effect, bool) {
         let ignore = match &msg {
             Msg::Command(Command::FocusPanel(to)) => {
                 *to == self.panel() || !self.panel_available(*to)
@@ -28,35 +38,8 @@ impl App {
             _ => false,
         };
         if ignore {
-            return Update {
-                effect: Effect::None,
-                redraw: false,
-                persist: false,
-            };
+            return (Effect::None, false);
         }
-        let redraw = true;
-        let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. })
-            if self.view.active == Some(*session) && *window == self.panels.transcript())
-            || matches!(
-                &msg,
-                Msg::Command(
-                    Command::Interrupt(_)
-                        | Command::SetDraft { .. }
-                        | Command::ChangeDraft { .. }
-                        | Command::SetOption { .. }
-                        | Command::SetBackend { .. }
-                        | Command::Focus(_)
-                        | Command::Alternate
-                ) | Msg::Resolved(_, Ok(_))
-                    | Msg::Agent(AgentEvent::Turn {
-                        change: Change::Started(_) | Change::Steered(Ok(())) | Change::Finished(_),
-                        ..
-                    })
-                    | Msg::Agent(AgentEvent::History { result: Ok(_), .. })
-                    | Msg::HistorySynced(_, Ok(1..))
-                    | Msg::Stored(_)
-                    | Msg::Disconnected(..)
-            );
         let effect = match msg {
             Msg::Command(command) => self.dispatch(command),
             Msg::Discovered(id, paths) if self.view.scans.remove(&id).is_some() => {
@@ -66,7 +49,10 @@ impl App {
                 self.view.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
             }
-            Msg::HistorySynced(id, _) => {
+            Msg::HistorySynced(id, result) => {
+                if matches!(result, Ok(1..)) {
+                    self.workspace_mut().request_save();
+                }
                 self.workspace_mut().set_syncing(id, false);
                 self.refresh_history()
             }
@@ -138,11 +124,10 @@ impl App {
                 {
                     match (result, intent) {
                         (Ok(cwd), OpenIntent::Terminal(argv, split)) => {
-                            return Update {
-                                effect: Effect::Terminal(TerminalSpec { host, cwd, argv }, split),
-                                persist: false,
-                                redraw: true,
-                            };
+                            return (
+                                Effect::Terminal(TerminalSpec { host, cwd, argv }, split),
+                                true,
+                            );
                         }
                         (Ok(path), OpenIntent::Create(new)) => match self.create_at(path, new) {
                             Ok((_, effect)) => effect,
@@ -161,43 +146,24 @@ impl App {
                         }
                     }
                 } else {
-                    return Update {
-                        effect: Effect::None,
-                        redraw: false,
-                        persist: false,
-                    };
+                    return (Effect::None, false);
                 }
             }
             Msg::Agent(event) => {
                 let (session, content) = match &event {
                     AgentEvent::Title { .. } => {
-                        let changed = self.titles && self.projection.workspace.apply(event);
-                        return Update {
-                            effect: Effect::None,
-                            redraw: changed,
-                            persist: changed,
-                        };
+                        return (
+                            Effect::None,
+                            self.titles && self.projection.workspace.apply(event),
+                        );
                     }
                     AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => {
-                        return Update {
-                            effect: Effect::None,
-                            redraw: false,
-                            persist: false,
-                        };
+                        return (Effect::None, false);
                     }
                     AgentEvent::Background { .. }
                     | AgentEvent::Context { .. }
                     | AgentEvent::Options { .. } => {
-                        let saved = matches!(
-                            event,
-                            AgentEvent::Context { .. } | AgentEvent::Options { .. }
-                        );
-                        let changed = self.projection.workspace.apply(event);
-                        return Update {
-                            effect: Effect::None,
-                            redraw: changed,
-                            persist: changed && saved,
-                        };
+                        return (Effect::None, self.projection.workspace.apply(event));
                     }
                     AgentEvent::Turn { run, change, .. } => (
                         run.session,
@@ -219,23 +185,17 @@ impl App {
                     AgentEvent::History { result, .. } => Some(result.as_ref().err().cloned()),
                     _ => None,
                 };
-                return self.apply_content(session, content, finished, failure, persist, |ws| {
-                    ws.apply(event)
-                });
+                return self
+                    .apply_content(session, content, finished, failure, |ws| ws.apply(event));
             }
             Msg::Stored(page) => {
                 let failure = page.failed.as_ref().map(|error| match error {
                     naive_core::PageFailure::Read(reason)
                     | naive_core::PageFailure::Unsupported(reason) => reason.clone(),
                 });
-                return self.apply_content(
-                    page.session,
-                    false,
-                    false,
-                    Some(failure),
-                    persist,
-                    |ws| ws.apply_stored(page),
-                );
+                return self.apply_content(page.session, false, false, Some(failure), |ws| {
+                    ws.apply_stored(page)
+                });
             }
             Msg::StorageFailed => {
                 self.storage_failed = true;
@@ -288,18 +248,10 @@ impl App {
                 Effect::None
             }
             Msg::Discovered(..) => {
-                return Update {
-                    effect: Effect::None,
-                    redraw: false,
-                    persist: false,
-                };
+                return (Effect::None, false);
             }
         };
-        Update {
-            effect,
-            redraw,
-            persist,
-        }
+        (effect, true)
     }
 
     fn apply_content(
@@ -308,9 +260,8 @@ impl App {
         content: bool,
         finished: bool,
         history: Option<Option<String>>,
-        persist: bool,
         apply: impl FnOnce(&mut Workspace) -> bool,
-    ) -> Update {
+    ) -> (Effect, bool) {
         let history_event = history.is_some();
         let failure = history.flatten();
         let visible = self.view.float.is_some()
@@ -356,11 +307,7 @@ impl App {
                 .get(session)
                 .and_then(Session::remaining_history)
         {
-            return Update {
-                effect: Effect::Agent(action),
-                redraw: false,
-                persist: false,
-            };
+            return (Effect::Agent(action), false);
         }
         let loaded = history_event
             && self.projection.workspace.get(session).is_some_and(|s| {
@@ -395,11 +342,7 @@ impl App {
         } else {
             Effect::None
         };
-        Update {
-            effect,
-            persist,
-            redraw,
-        }
+        (effect, redraw)
     }
     pub fn notify(&mut self, message: String) {
         self.view.notice = Some(message);

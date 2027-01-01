@@ -451,11 +451,15 @@ async fn creating_a_tab_from_a_reusable_shell_keeps_the_existing_shell_one_switc
     tui.draw(&mut app, &mut runtime);
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, original);
     assert_eq!(app.mode(), Mode::Terminal);
-    app.dispatch(Command::ToggleTerminal);
+    runtime
+        .run_action(&mut app, "naive.eval", "run", "naive.terminals.toggle()")
+        .unwrap();
     tui.draw(&mut app, &mut runtime);
     assert!(app.terminal_layout());
     assert_ne!(app.window_terminal(app.panel()).unwrap().resource, original);
-    app.dispatch(Command::ToggleTerminal);
+    runtime
+        .run_action(&mut app, "naive.eval", "run", "naive.terminals.toggle()")
+        .unwrap();
     tui.draw(&mut app, &mut runtime);
     assert!(app.terminal_layout());
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, original);
@@ -651,6 +655,29 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
         }
         tui.draw(&mut app, &mut runtime);
         assert_eq!(first(&tui), expected);
+    }
+    for (code, expected) in [
+        (KeyCode::Home, "line 1  "),
+        (KeyCode::Down, "line 2  "),
+        (KeyCode::End, &live),
+    ] {
+        key(&tx, code);
+        let cmd = next(&mut tui, &mut app).await.unwrap();
+        runtime.update(&mut app, Msg::Command(cmd));
+        for (id, scroll) in runtime.take_terminal_scrolls() {
+            tui.scroll_terminal(&app, id, scroll);
+        }
+        tui.draw(&mut app, &mut runtime);
+        assert_eq!(first(&tui), expected);
+    }
+    tui.terminal_output(&mut app, TerminalOutput::new(id, b"\x1b[?1002l".to_vec()));
+    for kind in [MouseEventKind::ScrollUp, MouseEventKind::ScrollDown] {
+        tx.try_send(Input::Event(1, mouse(kind, area.x, area.y)))
+            .ok()
+            .unwrap();
+        assert!(next(&mut tui, &mut app).await.is_none());
+        tui.draw(&mut app, &mut runtime);
+        assert_eq!(first(&tui) == live, kind == MouseEventKind::ScrollDown);
     }
 }
 

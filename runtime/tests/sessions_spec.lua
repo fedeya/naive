@@ -75,7 +75,6 @@ end)
 
 t.describe("Projects and sections in the sidebar", function()
   local organize = require("naive.sessions")
-  local pr = "https://github.com/acme/app/pull/7"
 
   local function prepare(sessions)
     for i, session in ipairs(sessions) do
@@ -92,31 +91,6 @@ t.describe("Projects and sections in the sidebar", function()
     return list
   end
 
-  local function shape(sessions)
-    local outline = organize.outline(prepare(sessions))
-    local projects = {}
-    for i, project in ipairs(outline.projects) do
-      projects[i] = { project.label, project.folded }
-      for _, group in ipairs(project.groups) do
-        table.insert(projects[i], { group.section.name, ids(group.sessions) })
-      end
-    end
-    return projects, ids(outline.settled)
-  end
-
-  t.it("sort the open sessions of a project by what they need", function()
-    require("naive.github")
-    local projects, settled = shape {
-      {}, { status = "working" }, { status = "needs_input" }, { unread = true },
-      { links = { [pr] = "open" } }, { links = { [pr] = "merged" } }, { stage = "settled" },
-      { status = "error", send_failed = true },
-    }
-    t.eq({ { "a", true,
-      { "Needs you", { 3, 4, 8 } }, { "Working", { 2 } }, { "Idle", { 1, 5, 6 } },
-    } }, projects)
-    t.eq({ 7 }, settled)
-  end)
-
   t.it("show automatic waits separately even when an intermediate reply is unread", function()
     local wait = { ["naive:schedule:1"] = '{"action":"prompt","wait":{"on":"session","key":"other"}}' }
     local timer = { ["naive:schedule:1"] = '{"action":"prompt","next":1234}' }
@@ -126,21 +100,13 @@ t.describe("Projects and sections in the sidebar", function()
       { links = wait, unread = true }, { background = 1 }, { links = timer },
       { links = wait, status = "needs_input" }, { links = wait, send_failed = true },
     }
-    t.eq({ { "a", true, { "Needs you", { 6, 7 } }, { "Waiting", { 1, 3, 4 } }, { "Idle", { 5 } } } },
-      (shape(sessions)))
+    local plan = organize.arrange(prepare(sessions))
+    t.eq({ 6, 7, 5 }, ids(plan.sections[1].sessions))
+    t.eq({ 1, 3, 4 }, ids(plan.sections[2].sessions))
     t.eq({ 6, 7, 5, 1, 3, 4, 2 }, ids(organize.ordered(sessions)))
     child["naive:report"] = "sent"
     sessions[3].links, sessions[4].background = {}, 0
-    t.eq({ { "a", true, { "Needs you", { 1, 3, 6, 7 } }, { "Idle", { 4, 5 } } } }, (shape(sessions)))
-  end)
-
-  t.it("keep a session with the tasks below it", function()
-    local sessions = { {}, { parent = 1, status = "working" }, { parent = 2 }, {} }
-    t.eq({ { "a", true, { "Working", { 1, 2, 3 } }, { "Idle", { 4 } } } }, (shape(sessions)))
-    t.eq("Idle", sessions[1].section.name)
-    t.eq("Working", sessions[2].section.name)
-    sessions[3].status, sessions[3].finished = "needs_input", false
-    t.eq({ { "a", true, { "Needs you", { 1, 2, 3 } }, { "Idle", { 4 } } } }, (shape(sessions)))
+    t.eq({ 6, 7, 1, 3, 4, 5 }, ids(organize.arrange(sessions).sections[1].sessions))
   end)
 
   t.it("inserts new descendants after their frozen siblings and before unrelated rows", function()
@@ -160,30 +126,14 @@ t.describe("Projects and sections in the sidebar", function()
     naive.ui.document_state = original
   end)
 
-  t.it("open the project of the current session and list the others by name", function()
-    local projects, settled = shape {
-      { root = "/z" }, { root = "/b", active = true }, { root = "/a", stage = "settled" }, { root = "/b" },
-    }
-    t.eq({ { "b", false, { "Idle", { 2, 4 } } }, { "z", true, { "Idle", { 1 } } } }, projects)
-    t.eq({ 3 }, settled)
-  end)
-
-  t.it("follow the sections and the groups of a plugin", function()
-    local blocked = { name = "Blocked", folded = true, match = function(session) return session.blocked end }
-    organize.add_section(blocked, "Working")
-    organize.add_section(blocked, "Working")
-    local sessions = { { blocked = true }, { status = "working" }, { root = "/b" } }
-    t.eq({
-      { "a", true, { "Blocked", { 1 } }, { "Working", { 2 } } }, { "b", true, { "Idle", { 3 } } },
-    }, (shape(sessions)))
-    t.eq(true, organize.folded(blocked))
-    organize.fold(blocked)
-    t.eq(false, organize.folded(blocked))
-    organize.sections = { blocked }
+  t.it("uses plugin groups and section folds", function()
+    local target = { name = "Custom", folded = true }
+    t.eq(true, organize.folded(target))
+    organize.fold(target)
+    t.eq(false, organize.folded(target))
     organize.group = function(session) return session.status, session.status end
-    t.eq({
-      { "done", true, { "Blocked", { 1 } }, { "Other", { 3 } } }, { "working", true, { "Other", { 2 } } },
-    }, (shape(sessions)))
+    local plan = organize.arrange(prepare { {}, { status = "working" }, { root = "/b" } })
+    t.eq({ "done", 2, "working" }, { plan.projects[1].key, plan.projects[1].count, plan.projects[2].key })
   end)
 
   t.it("prioritize blocked sessions across projects and keep working after ready in the picker", function()

@@ -234,7 +234,7 @@ sessions.arrange = function(list)
 end
 ```
 
-`sessions.outline(naive.sessions.list())`, `sessions.sections`, `sessions.add_section`, `sessions.group`, `sessions.located` and `sessions.computers` remain available for plugins that build a project-grouped view.
+Use the projects returned by `sessions.arrange(naive.sessions.list())` for a project-grouped view. Customize `sessions.group` to change how `sessions.located` identifies projects on each computer.
 
 ## Clean up the sidebar
 
