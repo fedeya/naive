@@ -130,7 +130,7 @@ pub enum WorkspaceCommand {
     },
     SetTitle {
         session: Uuid,
-        title: Option<String>,
+        title: String,
     },
     PromoteSession {
         session: Uuid,

@@ -69,6 +69,10 @@ function M.program(name)
   return registry[name] and registry[name].program
 end
 
+local function schema(spec)
+  return spec.input_schema or { type = "object", properties = {}, additionalProperties = false }
+end
+
 function M.list(cwd)
   local tools = {}
   if naive.g.mcp == false then return tools end
@@ -76,7 +80,7 @@ function M.list(cwd)
     if not spec.cwd or spec.cwd == cwd then
       tools[#tools + 1] = {
         name = name, description = spec.description,
-        inputSchema = spec.input_schema or { type = "object", properties = {}, additionalProperties = false },
+        inputSchema = schema(spec),
         annotations = wire_annotations(spec.annotations),
       }
     end
@@ -115,10 +119,83 @@ function M.active()
   end
 end
 
+local function between(value, minimum, maximum)
+  return (not minimum or value >= minimum) and (not maximum or value <= maximum)
+end
+
+local function matches_type(kind, value)
+  if kind == "null" then return value == naive.json.null end
+  if kind == "integer" then return math.type(value) == "integer" end
+  if kind == "array" or kind == "object" then
+    if type(value) ~= "table" then return false end
+    local array = naive.json.is_array(value) or type(next(value)) == "number"
+    return array == (kind == "array")
+  end
+  return (kind == "string" or kind == "boolean" or kind == "number") and type(value) == kind
+end
+
+local function validate(field, value, name)
+  local invalid = "Invalid " .. name
+  if type(field) == "boolean" then
+    assert(field, invalid)
+    return
+  end
+  if field.enum then
+    local found = false
+    for _, choice in ipairs(field.enum) do
+      if value == choice then found = true break end
+    end
+    assert(found, invalid)
+  end
+  local kind = field.type
+  if kind == nil then return end
+  if type(kind) == "table" then
+    local match
+    for _, candidate in ipairs(kind) do
+      if matches_type(candidate, value) then match = candidate break end
+    end
+    kind = assert(match, invalid)
+  else
+    assert(matches_type(kind, value), invalid)
+  end
+  if kind == "object" then
+    for key, item in pairs(value) do
+      assert(type(key) == "string", invalid)
+      local child = field.properties and field.properties[key]
+      if child == nil then
+        child = field.additionalProperties
+        assert(child ~= false, "Unknown argument: " .. key)
+      end
+      if child ~= nil then validate(child, item, key) end
+    end
+    for _, key in ipairs(field.required or {}) do
+      assert(value[key] ~= nil, "Expected " .. key)
+    end
+  elseif kind == "array" then
+    assert(between(#value, field.minItems, field.maxItems), invalid)
+    local count = 0
+    for key, item in pairs(value) do
+      assert(math.type(key) == "integer" and between(key, 1, #value), invalid)
+      count = count + 1
+      if field.items ~= nil then validate(field.items, item, name) end
+    end
+    assert(count == #value, invalid)
+  elseif kind == "string" then
+    if field.pattern == "\\S" then assert(value:find("%S"), invalid) end
+    if field.minLength or field.maxLength then
+      local len = utf8.len(value)
+      assert(len and between(len, field.minLength, field.maxLength), invalid)
+    end
+  elseif kind == "number" or kind == "integer" then
+    assert(between(value, field.minimum, field.maximum), invalid)
+  end
+end
+
 function M.call(session, model, name, args)
   local spec = registry[name]
   assert(naive.g.mcp ~= false and spec, "Unknown Naive tool")
   assert(not spec.cwd or spec.cwd == session.cwd, "Tool unavailable in this directory")
+  validate(schema(spec), args, "arguments")
   local result = spec.run(M.context(session, model), args)
   if result == nil then return "OK" end
   return result

@@ -962,10 +962,6 @@ async fn standalone_loop(
             msg = next;
             continue;
         }
-        if let Some(event) = host.runtime.next_local_completion() {
-            msg = Msg::Agent(event);
-            continue;
-        }
         msg = loop {
             match restart.check(host, terminal.is_attached()) {
                 Some(Ok(data)) => return Ok(StandaloneEnding::Restart(data)),

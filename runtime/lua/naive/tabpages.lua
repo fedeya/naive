@@ -5,6 +5,12 @@ local M, sessions = {}, {}
 local provider = { name = "naive.tabs" }
 M.layout = provider
 local workspace = { tabs = M, display = display.api }
+naive.g.default_tab = naive.g.default_tab or "agent"
+function workspace.validate()
+  assert(naive.g.default_tab == "agent" or naive.g.default_tab == "shell",
+    "naive.g.default_tab must be 'agent' or 'shell'")
+end
+
 local selected, entering
 local half_toward_second = 0.5 - 0.25 / 65535
 local function root_key(id) return "workspace:" .. id end

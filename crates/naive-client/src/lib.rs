@@ -8,7 +8,7 @@ mod net;
 mod panels;
 mod process;
 mod state;
-pub use state::{Edits, SaveTracker};
+pub use state::{Edits, SavePoint, SaveTracker};
 mod terminals;
 mod windows;
 pub use float::{Float, FloatAction, FloatId, KeyMatch, Pointer, project_name};

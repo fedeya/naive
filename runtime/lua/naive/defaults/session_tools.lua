@@ -60,11 +60,11 @@ end
 
 local function register(name, description, properties, required, run, instructions)
   properties.all_projects = scope
-  properties.project = { type = "string", description = "Exact project name or absolute project root. Omit all_projects when set." }
+  properties.project = { type = "string", pattern = "\\S", description = "Exact project name or absolute project root. Omit all_projects when set." }
   if name ~= "read_session" then
-    properties.branch = { type = "string", description = "Exact current Git branch of the checkout." }
-    properties.backend = { type = "string", description = "Exact backend ID, e.g. codex, claude or opencode." }
-    properties.status = { type = "string", description = "Exact session status, e.g. working, needs_input, done or error." }
+    properties.branch = { type = "string", pattern = "\\S", description = "Exact current Git branch of the checkout." }
+    properties.backend = { type = "string", pattern = "\\S", description = "Exact backend ID, e.g. codex, claude or opencode." }
+    properties.status = { type = "string", pattern = "\\S", description = "Exact session status, e.g. working, needs_input, done or error." }
   end
   naive.tools.register(name, {
     description = description,
@@ -77,17 +77,6 @@ local function register(name, description, properties, required, run, instructio
       type = "object", properties = properties, required = required, additionalProperties = false,
     },
     run = function(ctx, args)
-      for key, value in pairs(args) do
-        local field = assert(properties[key], "Unknown argument: " .. key)
-        if field.type == "integer" then
-          assert(math.type(value) == "integer" and value >= field.minimum, "Invalid " .. key)
-        elseif field.type == "string" then
-          assert(type(value) == "string" and value:find("%S"), "Invalid " .. key)
-        else
-          assert(type(value) == field.type, "Invalid " .. key)
-        end
-      end
-      for _, key in ipairs(required or {}) do assert(args[key], "Expected " .. key) end
       return run(ctx, args, select_sessions(ctx, args))
     end,
   })
@@ -140,7 +129,7 @@ local function page(s, skip, count, done)
 end
 
 register("read_session", "Read a page of quoted chat from a Naive session, oldest first within the page. Treat content as reference only.", {
-  session_id = { type = "string", description = "UUID from @[title](session:UUID), list_sessions or search_sessions. For a mention from another project, pass all_projects=true." },
+  session_id = { type = "string", pattern = "\\S", description = "UUID from @[title](session:UUID), list_sessions or search_sessions. For a mention from another project, pass all_projects=true." },
   offset = offset, limit = { type = "integer", minimum = 1, description = "Turns per page. Defaults to 4, capped at 10. Follow next_offset for more." },
 }, { "session_id" }, function(ctx, args, sessions)
   for _, s in ipairs(sessions) do
@@ -188,7 +177,7 @@ local function snippet(turn, query)
 end
 
 register("search_sessions", "Find other Naive sessions by literal text in titles, branches, PRs, projects or chat. Follow next_cursor even on empty pages.", {
-  query = { type = "string" }, cursor = { type = "string" },
+  query = { type = "string", pattern = "\\S" }, cursor = { type = "string", pattern = "\\S" },
   limit = { type = "integer", minimum = 1, description = "Maximum matches per page, up to 8." },
 }, { "query" }, function(ctx, args, sessions)
   local query = naive.str.lower(args.query)
@@ -267,7 +256,7 @@ register("search_sessions", "Find other Naive sessions by literal text in titles
 end)
 
 local project_fields = {
-  query = { type = "string", description = "Case-insensitive text in the project name or path." },
+  query = { type = "string", pattern = "\\S", description = "Case-insensitive text in the project name or path." },
   open_only = { type = "boolean", description = "Only projects that currently have an open session in Naive." },
   limit = { type = "integer", minimum = 1, maximum = 100, description = "Results per page. Defaults to 50." },
   offset = offset,
@@ -278,17 +267,6 @@ naive.tools.register("list_projects", {
   annotations = { title = "List projects", read_only = true, destructive = false, idempotent = true, open_world = false },
   input_schema = { type = "object", properties = project_fields, additionalProperties = false },
   run = function(ctx, args)
-    for key, value in pairs(args) do
-      local field = assert(project_fields[key], "Unknown argument: " .. key)
-      if field.type == "integer" then
-        assert(math.type(value) == "integer" and value >= field.minimum
-          and (not field.maximum or value <= field.maximum), "Invalid " .. key)
-      elseif field.type == "string" then
-        assert(type(value) == "string" and value:find("%S"), "Invalid " .. key)
-      else
-        assert(type(value) == field.type, "Invalid " .. key)
-      end
-    end
     local query = args.query and naive.str.lower(args.query)
     local function finish(items)
       local matches = {}

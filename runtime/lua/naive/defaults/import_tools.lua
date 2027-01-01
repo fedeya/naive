@@ -16,19 +16,6 @@ end
 
 local function deadline() return os.time() + 40 end
 
-local function check_text(args, name)
-  assert(args[name] == nil or type(args[name]) == "string" and args[name]:find("%S"), "Invalid " .. name)
-end
-
-local function check_integer(args, name, least, most)
-  local value = args[name]
-  assert(value == nil or math.type(value) == "integer" and value >= least and value <= most, "Invalid " .. name)
-end
-
-local function check_known(args, properties)
-  for key in pairs(args) do assert(properties[key], "Unknown argument: " .. key) end
-end
-
 local function id(item) return item.backend .. ":" .. item.id end
 
 local function inside(path, root)
@@ -43,9 +30,9 @@ local function belongs(item, project)
 end
 
 local find = {
-  query = { type = "string", description = "Literal text in the title or directory." },
-  source = { type = "string", description = "Exact program name, e.g. T3 Code, Codex, Claude Code or OpenCode." },
-  project = { type = "string", description = "Project name or absolute path. Omit all_projects when set." },
+  query = { type = "string", pattern = "\\S", description = "Literal text in the title or directory." },
+  source = { type = "string", pattern = "\\S", description = "Exact program name, e.g. T3 Code, Codex, Claude Code or OpenCode." },
+  project = { type = "string", pattern = "\\S", description = "Project name or absolute path. Omit all_projects when set." },
   all_projects = { type = "boolean", description = "Include other projects. Defaults to the calling session's project." },
   limit = { type = "integer", minimum = 1, maximum = 50, description = "Defaults to 20." },
   offset = { type = "integer", minimum = 0, description = "Skip this many entries." },
@@ -56,11 +43,6 @@ naive.tools.register("find_external_sessions", {
   annotations = { title = "Find external sessions", read_only = true, destructive = false, idempotent = true, open_world = false },
   input_schema = { type = "object", properties = find, additionalProperties = false },
   run = function(ctx, args)
-    check_known(args, find)
-    for _, name in ipairs({ "query", "source", "project" }) do check_text(args, name) end
-    check_integer(args, "limit", 1, 50)
-    check_integer(args, "offset", 0, math.maxinteger)
-    assert(args.all_projects == nil or type(args.all_projects) == "boolean", "Invalid all_projects")
     assert(not (args.project and args.all_projects), "Choose project or all_projects")
     local query = args.query and naive.str.lower(args.query)
     return step(deadline(), import.list, function(items, unavailable)
@@ -107,11 +89,8 @@ naive.tools.register("import_sessions", {
   annotations = { title = "Import external sessions", read_only = false, destructive = false, idempotent = true, open_world = false },
   input_schema = { type = "object", properties = ids, required = { "ids" }, additionalProperties = false },
   run = function(_, args)
-    check_known(args, ids)
-    assert(type(args.ids) == "table" and #args.ids >= 1 and #args.ids <= 20, "Expected 1 to 20 ids")
     local wanted = {}
     for _, value in ipairs(args.ids) do
-      assert(type(value) == "string", "Invalid ids")
       wanted[value] = true
     end
     local limit = deadline()

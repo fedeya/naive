@@ -9,7 +9,7 @@ local M = {}
 
 ---A heading that folds the rows below it.
 ---@param id string
----@param target Naive.SessionSection|Naive.ProjectGroup|Naive.HostGroup
+---@param target Naive.SessionSection
 ---@param label Naive.Span
 ---@param count integer
 ---@param opts? {indent?: string, right?: Naive.Span[], copy?: string} `right` shows while it is folded.

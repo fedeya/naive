@@ -236,7 +236,7 @@ fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
     app.open("/trees/one/web".into());
     assert_eq!(app.sessions().len(), 1);
     assert_eq!(app.current().unwrap().id, id);
-    run(&mut runtime, &mut app, Command::Pick);
+    lua_action(&mut runtime, &mut app, "naive.commands.exec('projects')");
     let rows = shown(&mut runtime, &mut app).rows;
     assert_eq!(rows.len(), 1);
     assert!(rows[0].ends_with("/work/app/web"), "{rows:?}");

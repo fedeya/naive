@@ -1,17 +1,21 @@
 use super::{
-    Action, App, Command, Effect, Event, FloatAction, History, InputAction, InputBuffer, Mode,
-    ResourceId, Session, UiEvent,
+    Action, App, Command, Effect, FloatAction, History, InputAction, InputBuffer, Mode, ResourceId,
+    Session, UiEvent,
 };
 
 impl App {
     pub fn dispatch(&mut self, command: Command) -> Effect {
-        if !matches!(command, Command::Prefetch(_) | Command::FillHistory { .. }) {
+        if !matches!(
+            command,
+            Command::Prefetch(_) | Command::FillHistory { .. } | Command::ScrollTerminal(..)
+        ) {
             self.view.notice = None;
         }
         match command {
             Command::EnterTerminal(id) => self.enter_terminal(id),
-            Command::ScrollTerminal(..) => {}
-            Command::ToggleTerminal => self.lifecycle(Event::TerminalToggle(self.view.active)),
+            Command::ScrollTerminal(id, scroll) => {
+                return Effect::Ui(UiEvent::ScrollTerminal(id, scroll));
+            }
             Command::Quit => return Effect::Quit,
             Command::Normal
                 if self.view.mode == Mode::Terminal
@@ -129,7 +133,6 @@ impl App {
                 }
                 return Effect::Ui(UiEvent::Float(action));
             }
-            Command::Pick => return Effect::Ui(UiEvent::Projects),
             Command::NewSession => return Effect::Ui(UiEvent::NewSession),
             Command::Callback(id) => return Effect::Ui(UiEvent::Callback(id)),
             Command::ModalError(error) => self.view.notice = Some(error),
@@ -288,6 +291,7 @@ impl App {
                     .is_some_and(|t| t.id == run)
                     && !self.read_only(run.session)
                 {
+                    self.workspace_mut().request_save();
                     return Effect::Agent(Action::Interrupt(run));
                 }
             }

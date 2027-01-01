@@ -461,6 +461,36 @@ fn failed_actions_and_invalid_batches_preserve_live_bindings() {
 }
 
 #[test]
+fn a_lua_edit_to_an_inactive_session_is_saved() {
+    let mut runtime = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/one".into());
+    app.open("/two".into());
+    let mut tracker = naive_client::SaveTracker::new(&app);
+    let (update, _) = runtime
+        .run_action(
+            &mut app,
+            "naive.eval",
+            "run",
+            "naive.sessions.set_link(1, 'issue', 'open')",
+        )
+        .unwrap();
+    assert!(update.persist);
+    assert_eq!(app.current().unwrap().id, app.sessions()[1].id);
+    assert_eq!(
+        tracker.changes(&app).sessions[&0]
+            .1
+            .record
+            .as_ref()
+            .unwrap()
+            .meta
+            .links["issue"],
+        "open"
+    );
+    assert!(!runtime.update(&mut app, Msg::Wake).persist);
+}
+
+#[test]
 fn bad_config_reports_the_init_file_before_raw_mode() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("init.lua");
@@ -496,6 +526,14 @@ impl crate::Update {
         assert!(self.effects.len() <= 1, "{:?}", self.effects);
         self.effects.pop().unwrap_or(Effect::None)
     }
+}
+
+fn lua_action(runtime: &mut Runtime, app: &mut App, code: &str) -> Effect {
+    runtime
+        .run_action(app, "naive.eval", "run", code)
+        .unwrap()
+        .0
+        .single()
 }
 
 fn run(runtime: &mut Runtime, app: &mut App, cmd: Command) -> Effect {
@@ -634,11 +672,13 @@ fn replacement_selector_from_config_module_handles_both_stock_actions() {
     fs::write(&init, r#"naive.ui.select = require("my_picker")"#).unwrap();
     let mut runtime = load_file(&init).unwrap().runtime;
     let mut app = App::default();
-    for (id, cmd, prompt, mode) in [
-        (1, Command::NewSession, "My create", Mode::Insert),
-        (1, Command::Pick, "My switch", Mode::Normal),
+    let id = 1;
+    for (command, prompt, mode) in [
+        ("new", "My create", Mode::Insert),
+        ("projects", "My switch", Mode::Normal),
     ] {
-        assert_eq!(run(&mut runtime, &mut app, cmd), Effect::None);
+        let code = format!("naive.commands.exec('{command}')");
+        assert_eq!(lua_action(&mut runtime, &mut app, &code), Effect::None);
         filter(&mut runtime, &mut app, "now");
         let dialog = shown(&mut runtime, &mut app);
         assert_eq!(
@@ -847,7 +887,7 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
         }
         app.show_terminal(spec, naive_client::TerminalPlacement::Reuse)
             .unwrap();
-        app.dispatch(Command::ToggleTerminal);
+        lua_action(&mut config.runtime, &mut app, "naive.terminals.toggle()");
     }
     assert_eq!(app.terminals().len(), 2);
     let action = window_key(&config.keymap, "<prefix>o");

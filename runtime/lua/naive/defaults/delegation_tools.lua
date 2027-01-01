@@ -5,10 +5,8 @@ local turns = require("naive.waits.session")
 local activity = require("naive.waits.activity")
 local moves = require("naive.moves")
 
-local function text(description) return { type = "string", description = description } end
+local function text(description) return { type = "string", pattern = "\\S", description = description } end
 local task_id = text("The session_id returned by delegate_task.")
-
-local lua_types = { string = "string", integer = "number", array = "table", object = "table", boolean = "boolean" }
 
 local function register(name, description, properties, required, run, instructions, annotations)
   naive.tools.register(name, {
@@ -16,16 +14,7 @@ local function register(name, description, properties, required, run, instructio
     input_schema = {
       type = "object", properties = properties, required = required, additionalProperties = false,
     },
-    run = function(ctx, args)
-      for key, value in pairs(args) do
-        local field = assert(properties[key], "Unknown argument: " .. key)
-        assert(type(value) == lua_types[field.type]
-          and (field.type ~= "string" or value:find("%S"))
-          and (field.type ~= "integer" or math.type(value) == "integer"), "Invalid " .. key)
-      end
-      for _, key in ipairs(required or {}) do assert(args[key], "Expected " .. key) end
-      return run(ctx, args)
-    end,
+    run = run,
   })
 end
 

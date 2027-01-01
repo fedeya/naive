@@ -256,12 +256,7 @@ fn status_project_tracks_visible_path_and_opens_the_picker() {
     let (hits, lines) = screen.render(24);
     assert_eq!(lines.last().unwrap().trim(), "INSERT   Saved");
     assert!(click(&screen.app, &hits, 10).is_none());
-    assert!(
-        !hits
-            .targets
-            .iter()
-            .any(|(_, cmd)| matches!(cmd, Command::Pick))
-    );
+    assert!((0..24).all(|column| click(&screen.app, &hits, column).is_none()));
 }
 
 #[test]
@@ -1376,7 +1371,7 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
     );
     assert_eq!(screen.app.panel(), terminal);
     assert!(hits.controls_window(&screen.app, source));
-    screen.app.dispatch(Command::ToggleTerminal);
+    screen.lua("naive.terminals.toggle()");
     assert!(hits.controls_window(&screen.app, source));
     screen.app.dispatch(Command::FocusPanel(transcript));
     screen.event(&hits, click(rect.x + 2, rect.y + 3));

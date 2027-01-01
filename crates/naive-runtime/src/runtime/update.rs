@@ -72,18 +72,7 @@ impl Runtime {
         if !background_callback {
             self.scene.invalidate(app, &msg);
         }
-        let version = |app: &App| {
-            let current = app.current().map(|s| {
-                (
-                    s.id,
-                    s.draft_revision(),
-                    s.options_revision,
-                    app.anchor(s.id),
-                )
-            });
-            (current, app.organized())
-        };
-        let previous = version(app);
+        let previous = app.save_point();
         let created_from = Some(app.sessions().len());
         if let Msg::Terminal(events) = &msg {
             for event in events {
@@ -314,12 +303,12 @@ impl Runtime {
             }
         }
         if let Some(id) = app.current().map(|s| s.id)
-            && previous.0.as_ref().map(|s| s.0) != Some(id)
+            && previous.active != Some(id)
         {
             self.emit_session(app, id, SessionEvent::Enter);
         }
         self.process_submissions(app, &mut update);
-        update.persist |= previous != version(app);
+        update.persist |= previous != app.save_point();
         if background_callback {
             update.redraw |= update.persist || !update.effects.is_empty();
             if self.scene.revision != revision {
@@ -410,11 +399,10 @@ impl Runtime {
                     self.call(app, callback, item)
                 }
             }
-            UiEvent::Projects => self.call(
-                app,
-                self.hooks.get::<Table>("pickers")?.get("projects")?,
-                (),
-            ),
+            UiEvent::ScrollTerminal(id, scroll) => {
+                self.terminal_scrolls.push((id, scroll));
+                Ok(())
+            }
             UiEvent::NewSession => self.call(
                 app,
                 self.hooks.get::<Table>("pickers")?.get("new_session")?,

@@ -1099,12 +1099,7 @@ impl Hub {
                 session: uuid,
                 title,
             }) => {
-                let id = session(uuid)?;
-                let changed = match title {
-                    Some(title) => app.set_title(id, title),
-                    None => app.clear_title(id),
-                };
-                if !changed {
+                if !app.set_title(session(uuid)?, title) {
                     return Err("Cannot change title".into());
                 }
                 Effect::None
@@ -1219,11 +1214,7 @@ mod tests {
             }),
             C::Session(W::SetTitle {
                 session,
-                title: Some("new".into()),
-            }),
-            C::Session(W::SetTitle {
-                session,
-                title: None,
+                title: "new".into(),
             }),
             C::Session(W::SetLink {
                 session,

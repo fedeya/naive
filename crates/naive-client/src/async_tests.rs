@@ -22,6 +22,19 @@ fn event(app: &mut App, run: RunId, change: Change) -> bool {
 }
 
 #[test]
+fn saves_external_history_and_interrupts_but_skips_transient_updates() {
+    let mut app = App::default();
+    app.open("/work".into());
+    let run = send(&mut app, "work");
+    assert!(app.update(Msg::Command(Command::Interrupt(run))).persist);
+    assert!(!app.update(Msg::HistorySynced(run.session, Ok(0))).persist);
+    assert!(app.update(Msg::HistorySynced(run.session, Ok(1))).persist);
+    let background = app.update(Msg::Agent(AgentEvent::Background { run, count: 1 }));
+    assert!(background.redraw && !background.persist);
+    assert!(!app.update(Msg::Wake).persist);
+}
+
+#[test]
 fn subscribers_keep_independent_drafts_undo_anchors_and_focus() {
     let mut author = App::default();
     author.open("/work".into());
@@ -579,8 +592,6 @@ fn new_session_in_the_same_project_has_its_own_draft_and_thread() {
     assert!(second.draft.is_empty());
     assert!(second.meta.conversation.is_none());
     assert_eq!(app.label(second), "app");
-    assert_eq!(app.adjacent_session(1), Some(first.session));
-    assert_eq!(app.adjacent_session(-1), Some(first.session));
     let second = send(&mut app, "test");
     assert_ne!(first.session, second.session);
     app.dispatch(Command::Alternate);

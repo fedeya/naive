@@ -300,7 +300,11 @@ naive.tools.register("session_directory", {
 })
 ```
 
-The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Optional `annotations` map to standard MCP `ToolAnnotations` (`title`, `read_only` -> `readOnlyHint`, `destructive` -> `destructiveHint`, `idempotent` -> `idempotentHint`, `open_world` -> `openWorldHint`), which lets read-only tools work in plan modes. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
+The optional `input_schema` is an object JSON Schema. Before calling `run`, Naive checks declared types, scalar enums, required properties, additional properties, array items and counts, numeric bounds, Unicode string lengths and the nonblank pattern `"\\S"`. A property can allow multiple types. For example, `{ type = { "string", "null" }, minLength = 1 }` accepts a nonempty string or `naive.json.null`. Bounds and lengths apply to the matching type, and `enum` applies to every type. The default schema accepts no arguments.
+
+For individual properties, `additionalProperties` and array `items`, a schema of `true` accepts any value and `false` forbids every value. For example, `{ type = "array", items = false }` accepts only an empty array.
+
+Optional `annotations` map to standard MCP `ToolAnnotations` (`title`, `read_only` -> `readOnlyHint`, `destructive` -> `destructiveHint`, `idempotent` -> `idempotentHint`, `open_world` -> `openWorldHint`), which lets read-only tools work in plan modes. Check domain rules, relationships between fields and any other schema keywords in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
 
 Lua callbacks run synchronously on the workspace thread. A backend can call tools during a turn and while it reports background work for its latest successfully completed turn. This lets Claude Code answer a task notification between prompts. The session must still be writable and use the same backend. Keep Lua callbacks short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)` and rename its session with `naive.sessions.set_title(ctx.session, title)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
 

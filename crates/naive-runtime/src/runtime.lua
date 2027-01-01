@@ -7,6 +7,7 @@
 ---@field worker fun(done: function): userdata, fun()
 ---@field pending fun(): Naive.Pending?
 ---@field hints table<Naive.Mapping, string>
+---@field validate_config? fun()
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
@@ -792,7 +793,7 @@ function naive.sessions.set_checkout(provider)
 end
 
 function naive.sessions.set_pickers(provider)
-  assert(type(provider.projects) == "function" and type(provider.new_session) == "function", "expected session pickers")
+  assert(type(provider.new_session) == "function", "expected session pickers")
   return register_provider("pickers", provider)
 end
 
@@ -858,17 +859,9 @@ function hooks.delete(session)
 end
 naive.terminals.toggle = naive.hook.callable("terminals.toggle", function(session)
   if naive.role == "daemon" then return end
-  local id = session
-  if id == nil then
-    local active = naive.windows.session()
-    id = active > 0 and active or nil
-  end
+  local id = session or naive.windows.session()
   naive.terminals.toggle:run({ session_id = id })
 end, { reverse = true })
-function hooks.toggle(session)
-  if naive.role == "daemon" then return end
-  naive.terminals.toggle:run({ session_id = session })
-end
 
 local function layout(callback)
   assert(pending, "call this function from an action callback")
@@ -881,6 +874,7 @@ naive.resources, workspace = require("naive.resources")(lent, function(spec)
   request("window", spec)
 end, layout)
 if naive.role ~= "daemon" then
+  lent.validate_config = workspace.validate
   naive.tabs, naive.display = workspace.tabs, workspace.display
   workspace.opened = register_window
 end
