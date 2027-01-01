@@ -229,7 +229,8 @@ jobs:
         run: scripts/check-policy --review HEAD^
       # The first parent of a PR merge is the base branch.
       - run: mise run ${{ matrix.task }}
-        # Tests are already compiled. Fail fast if a subprocess hangs.
-        timeout-minutes: ${{ matrix.task == 'test' && 3 || 20 }}
+        # Bound the full suite separately from nextest's per-test timeout.
+        timeout-minutes: ${{ matrix.task == 'test' && 6 || 20 }}
         env:
           LUA_BASE: HEAD^
+          NEXTEST_PROFILE: ci
