@@ -1,4 +1,5 @@
 local t = require("test")
+naive.defaults.setup()
 
 local ready = naive.stream.new({ name = "review.ready", deferred = true })
 local opened = naive.stream.new({ deferred = true })

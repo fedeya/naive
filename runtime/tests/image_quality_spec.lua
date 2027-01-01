@@ -1,4 +1,5 @@
 local t = require("test")
+naive.defaults.setup()
 local viewer = require("naive.images")
 local ui = naive.ui
 local render, resume

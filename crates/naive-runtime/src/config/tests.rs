@@ -293,6 +293,7 @@ fn control_chord_sequences_and_leader_toggle_preserve_user_overrides() {
 
     let config = parse(
         r#"
+        naive.defaults.setup()
         naive.keymap.set("n", "<leader>k", function() end, { desc = "Custom" })
         naive.keymap.set("n", "<leader>n", function() end, { desc = "Custom new" })
         naive.keymap.set("n", "H", function() end)

@@ -1,8 +1,18 @@
 local ui = require("naive.ui")
 local span, width, truncate = ui.span, naive.str.width, naive.str.truncate
 
-local function config(module)
-  return ('naive.pack.add(%q)'):format(module)
+local function is_default(module)
+  for _, name in ipairs(naive.defaults.list()) do
+    if name == module then return true end
+  end
+  return false
+end
+
+local function config(plugin)
+  if plugin.enabled and is_default(plugin.module) then
+    return ('naive.defaults.disable(%q)'):format(plugin.module)
+  end
+  return ('naive.pack.add(%q)'):format(plugin.module)
 end
 
 local function heading(plugin, open, cells)
@@ -43,7 +53,7 @@ local function details(plugin, cells)
   align_commands(lines, cells)
   if #lines > 0 then lines[#lines + 1] = {} end
   lines[#lines + 1] = { span("Configuration", "text", true), span("  init.lua", "muted") }
-  for _, line in ipairs(naive.syntax.highlight(config(plugin.module), "lua", cells)) do
+  for _, line in ipairs(naive.syntax.highlight(config(plugin), "lua", cells)) do
     lines[#lines + 1] = line
   end
   return lines
@@ -89,7 +99,7 @@ return function()
     end,
     y = function()
       if not rows[cursor] then return end
-      naive.clipboard.write(config(rows[cursor].plugin.module))
+      naive.clipboard.write(config(rows[cursor].plugin))
       copied = true
     end,
   }

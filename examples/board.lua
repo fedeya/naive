@@ -1,3 +1,4 @@
+naive.defaults.setup()
 local ui = naive.ui
 local original = ui.root()
 local header = require("naive.components.header")

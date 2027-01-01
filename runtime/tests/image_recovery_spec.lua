@@ -1,4 +1,5 @@
 local t = require("test")
+naive.defaults.setup()
 local images = require("naive.images")
 
 local pending

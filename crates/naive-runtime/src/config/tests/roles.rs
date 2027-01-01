@@ -367,6 +367,200 @@ fn registrations_for_the_other_side_do_nothing() {
 }
 
 #[test]
+fn empty_config_boots_the_distribution_for_each_role() {
+    for role in ROLES {
+        Side::new("", role).lua(
+            r#"
+            local client, daemon = naive.role ~= "daemon", naive.role ~= "client"
+            for _, name in ipairs({ "commands", "keymaps", "layout" }) do
+              eq(client, not not package.loaded["naive.defaults." .. name])
+            end
+            for _, name in ipairs({ "instructions", "tools", "daemon" }) do
+              eq(daemon, not not package.loaded["naive.defaults." .. name])
+            end
+            eq(client, not not package.loaded["naive.recap.client"])
+            eq(daemon, not not package.loaded["naive.recap.daemon"])
+            eq(client, not not package.loaded["naive.sounds"])
+            local active = {}
+            for _, item in ipairs(naive.pack.list()) do active[item.module] = item.enabled end
+            eq(client, active["naive.sounds"])
+            eq(true, active["naive.recap"])
+            for _, name in ipairs({ "new", "sounds", "recap" }) do
+              eq(client, naive.commands.description(name) ~= nil)
+            end
+            if client then eq("Windows", naive.keymap.groups()["<C-w>"]) end
+            if daemon then
+              assert(naive.tools.has("link_pull_request"))
+              eq("naive", naive.instructions.list()[1])
+              fails("already handled", naive.bridge.handle, "recap.generate", function() end)
+            end
+            fails("already booted", naive.defaults.disable, "naive.sounds")
+            fails("already booted", naive.defaults.clear)
+            "#,
+        );
+    }
+}
+
+#[test]
+fn explicit_setup_installs_defaults_at_the_call_site() {
+    for role in ROLES {
+        let mut side = Side::new(
+            r#"
+            naive.keymap.group("<C-w>", "Before")
+            naive.keymap.del("n", "H")
+            naive.defaults.disable("naive.recap")
+            require("naive.defaults").setup { leader = false }
+            if naive.role ~= "daemon" then
+              assert(naive.keymap.groups()["<C-w>"] == "Windows")
+              assert(naive.commands.description("sounds"))
+            end
+            naive.keymap.group("<C-w>", "After")
+            assert(not pcall(naive.defaults.clear))
+            assert(not pcall(naive.defaults.disable, "naive.sounds"))
+            "#,
+            role,
+        );
+        if role.has_client() {
+            let mut keys = PendingKeys::default();
+            assert!(matches!(
+                keys.push(&side.app.keymap, 'H'),
+                Some(Binding::Callback(_))
+            ));
+            assert_eq!(side.app.keymap.continuations(" ", false).count(), 0);
+        }
+        side.lua(
+            r#"
+            naive.defaults.setup()
+            assert(not package.loaded["naive.recap.client"] and not package.loaded["naive.recap.daemon"])
+            if naive.role ~= "daemon" then eq("After", naive.keymap.groups()["<C-w>"]) end
+            "#,
+        );
+    }
+}
+
+#[test]
+fn disabled_plugins_stay_unloaded_until_explicit_pack_activation() {
+    for role in ROLES {
+        for setup in [
+            "",
+            "naive.defaults.setup(); naive.defaults.setup { leader = false }",
+        ] {
+            let mut side = Side::new(
+                &format!(
+                    r#"
+                    assert(not pcall(naive.defaults.disable, false))
+                    assert(not pcall(naive.defaults.disable, "naive.sound"))
+                    naive.defaults.disable("naive.sounds")
+                    naive.defaults.disable("naive.recap")
+                    {setup}
+                    "#
+                ),
+                role,
+            );
+            side.lua(
+                r#"
+                local function absent()
+                  assert(not naive.commands.description("sounds"))
+                  assert(not naive.commands.description("recap"))
+                  for _, item in ipairs(naive.pack.list()) do
+                    if item.name == "sounds" or item.name == "recap" then assert(not item.enabled) end
+                  end
+                  if naive.role ~= "daemon" then
+                    local parts = require("naive.components.conversation")
+                    fails("Unknown part", parts.render, parts, {}, "recap")
+                  end
+                  naive.bridge.handle("recap.generate", function() end)()
+                end
+                naive.defaults.setup { sidebar = false }
+                naive.defaults.setup()
+                fails("already booted", naive.defaults.disable, "naive.recap")
+                fails("already booted", naive.defaults.clear)
+                absent()
+                for _, module in ipairs({ "naive.recap", "naive.recap.client", "naive.recap.daemon", "naive.sounds" }) do
+                  assert(not package.loaded[module], module)
+                end
+                local events = naive.sessions.events
+                local function counts()
+                  return { #events.finished.listeners, #events.request.listeners, #events.idle.listeners,
+                    #naive.terminals.bell.listeners }
+                end
+                local before = counts()
+                require("naive.sounds")
+                require("naive.recap")
+                require("naive.recap.client")
+                require("naive.recap.daemon")
+                absent()
+                eq(before, counts())
+                naive.pack.add("naive.recap")
+                naive.pack.add("naive.sounds")
+                if naive.role ~= "client" then
+                  fails("already handled", naive.bridge.handle, "recap.generate", function() end)
+                end
+                if naive.role ~= "daemon" then
+                  assert(naive.commands.description("sounds") and naive.commands.description("recap"))
+                  require("naive.components.conversation"):render({ owns_draft = false }, "recap")
+                  for i, n in ipairs(counts()) do eq(before[i] + 1, n) end
+                  naive.scope("sounds", { clear = true }):close()
+                  naive.scope("recap", { clear = true }):close()
+                  eq(before, counts())
+                  assert(not naive.commands.description("sounds") and not naive.commands.description("recap"))
+                  naive.defaults.setup()
+                  eq(before, counts())
+                end
+                "#,
+            );
+        }
+    }
+}
+
+#[test]
+fn cleared_distribution_leaves_core_registrations_usable() {
+    for role in ROLES {
+        let mut side = Side::new(
+            r#"
+            naive.defaults.clear()
+            naive.commands.add("mine", function() called = true end, "My command")
+            naive.keymap.set("n", "Z", "<Cmd>mine<CR>")
+            naive.tools.register("mine", { description = "My tool", run = function() end })
+            naive.instructions.add("mine", "My instructions")
+            naive.ui.root(function() return naive.ui.text("Mine") end)
+            "#,
+            role,
+        );
+        let mut keys = PendingKeys::default();
+        assert_eq!(keys.push(&side.app.keymap, ':'), None);
+        if role.has_client() {
+            assert!(matches!(
+                keys.push(&side.app.keymap, 'Z'),
+                Some(Binding::Callback(_))
+            ));
+        }
+        side.lua(
+            r#"
+            naive.defaults.setup()
+            for _, module in ipairs({ "defaults.commands", "defaults.keymaps", "defaults.layout", "defaults.arguments",
+                "defaults.tools", "defaults.instructions", "defaults.daemon", "sounds", "recap", "recap.client",
+                "recap.daemon", "notifications", "titles" }) do
+              assert(not package.loaded["naive." .. module], module)
+            end
+            assert(not naive.commands.description("new") and not next(naive.keymap.groups()))
+            if naive.role ~= "daemon" then
+              assert(naive.transcript and naive.markdown and naive.ui.root())
+              naive.commands.exec("mine")
+              assert(called)
+            end
+            if naive.role ~= "client" then
+              eq({ "mine" }, naive.instructions.list())
+              local tools = naive.tools.list("/work")
+              eq(1, #tools)
+              eq("mine", tools[1].name)
+            end
+            "#,
+        );
+    }
+}
+
+#[test]
 fn each_role_loads_its_half_of_the_bundled_plugins() {
     let halves = |role| {
         let runtime = load(INIT, role).runtime;

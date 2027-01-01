@@ -1,3 +1,4 @@
+naive.defaults.setup()
 local ui = require("naive.ui")
 local workspace = ui.root()
 local query = ""

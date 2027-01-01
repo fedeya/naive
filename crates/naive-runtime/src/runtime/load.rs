@@ -526,17 +526,6 @@ impl Runtime {
                     .eval::<Table>()?,
             )?;
         }
-        if role.has_daemon() {
-            lua.load("require('naive.defaults.instructions')").exec()?;
-            lua.load("require('naive.defaults.tools')").exec()?;
-        }
-        if role.has_client() {
-            lua.load("require('naive.defaults.commands')").exec()?;
-            lua.load("require('naive.defaults.keymaps')").exec()?;
-            lua.load("require('naive.defaults').setup()").exec()?;
-        } else {
-            lua.load("require('naive.defaults.daemon')").exec()?;
-        }
         let expressions = crate::expression::Expressions::new(lua.clone(), lent.clone());
         Ok(Self {
             role,

@@ -1,13 +1,3 @@
-require("naive.checkouts")
-require("naive.backfill")
-require("naive.handoff")
-require("naive.idle")
-require("naive.lineage")
-require("naive.moves")
-require("naive.titles")
-require("naive.recap")
-require("naive.suggestions")
-
 if naive.role == "daemon" then
   naive.defer(1000, function()
     naive.workspace.daemon_ready:set(true)

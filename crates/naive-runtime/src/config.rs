@@ -139,6 +139,7 @@ fn parse_scoped(
         ))
         .set_mode(ChunkMode::Text)
         .exec()?;
+    runtime.lent.get::<Function>("auto_boot")?.call::<()>(())?;
     if role.has_client() {
         theme::install(&runtime)?;
     }

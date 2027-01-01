@@ -1,3 +1,4 @@
+return function(lent)
 local events = require("naive.events")
 local outside = events.outside_render
 local tasks = require("naive.task")
@@ -73,6 +74,19 @@ local function new(name, opts)
   assert(name == nil or type(name) == "string" and name ~= "", "expected a scope name")
   local role = opts and opts.role
   assert(role == nil or role == "daemon" or role == "client", "expected daemon or client")
+  local startup = lent.startup
+  if name and startup then
+    local cleared = startup.scopes[name]
+    if startup.user_counts then
+      if cleared and (cleared.all or cleared[role]) then
+        return setmetatable({ name = name, role = role, closed = true }, Scope)
+      end
+    elseif opts and opts.clear then
+      cleared = cleared or {}
+      cleared[role or "all"] = true
+      startup.scopes[name] = cleared
+    end
+  end
   if name and opts and opts.clear then
     local closing = {}
     for scope in pairs(named) do
@@ -178,3 +192,4 @@ function Scope:latest(source, fn, opts)
 end
 
 return new
+end

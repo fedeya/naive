@@ -2542,6 +2542,7 @@ fn cross_session_windows_keep_the_tree_and_reject_stale_draft_submissions() {
 fn workspace_focus_distinguishes_an_unfocused_client_from_detach() {
     let mut runtime = parse(
         r#"
+        naive.defaults.setup()
         changes = ""
         naive.state.watch(function()
           return not naive.workspace.attached:get() and "-" or naive.workspace.focused:get() and "F" or "U"
@@ -3180,6 +3181,7 @@ fn loaders_publish_only_successful_render_requests_and_coalesce_before_dispatch(
         local function cancelled() table.insert(seen, "cancelled") end
         naive.defer(0, cancelled)
         naive.cancel_timer(cancelled)
+        naive.defaults.setup()
         local root = naive.ui.root()
         naive.ui.root(function(ctx)
             request("item", ctx.width)
