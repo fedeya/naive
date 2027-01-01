@@ -165,12 +165,11 @@ impl FrameState {
             let focused = app.panel();
             state.panes.clear();
             state.panes.extend(panes.iter().map(|pane| {
-                let (margin_top, inset) = pane
-                    .input()
-                    .map_or((0, 0), |input| (input.margin_top, input.inset()));
+                let (bounds, margin_top) = pane.frame.unwrap_or((pane.bounds, 0));
+                let inset = pane.bounds.x.saturating_sub(bounds.x);
                 PaneBoundsEntry {
                     key: app.panels.get(pane.id).and_then(|p| p.key.clone()),
-                    bounds: pane.bounds,
+                    bounds,
                     focused: pane.id == focused,
                     margin_top,
                     inset,

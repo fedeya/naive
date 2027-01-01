@@ -19,6 +19,7 @@ pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
 use terminal::SharedTitle;
 pub use terminal::{TerminalCommand, TerminalOutput};
 mod view;
+mod widgets;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -1336,6 +1337,7 @@ mod prefetch_tests {
         ) -> &[naive_ui::Pane] {
             let label = title(self.resource).unwrap_or_default();
             self.panes = vec![naive_ui::Pane {
+                frame: None,
                 id: _app.panels.prompt(),
                 bounds: naive_ui::Bounds {
                     x: 0,
@@ -1344,6 +1346,7 @@ mod prefetch_tests {
                     height: 1.min(height),
                 },
                 content: naive_ui::PaneContent::Text(naive_ui::StyledText {
+                    layout: Default::default(),
                     lines: vec![naive_ui::Line {
                         spans: vec![naive_ui::Span {
                             text: label,

@@ -103,8 +103,12 @@ fn preview(runtime: &mut Runtime, app: &mut App) -> String {
     let text = view.views.iter().find_map(|(_, node)| match node {
         FloatNode::Text {
             lines,
-            wrap: true,
-            from_end: true,
+            layout:
+                naive_ui::TextLayout {
+                    wrap: true,
+                    from_end: true,
+                    ..
+                },
             ..
         } => Some(lines),
         _ => None,
@@ -338,11 +342,59 @@ fn the_revision_advances_only_with_the_conversation() {
 }
 
 #[test]
+fn latest_turn_summarizes_the_last_item_of_each_kind_without_bodies() {
+    let (mut rt, mut app, _) = restored(1);
+    let Effect::Agent(Action::Submit(task)) = composer(&mut rt, &mut app, "Inspect") else {
+        panic!("expected submission")
+    };
+    let summary = |app: &App| {
+        let session = app.current().unwrap();
+        crate::workspace::session_item(&rt.lua, app, session, &app.label(session))
+            .unwrap()
+            .get::<mlua::Table>("latest_turn")
+            .unwrap()
+    };
+    let change = |app: &mut App, change| {
+        app.update(Msg::Agent(AgentEvent::turn(task.run, change)));
+    };
+    change(&mut app, Change::Progress("indexing".into()));
+    let sending = summary(&app);
+    assert_eq!(sending.get::<String>("progress").unwrap(), "indexing");
+    change(&mut app, Change::Started(conversation(1)));
+    change(&mut app, Change::Item(message("first", "first answer")));
+    change(&mut app, Change::Item(message("second", "sí")));
+    change(&mut app, Change::Activity(Some("thinking".into())));
+    let running = summary(&app);
+    assert_eq!(running.get::<usize>("index").unwrap(), task.run.index);
+    assert_eq!(running.get::<String>("status").unwrap(), "running");
+    assert_eq!(running.get::<String>("activity").unwrap(), "thinking");
+    assert!(running.get::<bool>("interruptible").unwrap());
+    let items: mlua::Table = running.get("items").unwrap();
+    let reply: mlua::Table = items.get("message").unwrap();
+    assert_eq!(reply.get::<String>("id").unwrap(), "second");
+    assert_eq!(reply.get::<usize>("bytes").unwrap(), 3);
+    assert!(!reply.contains_key("text").unwrap());
+    change(
+        &mut app,
+        Change::Finished(Outcome::Failed("offline".into())),
+    );
+    let finished = summary(&app);
+    assert_eq!(finished.get::<String>("status").unwrap(), "failed");
+    assert_eq!(finished.get::<String>("error").unwrap(), "offline");
+    assert!(!finished.get::<bool>("interruptible").unwrap());
+}
+
+#[test]
 fn turns_leave_out_tool_output_unless_requested() {
     let config = parse(
         r#"
         naive.keymap.set("n", "P", function()
-          local id = naive.sessions.list()[1].id
+          local session = naive.sessions.list({ active = true })[1]
+          local id, latest = session.id, session.latest_turn
+          assert(latest.duration_ms == 154000 and latest.status == "completed")
+          assert(latest.items.command.id == "tool" and latest.items.command.bytes == #"a long output")
+          assert(latest.items.message.id == "reply" and latest.items.message.bytes == 2)
+          assert(not latest.items.command.text and not latest.items.message.text)
           local short = naive.sessions.turns(id, { last = 1 })[1]
           local full = naive.sessions.turns(id, { output = true })[1]
           assert(short.duration_ms == 154000 and full.duration_ms == 154000)

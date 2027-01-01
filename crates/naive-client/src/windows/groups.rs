@@ -225,12 +225,12 @@ impl App {
     pub fn remember_capture(&mut self) {
         let id = self.panel();
         let owner = self.panels.owner(id);
-        if id == self.panels.native_prompt() && self.view.mode == Mode::Insert {
+        if id == WindowId::PENDING_DRAFT && self.view.mode == Mode::Insert {
             self.view.windows.pending_prompt = true;
         }
         if let Some(tab) = self.view.windows.tab_mut(owner) {
             let target = if id == self.panels.prompt() {
-                self.panels.native_prompt()
+                WindowId::PENDING_DRAFT
             } else {
                 id
             };
@@ -304,7 +304,7 @@ impl App {
         } else {
             resume.unwrap_or((selected, Mode::Normal))
         };
-        if target == self.panels.native_prompt() {
+        if target == WindowId::PENDING_DRAFT {
             target = visible
                 .iter()
                 .copied()

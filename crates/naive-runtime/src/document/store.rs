@@ -268,30 +268,7 @@ fn span(t: Table) -> Result<Span> {
 }
 
 fn source_span(t: &Table) -> Result<Span> {
-    let Value::String(text) = t.get("text")? else {
-        return Err(Error::runtime("expected a UTF-8 source line"));
-    };
-    let text = text.to_str()?.to_string();
-    if text.contains(['\n', '\r']) {
-        return Err(Error::runtime("expected a UTF-8 source line"));
-    }
-    let style = match t.get::<Value>("style")? {
-        Value::Nil => String::new(),
-        Value::String(s) => s.to_str()?.to_string(),
-        _ => return Err(Error::runtime("expected a highlight name")),
-    };
-    let background = match t.get::<Value>("background")? {
-        Value::Nil => None,
-        Value::String(s) => Some(s.to_str()?.to_string()),
-        _ => return Err(Error::runtime("expected a highlight name")),
-    };
-    Ok(Span {
-        text,
-        style,
-        background,
-        bold: t.get("bold")?,
-        italic: t.get("italic")?,
-    })
+    crate::workspace::lines::parse_span(t, crate::workspace::lines::Controls::SingleLine)
 }
 fn part(t: &Table, k: &str) -> Result<Option<Span>> {
     t.get::<Option<Table>>(k)?.map(span).transpose()
@@ -333,23 +310,7 @@ impl RowDecoration {
             .get::<Option<u32>>("redraw_after")?
             .map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
         let background = style.raw_get("background")?;
-        let pixels = style
-            .raw_get::<Option<AnyUserData>>("pixels")?
-            .map(|data| {
-                data.borrow::<Arc<naive_ui::PixelRow>>()
-                    .map(|p| Arc::clone(&p))
-            })
-            .transpose()?;
-        let mut graphics = Vec::new();
-        if let Some(images) = style.raw_get::<Option<Table>>("graphics")? {
-            for image in images.sequence_values::<Table>() {
-                let image = image?;
-                let column: u16 = image.raw_get("column")?;
-                let data: AnyUserData = image.raw_get("pixels")?;
-                let pixels = data.borrow::<Arc<naive_ui::PixelRow>>()?;
-                graphics.push((column, Arc::clone(&pixels)));
-            }
-        }
+        let (pixels, graphics) = crate::workspace::lines::graphics(style)?;
         Ok(Self {
             suffix,
             right,

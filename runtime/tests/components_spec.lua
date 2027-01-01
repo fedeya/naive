@@ -54,7 +54,7 @@ t.it("reuses components with remapped action hints", function(app)
   app:open("/app")
   local panes = app:panes(90, 18)
   t.eq(nil, app:notice())
-  assert(panes[1].prompt and panes[2].transcript)
+  assert(panes[2].prompt and panes[4].transcript)
 end)
 
 t.it("grows the modal composer at its actual width and caps visible rows", function(app)
@@ -64,16 +64,16 @@ t.it("grows the modal composer at its actual width and caps visible rows", funct
     for _, pane in ipairs(app:panes(width, 24)) do
       if pane.prompt then
         assert(pane.vim)
-        return pane.bounds.height - pane.margin_top
+        return pane.bounds.height
       end
     end
     error("missing composer")
   end
-  t.eq(3, height("", 100))
-  t.eq(5, height("a\nb\n", 100))
-  t.eq(4, height(("🍊"):rep(34), 100))
-  t.eq(3, height(("🍊"):rep(34), 120))
-  t.eq(7, height(("x\n"):rep(25), 120))
+  t.eq(1, height("", 100))
+  t.eq(3, height("a\nb\n", 100))
+  t.eq(2, height(("🍊"):rep(34), 100))
+  t.eq(1, height(("🍊"):rep(34), 120))
+  t.eq(5, height(("x\n"):rep(25), 120))
 end)
 
 t.it("lets plugins nest a vertical workspace split outside a window group", function(app)

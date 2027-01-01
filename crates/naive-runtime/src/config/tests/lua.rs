@@ -94,7 +94,9 @@ impl TestApp {
                 table.set("highlights", highlights)?;
             }
             if let FloatNode::Text {
-                lines, wrap: true, ..
+                lines,
+                layout: naive_ui::TextLayout { wrap: true, .. },
+                ..
             } = node
             {
                 let preview: Vec<String> = lines
@@ -333,7 +335,7 @@ impl UserData for TestApp {
                 let mut text = String::new();
                 for (_, node) in &view.views {
                     match node {
-                        FloatNode::Frame {title: spans, ..} => title.extend(spans.iter().map(|s| s.text.as_str())),
+                        FloatNode::Frame(naive_ui::FrameView {title: spans, ..}) => title.extend(spans.iter().map(|s| s.text.as_str())),
                         FloatNode::Text {lines, ..} => text.extend(lines.iter().flat_map(|l| &l.spans).map(|s| s.text.as_str())),
                         _ => {}
                     }
@@ -586,12 +588,18 @@ impl UserData for TestApp {
                     }
                     row.set("rows", shown)?;
                 }
-                if let Some(panel) = this.app.panels.get(pane.id) {
-                    row.set("lines", panel.lines())?;
+                if let Some(text) = pane.text() {
+                    row.set(
+                        "lines",
+                        text.lines
+                            .iter()
+                            .map(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>())
+                            .collect::<Vec<_>>(),
+                    )?;
                 }
                 if let Some(input) = pane.input() {
                     row.set("vim", input.vim)?;
-                    row.set("margin_top", input.margin_top)?;
+                    row.set("margin_top", pane.frame.map_or(0, |(_, margin)| margin))?;
                 }
                 rows.push(row)?;
             }

@@ -20,7 +20,7 @@
 ---@field priority? number Higher-priority right-hand spans in `naive.ui.rows` stay visible longer on narrow rows.
 ---@field on_click? fun() Click action in workspace text.
 
----@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
+---@alias Naive.TextRenderer fun(width: integer, height: integer, vim: boolean): Naive.Line[]?, integer?
 
 ---@class Naive.StyledLine
 ---@field extend? integer Extend the document background into the gutters and margins on both sides.
@@ -107,17 +107,17 @@
 ---@field active? integer
 
 ---@class Naive.TextOptions: Naive.Size
----@field dim_with? string Key of a view in the workspace, or `win:key()` in a window. This text dims with it while another view has the focus. Styled lines and turn text only.
----@field context? "turn"|"turn_footer" Use turn_footer to size text below a conversation document to the returned lines.
+---@field dim_with? string Key of a view in the workspace, or `win:key()` in a window. This text dims with it while another view has the focus. Styled lines only.
+---@field height? Naive.Extent|"content" Measure visible rows in a column.
 ---@field key? string
 ---@field title? string
 ---@field format? Naive.TextFormat|"shell"|"search"|"code" In a conversation projection. Plain text by default.
 ---@field language? string With `code`, a language or file extension.
 ---@field guide? Naive.Style In a conversation projection. Draw a line of this color beside the text.
 ---@field scroll? boolean
----@field wrap? boolean Floats only.
----@field offset? integer Rows hidden above the view. Floats only.
----@field from_end? boolean Start at the last row and count `offset` from there. Needs `wrap`. Floats only.
+---@field wrap? boolean
+---@field offset? integer Display rows skipped from the chosen end and excluded from content height.
+---@field from_end? boolean Start at the last row and count `offset` from there. Requires wrapping.
 ---@field on_click? fun(row: integer) One-based row. Floats only.
 ---@field on_scroll? fun(step: integer, at: Naive.Pointer) Floats only.
 
@@ -173,10 +173,6 @@
 ---@field render? Naive.WindowRenderer
 ---@field projection? Naive.TranscriptProjection
 
----@class Naive.InputFooter
----@field left? Naive.Line
----@field right? Naive.Line
-
 ---@class Naive.Input: Naive.Size
 ---@field key string
 ---@field title? string
@@ -185,16 +181,6 @@
 ---@field buffer? Naive.Draft Mutually exclusive with initial.
 ---@field initial? string
 ---@field placeholder? string
----@field border? boolean
----@field background? Naive.Background
----@field padding? integer Columns inside each side.
----@field top? integer Blank rows above the text.
----@field bottom? integer Blank rows below the footer or text.
----@field margin_top? integer Blank rows outside the background.
----@field footer? fun(width: integer): Naive.InputFooter Width excludes borders and padding.
----@field label? string
----@field badge? Naive.Span
----@field hint? string
 ---@field insert_keys? table<string, fun(text: string)>
 ---@field conceal? fun(text: string): {start: integer, finish: integer, text?: string}[]? Modal drafts only. Display replacements with zero-based, end-exclusive byte offsets.
 ---@field on_submit fun(text: string): "consume"? Return "consume" to clear a handled draft.
@@ -257,14 +243,12 @@
 ---@field draft? Naive.Draft
 ---@field draft_text? string
 ---@field following? boolean
----@field panels Naive.Node[]
 ---@field conversation_window? Naive.Window Last focused conversation window in this session.
 ---@field last_conversation? integer Last focused conversation window in this session.
 ---@field windows table<string, Naive.WindowResource> Tab resources by group key.
 ---@field focused_group? string Requested group for this frame, otherwise the focused window's group.
 ---@field selected table<string, Naive.WindowResource> Current resource by window key.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
----@field surfaces {prompt?: integer}
 
 ---@class Naive.KeyContext
 ---@field visual boolean
@@ -332,6 +316,13 @@
 ---@alias Naive.Border "none"|"single"|"rounded"|"double"
 
 ---@class Naive.Frame: Naive.Size
+---@field height? Naive.Extent|"content"
+---@field background? Naive.Background
+---@field padding? integer Columns on each side, default 1.
+---@field top? integer Rows above the child, default 1.
+---@field bottom? integer Rows below the child, default 1.
+---@field margin_top? integer Blank rows above the background, default 0.
+---@field target? string Input key for workspace clicks and completion bounds.
 ---@field [1] Naive.Node
 ---@field title? Naive.Line
 ---@field status? Naive.Line Right end of the title row.
@@ -591,7 +582,7 @@
 ---@field column fun(spec: Naive.Children): Naive.Node
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
----@field text fun(text: Naive.Lines|Naive.TextRenderer|Naive.TranscriptFooter, opts?: Naive.TextOptions): Naive.Node
+---@field text fun(text: Naive.Lines|Naive.TextRenderer, opts?: Naive.TextOptions): Naive.Node
 ---@field image_rows (fun(thumbnail: Naive.Thumbnail, slot: Naive.MediaSlot, cell?: Naive.CellSize): Naive.StyledLine[])|(fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer, cell?: Naive.CellSize): Naive.StyledLine[]) Sample a slot exactly or fit within bounds.
 ---@field html fun(html: string, width: integer?, opts?: {logical?: boolean}): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean, actions?: Naive.TranscriptAction[]}): Naive.StyledLine[]
@@ -708,22 +699,23 @@ function ui.select(items, opts, choose) end
 ---@alias Naive.TranscriptProjection (fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[])|Naive.TranscriptGroupProjection
 
 ---@class Naive.TranscriptFooterContext
+---@field index integer Stable turn identifier within the session.
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history or ctx.activity.
 ---@field window integer
 ---@field window_state? table Per-window state table when rendered via history.
 ---@field session Naive.SessionId
----@field width integer
----@field height integer Available rows in the history footer or live text area.
 ---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string
 ---@field activity? string
 ---@field error? string
 ---@field waiting boolean The turn has pending requests.
 ---@field follow? fun() Return this window to live output. Absent while the latest row is visible.
----@field latest_item fun(kind: string): integer, string?, integer? During draw, get the latest turn token, last matching item ID and text byte count.
+---@field latest_item fun(kind: string): integer, string?, integer? Get the displayed turn identifier, last matching item ID and text byte count.
 ---@field interrupt? fun() Interrupt the displayed turn if it is still active.
----@field mode "normal"|"insert"|"terminal"
+---@field width integer
+---@field height integer Available rows in the history footer or live text area.
+---@field mode "normal"|"insert"|"visual"|"visual_line"|"visual_block"|"replace"|"terminal"
 ---@field vim boolean A modal input has focus.
 ---@field elapsed_ms integer Time since this turn first appeared in the current view.
 

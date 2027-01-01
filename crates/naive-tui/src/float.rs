@@ -4,13 +4,15 @@ use crossterm::event::{MouseEvent, MouseEventKind};
 use naive_client::{
     Bounds, Command, Float, FloatAction, FloatId, KeyMatch, Mode, Pointer, key_name,
 };
-use naive_ui::{Border, FloatNode, FloatView, Line, Span};
+#[cfg(test)]
+use naive_ui::{Border, Line, Span};
+use naive_ui::{FloatNode, FloatView};
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Margin, Position, Rect},
-    style::{Style, Stylize},
-    widgets::{Block, BorderType, Clear, Paragraph},
+    layout::{Position, Rect},
+    style::Stylize,
+    widgets::{Block, Clear},
 };
 
 use crate::{
@@ -110,34 +112,8 @@ pub fn draw(
             continue;
         }
         match node {
-            FloatNode::Frame {
-                title,
-                status,
-                footer,
-                style,
-                border,
-            } => {
-                let labels = [title.as_slice(), status, footer];
-                let line = match border {
-                    Border::None => None,
-                    Border::Single => Some(BorderType::Plain),
-                    Border::Rounded => Some(BorderType::Rounded),
-                    Border::Double => Some(BorderType::Double),
-                };
-                let (block, area) = match line {
-                    Some(line) => (
-                        Block::bordered()
-                            .border_type(line)
-                            .border_style(palette.fg(style)),
-                        area,
-                    ),
-                    None => (Block::new(), area.inner(Margin::new(1, 0))),
-                };
-                let edges = if line.is_some() { 2 } else { 0 };
-                let room = area.width.saturating_sub(edges);
-                frame.render_widget(labelled(block, room, labels, palette), area);
-            }
-            FloatNode::Rule => rule(frame, area, palette),
+            FloatNode::Frame(view) => crate::widgets::draw_frame(frame, area, palette, view),
+            FloatNode::Rule => crate::widgets::rule(frame, area, palette),
             FloatNode::Image {
                 thumbnail,
                 viewport,
@@ -150,7 +126,7 @@ pub fn draw(
                     && !dialog.has_image
                     && index + 1 == view.views.len()
                     && view.views[..index].iter().all(|(bounds, node)| {
-                        matches!(node, FloatNode::Frame { .. }) || !place(bounds).intersects(area)
+                        matches!(node, FloatNode::Frame(_)) || !place(bounds).intersects(area)
                     });
                 dialog.has_image = true;
                 let (width, height) = match viewport {
@@ -210,67 +186,20 @@ pub fn draw(
             }
             FloatNode::Text {
                 lines,
-                wrap,
-                offset,
-                from_end,
+                layout,
                 clickable,
                 scrollable,
             } => {
-                let background =
-                    |line: &Line| line.background.as_deref().map(|name| palette.bg(name));
-                fn styled<'a>(palette: &Palette, line: &'a Line) -> ratatui::text::Line<'a> {
-                    match line.background.as_deref().map(|name| palette.bg(name)) {
-                        Some(color) => palette.line(&line.spans).bg(color),
-                        None => palette.line(&line.spans),
-                    }
-                }
                 dialog.texts.push(area);
-                if *wrap {
-                    let height = usize::from(area.height);
-                    let offset = usize::from(*offset);
-                    let mut rows = Vec::new();
-                    for n in 0..lines.len() {
-                        let line = &lines[if *from_end { lines.len() - 1 - n } else { n }];
-                        let mut wrapped = naive_ui::wrap_spans(&line.spans, area.width.into());
-                        if *from_end {
-                            wrapped.reverse();
-                        }
-                        rows.extend(wrapped.into_iter().map(|row| (line, row)));
-                        if rows.len() >= offset + height {
-                            break;
-                        }
-                    }
-                    if *from_end {
-                        rows.reverse();
-                    }
-                    let last = rows.len().saturating_sub(height);
-                    let start = if *from_end {
-                        last.saturating_sub(offset)
-                    } else {
-                        offset.min(last)
-                    };
-                    for ((line, spans), area) in rows.into_iter().skip(start).zip(area.rows()) {
-                        let mut rendered = ratatui::text::Line::from_iter(spans.into_iter().map(
-                            |(span, text)| {
-                                ratatui::text::Span::styled(text, palette.span(span).style)
-                            },
-                        ));
-                        if let Some(bg) = background(line) {
-                            rendered = rendered.bg(bg);
-                        }
-                        frame.render_widget(rendered, area);
-                    }
-                } else {
-                    let start = usize::from(*offset).min(lines.len());
-                    let visible = &lines[start..lines.len().min(start + usize::from(area.height))];
-                    let text: Vec<_> = visible.iter().map(|line| styled(palette, line)).collect();
-                    frame.render_widget(Paragraph::new(text), area);
-                    for (line, row) in visible.iter().zip(area.rows()) {
-                        if let Some(color) = background(line) {
-                            frame.buffer_mut().set_style(row, Style::new().bg(color));
-                        }
-                    }
-                }
+                crate::widgets::text(
+                    frame,
+                    palette,
+                    area,
+                    lines,
+                    *layout,
+                    &mut dialog.graphics,
+                    |_, _| {},
+                );
                 if *clickable {
                     dialog.clicks.push((area, index));
                 }
@@ -295,42 +224,6 @@ pub fn draw(
         }
     }
     dialog
-}
-
-/// Every border places the labels in the same cells.
-fn labelled<'a>(
-    mut block: Block<'a>,
-    room: u16,
-    labels: [&'a [Span]; 3],
-    palette: &Palette,
-) -> Block<'a> {
-    let [title, status, footer] = labels.map(|spans| palette.line(spans));
-    let room = usize::from(room);
-    if title.width() + status.width() < room {
-        block = block.title(status.right_aligned());
-    }
-    if footer.width() <= room {
-        block = block.title_bottom(footer.right_aligned());
-    }
-    block.title(title)
-}
-
-fn rule(frame: &mut Frame, area: Rect, palette: &Palette) {
-    let buffer = frame.buffer_mut();
-    let left = area.x.checked_sub(1).map(|x| (x, ["├", "╟"]));
-    let mut color = palette.fg("line");
-    for (x, [single, double]) in left.into_iter().chain([(area.right(), ["┤", "╢"])]) {
-        if let Some(cell) = buffer.cell_mut(Position::new(x, area.y)) {
-            let joint = match cell.symbol() {
-                "│" => single,
-                "║" => double,
-                _ => continue,
-            };
-            cell.set_symbol(joint);
-            color = cell.fg;
-        }
-    }
-    frame.render_widget("─".repeat(area.width.into()).fg(color), area);
 }
 
 /// Keys pressed so far for a sequence such as `gg`.
@@ -597,13 +490,14 @@ mod tests {
                 ..Default::default()
             }]
         };
-        let frame = FloatNode::Frame {
+        let frame = FloatNode::Frame(naive_ui::FrameView {
             title: label("Name"),
             status: label("1/2"),
             footer: label("Esc"),
             style: "accent".into(),
             border,
-        };
+            ..Default::default()
+        });
         let rule = Bounds {
             x: 1,
             y: 1,
@@ -635,28 +529,29 @@ mod tests {
         cells.chunks(width.into()).map(text).collect()
     }
 
-    /// Paint wrapped text in a view of 6 columns and 2 rows.
-    fn painted(offset: u16, from_end: bool) -> String {
+    fn painted(offset: u16, from_end: bool, height: Option<u16>) -> String {
+        let layout = naive_ui::TextLayout {
+            wrap: true,
+            offset,
+            from_end,
+        };
+        let lines = vec![Line {
+            graphics: vec![],
+            spans: vec![Span {
+                text: "aaaa bbbb cccc dddd".into(),
+                ..Default::default()
+            }],
+            background: None,
+        }];
         let bounds = Bounds {
             x: 0,
             y: 0,
             width: 6,
-            height: 2,
-        };
-        let text = "aaaa bbbb cccc dddd";
-        let span = Span {
-            text: text.into(),
-            ..Default::default()
+            height: height.unwrap_or_else(|| layout.height(&lines, 6, 2)),
         };
         let node = FloatNode::Text {
-            lines: vec![Line {
-                graphics: vec![],
-                spans: vec![span],
-                background: None,
-            }],
-            wrap: true,
-            offset,
-            from_end,
+            lines,
+            layout,
             clickable: false,
             scrollable: false,
         };
@@ -686,10 +581,19 @@ mod tests {
 
     #[test]
     fn wrapped_text_scrolls_from_either_end_and_stops_at_the_other() {
+        let painted = |offset, from_end| painted(offset, from_end, Some(2));
         assert_eq!(painted(0, false), "aaaa  bbbb  ");
         assert_eq!(painted(99, false), "cccc  dddd  ");
         assert_eq!(painted(0, true), "cccc  dddd  ");
         assert_eq!(painted(1, true), "bbbb  cccc  ");
         assert_eq!(painted(99, true), "aaaa  bbbb  ");
+    }
+
+    #[test]
+    fn measured_wrapped_text_skips_rows_from_the_requested_end() {
+        assert_eq!(painted(1, false, None), "bbbb  cccc  ");
+        assert_eq!(painted(3, false, None), "dddd        ");
+        assert_eq!(painted(3, true, None), "aaaa        ");
+        assert_eq!(painted(4, true, None), "            ");
     }
 }

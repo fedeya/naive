@@ -191,7 +191,7 @@ fallback:lua([[
     end
   end
   function check(shown)
-    assert(naive.resources.visible(chat) and naive.resources.visible(draft), "native panes hidden")
+    assert(naive.resources.visible(chat) == shown and naive.resources.visible(draft) == shown)
     assert(naive.resources.visible(plugin) == shown)
     assert(naive.windows.visible(naive.windows.find { resource = plugin }.id) == shown)
   end
@@ -206,8 +206,14 @@ fallback:lua("check(false); naive.ui.compose = restore")
 fallback:wait(100)
 fallback:lua([[
   check(true)
-  local log = table.concat(events, ",")
-  assert(log == "plugin:hidden,plugin:visible", log)
+  assert(#events == 6, table.concat(events, ","))
+  for _, name in ipairs({ "chat", "draft", "plugin" }) do
+    local log = {}
+    for _, event in ipairs(events) do
+      if event:find(name .. ":", 1, true) then log[#log + 1] = event end
+    end
+    assert(table.concat(log, ",") == name .. ":hidden," .. name .. ":visible", table.concat(events, ","))
+  end
 ]])
 
 do

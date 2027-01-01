@@ -25,6 +25,8 @@ pub(super) enum Leaf {
     },
     Mounted(PanelId),
     Surface(u64),
+    Frame(String, naive_ui::FrameView),
+    Rule(String),
     Windows {
         resource: AnyUserData,
         key: String,
@@ -39,9 +41,8 @@ pub(super) enum Leaf {
     Text {
         key: String,
         title: String,
-        text: Value,
+        spec: Box<super::text::TextSpec>,
         scroll: bool,
-        context: Option<String>,
         dim_with: Option<PanelKey>,
     },
     Input(Box<InputSpec>),
@@ -75,14 +76,14 @@ pub(super) fn layout_window(
     seen: &mut HashSet<PanelKey>,
     id: PanelId,
     area: Bounds,
-    cursor: DraftCursor,
+    draw: &super::text::Draw,
 ) -> Result<Vec<(Leaf, Bounds)>> {
     let native = !matches!(
         app.panels.window(id).unwrap().resource,
         ResourceId::Plugin(..)
     );
     let tree = parse_node(app, node, &mut HashSet::new(), 0)?;
-    let mut children = layout_nodes(app, tree, area.width, area.height, cursor)?;
+    let mut children = layout_nodes(app, tree, area.width, area.height, draw)?;
     let mut mounted = false;
     for (child, rect) in &mut children {
         let local = match child {
@@ -100,7 +101,7 @@ pub(super) fn layout_window(
                 }
                 Some(key.as_str())
             }
-            Leaf::Text { key, .. } => Some(key.as_str()),
+            Leaf::Text { key, .. } | Leaf::Rule(key) | Leaf::Frame(key, _) => Some(key.as_str()),
             Leaf::Input(input) if input.draft.is_none() => Some(input.key.as_str()),
             Leaf::Input(input) => {
                 if !seen.insert(PanelKey::global(input.key.clone())) {
@@ -132,9 +133,9 @@ pub(super) fn layout_in(
     app: &App,
     tree: Node<Leaf>,
     area: Bounds,
-    cursor: DraftCursor,
+    draw: &super::text::Draw,
 ) -> Result<Vec<(Leaf, Bounds)>> {
-    let mut children = layout_nodes(app, tree, area.width, area.height, cursor)?;
+    let mut children = layout_nodes(app, tree, area.width, area.height, draw)?;
     for (_, rect) in &mut children {
         rect.x += area.x;
         rect.y += area.y;
@@ -147,18 +148,24 @@ pub(super) fn layout_nodes(
     tree: Node<Leaf>,
     width: u16,
     height: u16,
-    cursor: DraftCursor,
+    draw: &super::text::Draw,
 ) -> Result<Vec<(Leaf, Bounds)>> {
-    tree.layout_measured(width, height, |leaf, columns| {
+    tree.layout_measured(width, height, |leaf, columns, limit| {
+        if let Some(height) = limit {
+            if let Leaf::Text { spec, .. } = leaf {
+                return Some(spec.measure(draw, app, columns, height));
+            }
+            return None;
+        }
         let Leaf::Input(spec) = leaf else { return None };
         if !spec.view.vim {
             return None;
         }
         let limit = spec.max_rows?.max(1);
-        let inner = columns.saturating_sub(2 * spec.view.inset());
+
         let session = app.sessions().get(spec.draft?.index())?;
         let caret = if app.current().is_some_and(|s| s.id == session.id) {
-            cursor
+            draw.cursor
         } else {
             DraftCursor::Inactive
         };
@@ -168,10 +175,10 @@ pub(super) fn layout_nodes(
         } else {
             &text
         };
-        let rows = naive_ui::draft_rows(visible, inner)
+        let rows = naive_ui::draft_rows(visible, columns)
             .take(limit.into())
             .count();
-        Some((rows as u16).saturating_add(spec.view.extra_rows()))
+        Some(rows as u16)
     })
     .map_err(Error::external)
 }
@@ -189,7 +196,23 @@ pub(crate) fn extent(value: f64) -> Result<Extent> {
 }
 
 pub(crate) fn node_extent(node: &Table, key: &str) -> Result<Option<Extent>> {
+    if key == "height"
+        && matches!(node.get::<Value>(key)?, Value::String(s) if s.as_bytes().as_ref() == b"content")
+    {
+        return Ok(Some(Extent::Content));
+    }
     node.get::<Option<f64>>(key)?.map(extent).transpose()
+}
+
+fn contains_input(node: &Node<Leaf>, key: &str) -> bool {
+    match &node.view {
+        View::Row(children) | View::Column(children) => {
+            children.iter().any(|child| contains_input(child, key))
+        }
+        View::Frame(_, _, child) => contains_input(child, key),
+        View::Leaf(Leaf::Input(spec)) => spec.key == key,
+        _ => false,
+    }
 }
 
 pub(super) fn parse_node(
@@ -212,6 +235,25 @@ pub(super) fn parse_node(
                 View::Row(children)
             } else {
                 View::Column(children)
+            }
+        }
+        "frame" | "rule" => {
+            let key = format!("@{kind}:{}", seen.len());
+            if !seen.insert(PanelKey::global(&key)) {
+                return Err(Error::runtime("Duplicate frame or rule key"));
+            }
+            if kind == "rule" {
+                View::Leaf(Leaf::Rule(key))
+            } else {
+                let frame = super::lines::frame(&node)?;
+                let insets = frame.insets();
+                let child = parse_node(app, node.get(1)?, seen, depth + 1)?;
+                if let Some(target) = &frame.target
+                    && !contains_input(&child, target)
+                {
+                    return Err(Error::runtime("Frame target must name an enclosed input"));
+                }
+                View::Frame(Leaf::Frame(key, frame), insets, Box::new(child))
             }
         }
         "responsive" => View::Leaf(Leaf::Responsive(node.get("render")?, depth)),
@@ -305,9 +347,8 @@ pub(super) fn parse_node(
                 _ => Leaf::Text {
                     key,
                     title,
-                    text: node.get("text")?,
+                    spec: Box::new(super::text::TextSpec::parse(&node)?),
                     scroll: node.get("scroll")?,
-                    context: node.get("context")?,
                     dim_with: node
                         .get::<Option<String>>("dim_with")?
                         .map(|key| PanelKey::parse(&key)),

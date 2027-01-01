@@ -10,7 +10,7 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     app.open("/b".into());
     let runtime = &mut config.runtime;
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 10);
+    assert_eq!(panes.len(), 12);
     assert_eq!(
         panes[6].bounds,
         Bounds {
@@ -49,7 +49,7 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     assert_eq!(panes[6].document().unwrap().rows.len(), 2);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 9);
+    assert_eq!(panes.len(), 11);
     assert!(panes.iter().any(|p| p.document().is_some()));
     let status = panes.iter().find(|p| p.bounds.y == 23).unwrap();
     assert_eq!((status.bounds.width, status.bounds.height), (120, 1));
@@ -215,7 +215,7 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
 }
 
 #[test]
-fn broken_views_leave_usable_native_surfaces_and_can_recover() {
+fn broken_views_show_the_error_and_can_recover() {
     for broken in [
         "error('bad sidebar')",
         "return naive.ui.input { key = 'bad', padding = 99, on_submit = print }",
@@ -242,12 +242,10 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         let mut app = App::default();
         app.open("/project".into());
         let panes = runtime.compose(&mut app, 100, 12);
-        assert_eq!(panes.len(), 3);
-        assert_eq!(panes[0].id, app.panels.transcript());
-        assert_eq!(panes[1].id, app.panels.prompt());
-        assert!(!app.panels.focusable(panes[2].id));
+        assert_eq!(panes.len(), 1, "{broken}");
+        assert_eq!(panes[0].id, app.panel());
         assert!(
-            panes[2].text().unwrap().lines[0].spans[0]
+            panes[0].text().unwrap().lines[0].spans[0]
                 .text
                 .contains("Lua")
         );
@@ -256,17 +254,16 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
             app.notice().unwrap().contains("duplicate item ID"),
             broken.contains("list[2] = list[1]")
         );
-        let prompt = app.panels.prompt();
-        run(runtime, &mut app, Command::FocusPanel(prompt));
-        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 3);
         app.notify("updated emergency notice".into());
         let refreshed = runtime.compose(&mut app, 100, 12);
         assert_eq!(
-            refreshed[2].text().unwrap().lines[0].spans[0].text,
+            refreshed[0].text().unwrap().lines[0].spans[0].text,
             "updated emergency notice"
         );
         run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
-        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 8);
+        let recovered = runtime.compose(&mut app, 100, 12);
+        assert!(recovered.iter().any(|p| p.input().is_some()));
+        assert!(recovered.iter().any(|p| p.document().is_some()));
     }
 }
 
@@ -389,7 +386,7 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
     let session = app.current().unwrap().id;
     let panes = runtime.compose(&mut app, 100, 16);
     let prompt = app.panels.prompt();
-    assert_ne!(prompt, app.panels.native_prompt());
+    assert!(app.panels.get(prompt).unwrap().input().is_some());
     assert_eq!((app.panel(), app.mode()), (prompt, Mode::Insert));
     let view = panes
         .iter()
@@ -397,9 +394,15 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
         .unwrap()
         .input()
         .unwrap();
-    assert!(!view.border);
-    assert!(view.footer.is_some());
-    assert_eq!(view.inset(), 2);
+    let input = panes.iter().find(|p| p.id == prompt).unwrap();
+    let (outer, margin) = input.frame.unwrap();
+    assert_eq!(margin, 1);
+    assert_eq!(input.bounds.x, outer.x + 2);
+    assert_eq!(input.bounds.width + 4, outer.width);
+    assert_eq!(
+        input.bounds.y + input.bounds.height + 1,
+        outer.y + outer.height
+    );
     assert_eq!(view.placeholder, "Write a message…");
     run(
         &mut runtime,
@@ -651,7 +654,7 @@ fn declarative_conversation_views_have_typed_resources_and_independent_defaults(
 }
 
 #[test]
-fn invalid_resources_and_keys_fail_into_the_native_layout() {
+fn invalid_resources_and_keys_show_the_error() {
     for invalid in [
         "return ui.windows {key='bad', resource=ctx.draft}",
         "return ui.input {key='bad', buffer=ctx.session.conversation, on_submit=print}",
@@ -675,7 +678,11 @@ fn invalid_resources_and_keys_fail_into_the_native_layout() {
         let mut app = App::default();
         app.open("/project".into());
         let panes = rt.compose(&mut app, 80, 20);
-        assert_eq!(panes[0].id, app.panels.native_transcript());
+        assert!(
+            panes[0].text().unwrap().lines[0].spans[0]
+                .text
+                .contains("Lua")
+        );
         assert!(app.notice().unwrap().contains("Lua"));
     }
 }
@@ -1056,9 +1063,9 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     full.height += rt
         .compose(&mut app, 202, 45)
         .iter()
-        .find(|p| p.input().is_some())
+        .find_map(|p| p.frame)
         .unwrap()
-        .bounds
+        .0
         .height;
     rt.run_action(
         &mut app,
@@ -2375,7 +2382,7 @@ fn check_report_restart(replace_home: bool) {
 }
 
 #[test]
-fn fallback_visibility_tracks_only_native_panes_with_area() {
+fn fallback_hides_conversation_and_draft_resources() {
     let config = parse(
         r#"
         naive.ui.root(function(ctx)
@@ -2397,11 +2404,11 @@ fn fallback_visibility_tracks_only_native_panes_with_area() {
         .get::<mlua::Function>("visibility")
         .unwrap();
     for (width, height, expected) in [
-        (80, 20, (true, true)),
-        (80, 4, (false, true)),
+        (80, 20, (false, false)),
+        (80, 4, (false, false)),
         (80, 1, (false, false)),
         (0, 20, (false, false)),
-        (80, 20, (true, true)),
+        (80, 20, (false, false)),
     ] {
         rt.compose(&mut app, width, height);
         assert!(app.notice().unwrap().contains("bad layout"));
@@ -3165,7 +3172,7 @@ fn render_rejects_effects_even_through_saved_functions_and_recovers() {
             app.notice()
         );
         run(rt, &mut app, leader_callback(&config.keymap, 'b'));
-        assert_eq!(rt.compose(&mut app, 100, 12).len(), 8);
+        assert_eq!(rt.compose(&mut app, 100, 12).len(), 10);
     }
 }
 
@@ -4425,7 +4432,7 @@ fn mode_and_notice_follow_the_frame_without_rebuilding_the_root() {
         local ui = naive.ui
         layouts = 0
         ui.root(function(ctx)
-          assert(ctx.surfaces.mode == nil and ctx.surfaces.statusline == nil and ctx.surfaces.header == nil)
+          assert(ctx.surfaces == nil and ctx.panels == nil)
           layouts = layouts + 1
           initial = naive.mode() .. "/" .. (naive.notice() or "")
           return ui.column {
@@ -4535,4 +4542,112 @@ fn list_motion_reuses_the_root_and_a_mapping_can_redraw_it() {
         rt.compose(&mut app, 80, 20)[1].text().unwrap().lines[0].spans[0].text,
         "after"
     );
+}
+
+#[test]
+fn measured_text_resizes_across_a_rule_and_collapses_on_cached_draws() {
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        count = 2
+        ui.root(function()
+          return ui.frame { border = "single", ui.column {
+            ui.text(function(width, height)
+              assert(width == 18 and height == 6)
+              local rows = {}
+              for i=1,count do rows[i] = "row" .. i end
+              return rows, 25
+            end, {height = "content"}),
+            ui.rule(),
+            ui.input { key = "body", on_submit = print },
+          }}
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    for (count, rows) in [(2, 2), (0, 0), (20, 6), (1, 1)] {
+        rt.lua.globals().set("count", count).unwrap();
+        let panes = rt.compose(&mut app, 20, 10);
+        assert_eq!(panes.len(), 4, "{:?}", app.notice());
+        assert_eq!(panes[1].bounds.height, rows);
+        assert_eq!(panes[1].text().unwrap().redraw_after.is_some(), rows > 0);
+        assert!(matches!(panes[2].content, naive_ui::PaneContent::Rule));
+        assert_eq!(panes[2].bounds.y, 1 + rows);
+        assert_eq!(panes[3].bounds.height, 7 - rows);
+        assert_eq!(panes[3].id, app.panel());
+    }
+}
+
+#[test]
+fn float_and_workspace_measure_wrapped_text_at_the_inner_frame_width() {
+    let mut rt = parse(
+        r#"
+        local ui = naive.ui
+        local function view()
+          return ui.frame {padding = 2, ui.column {
+            ui.text(function(w,h)
+              assert(w == 8 and h == 5)
+              return {"aaa bbb ccc"}, 11
+            end, {wrap=true, height="content"}),
+            ui.text("below"),
+          }}
+        end
+        ui.root(view)
+        function open_dialog() naive.ui.float {width=12,height=8,view=view()} end
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let panes = rt.compose(&mut app, 12, 8);
+    let text = panes[1].bounds;
+    assert_eq!(
+        text,
+        Bounds {
+            x: 2,
+            y: 1,
+            width: 8,
+            height: 2
+        }
+    );
+    rt.run_action(&mut app, "naive.eval", "run", "open_dialog()")
+        .unwrap();
+    let dialog = rt.float(&mut app, 12, 8).unwrap();
+    assert_eq!(dialog.views[1].0, text);
+    assert_eq!(
+        dialog.redraw_after,
+        Some(std::time::Duration::from_millis(11))
+    );
+}
+
+#[test]
+fn scrolling_long_text_reaches_the_last_row_and_clamps_after_resize() {
+    let mut runtime = parse(
+        r#"
+      naive.ui.root(function()
+        return naive.ui.scroll {key = "log", text = ("line\n"):rep(66000) .. "last"}
+      end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    let log = runtime.compose(&mut app, 30, 2)[0].id;
+    run(
+        &mut runtime,
+        &mut app,
+        Command::ScrollPanel {
+            panel: log,
+            step: 70000,
+            height: 2,
+        },
+    );
+    for height in [2, 8] {
+        let panes = runtime.compose(&mut app, 30, height);
+        let lines = &panes[0].text().unwrap().lines;
+        assert_eq!(lines.len(), usize::from(height));
+        assert_eq!(lines.last().unwrap().spans[0].text, "last");
+    }
 }

@@ -1,5 +1,4 @@
 use mlua::{Error, Lua, Result, Table, Value};
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// Wrapped lines share one set of cell bounds and image sources. A plugin
@@ -66,86 +65,65 @@ pub(crate) fn project_rows<R: std::borrow::Borrow<naive_ui::TextRow>>(
     for row in rows {
         let row = row.borrow();
         let line = lua.create_table()?;
-        let mut skip = 0;
-        if grid.is_none() {
+        let push = |parts: &Table,
+                    style: naive_ui::TextStyle,
+                    text: &str,
+                    display: Option<&str>,
+                    action: Option<&naive_ui::TextAction>|
+         -> Result<()> {
+            let span = lua.create_table_with_capacity(0, 2)?;
+            span.raw_set("text", text)?;
+            if let Some(display) = display {
+                span.raw_set("display", display)?;
+            }
+            if !style.tone.is_empty() {
+                span.raw_set("style", style.tone)?;
+            }
+            if style.bold {
+                span.raw_set("bold", true)?;
+            }
+            if style.italic {
+                span.raw_set("italic", true)?;
+            }
+            if let Some(action) = action {
+                span.raw_set("action", &*action.value)?;
+                span.raw_set("underline", action.underline)?;
+            }
+            parts.raw_push(span)
+        };
+        if grid.is_some() {
+            for (text, style) in row.spans() {
+                push(&line, style, text, None, None)?;
+            }
+        } else {
+            let logical = row.logical_line();
             if row.rule {
                 line.raw_set("rule", true)?;
             }
-            if let Some((prefix, rest)) = row.logical_prefix() {
-                skip = prefix.len();
-                if row.decorative_prefix() {
-                    line.raw_set("prefix", prefix)?;
-                }
-                line.raw_set("continuation", rest)?;
-            }
-        }
-        let prefix = (skip > 0 && row.decorative_prefix())
-            .then(|| lua.create_table())
-            .transpose()?;
-        let mut column = row.inset;
-        for (text, style) in row.spans() {
-            let push = |parts: &Table,
-                        text: &str,
-                        display: Option<&str>,
-                        action: Option<&naive_ui::TextAction>|
-             -> Result<()> {
-                let span = lua.create_table_with_capacity(0, 2)?;
+            if let Some((text, tone)) = logical.continuation {
+                line.raw_set("continuation", text.as_str())?;
+                let span = lua.create_table()?;
                 span.raw_set("text", text)?;
-                if let Some(display) = display {
-                    span.raw_set("display", display)?;
-                }
-                if !style.tone.is_empty() {
-                    span.raw_set("style", style.tone)?;
-                }
-                if style.bold {
-                    span.raw_set("bold", true)?;
-                }
-                if style.italic {
-                    span.raw_set("italic", true)?;
-                }
-                if let Some(action) = action {
-                    span.raw_set("action", &*action.value)?;
-                    span.raw_set("underline", action.underline)?;
-                }
-                parts.raw_push(span)
-            };
-            let cut = skip.min(text.len());
-            skip -= cut;
-            if cut > 0 {
-                if let Some(prefix) = &prefix {
-                    push(prefix, &text[..cut], None, None)?;
-                } else {
-                    for (source, display) in row.markers(&text[..cut]) {
-                        push(&line, source, display, None)?;
-                    }
-                }
+                span.raw_set("style", tone)?;
+                line.raw_set("continuation_span", span)?;
             }
-            let text = &text[cut..];
-            if text.is_empty() {
-                continue;
-            }
-            if grid.is_some() || row.actions.is_empty() {
-                push(&line, text, None, None)?;
-                continue;
-            }
-            let mut start = 0;
-            let mut active = None;
-            for (i, glyph) in text.grapheme_indices(true) {
-                let index = row.actions.partition_point(|a| a.range.end <= column);
-                let action = row.actions.get(index).filter(|a| a.range.contains(&column));
-                if active != action {
-                    if i > start {
-                        push(&line, &text[start..i], None, active)?;
-                    }
-                    start = i;
-                    active = action;
+            if !logical.prefix.is_empty() {
+                let prefix = lua.create_table()?;
+                for (text, style) in logical.prefix {
+                    push(&prefix, style, text, None, None)?;
                 }
-                column += if glyph == "\t" { 4 } else { glyph.width() };
+                line.raw_set("prefix", logical.inset)?;
+                line.raw_set("prefix_spans", prefix)?;
             }
-            push(&line, &text[start..], None, active)?;
-        }
-        if let Some(prefix) = prefix {
-            line.raw_set("prefix_spans", prefix)?;
+            for span in logical.spans {
+                push(
+                    &line,
+                    span.style,
+                    span.text,
+                    span.display,
+                    span.action.map(|i| &logical.actions[i]),
+                )?;
+            }
         }
         if let Some(level) = row.heading {
             line.raw_set("heading", level)?;

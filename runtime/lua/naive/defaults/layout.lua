@@ -55,9 +55,6 @@ return function(ctx, components, window)
     naive.windows.reading(ctx.conversation_window, ctx.height)
   end
   status = components.statusline and components.statusline(ctx, workspace and "workspace" or nil, header ~= nil and header ~= false)
-  local height = ctx.height
-    - ui.cells(header and header.height or 0, ctx.height)
-    - ui.cells(status and status.height or 0, ctx.height)
   local main
   if content then
     local bar = components.tabs and components.tabs(ctx)
@@ -83,19 +80,10 @@ return function(ctx, components, window)
       main = sidebar
     end
   end
-  local columns = { main }
-  if not window and ctx.active and ctx.width >= 98 and height >= 3 and #ctx.panels > 0 then
-    ---@type Naive.Children
-    local panels = { width = 0.26 }
-    for i = 1, math.min(#ctx.panels, height // 3) do
-      panels[i] = ctx.panels[i]
-    end
-    columns[#columns + 1] = ui.column(panels)
-  end
   ---@type Naive.Node[]
   local rows = {}
   if header then rows[#rows + 1] = header end
-  rows[#rows + 1] = ui.row(columns)
+  rows[#rows + 1] = ui.row { main }
   if status then rows[#rows + 1] = status end
   return ui.column(rows)
 end

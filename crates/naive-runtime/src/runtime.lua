@@ -103,7 +103,7 @@ lent.session_status = require("naive.activity").of
 ---@field releases? {key: string, split: boolean}[]
 ---@field focus_group? string
 ---@field panel? Naive.Direction
----@field window? {action: string, amount?: integer, direction?: Naive.Direction, cursor?: integer, selection?: integer, target?: userdata}
+---@field window? {action: string, amount?: integer, direction?: Naive.Direction, cursor?: integer, selection?: integer}
 ---@field interrupt? {id: integer, index: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -128,18 +128,6 @@ local function request(key, value)
   assert(pending, "call this function from an action callback")
   assert(not pending[key], "duplicate request: " .. key)
   pending[key] = value
-end
-
-function lent.interrupt(id, index, draw)
-  return function()
-    if draw.published then request("interrupt", { id = id, index = index }) end
-  end
-end
-
-function lent.follow(target, draw)
-  return function()
-    if draw.published then request("window", { action = "follow", target = target }) end
-  end
 end
 
 function naive.ui.set_cursor(list, id, anchor)

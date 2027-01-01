@@ -740,6 +740,7 @@ mod tests {
             let mut app = App::default();
             app.keymap = naive_client::Keymap::new(leader);
             app.open("/app".into());
+            crate::editor::mount_draft(&mut app);
             app.dispatch(Command::Insert);
             let mut editors = Editors::default();
             let mut pending = PendingKeys::default();
@@ -761,7 +762,7 @@ mod tests {
     fn escape_dismisses_matches_only_in_the_panel_that_has_them() {
         let mut app = App::default();
         app.open("/app".into());
-        let notes = app.panels.add_text("Notes", "Read");
+        let notes = app.panels.text("notes", "Notes".into(), Some(1), false);
         let clear = Command::ListKey(notes, "<Esc>".into(), Some(1));
         let hits = Hits {
             escape: vec![(notes, clear.clone())],

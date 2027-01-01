@@ -145,11 +145,11 @@ t.it("puts Git next to the mode, activity on the right and the agent in the comp
   package.loaded["naive.components.composer"] = nil
   local function footer(width)
     local text = ""
-    for _, span in ipairs(require("naive.components.composer")(ctx).footer(width).right) do
+    for _, span in ipairs(require("naive.components.composer")(ctx)[1][2].text(width)[1]) do
       text = text .. span.text
       if span.on_click then span.on_click() end
     end
-    return text
+    return text:gsub("^ +", "")
   end
   t.eq("Codex · Large · High · Workspace", footer(60))
   t.eq({ "agent", "model", "reasoning", "permissions" }, opened)

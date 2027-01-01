@@ -161,6 +161,43 @@ pub(crate) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     Ok(item)
 }
 
+fn turn_summary(lua: &Lua, app: &App, turn: &Turn) -> Result<Table> {
+    let latest = lua.create_table_with_capacity(0, 9)?;
+    let status = match &turn.status {
+        Status::Queued => "queued",
+        Status::Sending => "sending",
+        Status::Running => "running",
+        Status::Finished(Outcome::Completed) => "completed",
+        Status::Finished(Outcome::Interrupted) => "interrupted",
+        Status::Finished(Outcome::Failed(reason)) => {
+            latest.raw_set("error", reason.as_str())?;
+            "failed"
+        }
+    };
+    latest.raw_set("status", status)?;
+    latest.raw_set("requests", !turn.requests.is_empty())?;
+    latest.raw_set("index", turn.id.index)?;
+    latest.raw_set("progress", turn.progress.as_deref())?;
+    latest.raw_set("activity", turn.activity.as_deref())?;
+    latest.raw_set("duration_ms", turn.duration_ms)?;
+    latest.raw_set(
+        "interruptible",
+        app.interruptible(turn.id.session).is_some(),
+    )?;
+    let items = lua.create_table()?;
+    for item in turn.items.iter().rev() {
+        let kind = item.info.kind.as_str();
+        if !items.contains_key(kind)? {
+            let entry = lua.create_table_with_capacity(0, 2)?;
+            entry.raw_set("id", item.id.as_str())?;
+            entry.raw_set("bytes", item.text.len())?;
+            items.raw_set(kind, entry)?;
+        }
+    }
+    latest.raw_set("items", items)?;
+    Ok(latest)
+}
+
 fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Table> {
     let active = app.current().is_some_and(|current| current.id == s.id);
     let item = lua.create_table_with_capacity(0, 32)?;
@@ -268,20 +305,7 @@ fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Ta
     }
     item.raw_set("active_turn", s.active_turn().is_some())?;
     if let Some(turn) = s.latest() {
-        let latest = lua.create_table_with_capacity(0, 2)?;
-        latest.raw_set(
-            "status",
-            match turn.status {
-                Status::Queued => "queued",
-                Status::Sending => "sending",
-                Status::Running => "running",
-                Status::Finished(Outcome::Completed) => "completed",
-                Status::Finished(Outcome::Interrupted) => "interrupted",
-                Status::Finished(Outcome::Failed(_)) => "failed",
-            },
-        )?;
-        latest.raw_set("requests", !turn.requests.is_empty())?;
-        item.raw_set("latest_turn", latest)?;
+        item.raw_set("latest_turn", turn_summary(lua, app, turn)?)?;
     }
     let status: String = lua
         .named_registry_value::<Function>("naive.session_status")?
@@ -379,7 +403,7 @@ pub(super) fn context(
         sessions.raw_push(item)?;
     }
     ctx.set("sessions", sessions)?;
-    let surfaces = lua.create_table()?;
+
     if let Some(session) = active {
         ctx.set(
             "draft",
@@ -387,21 +411,6 @@ pub(super) fn context(
         )?;
         ctx.set("draft_text", app.sessions()[session.index()].draft.as_str())?;
         ctx.set("following", app.anchor(session).is_none())?;
-        surfaces.set("prompt", app.panels.native_prompt().get())?;
     }
-    ctx.set("surfaces", surfaces)?;
-    let panels = lua.create_table()?;
-    for (id, p) in app
-        .panels
-        .iter()
-        .filter(|(_, p)| p.key.is_none() && p.lines().is_some())
-    {
-        let node = lua.create_table()?;
-        node.set("kind", "surface")?;
-        node.set("id", id.get())?;
-        node.set("title", p.title.as_str())?;
-        panels.raw_push(node)?;
-    }
-    ctx.set("panels", panels)?;
     Ok(ctx)
 }

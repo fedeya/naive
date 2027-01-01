@@ -77,6 +77,17 @@
 ---@field step? string
 ---@field error? string
 
+---@class Naive.LatestTurn
+---@field index integer Stable turn identifier within this session.
+---@field status "queued"|"sending"|"running"|"completed"|"interrupted"|"failed"
+---@field requests boolean Whether a request is pending.
+---@field progress? string
+---@field activity? string
+---@field error? string Failure reason.
+---@field duration_ms? integer Elapsed milliseconds on completion, when known.
+---@field interruptible boolean Whether the backend can interrupt this turn.
+---@field items table<string, {id: string, bytes: integer}> Last item of each kind, with its UTF-8 body length in bytes.
+
 ---@class Naive.Session
 ---@field conversation Naive.Conversation
 ---@field options Naive.SessionOption[] Empty until the backend connects.
@@ -116,7 +127,7 @@
 ---@field advertised? "queued"|"sending"|"running"|"needs_input"
 ---@field last_result? "completed"|"interrupted"|"failed"
 ---@field active_turn? boolean
----@field latest_turn? {status: "queued"|"sending"|"running"|"completed"|"interrupted"|"failed", requests: boolean}
+---@field latest_turn? Naive.LatestTurn Summary of the latest loaded turn, without item bodies.
 ---@field saved boolean
 ---@field updated_at integer Unix microseconds of last activity, or zero when unknown.
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.

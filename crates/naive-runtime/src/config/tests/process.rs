@@ -577,9 +577,8 @@ fn a_quiet_callback_preserves_a_pending_layout_change() {
     let builds = rt.lua.globals().get::<usize>("builds").unwrap();
     assert!(rt.update(&mut app, Msg::Timer).redraw);
     assert!(!rt.update(&mut app, Msg::Timer).redraw);
-    let panel = rt.compose(&mut app, 40, 8)[0].id;
-    let lines = app.panels.get(panel).unwrap().lines().unwrap();
-    assert_eq!(lines, &["after"]);
+    let pane = &rt.compose(&mut app, 40, 8)[0];
+    assert_eq!(pane.text().unwrap().lines[0].spans[0].text, "after");
     assert_eq!(rt.lua.globals().get::<usize>("builds").unwrap(), builds + 1);
     assert!(!rt.update(&mut app, Msg::Timer).redraw);
     rt.compose(&mut app, 40, 8);
