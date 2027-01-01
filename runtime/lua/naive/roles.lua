@@ -236,7 +236,6 @@ function M.install_backends()
     end
     changed:emit(backend)
   end
-  if client then require("naive.defaults.arguments").install() end
   if daemon then
     return
   end

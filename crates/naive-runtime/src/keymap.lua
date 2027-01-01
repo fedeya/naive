@@ -70,7 +70,7 @@ local function map(mode, keys, command, opts)
     batch.edits = batch.edits or {}
     for name in pairs(seen) do
         version = version + 1
-        table.insert(batch.edits, { keys, command, opts.desc, mode = name, version = version, default = opts.default,
+        host.append(batch.edits, { keys, command, opts.desc, mode = name, version = version, default = opts.default,
             cmd = action or nil, motion = primitive[command], remap = opts.remap,
             expr = expr, repeat_ms = repeat_ms, object = seen.o and (name == "x" or name == "o") })
     end
@@ -93,7 +93,7 @@ local function group(keys, name)
     assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
     assert(type(name) == "string" and name ~= "", "expected a group name")
     local entry = { keys = normalize_group(keys), name = name }
-    groups[#groups + 1] = entry
+    host.append(groups, entry)
     return function()
         for i = #groups, 1, -1 do
             if groups[i] == entry then

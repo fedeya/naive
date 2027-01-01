@@ -7,6 +7,8 @@
 ---@field worker fun(done: function): userdata, fun()
 ---@field pending fun(): Naive.Pending?
 ---@field hints table<Naive.Mapping, string>
+---@field startup? {scopes: table, tools: table, instructions: table, instructions_cleared?: boolean, user_counts?: table}
+---@field append fun(list: table, entry: table)
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
@@ -69,6 +71,24 @@ function naive.ui.loader(load, limit)
     assert(type(key) == "string" or math.type(key) == "integer", "expected a string or integer key")
     lent.load(publish, key, value)
   end, function(key) return queued[key] ~= nil end
+end
+
+lent.startup = { scopes = {}, tools = {}, instructions = {} }
+
+function lent.auto_boot()
+  lent.startup.user_counts = {}
+  require("naive.defaults")._auto()
+  lent.startup = nil
+end
+
+function lent.append(list, entry)
+  local counts = lent.startup and lent.startup.user_counts
+  if counts then
+    counts[list] = counts[list] or #list
+    table.insert(list, #list - counts[list] + 1, entry)
+  else
+    list[#list + 1] = entry
+  end
 end
 
 local function boot(name)
@@ -228,7 +248,7 @@ function lent.track(root, render, ...)
   return lent.state.render(lent.load, root, render, ...)
 end
 naive.ui.highlight = boot("naive.ui.theme")
-naive.scope = require("naive.scope")
+naive.scope = boot("naive.scope")
 naive.hook = require("naive.hook")
 naive.stream = require("naive.stream")
 local tasks = require("naive.task")
@@ -309,8 +329,8 @@ if naive.role ~= "daemon" then
   naive.hosts = boot("naive.hosts")
   guard(naive.hosts, "naive.hosts", { "connect", "disconnect" })
 end
-naive.instructions = require("naive.instructions")
-naive.tools = require("naive.tools")
+naive.instructions = boot("naive.instructions")
+naive.tools = boot("naive.tools")
 naive.skills = require("naive.skills")
 naive.pack = require("naive.pack")(lent.optional)
 local options = require("naive.options")
@@ -769,8 +789,8 @@ local function register_provider(name, provider)
   outside("session provider registration")
   local stack = providers[name]
   local entry = { provider = provider }
-  stack[#stack + 1] = entry
-  hooks[name] = provider
+  lent.append(stack, entry)
+  hooks[name] = stack[#stack].provider
   return function()
     outside("session provider cleanup")
     for i, registered in ipairs(stack) do

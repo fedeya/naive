@@ -1,4 +1,5 @@
 local t = require("test")
+naive.defaults.setup()
 local suggestions = require("naive.suggestions")
 naive.defer = function(_, fn) fn() end
 naive.scope("delegation", { clear = true }):close()

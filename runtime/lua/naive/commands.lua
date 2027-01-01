@@ -1,4 +1,4 @@
-return function()
+return function(lent)
 ---@class Naive.Commands
 local M = {}
 local draft_options = require("naive.options")
@@ -50,7 +50,7 @@ function M.add(name, run, opts)
     name = name, run = run, desc = desc or "",
     complete = options.complete, args = options.args or false, prompt = options.prompt ~= false,
   }
-  commands[#commands + 1] = entry
+  lent.append(commands, entry)
   return function()
     for i, command in ipairs(commands) do
       if command == entry then table.remove(commands, i) break end

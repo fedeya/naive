@@ -138,7 +138,6 @@ t.it("uses the installed provider for commands and agent completions", function(
   naive.sessions.list = function() return {} end
   naive.scope("delegation", { clear = true }):close()
   naive.scope("schedules", { clear = true }):close()
-  naive.scope("sounds", { clear = true }):close()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local seen = {}
   naive.notify = function(content, opts)

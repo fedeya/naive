@@ -1,3 +1,4 @@
+return function(lent)
 ---@class Naive.Tools
 local M = {}
 local tools = require("naive.tools.registry")
@@ -35,6 +36,8 @@ function M.register(name, spec)
     assert(type(spec.program) == "string" and spec.program:sub(1, 1) == "/", "expected an absolute program path")
     assert(type(spec.cwd) == "string" and spec.cwd:sub(1, 1) == "/", "program tools require an absolute cwd")
   end
+  local startup = lent.startup
+  if startup and startup.user_counts and startup.tools[name] then return end
   assert(not registry[name], "duplicate tool: " .. name)
   if spec.instructions then
     naive.instructions.add("tool." .. name, function(ctx)
@@ -48,6 +51,7 @@ function M.register(name, spec)
 end
 
 function M.remove(name)
+  if lent.startup then lent.startup.tools[name] = true end
   if registry[name] then
     naive.instructions.remove("tool." .. name)
     registry[name] = nil
@@ -165,3 +169,4 @@ function M.show_instructions()
 end
 
 return M
+end

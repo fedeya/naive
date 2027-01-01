@@ -2579,10 +2579,6 @@ fn linked_screen(setup: &str) -> Screen {
           for _, item in ipairs(turn.items) do blocks[#blocks + 1] = ui.item(item) end
           return blocks
         end
-        require("naive.links").register(function(link, position)
-          opened = ("%s %d %d"):format(link, position.line, position.column)
-          return true
-        end)
         local open = naive.transcript.on_click
         naive.transcript.on_click = function(value)
           if recording then clicked=value else open(value) end
@@ -2600,6 +2596,10 @@ fn linked_screen(setup: &str) -> Screen {
             }
           end,
         }
+        require("naive.links").register(function(link, position)
+          opened = ("%s %d %d"):format(link, position.line, position.column)
+          return true
+        end)
     "#;
     projected_screen(&source.replace("SETUP", setup))
 }

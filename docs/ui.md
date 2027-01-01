@@ -22,6 +22,31 @@ The global `naive` defaults to `Naive.Host` in editor tooling. Use `Naive.Contex
 
 Run `lua-language-server --check=. --checklevel=Hint` from the repository root to check the Lua files. Rust still validates plugin input at runtime.
 
+## Default distribution
+
+Naive installs its core APIs, runs `init.lua`, then starts the enabled entries in the [default manifest](../runtime/lua/naive/defaults/init.lua). An empty config gets the full distribution. The client installs commands, mappings and layout. The daemon installs instructions, tools and background work. A single process installs both.
+
+To replace a plugin, exclude its full module name before setup. For example, a custom alert plugin can use the same command name.
+
+```lua
+naive.defaults.disable("naive.sounds")
+naive.pack.add("my.alerts")
+```
+
+`naive.defaults.disable(module)` rejects unknown names. It skips the manifest entry in each role. It does not block explicit loads or dependencies of other modules. Sounds and recap are independent plugins. Disabling `naive.recap` skips its client and daemon halves. Both plugins remain available through `:plugins` and `naive.pack.add`. To keep their commands and mute automatic behavior, set `naive.g.sounds = false` or `naive.g.recap = false`.
+
+Call `naive.defaults.clear()` to build a workspace from core APIs and your own plugins. This skips the whole distribution, including the layout, even if you later call `setup()`. You can install your own root with `naive.ui.root` and bind your own keys.
+
+Automatic setup puts bundled mappings, groups and commands before your registrations, so top-level deletions and overrides take precedence. To inspect or wrap an installed default during `init.lua`, call `naive.defaults.setup(opts?)` first. Explicit setup runs in call order. Put deletions after it. Both `disable` and `clear` raise an error once setup starts.
+
+```lua
+naive.defaults.disable("naive.recap")
+naive.defaults.setup { leader = false, sidebar = false }
+naive.keymap.del("n", "H")
+```
+
+`require("naive.defaults")` returns the same API. Repeating `setup` from a client action reapplies component and layout options and changes leader mappings only when `leader` is supplied. The daemon ignores layout options. Neither role runs one-time setup again.
+
 ## Optional plugins
 
 Type `:plugins` to open the bundled plugin catalog in a centered floating dialog. A single plugin starts expanded. Move with `j`, `k` or the arrow keys. Scroll with the mouse wheel or use `Ctrl-d` and `Ctrl-u` for half pages.
@@ -79,7 +104,7 @@ The separate roles are ready for a daemon that serves local and remote clients. 
 
 Most of `init.lua` needs no changes. Registering something for the other side does nothing, and what would undo it is a harmless function.
 
-- A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.highlight`, `naive.statusline.setup`, `naive.resources.register` and `naive.defaults.setup`.
+- A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.highlight`, `naive.statusline.setup`, `naive.resources.register` and the layout options of `naive.defaults.setup`.
 - A client ignores `naive.backends.register`, `naive.backends.setup`, `naive.tools.register` and `naive.instructions.add`. It never runs schedules or [checkout sources and hooks](projects.md#where-new-sessions-run). It keeps the `describe` function of a schedule action, because `:schedules` shows it.
 - `naive.g`, `naive.o`, `naive.runtimepath.add` and `naive.pack.add` work on both. Changes to `naive.transcript` load on both too, and only a client uses them.
 
@@ -713,7 +738,7 @@ Call `set_stage(id)` without a name to clear it. A session has one stage at a ti
 
 ### Session recaps
 
-The [recap plugin](../runtime/lua/naive/recap.lua) prepares a summary in the background when both conditions hold.
+The [recap plugin](../runtime/pack/opt/recap/init.lua) prepares a summary in the background when both conditions hold.
 
 - At least three minutes have passed since a successful turn ended in a session with at least three turns.
 - The terminal has lost focus or the conversation has disappeared from every visible split. Switching to another split while the conversation is still visible keeps it in view.
@@ -852,10 +877,11 @@ The bundled waits have no other access. [`naive.waits.pull_request`](../runtime/
 
 ### Event listeners
 
-Run `:events` to search active listeners by event, group or description. Use a [scope](state.md#scopes-and-streams) to own related hooks, streams and watches. This example replaces the [bundled sounds](../runtime/lua/naive/sounds.lua) with a visual alert for background requests.
+Run `:events` to search active listeners by event, group or description. Use a [scope](state.md#scopes-and-streams) to own related hooks, streams and watches. This example replaces the [bundled sounds](../runtime/pack/opt/sounds/init.lua) with a visual alert for background requests.
 
 ```lua
-local alerts = naive.scope("sounds", { clear = true })
+naive.defaults.disable("naive.sounds")
+local alerts = naive.scope("alerts", { clear = true })
 alerts:on(naive.sessions.events.request, function(event)
   local session = event.session
   if not session.active then
@@ -2216,7 +2242,7 @@ The bundled layout restores the primary buffer by key, including when a plugin r
 
 <a id="open-a-resource-from-a-link"></a>
 
-To open a resource from a link, use `local remove = require("naive.links").register(function(link, position) ... end)`. A third argument, `host`, names the computer of the link when the caller knows it. Without it the link belongs to the active session, and `false` means the primary. Local files arrive as an absolute path or as `./` followed by a path in the session directory. `position.line` and `position.column` are set when the reply cites them. Handlers run newest first. Return true to claim a link. Unclaimed links open externally. Call `remove()` to unregister.
+To open a resource from a link, use `local remove = require("naive.links").register(function(link, position) ... end)`. A third argument, `host`, names the computer of the link when the caller knows it. Without it the link belongs to the active session, and `false` means the primary. Local files arrive as an absolute path or as `./` followed by a path in the session directory. `position.line` and `position.column` are set when the reply cites them. Handlers run newest first. In `init.lua`, call `naive.defaults.setup()` before registering a handler that should take precedence over the bundled openers. Return true to claim a link. Unclaimed links open externally. Call `remove()` to unregister.
 
 ### Terminal windows
 
@@ -2246,6 +2272,7 @@ A terminal uses the same single-window mount as a conversation. Use `ctx.windows
 Workspace `ui.text` accepts an array of lines. Each line can be a string or an array of spans with an optional `background`. Styled lines do not take keyboard focus. A click runs the span's action from the last drawn frame. This example adds a shortcut above an existing layout.
 
 ```lua
+naive.defaults.setup()
 local ui = require("naive.ui")
 local root = ui.root()
 ui.root(function(ctx)
@@ -2687,7 +2714,7 @@ A source waiting on I/O can return `{}, "Loading…", true`. Request work with a
 
 ## Lua workspace
 
-Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) before loading your `init.lua`.
+Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) during [distribution setup](#default-distribution), automatically after `init.lua` or when you call `naive.defaults.setup()`.
 
 ### Build a conversation from scratch
 
