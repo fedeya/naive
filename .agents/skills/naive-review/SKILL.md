@@ -10,6 +10,7 @@ Decide which solution is worth maintaining and what evidence supports that decis
 ## Choose the review
 
 - **Question, issue or proposal.** Assess the design from available evidence. Give a recommendation even when the best option is to keep the existing design. Label proposed APIs. Leave the checkout and remote unchanged.
+- **Existing API audit.** Start from the caller's workflow. Follow the [plugin contract](references/public-api.md) across calls, including the next operation after a result arrives. Look for coordination the caller has to supply. No patch is required.
 - **PR or local review.** Assess the need and design, then inspect the implementation that would land. Report findings and limits. A request for analysis alone does not trigger delivery or delegated implementation review.
 - **Implementation.** Compare designs before introducing a capability or changing a contract. Revisit the decision on the actual diff. Use [final review](references/final-review.md) before delivery. For a local fix under an established contract, start with the failing behavior and go directly to final review.
 
