@@ -8,13 +8,14 @@ local mcp = require("naive.backends.codex.mcp")
 local edit = require("naive.backends.codex.edit")
 ---@param turn Naive.CodexTurn
 ---@param cwd string?
----@param live? table
+---@param live? boolean
+---@param subscription? {agents: table, commands: table<string, true>}
 ---@return Naive.HistoricalTurn?
-local function decode(turn, cwd, live)
+local function decode(turn, cwd, live, subscription)
   if not worker.json.is_array(turn.items) then return nil end
   ---@type string?, Naive.ItemSnapshot[]
   local prompt, items = nil, {}
-  local known = live or {}
+  local known = subscription and subscription.agents or {}
   for index, item in ipairs(turn.items) do
     if item.type == "userMessage" and type(item.content) == "table" then
       local parts = {}
@@ -40,7 +41,10 @@ local function decode(turn, cwd, live)
       if snapshot then items[#items + 1] = snapshot end
     elseif item.type == "commandExecution" then
       local snapshot = command(item)
-      if snapshot then items[#items + 1] = snapshot end
+      if snapshot then
+        if subscription then subscription.commands[snapshot.id] = snapshot.status == "running" or nil end
+        items[#items + 1] = snapshot
+      end
     elseif item.type == "imageView" then
       local snapshot = image(item, cwd, true, true)
       if snapshot then items[#items + 1] = snapshot end

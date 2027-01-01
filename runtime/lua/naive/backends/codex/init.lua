@@ -42,6 +42,7 @@
 ---@class Naive.CodexEvent
 ---@field questions? {id: string, options?: {label: string}[]}[]
 ---@field threadId? string
+---@field status? {type: string}
 ---@field turnId? string
 ---@field turn? Naive.CodexTurn
 ---@field willRetry? boolean
@@ -87,11 +88,11 @@
 ---@field cwd string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
 ---@field requests table<string, Naive.CodexRequest>
----@field agents? table
 ---@field thoughts table<string, Naive.Thought>
 ---@field edits table<string, string> Titles of patches by item ID.
 
 local worker = naive --[[@as Naive.Worker]]
+local idle = require("naive.backends.idle")
 local activity = require("naive.backends.activity")
 local compaction = require("naive.backends.compaction")
 local suggestions = require("naive.backends.suggestions")
@@ -187,19 +188,58 @@ local function connect(rpc, flags)
   local api = {}
 
   local retiring = false
-  local subscribed = {}
+  local subscribed, clock = {}, 0
 
-  ---@param thread string
-  local function release(thread)
-    if retiring and subscribed[thread] and not active[thread] then
-      subscribed[thread] = nil
-      rpc:request("thread/unsubscribe", { threadId = thread }, function() end)
+  local function subscribe(thread)
+    local entry = subscribed[thread] or { id = thread, commands = {}, agents = {}, opening = 0 }
+    idle.cancel(entry)
+    clock = clock + 1
+    entry.used = clock
+    subscribed[thread] = entry
+    return entry
+  end
+
+  local function forget(thread)
+    local entry = subscribed[thread]
+    if not entry then return end
+    idle.cancel(entry)
+    subscribed[thread] = nil
+    for session, id in pairs(threads) do
+      if id == thread then threads[session] = nil end
     end
+  end
+
+  local function release()
+    idle.retire(subscribed, function(entry, thread)
+      if active[thread] or entry.opening > 0 then return false end
+      if retiring then return true end
+      if entry.busy or next(entry.commands) or entry.sampling then return false end
+      for _, agent in pairs(entry.agents) do
+        if agent.spawn and agent.status == "running" then return false end
+      end
+      return true
+    end, function(entry)
+      forget(entry.id)
+      rpc:request("thread/unsubscribe", { threadId = entry.id }, function() end)
+    end, retiring and 0 or nil)
+  end
+
+  local function resume(params, callback)
+    local entry = subscribed[params.threadId]
+    if entry then
+      idle.cancel(entry)
+      entry.opening = entry.opening + 1
+    end
+    rpc:request("thread/resume", params, function(result, err)
+      if entry then entry.opening = entry.opening - 1 end
+      callback(result, err)
+      if entry then release() end
+    end)
   end
 
   function api.retire()
     retiring = true
-    for thread in pairs(subscribed) do release(thread) end
+    release()
   end
 
   ---@param ready fun()
@@ -228,28 +268,28 @@ local function connect(rpc, flags)
   function api.history(thread, done, cursor, limit, cwd, follow)
     if not follow then return history.load(rpc, thread, done, cursor, limit, cwd) end
     if active[thread] then return done(nil, "Codex thread is already active") end
-    rpc:request("thread/resume", { threadId = thread }, function(result, err)
+    resume({ threadId = thread }, function(result, err)
       local child = type(result) == "table" and result.thread
       if type(child) ~= "table" or child.id ~= thread or child.ephemeral == true
           or not worker.json.is_array(child.turns) then
         return done(nil, error_message(err, "Could not resume Codex thread"))
       end
-      subscribed[thread] = true
+      local entry = subscribe(thread)
+      if type(child.status) == "table" then entry.busy = child.status.type == "active" end
       local function finish(turns, reason)
-        release(thread)
+        release()
         done(turns, reason)
       end
       local turns = {}
       for i, turn in ipairs(child.turns) do
         local running = i == #child.turns and turn.status == "inProgress"
         if running and type(turn.id) ~= "string" then return finish(nil, "Missing active turn ID") end
-        local live = running and {} or nil
-        local snapshot = history.decode(turn, cwd, live)
+        local snapshot = history.decode(turn, cwd, running, entry)
         if not snapshot then return finish(nil, "Missing turn messages") end
-        if live then
+        if running then
           return done(turns, nil, nil, function(run)
             threads[run.session] = thread
-            active[thread] = { run = run, cwd = cwd, turn = turn.id, requests = {}, edits = {}, thoughts = {}, agents = live }
+            active[thread] = { run = run, cwd = cwd, turn = turn.id, requests = {}, edits = {}, thoughts = {} }
             for _, item in ipairs(snapshot.items) do run:item(item) end
           end, snapshot.prompt, turn.id)
         end
@@ -269,6 +309,25 @@ local function connect(rpc, flags)
     local thread = type(p) == "table" and p.threadId
     if not thread then return unsupported() end
     local a = active[thread]
+    local entry = subscribed[thread]
+    if method == "thread/closed" and not a then return forget(thread) end
+    if entry and method == "thread/status/changed" and type(p.status) == "table" then
+      entry.busy = p.status.type == "active"
+      if not a then release() end
+    end
+    if entry and id == nil and (method == "item/started" or method == "item/completed") then
+      local item = p.item
+      if type(item) == "table" and type(item.id) == "string" then
+        if item.type == "commandExecution" then
+          entry.commands[item.id] = method == "item/started" or nil
+          if not a then release() end
+        elseif (not a or a.turn and p.turnId ~= a.turn)
+            and (item.type == "collabAgentToolCall" or item.type == "subAgentActivity") then
+          agents(item, function() end, entry.agents)
+          if not a then release() end
+        end
+      end
+    end
     if not a then return unsupported() end
     if not a.turn then
       a.early[#a.early + 1] = { p, id, method }
@@ -359,8 +418,7 @@ local function connect(rpc, flags)
           if snapshot then run:item(snapshot) end
         end
       elseif item.type == "collabAgentToolCall" or item.type == "subAgentActivity" then
-        a.agents = a.agents or {}
-        agents(item, function(snapshot) run:item(snapshot) end, a.agents)
+        agents(item, function(snapshot) run:item(snapshot) end, entry.agents)
       elseif item.type == "commandExecution" then
         local snapshot = command(item)
         if snapshot then run:item(snapshot) end
@@ -397,15 +455,21 @@ local function connect(rpc, flags)
       run:notice(error_message(p.error, "Codex error"))
     elseif method == "turn/completed" then
       active[thread] = nil
-      release(thread)
+      local sample = not retiring and flags.prompt_suggestions and run.from_draft and turn.status == "completed"
+      if sample then entry.sampling = a.turn end
+      release()
       if a.tokens then run:signal { kind = "token_usage", tokens = a.tokens } end
       if turn.status == "completed" or turn.status == "interrupted" then
         run:finish(turn.status, nil, turn.durationMs)
-        if not retiring and flags.prompt_suggestions and run.from_draft and turn.status == "completed" then
+        if sample then
           rpc:request("thread/sample", {
             threadId = thread, expectedTurnId = a.turn, turnTrigger = "automation", effort = "low",
             prompt = suggestions.prompt,
           }, function(result)
+            if entry.sampling == a.turn then
+              entry.sampling = nil
+              release()
+            end
             if type(result) == "table" and result.sourceTurnId == a.turn and type(result.text) == "string" then
               run:signal { kind = "prompt_suggestion", text = result.text }
             end
@@ -487,6 +551,7 @@ local function connect(rpc, flags)
   local function start_turn(run, thread, text, chosen, cwd)
     ---@type Naive.CodexTurnState
     local a = { run = run, cwd = cwd, early = {}, requests = {}, edits = {}, thoughts = {} }
+    subscribe(thread)
     active[thread] = a
     local params = options.turn(chosen, config)
     params.cwd = cwd
@@ -495,7 +560,7 @@ local function connect(rpc, flags)
       local id = type(result) == "table" and type(result.turn) == "table" and result.turn.id
       if type(id) ~= "string" or id == "" then
         active[thread] = nil
-        release(thread)
+        release()
         return run:finish("failed", error_message(err, "Codex did not return a turn ID"))
       end
       a.turn = id
@@ -557,17 +622,19 @@ local function connect(rpc, flags)
           or (active[id] and active[id].run.session ~= session) then
         return run:finish("failed", "Codex did not confirm the requested thread")
       end
-      subscribed[id] = true
       threads[session] = id
       if opening.cancelled then
-        release(id)
+        subscribe(id)
+        release()
         return run:finish("interrupted")
       end
       start_turn(run, id, text, chosen, cwd)
     end
     if not native_id then return rpc:request("thread/start", params, opened) end
-    rpc:request("thread/resume", params, function(result, err)
-      if error_message(err, "") ~= "thread " .. native_id .. " already has an active writer" then
+    resume(params, function(result, err)
+      local message = error_message(err, "")
+      if message ~= "thread " .. native_id .. " already has an active writer"
+          and message ~= "thread " .. native_id .. " is closing; retry thread/resume after the thread is closed" then
         return opened(result, err)
       end
       if opening.cancelled then
@@ -580,7 +647,7 @@ local function connect(rpc, flags)
           pending[session] = nil
           return run:finish("interrupted")
         end
-        rpc:request("thread/resume", params, opened)
+        resume(params, opened)
       end)
     end)
   end

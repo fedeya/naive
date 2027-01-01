@@ -38,6 +38,7 @@ const RESULTS: Duration = Duration::from_secs(10 * 60);
 /// Run until nothing is left to do. `socket` is in a private directory.
 #[tokio::main(flavor = "current_thread")]
 pub async fn serve(socket: PathBuf, data: Option<PathBuf>) -> io::Result<()> {
+    super::raise_file_limit();
     let _ = rustix::process::setsid();
     let data = match data {
         Some(dir) => dir,

@@ -103,6 +103,7 @@
 ---@field run? Naive.Run The latest one, which also reports work that outlives it.
 ---@field tasks table[] Commands and agents still running in the background.
 ---@field earlier table<string, true> Tasks from before the latest prompt, such as a development server.
+---@field cancel_idle? fun()
 ---@field woken boolean Claude is answering a finished task without a prompt.
 ---@field background integer What the latest run reported.
 ---@field used integer
@@ -168,6 +169,7 @@ local function connect(_, flags)
     })
   end
 
+  local retiring = false
   local function retire()
     idle.retire(conversations, function(conversation)
       return conversation.process ~= nil and not conversation.turn and #conversation.tasks == 0
@@ -175,11 +177,17 @@ local function connect(_, flags)
     end, function(conversation)
       conversation.process:close()
       conversation.process = nil
-    end)
+    end, retiring and 0 or nil)
+  end
+
+  function api.retire()
+    retiring = true
+    retire()
   end
 
   ---@param conversation Naive.ClaudeConversation
   local function background(conversation)
+    if not conversation.turn then retire() end
     local count = conversation.woken and 1 or 0
     for _, task in ipairs(conversation.tasks) do
       if not conversation.earlier[task.task_id or ""] then count = count + 1 end
@@ -634,6 +642,7 @@ local function connect(_, flags)
       end,
       on_exit = function(exit)
         if conversation.process ~= process then return end
+        idle.cancel(conversation)
         conversation.process = nil
         conversation.tasks, conversation.woken = {}, false
         background(conversation)
@@ -705,6 +714,7 @@ local function connect(_, flags)
     local problem = options.problem(chosen)
     if problem then return run:finish("failed", problem) end
     local conversation = conversations[run.session]
+    if conversation then idle.cancel(conversation) end
     if not conversation or conversation.id ~= native_id or (integration and integration.refresh) then
       if conversation and conversation.process then conversation.process:kill() end
       conversation = { id = native_id, cwd = cwd, tasks = {}, used = 0, controls = {} }
