@@ -128,6 +128,9 @@ local function without_client()
   naive.commands.add = ignored
   naive.commands.open = wrong("naive.commands.open")
   naive.commands.exec = wrong("naive.commands.exec")
+  naive.slash.add = ignored
+  naive.slash.remove = nothing
+  naive.slash.submit = wrong("naive.slash.submit")
   naive.colorscheme = nothing
   naive.markdown.blocks = {}
   naive.markdown.register, naive.markdown.clear = nothing, nothing
@@ -226,6 +229,8 @@ function M.install_backends()
   naive.backends.options_ready = ready
   local changed = naive.stream.new({ name = "backends.options_changed" })
   naive.backends.options_changed = changed
+  local signal = naive.stream.new({ name = "backends.signal" })
+  naive.backends.signal = signal
   function M.options_received(backend)
     local before = ready:get()
     if not before[backend] then
@@ -236,6 +241,10 @@ function M.install_backends()
     end
     changed:emit(backend)
   end
+  function M.signal_received(backend, data)
+    signal:emit({ backend = backend, data = data })
+  end
+  naive.slash._bind()
   if client then require("naive.defaults.arguments").install() end
   if daemon then
     return

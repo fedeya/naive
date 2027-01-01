@@ -31,6 +31,7 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 pub enum Event {
     Capabilities(String, Capabilities),
     Options(String, Vec<OptionSpec>),
+    Signal(String, Value),
     Agent(AgentEvent),
     Disconnected(String, String),
 }
@@ -274,6 +275,12 @@ async fn communicate(
                 }
                 Output::Options(options) => {
                     let event = Event::Options(name.to_owned(), options);
+                    if events.send(event).await.is_err() {
+                        return Ok(());
+                    }
+                }
+                Output::Signal(data) => {
+                    let event = Event::Signal(name.to_owned(), data);
                     if events.send(event).await.is_err() {
                         return Ok(());
                     }

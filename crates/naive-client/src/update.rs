@@ -272,6 +272,7 @@ impl App {
                 self.projection.local.options.insert(provider, options);
                 Effect::None
             }
+            Msg::BackendSignal(_, _) => Effect::None,
             Msg::Disconnected(provider, reason) => {
                 self.projection
                     .workspace

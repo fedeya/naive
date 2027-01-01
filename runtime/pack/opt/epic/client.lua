@@ -745,12 +745,16 @@ function M.setup(opts)
     end
   end, { context = true, desc = "Group epic notes with other context" })
   naive.resources.register("epic", resource)
-  naive.commands.add("epic", function(text)
+  local function run_epic(text)
     if not text or text == "" then
       local session = active()
       if session and epic.find(naive.sessions.list(), session.id) then return show() end
     end
     start(text and epic.squash(text) or "")
+  end
+  naive.commands.add("epic", run_epic, { desc = "Turn this session into an epic", args = "optional" })
+  naive.slash.add("epic", function(ctx)
+    run_epic(ctx.args)
   end, { desc = "Turn this session into an epic", args = "optional" })
   naive.commands.add("epics", show, { desc = "Show the tasks and notes of an epic" })
   organize.decorators.epic = decorate

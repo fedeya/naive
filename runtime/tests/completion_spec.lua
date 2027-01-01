@@ -314,6 +314,9 @@ t.describe("Lua completion popup", function()
   t.it(
     "renders above the composer, navigates by keys and wheel, accepts by click/Tab/Enter, and dismisses",
     function(app)
+      local remove <close> = setmetatable({}, {
+        __close = naive.slash.add("status", function() end, "Show status"),
+      })
       app:open("/work")
       app:draft("/")
       app:insert()
@@ -361,7 +364,7 @@ t.describe("Lua completion popup", function()
       app:panes(100, 24)
       t.eq(0, #app:passive_floats(100, 24))
 
-      app:draft("/se")
+      app:draft("/s")
       app:panes(100, 24)
       app:passive_floats(100, 24)
       app:input_key("<Down>")
@@ -371,7 +374,7 @@ t.describe("Lua completion popup", function()
       app:panes(100, 24)
       app:passive_floats(100, 24)
       app:input_key("<CR>")
-      t.eq("/set ", app:draft_text())
+      t.eq("/side ", app:draft_text())
 
       app:draft("/si")
       app:panes(100, 24)

@@ -282,6 +282,26 @@ local function connect(agent, flags)
         if not conv.applying and conv.last_run then
           options.report(conv, conv.last_run, keys, perm_by_mode)
         end
+      elseif event == "available_commands_update" then
+        local commands = {}
+        local offered = worker.json.is_array(update.availableCommands) and update.availableCommands or {}
+        for _, cmd in ipairs(offered) do
+          local cmd_name = type(cmd) == "table" and type(cmd.name) == "string" and cmd.name:match("^%s*(.-)%s*$")
+          if cmd_name and cmd_name ~= "" then
+            local entry = { name = cmd_name }
+            if type(cmd.description) == "string" and cmd.description ~= "" then
+              entry.desc = cmd.description
+            end
+            if type(cmd.input) == "table" and type(cmd.input.hint) == "string" and cmd.input.hint ~= "" then
+              entry.hint = cmd.input.hint
+            end
+            commands[#commands + 1] = entry
+          end
+        end
+        local run = (conv.turn and conv.turn.run) or conv.last_run
+        if run then
+          run:signal { kind = "slash_commands", commands = commands }
+        end
       elseif conv.turns then
         transcript.update(conv, update)
       elseif conv.turn and not conv.turn.finished and conv.turn.sent then

@@ -96,6 +96,7 @@ struct Found {
     version: u32,
     turns: Vec<(Uuid, LiveTurn)>,
     described: Vec<Msg>,
+    signals: Vec<(String, serde_json::Value)>,
     handoff: Option<Handoff>,
 }
 
@@ -161,12 +162,14 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
     wire::send(&mut stream, &Request::Attach).await?;
     let mut turns = Vec::new();
     let mut described = Vec::new();
+    let mut signals = Vec::new();
     let mut handoff = None;
     loop {
         match receive(&mut stream).await? {
             Reply::Turn(session, turn) => turns.push((session, *turn)),
             Reply::Capabilities(name, c) => described.push(Msg::BackendCapabilities(name, c)),
             Reply::Options(name, o) => described.push(Msg::BackendOptions(name, o)),
+            Reply::Signal(name, data) => signals.push((name, data)),
             Reply::Handoff(offer) => handoff = Some(offer),
             Reply::Ready => break,
             _ => {}
@@ -177,6 +180,7 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
         version,
         turns,
         described,
+        signals,
         handoff,
     }))
 }
@@ -249,6 +253,7 @@ impl Links {
             providers: Arc::default(),
         };
         let mut finished = Vec::new();
+        let mut replayed = Vec::new();
         let mut reused = false;
         let mut probes = Vec::new();
         let executable = wire::Executable::current().await;
@@ -287,6 +292,9 @@ impl Links {
                     }
                     app.update(msg);
                 }
+                for (name, data) in found.signals {
+                    replayed.push(Event::Signal(name, data));
+                }
             }
             reused |= current;
             found
@@ -309,8 +317,13 @@ impl Links {
             links.current = links.links.len();
             links.start(registry, prefix, data, live_sessions(app), &events, &calls)?;
         }
-        if !finished.is_empty() {
+        if !finished.is_empty() || !replayed.is_empty() {
             tokio::spawn(async move {
+                for event in replayed {
+                    if events.send(event).await.is_err() {
+                        return;
+                    }
+                }
                 for event in finished {
                     if events.send(Event::Agent(event)).await.is_err() {
                         return;
@@ -675,6 +688,7 @@ impl Reader {
                 Event::Capabilities(name, capabilities)
             }
             Reply::Options(name, options) if current => Event::Options(name, options),
+            Reply::Signal(name, data) if current => Event::Signal(name, data),
             Reply::Disconnected(name, reason) => {
                 for event in self.failed_reads(Some(&name), &reason) {
                     let _ = self.events.send(event).await;

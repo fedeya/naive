@@ -316,6 +316,7 @@ naive.pack = require("naive.pack")(lent.optional)
 local options = require("naive.options")
 naive.o, naive.bo = options.global, options.buffer
 naive.commands = boot("naive.commands")
+naive.slash = boot("naive.slash")
 naive.agent = require("naive.agent")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
@@ -1516,6 +1517,8 @@ local function route(name, event)
       end)
     elseif name == "backend.options" then
       roles.options_received(event.backend)
+    elseif name == "backend.signal" then
+      roles.signal_received(event.backend, event.data)
     else
       lent.workspace.update(name:sub(9), event)
     end

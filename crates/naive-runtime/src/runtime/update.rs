@@ -1,6 +1,6 @@
 use super::events::turn_event;
 use super::{Runtime, SessionEvent, Timer, Update, submission};
-use mlua::{Function, Table, Value};
+use mlua::{Function, LuaSerdeExt, Table, Value};
 use naive_client::{App, Command, Effect, InputBuffer, Msg, SetupEvent, UiEvent, project_name};
 use std::time::Instant;
 
@@ -99,6 +99,19 @@ impl Runtime {
                 self.hooks
                     .get::<Function>("route")?
                     .call(("backend.options", event))
+            };
+            if let Err(error) = emit() {
+                app.notify(format!("Lua · {error}"));
+            }
+        }
+        if let Msg::BackendSignal(name, data) = &msg {
+            let emit = || -> mlua::Result<()> {
+                let event = self.lua.create_table()?;
+                event.set("backend", name.as_str())?;
+                event.set("data", self.lua.to_value(data)?)?;
+                self.hooks
+                    .get::<Function>("route")?
+                    .call(("backend.signal", event))
             };
             if let Err(error) = emit() {
                 app.notify(format!("Lua · {error}"));

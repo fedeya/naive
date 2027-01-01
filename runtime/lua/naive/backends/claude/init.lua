@@ -49,6 +49,7 @@
 ---@field state? string
 ---@field tasks? {task_id?: string}[]
 ---@field permissionMode? string
+---@field slash_commands? string[]
 ---@field status? string
 ---@field request_id? string
 ---@field request? Naive.ClaudeRequest
@@ -581,6 +582,13 @@ local function connect(_, flags)
       locate(conversation, str(message.cwd))
       if options.mode(message.permissionMode) ~= conversation.mode then
         turn.run:notice("Claude Code is using other permissions · " .. tostring(message.permissionMode))
+      end
+      if worker.json.is_array(message.slash_commands) and #message.slash_commands > 0 then
+        local commands = {}
+        for _, name in ipairs(message.slash_commands) do
+          if str(name) then commands[#commands + 1] = name end
+        end
+        if #commands > 0 then turn.run:signal { kind = "slash_commands", commands = commands } end
       end
     elseif kind == "system" and message.subtype == "api_retry" then
       activity(turn, "retrying")

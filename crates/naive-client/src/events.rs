@@ -203,6 +203,7 @@ pub enum Msg {
     Stored(StoredPage),
     BackendCapabilities(String, Capabilities),
     BackendOptions(String, Vec<OptionSpec>),
+    BackendSignal(String, naive_core::Value),
     Disconnected(String, String),
     StorageFailed,
 }

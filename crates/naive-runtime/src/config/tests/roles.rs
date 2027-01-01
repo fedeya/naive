@@ -340,6 +340,11 @@ fn registrations_for_the_other_side_do_nothing() {
         for _, tool in ipairs(naive.tools.list("/work")) do found[tool.name] = true end
         assert(found.hello and found.start_epic and found.delegate_task)
         eq(0, #naive.commands.complete("hello"))
+        eq(0, #naive.slash.list())
+        naive.slash.add("ignored_on_daemon", function() end)
+        eq(0, #naive.slash.list())
+        local ok = pcall(naive.slash.submit, 1, "/side")
+        eq(false, ok)
         local weak = setmetatable({}, { __mode = "v" })
         local function register()
           local function setup() end

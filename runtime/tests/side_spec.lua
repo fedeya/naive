@@ -116,13 +116,13 @@ t.it("remembers the latest turn of the parent in side chats and tasks", function
   naive.sessions.create = function(opts)
     created = opts
   end
-  side.submit(1, "/side")
+  naive.slash.submit(1, "/side")
   t.eq("branched:latest", created.links["naive:source"])
-  side.submit(1, "/spawn codex Review")
+  naive.slash.submit(1, "/spawn codex Review")
   t.eq({ ["naive:subagent"] = "spawn", ["naive:source"] = "spawned:latest" }, created.links)
   naive.sessions.turns = function()
     return nil, "loading"
   end
-  side.submit(1, "/side")
+  naive.slash.submit(1, "/side")
   t.eq({}, created.links)
 end)

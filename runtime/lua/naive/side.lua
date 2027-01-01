@@ -43,21 +43,22 @@ end
 
 local excerpt = require("naive.conversation").excerpt
 
----@param id Naive.SessionId
----@param text string
+---@param ctx Naive.SlashContext
 ---@return boolean
-function M.submit(id, text)
-  if text == "/spawn" or text:match("^/spawn%s") then
-    spawn(id, text:sub(7), text)
-    return true
-  end
-  if text ~= "/side" and not text:match("^/side%s") then return false end
-  local question = text:sub(6):gsub("^%s+", "")
+function M.run_spawn(ctx)
+  spawn(ctx.session, ctx.args, ctx.text)
+  return false
+end
+
+---@param ctx Naive.SlashContext
+---@return boolean
+function M.run_side(ctx)
+  local id, question = ctx.session, ctx.args
   if question ~= "" then
     local recent, reason = naive.sessions.turns(id, { last = 3, items = 100 })
     if not recent then
       naive.notify(reason and reason ~= "loading" and reason or "History loading · try again when ready")
-      return true
+      return false
     end
     local context = excerpt(recent)
     if context ~= "" then
@@ -66,9 +67,9 @@ function M.submit(id, text)
     end
   end
   naive.sessions.create({
-    parent = id, prompt = question, consume = text, links = lineage.links(id, "branched"),
+    parent = id, prompt = question, consume = ctx.text, links = lineage.links(id, "branched"),
   })
-  return true
+  return false
 end
 
 function M.open()

@@ -2649,3 +2649,45 @@ fn antigravity_migrates_legacy_mode_without_overriding_full_access() {
         Some("full")
     );
 }
+
+#[test]
+fn acp_publishes_available_commands_update_as_session_signal() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "hello".into());
+    let submission = ws.submit(id).unwrap();
+    let run = submission.run;
+    let new = p.begin(Action::Submit(submission), true, &mut ws);
+    send(
+        &mut ws,
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    let out = p
+        .receive(json!({
+            "method": "session/update",
+            "params": {
+                "sessionId": "s",
+                "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [
+                        { "name": "review", "description": "Review changes", "input": { "hint": "[branch]" } },
+                        { "name": "compact", "description": "Compact history" }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+    assert!(matches!(
+        &out[..],
+        [Output::Event(AgentEvent::Signal { run: target, data })]
+        if *target == run && data == &json!({
+            "kind": "slash_commands",
+            "commands": [
+                { "name": "review", "desc": "Review changes", "hint": "[branch]" },
+                { "name": "compact", "desc": "Compact history" }
+            ]
+        })
+    ));
+}

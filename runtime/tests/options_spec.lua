@@ -1,5 +1,8 @@
 local t = require("test")
 
+naive.keymap.set("n", "Z1", "<Cmd>setlocal conceallevel=1<CR>")
+naive.keymap.set("n", "Z0", "<Cmd>setlocal conceallevel<<CR>")
+
 local function command(app, text)
   app:feed(":")
   app:filter(text)
@@ -37,7 +40,7 @@ t.describe("Draft display options", function()
     t.eq("ni", first.concealcursor)
   end)
 
-  t.it("validates Lua writes and completes the same commands from the prompt", function(app)
+  t.it("validates Lua writes and executes the same settings via <Cmd>", function(app)
     app:open("/one")
     local options = naive.bo[app:current().id]
     naive.o.conceallevel = 0
@@ -47,14 +50,10 @@ t.describe("Draft display options", function()
     t.eq(1, options.conceallevel)
     options.conceallevel = nil
     t.eq(0, options.conceallevel)
-    app:draft("/setlocal conceallevel=1")
-    app:submit()
+    app:feed("Z1")
     t.eq(1, options.conceallevel)
-    t.eq(false, app:current().has_draft)
-    app:draft("/setlocal conceallevel<")
-    app:submit()
+    app:feed("Z0")
     t.eq(0, options.conceallevel)
-    t.eq(false, app:current().has_draft)
     app:feed(":")
     app:filter("setlocal conceallevel=2")
     app:feed("<CR>")

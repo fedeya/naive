@@ -71,8 +71,8 @@ pub async fn receive<T: DeserializeOwned>(
 /// Increase this after any change to the messages below or the types they
 /// carry. Version 11 adds Retain for revoking deleted sessions' MCP grants.
 /// Version 12 omits internal `Turn` indices and tracks draft recovery
-/// explicitly on `LiveTurn`.
-pub const VERSION: u32 = 12;
+/// explicitly on `LiveTurn`. Version 13 adds provider-level `Signal`.
+pub const VERSION: u32 = 13;
 
 /// Version 5 sends images unconditionally. Versions 3 and 4 send only handles.
 /// Versions before 10 ignore the origin of a steer and deliver only its text.
@@ -173,6 +173,7 @@ pub enum Reply {
     Ready,
     Capabilities(String, Capabilities),
     Options(String, Vec<OptionSpec>),
+    Signal(String, Value),
     Agent(Uuid, AgentEvent),
     Disconnected(String, String),
     ToolCall {
@@ -307,7 +308,7 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 12);
+        assert_eq!(VERSION, 13);
         assert_eq!(
             sent,
             json!([
@@ -327,7 +328,7 @@ mod tests {
         assert_eq!(
             received,
             json!([
-                { "Welcome": 12 },
+                { "Welcome": 13 },
                 { "CheckImages": ["k"] },
                 { "Image": image() },
                 { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },
