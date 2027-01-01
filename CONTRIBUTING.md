@@ -16,6 +16,31 @@ The setup task installs [hk](https://hk.jdx.dev/) for this clone. Before each co
 
 With [Worktrunk](https://worktrunk.dev/), approve the project hook after reviewing `.config/wt.toml`. Naive offers to review and remember the approval when you create a worktree with `checkouts.worktrunk()`. The hook runs installation and setup in the background for new worktrees. If mise asks for trust in a new checkout, review its configuration and run the commands above there.
 
+## Engineering guidelines
+
+Run `mise guidelines --modified` and read the listed guides. For example, editing `runtime/lua/naive/components/sidebar.lua` selects the public Lua API and rendering guides. Run `mise verify --modified` to list the same guides and check the selected files. A violation prints the location and exits with a failure. Review warnings are advisory.
+
+Both tasks take the same options.
+
+| Scope | Files |
+| --- | --- |
+| `--modified` | Working tree compared with `HEAD`, including staged, unstaged and non-ignored untracked files. |
+| `--base origin/main` | Working tree compared with the merge base of `HEAD` and the given ref. Includes branch commits and local changes. |
+| No options | All tracked and non-ignored untracked files. |
+
+Discovery includes deleted paths and both sides of renames. Verification reads the current contents of regular Rust and Lua files, checks workspace dependencies for Cargo manifests and lockfiles, and runs checker tests for changes to the checker or its tests. Use the [source policy](#source-policy) and behavior tests for the full review. The hook and CI still check the complete tracked source.
+
+To add a guide, create a Markdown file under [`.agents/guidelines/`](.agents/guidelines/) with TOML front matter and a title. Paths are case-sensitive repository-relative patterns. `*` also matches directory separators. A file can select several guides.
+
+```md
++++
+paths = ["runtime/lua/naive/backends/*", "runtime/types/backend.lua"]
++++
+# Backend adapters
+```
+
+Keep examples close to the affected callers. Put deterministic checks in `scripts/check-policy` with passing and failing cases in `scripts/test-policy.py`. The checker selects checks independently of the Markdown so changes to a guide cannot disable source checks.
+
 ## Source policy
 
 Run `mise install` in existing checkouts to pick up uv. The first check may download Python and the pinned Tree-sitter parsers into uv's cache. The pre-commit hook and `mise run fmt` run `scripts/check-policy` across tracked Rust and Lua files and the Cargo workspace. Run `scripts/check-policy --test` for the checker fixtures.
@@ -25,6 +50,7 @@ Run `mise install` in existing checkouts to pick up uv. The first check may down
 - `mise run lint` rejects redundant and implicit clones, large arguments passed by value, holding synchronous locks or RefCell borrows across await points, `Box::leak` and Tokio handle blocking. Ownership transfers and shared handles can still use `Clone`.
 - The source check flags explicit `block_on` calls outside the two backend thread entry points and direct `thread::sleep` calls in async functions and blocks. Check aliases, macros and blocking library calls during review.
 - Keep I/O and subscriptions out of [render callbacks](docs/ui.md#loading-data-for-renderers). Use `naive.sessions.list({ active = true })[1]`, `{ id = id }` or `{ uuid = uuid }` for one session. The checker flags simple loops that copy the full list and select by one of these fields.
+- The [rendering guide](.agents/guidelines/rendering.md) lists direct effects caught in inline Lua renderers. Aliases and indirect calls still require runtime checks.
 - The allowed direct workspace dependencies live in `EDGES` in the checker. Only TUI development targets can use the extra TUI to runtime edge. Explain new edges in the PR. Cargo metadata resolves renamed dependencies.
 - Plugins use `naive.pack` and `naive.resources` through the host. Their constructors, the resource restart helper, `naive._*` and `naive.internal` are private. The checker inspects literal `require` calls. Review dynamic imports and aliases separately.
 
