@@ -117,13 +117,15 @@ impl FloatSpec {
             size.set("height", height)?;
             ctx.set("cell", size)?;
         }
-        let (spec, delay): (Table, Option<u32>) = lend(lua, lent, app, || self.render.call(ctx))?;
-        let mut view = layout(spec, (width, height), cell, false, &mut self.targets)?;
-        if let Some(ms) = delay {
-            let d = std::time::Duration::from_millis(ms.max(1).into());
-            view.redraw_after = Some(view.redraw_after.map_or(d, |old| old.min(d)));
-        }
-        Ok(Some(view))
+        lend(lua, lent, app, || {
+            let (spec, delay): (Table, Option<u32>) = self.render.call(ctx)?;
+            let mut view = layout(spec, (width, height), cell, false, &mut self.targets)?;
+            if let Some(ms) = delay {
+                let d = std::time::Duration::from_millis(ms.max(1).into());
+                view.redraw_after = Some(view.redraw_after.map_or(d, |old| old.min(d)));
+            }
+            Ok(Some(view))
+        })
     }
 }
 

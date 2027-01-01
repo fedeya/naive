@@ -180,17 +180,18 @@ pub struct TextLayout {
 
 impl TextLayout {
     pub fn height(self, lines: &[Line], width: u16, limit: u16) -> u16 {
+        let offset = usize::from(self.offset);
         if !self.wrap {
-            return lines.len().min(limit.into()) as u16;
+            return lines.len().saturating_sub(offset).min(limit.into()) as u16;
         }
         let mut count = 0;
         for line in lines {
             count += wrap_spans(&line.spans, width.into()).len();
-            if count >= usize::from(limit) {
+            if count >= offset + usize::from(limit) {
                 return limit;
             }
         }
-        count as u16
+        count.saturating_sub(offset) as u16
     }
 }
 

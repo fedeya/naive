@@ -116,7 +116,7 @@
 ---@field guide? Naive.Style In a conversation projection. Draw a line of this color beside the text.
 ---@field scroll? boolean
 ---@field wrap? boolean
----@field offset? integer Rows hidden above the view.
+---@field offset? integer Display rows skipped from the chosen end and excluded from content height.
 ---@field from_end? boolean Start at the last row and count `offset` from there. Requires wrapping.
 ---@field on_click? fun(row: integer) One-based row. Floats only.
 ---@field on_scroll? fun(step: integer, at: Naive.Pointer) Floats only.

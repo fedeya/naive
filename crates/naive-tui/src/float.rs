@@ -529,30 +529,29 @@ mod tests {
         cells.chunks(width.into()).map(text).collect()
     }
 
-    /// Paint wrapped text in a view of 6 columns and 2 rows.
-    fn painted(offset: u16, from_end: bool) -> String {
+    fn painted(offset: u16, from_end: bool, height: Option<u16>) -> String {
+        let layout = naive_ui::TextLayout {
+            wrap: true,
+            offset,
+            from_end,
+        };
+        let lines = vec![Line {
+            graphics: vec![],
+            spans: vec![Span {
+                text: "aaaa bbbb cccc dddd".into(),
+                ..Default::default()
+            }],
+            background: None,
+        }];
         let bounds = Bounds {
             x: 0,
             y: 0,
             width: 6,
-            height: 2,
-        };
-        let text = "aaaa bbbb cccc dddd";
-        let span = Span {
-            text: text.into(),
-            ..Default::default()
+            height: height.unwrap_or_else(|| layout.height(&lines, 6, 2)),
         };
         let node = FloatNode::Text {
-            lines: vec![Line {
-                graphics: vec![],
-                spans: vec![span],
-                background: None,
-            }],
-            layout: naive_ui::TextLayout {
-                wrap: true,
-                offset,
-                from_end,
-            },
+            lines,
+            layout,
             clickable: false,
             scrollable: false,
         };
@@ -582,10 +581,19 @@ mod tests {
 
     #[test]
     fn wrapped_text_scrolls_from_either_end_and_stops_at_the_other() {
+        let painted = |offset, from_end| painted(offset, from_end, Some(2));
         assert_eq!(painted(0, false), "aaaa  bbbb  ");
         assert_eq!(painted(99, false), "cccc  dddd  ");
         assert_eq!(painted(0, true), "cccc  dddd  ");
         assert_eq!(painted(1, true), "bbbb  cccc  ");
         assert_eq!(painted(99, true), "aaaa  bbbb  ");
+    }
+
+    #[test]
+    fn measured_wrapped_text_skips_rows_from_the_requested_end() {
+        assert_eq!(painted(1, false, None), "bbbb  cccc  ");
+        assert_eq!(painted(3, false, None), "dddd        ");
+        assert_eq!(painted(3, true, None), "aaaa        ");
+        assert_eq!(painted(4, true, None), "            ");
     }
 }
