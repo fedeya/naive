@@ -102,11 +102,11 @@ pub trait Workspace {
     /// Pixels per cell of the terminal in use, if it draws images.
     fn set_cell(&mut self, _cell: Option<(u16, u16)>) {}
 
-    /// Resolve the missing previews in the visible rows without rebuilding the layout.
+    /// Resolve pending previews and report visible non-embedded graphics without rebuilding layout.
     fn resolve_graphics(
         &mut self,
         _app: &mut App,
-        _visible: &mut std::collections::BTreeMap<String, Option<std::sync::Arc<Graphic>>>,
+        _visible: &mut std::collections::BTreeMap<String, VisibleGraphic>,
     ) {
     }
 
@@ -121,6 +121,17 @@ pub trait Workspace {
         height: u16,
         prefix: Option<KeyPreview>,
     ) -> (Vec<FloatView>, Option<std::time::Duration>);
+}
+
+/// Visibility and pending resolution state of a non-embedded graphic in the current frame.
+#[derive(Default)]
+pub struct VisibleGraphic {
+    /// Whether a visible strip needs its preview PNG resolved for native graphics output.
+    pub pending: bool,
+    /// Whether a visible strip is already presenting an animation frame for this graphic.
+    pub animated: bool,
+    /// Resolved preview graphic populated when `pending` is true.
+    pub resolved: Option<std::sync::Arc<Graphic>>,
 }
 
 /// Painted in order, so a frame comes before the views inside it.

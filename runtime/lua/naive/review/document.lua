@@ -228,8 +228,8 @@ function M.mount(pr, width)
         end
         if row.fit then
           local frame, delay
-          if row.image and viewer.is_animated(row.image) then
-            frame, delay = viewer.animate(row.image, naive.now_ms())
+          if row.image then
+            frame, delay = viewer.animate(row.image)
           end
           local strips, column = row.fit(width, cell, frame)
           style = style or {}

@@ -139,3 +139,61 @@ t.it("restores manual zoom and its center after a text frame", function(app)
   local after = render(ctx).view[1]
   t.eq({ before.zoom, before.x, before.y }, { after.zoom, after.x, after.y })
 end)
+
+t.it("continues loading the selected image when browsing during cold recovery", function(app)
+  local orig_cached = naive.image.cached
+  local orig_decode = naive.image.decode
+  local orig_frames = naive.image.frames
+  local cached_keys, frames_calls = {}, {}
+  local first_cold = { width = 1, height = 2, graphic = "cold-1" }
+  local second_cold = { width = 2, height = 2, graphic = "cold-2" }
+  viewer.resolve(first_cold, { path = "/work/cold-1.gif" })
+  viewer.resolve(second_cold, { path = "/work/cold-2.gif" })
+  images = { first_cold, second_cold }
+
+  naive.image.cached = function(key)
+    return cached_keys[key] == true, false
+  end
+  naive.image.decode = function(source)
+    if type(source) == "table" and source.path == "/work/cold-1.gif" then
+      naive.task.wait(function(done)
+        admit = done
+      end)
+      cached_keys["cold-1"] = true
+      return first_cold
+    end
+    if type(source) == "table" and source.path == "/work/cold-2.gif" then
+      cached_keys["cold-2"] = true
+      return second_cold
+    end
+  end
+  naive.image.frames = function(source)
+    frames_calls[source.graphic] = (frames_calls[source.graphic] or 0) + 1
+    if source.graphic == "cold-2" then
+      return {
+        width = 2,
+        height = 2,
+        loops = 0,
+        frames = {
+          { width = 2, height = 2, columns = 1, rows = 1, rgba = "AAAA/w==", delay_ms = 50 },
+          { width = 2, height = 2, columns = 1, rows = 1, rgba = "////AA==", delay_ms = 50 },
+        },
+        release = function() end,
+      }
+    end
+    return nil
+  end
+
+  app:feed("P")
+  app:feed("T")
+  app:feed("l")
+  app:feed("A")
+
+  t.eq(nil, frames_calls["cold-1"])
+  t.eq(1, frames_calls["cold-2"])
+
+  app:feed("q")
+  naive.image.cached = orig_cached
+  naive.image.decode = orig_decode
+  naive.image.frames = orig_frames
+end)

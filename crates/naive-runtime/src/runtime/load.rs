@@ -557,7 +557,7 @@ impl Runtime {
             float: None,
             passive_targets: Vec::new(),
             cell: None,
-            had_pending_graphics: false,
+            had_visible_graphics: false,
             discovery: None,
             discoveries: HashMap::new(),
             lookups: HashMap::new(),

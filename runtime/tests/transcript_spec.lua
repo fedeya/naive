@@ -577,13 +577,13 @@ t.describe("Image previews", function()
       text = function() return text end,
     })
     t.eq(8, #body.images)
-    naive.image.on_missing {}
+    naive.image.on_visible {}
     for _, key in ipairs { "g-vid", "g-saved", "g-legacy", "g-esc", "g-ang1", "g-ang2", "g-ent" } do
-      naive.image.on_missing { [key] = true }
+      naive.image.on_visible { [key] = { missing = true, animated = false } }
       t.eq(1, #pending)
       table.remove(pending, 1)()
     end
-    naive.image.on_missing { ["g-frac"] = true }
+    naive.image.on_visible { ["g-frac"] = { missing = true, animated = false } }
     t.eq(0, #pending)
     t.eq({ { path = "/work/project/clip.mp4", key = nil } }, frames)
     t.eq("frame:/work/project/clip.mp4", decoded[1])
@@ -599,7 +599,7 @@ t.describe("Image previews", function()
     naive.image.cached = orig_cached
     naive.image.decode = orig_decode
     naive.defer = orig_defer
-    naive.image.on_missing {}
+    naive.image.on_visible {}
   end)
 end)
 
