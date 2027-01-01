@@ -16,6 +16,7 @@ const CONVERSATION: &str = "0f7dd6d8-1111-4222-8333-444455556666";
 
 struct Agent {
     protocol: Protocol,
+    timers: super::IdleTimers,
     workspace: Workspace,
     session: SessionId,
     process: u64,
@@ -44,6 +45,7 @@ impl Agent {
         let session = workspace.open("/app".into());
         Self {
             protocol,
+            timers: Default::default(),
             workspace,
             session,
             process: 0,
@@ -55,7 +57,7 @@ impl Agent {
     }
 
     fn apply(&mut self, output: Vec<Output>) {
-        for item in output {
+        for item in self.timers.collect(output) {
             match item {
                 Output::Event(AgentEvent::Directory { path, .. }) => self.directories.push(path),
                 Output::Event(AgentEvent::Signal { data, .. }) if data["kind"] == "token_usage" => {
@@ -930,6 +932,7 @@ fn background_work_lasts_until_claude_answers_its_last_task() {
     agent.finish();
     assert_eq!(agent.outcome(), &Outcome::Completed);
     assert_eq!(count(&agent), 2);
+    assert!(agent.timers.pending.is_empty());
 
     notify(&mut agent, "a");
     tasks(&mut agent, &["b"]);
@@ -938,10 +941,14 @@ fn background_work_lasts_until_claude_answers_its_last_task() {
     notify(&mut agent, "b");
     tasks(&mut agent, &[]);
     assert_eq!(count(&agent), 1);
+    assert!(agent.timers.pending.is_empty());
     answer(&mut agent);
     assert_eq!(count(&agent), 0);
+    let timer = agent.timers.only();
 
     agent.submit("serve");
+    assert!(agent.timers.pending.is_empty());
+    assert!(agent.protocol.fire_timer(timer).unwrap().is_empty());
     agent.begin();
     tasks(&mut agent, &["server"]);
     agent.finish();
@@ -983,7 +990,8 @@ fn only_a_few_idle_conversations_keep_their_process() {
         let end = message(
             json!({"type":"result","is_error":false,"result":"ok","user_message_uuid":uuid}),
         );
-        for item in agent.protocol.process(agent.process, end).unwrap() {
+        let output = agent.protocol.process(agent.process, end).unwrap();
+        for item in agent.timers.collect(output) {
             match item {
                 Output::Process(Request::Close(id)) => closed.push(id),
                 Output::Event(event) => {
@@ -994,6 +1002,17 @@ fn only_a_few_idle_conversations_keep_their_process() {
         }
     }
     assert_eq!(closed, [2]);
+    assert_eq!(agent.timers.pending.len(), 4);
+    let mut expired = vec![];
+    for timer in agent.timers.pending {
+        let out = agent.protocol.fire_timer(timer).unwrap();
+        let [Output::Process(Request::Close(id))] = &out[..] else {
+            panic!("{out:?}")
+        };
+        expired.push(*id);
+    }
+    expired.sort_unstable();
+    assert_eq!(expired, [3, 4, 5, 6]);
 }
 
 #[test]

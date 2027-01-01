@@ -47,6 +47,7 @@ local function usage_tokens(usage)
 end
 
 local function close_conv(conv, cleanup, kill)
+  idle.cancel(conv)
   conv.suggestion = nil
   if not conv.closed then
     conv.closed = true
@@ -88,7 +89,9 @@ local function connect(agent, flags)
   local api, conversations, runs, clock, catalog = {}, {}, {}, 0, {}
   local publish, described
 
-  local function retire(limit)
+  local retiring = false
+  local function retire()
+    local limit = retiring and 0 or nil
     local now = os.time()
     idle.retire(conversations, function(conv, session)
       if not conv.turn and (conv.closed or not conv.process) then
@@ -102,7 +105,8 @@ local function connect(agent, flags)
         return true
       end
       return false
-    end, function(conv)
+    end, function(conv, expired)
+      if expired then return close_conv(conv, cleanup) end
       local title_rem = limit ~= 0 and conv.title_deadline and conv.title_deadline - now or 0
       local fork_rem = limit ~= 0 and conv.suggestion and conv.suggestion.deadline - now or 0
       local remaining = math.max(title_rem, fork_rem)
@@ -201,7 +205,8 @@ local function connect(agent, flags)
   end
 
   function api.retire()
-    retire(0)
+    retiring = true
+    retire()
   end
 
   local function configure(conv, config)
@@ -235,6 +240,7 @@ local function connect(agent, flags)
         end
       end,
       on_exit = function(exit)
+        idle.cancel(conv)
         suggestions.clean_fork(conv, cleanup)
         if conv.closed then
           return
@@ -496,6 +502,7 @@ local function connect(agent, flags)
       and (not agent.full_flag or conv.full == full)
       and (not conv.can_system_prompt or conv.instructions == instructions)
     if reusable then
+      idle.cancel(conv)
       suggestions.cancel(conv, cleanup, retire, true)
     else
       if conv then

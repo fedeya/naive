@@ -70,6 +70,12 @@ Set `event.resume = true` to reuse this session's most recent thread for the sel
 
 Each provider gets a separate worker thread and Lua state on first use. Sessions on the same provider share its connection. The worker loads the module, calls `connect(rpc, flags)` once, and dispatches actions to the returned functions. UI globals, picker callbacks and user configuration variables stay in the UI state. Import shared settings from a separate module when needed. The worker finds modules in the same [plugin directories](ui.md#plugin-directories) as the UI.
 
+Each bundled backend keeps its four most recently used idle conversations ready for up to five minutes. Sending another prompt cancels expiry. Active turns stay loaded. Claude Code also keeps processes with background tasks, and Codex keeps threads with reported background commands or running subagents. ACP can briefly defer process closure for a pending title or prompt suggestion.
+
+Codex shares one App Server. Eviction sends `thread/unsubscribe` and the next prompt uses `thread/resume` with the saved ID. Claude Code, Antigravity and OpenCode close the conversation process and resume in a new one. Eviction preserves saved history.
+
+On Unix, the agent host tries to raise its soft open-file limit to 4096, capped at its hard limit. It preserves higher limits. Backend processes inherit this setting. In standalone mode the workspace itself hosts the agents.
+
 | Module field | Meaning |
 |---|---|
 | `command` | Optional array of program and arguments. Rust launches it directly, without a shell. |
@@ -309,7 +315,7 @@ Modules run as trusted local code with the user's privileges. A separate Lua sta
 
 The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.claude.com/docs/en/headless) and its own sign-in. Your `CLAUDE.md`, settings, hooks, MCP servers and skills work as usual. Slash commands such as `/compact` go through the prompt.
 
-- **Processes.** Each conversation has one, which takes about two seconds to start and stays ready for the next prompt. Naive keeps the four idle ones used most recently, plus those with commands in the background. The others resume from disk.
+- **Processes.** Each conversation has one, which takes about two seconds to start and stays ready for the next prompt. After idle eviction the conversation resumes from disk.
 - **Options.** The models, their effort levels and your defaults come from the CLI, without a model turn. `default` (**Agent rules**) uses Claude Code's `manual` mode and asks before edits and commands; `read-only` (**Read only**) uses `dontAsk` with `--disallowedTools Edit,Write,NotebookEdit`, so reads and safe commands run without asking while edits and unapproved actions are denied automatically. Switching between `default`, `workspace`, `plan` and `auto` applies to the running process. Another model, effort, **Read only** or **Full access** restarts it, which stops its background commands. If the CLI rejects a mode, the turn fails instead of running with a different one.
 - **Approvals.** **Approve for this session** accepts the narrowest rule that Claude Code suggests. For an edit that is accepting every edit in the project.
 - **Questions and plans.** Each question is a request with its options. A plan appears as a message with three choices.
@@ -321,7 +327,7 @@ The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.
 
 Install the Antigravity CLI, run `agy login` and check that `agy acp --help` works on your `PATH`. Choose **Antigravity** in `:agent` or set `naive.g.backend = "antigravity"`. The [adapter](../runtime/lua/naive/backends/antigravity/init.lua) uses the same [ACP client](../runtime/lua/naive/backends/acp/init.lua) as OpenCode. Each conversation gets a private `agy acp` process with its own [Naive tools and instructions](agent-tools.md).
 
-- **Processes.** Each conversation keeps its `agy acp` process ready between turns so later prompts skip startup and `session/resume`. Naive keeps the four idle processes used most recently, and restarts a conversation if its directory, **Full access** setting, instructions or MCP integration changes.
+- **Processes.** Each conversation keeps its `agy acp` process ready between turns so later prompts skip startup and `session/resume`. Naive also restarts a conversation if its directory, **Full access** setting, instructions or MCP integration changes.
 - **Delivery and follow-ups.** Naive marks the turn running as soon as `session/prompt` is sent, so you can press `Enter` to steer immediately even before the first chunk arrives. Naive sends a concurrent `session/prompt` to steer the active turn. If `session/prompt` fails with an error, Naive restores the draft.
 - **Model and thinking level.** Before the first prompt, Naive reads `agy models`, nests each model's thinking levels under its base model, and selects real defaults for `model` and `reasoning` (Antigravity's `thought_level`). Once a session opens, ACP merges live choices per model without overwriting other models' thinking levels and syncs the conversation's active values back to the session.
 - **Permissions.** Naive maps Antigravity's ACP modes and full-access flag into a single `permissions` option (`gap`), matching Claude Code: `default` (**Agent rules**, ACP `default`), `workspace` (**Edit project**, ACP `accept-edits`), `plan` (**Plan**, ACP `plan`), `auto` (**Auto**, ACP `auto`) and `full` (**Full access**, launching `agy acp --dangerously-skip-permissions` and leaving `plan` mode if resumed from one). History reads always omit the flag. Unsupported restrictions such as `read-only` block submission. Mode changes reported by ACP (`config_option_update`) sync back to `permissions`.
@@ -334,7 +340,7 @@ Install the Antigravity CLI, run `agy login` and check that `agy acp --help` wor
 
 Select **OpenCode** in `:agent` before sending a prompt. The [adapter](../runtime/lua/naive/backends/opencode/init.lua) runs `opencode acp` on your `PATH`. It uses OpenCode's account, project configuration and tools. Run `naive doctor` to check the executable.
 
-- **Processes and delivery.** Each conversation keeps its `opencode acp` process ready between turns (up to four idle processes), restarting if the directory or MCP integration changes. The activity row shows **Connecting…** during startup and **Resuming…** when reopening an existing session. Once Naive sends `session/prompt`, the turn is immediately running and steerable; an RPC failure still restores the draft.
+- **Processes and delivery.** Each conversation keeps its `opencode acp` process ready between turns, restarting if the directory or MCP integration changes. The activity row shows **Connecting…** during startup and **Resuming…** when reopening an existing session. Once Naive sends `session/prompt`, the turn is immediately running and steerable; an RPC failure still restores the draft.
 - **Model and mode.** Naive runs `opencode models --standalone` to populate `:set model=` before the first prompt. A **Current** choice leaves that setting as it is in the OpenCode session before it connects. Once a session opens, OpenCode supplies the choices for `model`, `mode` and, when available, `reasoning`, and Naive syncs the session's active values back to the composer.
 - **Permissions.** With `permissions=default`, Naive shows OpenCode’s requests. Choose an action or use `y` to allow once and `n` to reject when offered. With `permissions=full`, Naive selects `allow_once` on each request for the active turn. If that choice is missing, Naive asks you. It never saves an automatic approval or overrides OpenCode’s deny rules. Unsupported restrictions such as `read-only` block submission.
 - **Titles.** Naive saves OpenCode’s [background title](persistence.md#session-titles) for new conversations. OpenCode selects the model using its own settings.

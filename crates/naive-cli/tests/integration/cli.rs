@@ -909,6 +909,52 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn backend_children_inherit_the_agent_file_limit() {
+        use rustix::process::{Resource, getrlimit};
+
+        let inherited = getrlimit(Resource::Nofile);
+        let target = inherited.maximum.unwrap_or(4096).min(4096);
+        let Some(current) = inherited.current else {
+            return;
+        };
+        for standalone in [false, true] {
+            let agent = Agent::new();
+            fs::write(
+                agent.dir().join("lua/shell.lua"),
+                r#"
+                return { connect = function() return {
+                  submit = function(run)
+                    run:started("test")
+                    naive.spawn({ "/bin/sh", "-c", "ulimit -n" }, {
+                      on_line = function(line) run:final("limit", "files-" .. line .. "-ok") end,
+                      on_exit = function() run:finish("completed") end,
+                    })
+                  end,
+                } end }
+            "#,
+            )
+            .unwrap();
+            let mut terminal = if standalone {
+                Terminal::with_args(
+                    agent.dir(),
+                    100,
+                    &["--standalone", "--config", "config.lua"],
+                )
+            } else {
+                agent.open()
+            };
+            let mut grid = terminal.open_project();
+            terminal.paste("limit");
+            terminal.send("\r");
+            wait_visible(
+                &terminal,
+                &mut grid,
+                &format!("files-{}-ok", current.max(target)),
+            );
+        }
+    }
+
+    #[test]
     fn shared_images_survive_adoption_and_keep_the_original_for_zoom() {
         let agent = Agent::new();
         let path = agent.dir().join("projects/alpha/large.png");

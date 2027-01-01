@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 pub(super) const TALL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==";
 pub(super) const WIDE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGNgYPgPRAAFAgH/wSuWnwAAAABJRU5ErkJggg==";
 
-struct Protocol(Connection);
+struct Protocol(Connection, super::IdleTimers);
 
 impl Default for Protocol {
     fn default() -> Self {
@@ -37,14 +37,14 @@ impl Protocol {
             matches!(&init[..], [Output::Send(msg)] if msg["method"]=="initialized" && msg["params"] == json!({}))
         );
         assert!(conn.ready());
-        Self(conn)
+        Self(conn, Default::default())
     }
 
     fn command(&mut self, action: Action) -> Vec<Output> {
-        self.0.command(action).unwrap()
+        self.1.collect(self.0.command(action).unwrap())
     }
     fn receive(&mut self, message: Value) -> Vec<Output> {
-        self.0.receive(message).unwrap()
+        self.1.collect(self.0.receive(message).unwrap())
     }
 }
 
@@ -1061,6 +1061,7 @@ fn local_adapter(source: &str) -> (Protocol, RunId, Vec<Output>) {
             Default::default(),
         )
         .unwrap(),
+        Default::default(),
     );
     let mut ws = Workspace::default();
     let session = ws.open("/a".into());
@@ -1991,4 +1992,171 @@ fn following_a_mismatched_thread_does_not_start_a_turn() {
     ));
     assert!(session.turns.is_empty());
     assert_eq!(session.draft, "Unsent");
+}
+
+#[test]
+fn idle_codex_threads_expire_and_resume_without_replaying_a_turn() {
+    use super::TimerRequest;
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let session = ws.open("/app".into());
+    let (_, start) = submit(&mut ws, session, &mut p);
+    p.receive(json!({"id":start["id"],"result":{"thread":{"id":"a"}}}));
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"t"}}})),
+    );
+    let end = p.receive(json!({"method":"turn/completed","params":{
+        "threadId":"a","turn":{"id":"t","status":"completed"}
+    }}));
+    apply(&mut ws, end);
+    let out = p.0.fire_timer(p.1.only()).unwrap();
+    assert!(
+        matches!(&out[..],[Output::Send(req)] if req["method"]=="thread/unsubscribe" && req["params"]["threadId"]=="a")
+    );
+    let (_, resume) = submit(&mut ws, session, &mut p);
+    assert_eq!(resume["method"], "thread/resume");
+    let out = p.receive(json!({"id":resume["id"],"error":{
+        "code":-32600,"message":"thread a is closing; retry thread/resume after the thread is closed"
+    }}));
+    let [Output::Timer(TimerRequest::Schedule(id, _))] = &out[..] else {
+        panic!("{out:?}")
+    };
+    let out = p.0.fire_timer(*id).unwrap();
+    let [Output::Send(retry)] = &out[..] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(retry["method"], "thread/resume");
+    let out = p.receive(json!({"id":retry["id"],"result":{"thread":{"id":"a"}}}));
+    assert!(
+        matches!(&out[..],[Output::Send(req)] if req["method"]=="turn/start" && req["params"]["threadId"]=="a")
+    );
+}
+
+#[test]
+fn codex_evicts_the_oldest_idle_thread_and_tracks_work_across_turns() {
+    let mut p = Protocol::default();
+    let mut ws = Workspace::default();
+    let mut sessions = vec![];
+    for n in 0..6 {
+        let session = ws.create("/app".into());
+        sessions.push(session);
+        let (_, start) = submit(&mut ws, session, &mut p);
+        let thread = format!("t{n}");
+        let out = p.receive(json!({"id":start["id"],"result":{"thread":{"id":thread}}}));
+        let [Output::Send(turn)] = &out[..] else {
+            panic!("{out:?}")
+        };
+        apply(
+            &mut ws,
+            p.receive(json!({"id":turn["id"],"result":{"turn":{"id":"turn"}}})),
+        );
+        if n == 0 {
+            for item in [
+                json!({"id":"cmd","type":"commandExecution","status":"inProgress"}),
+                json!({"id":"sub","type":"subAgentActivity","kind":"started","agentThreadId":"child"}),
+            ] {
+                apply(
+                    &mut ws,
+                    p.receive(json!({"method":"item/started","params":{
+                        "threadId":thread,"turnId":"turn","item":item
+                    }})),
+                );
+            }
+        }
+        let mut out = p.receive(json!({"method":"turn/completed","params":{
+            "threadId":thread,"turn":{"id":"turn","status":"completed"}
+        }}));
+        if n == 5 {
+            assert!(
+                matches!(out.remove(0),Output::Send(req) if req["method"]=="thread/unsubscribe" && req["params"]["threadId"]=="t1")
+            );
+        }
+        apply(&mut ws, out);
+        assert_eq!(p.1.pending.len(), n.min(4));
+    }
+    assert!(p.receive(json!({"method":"item/completed","params":{
+        "threadId":"t0","turnId":"turn","item":{"id":"cmd","type":"commandExecution","status":"completed"}
+    }})).is_empty());
+    let out = p.receive(json!({"method":"item/completed","params":{
+        "threadId":"t0","turnId":"turn","item":{"id":"sub","type":"subAgentActivity","kind":"completed","agentThreadId":"child"}
+    }}));
+    assert!(
+        matches!(&out[..],[Output::Send(req)] if req["method"]=="thread/unsubscribe" && req["params"]["threadId"]=="t0")
+    );
+    let (_, warm) = submit(&mut ws, sessions[2], &mut p);
+    assert_eq!(warm["method"], "turn/start");
+    assert_eq!(p.1.pending.len(), 3);
+    let (_, cold) = submit(&mut ws, sessions[1], &mut p);
+    assert_eq!(cold["method"], "thread/resume");
+    assert_eq!(cold["params"]["threadId"], "t1");
+}
+
+#[test]
+fn followed_codex_thread_retains_work_from_completed_turns() {
+    for command_first in [true, false] {
+        let mut ws = Workspace::default();
+        let mut p = Protocol::default();
+        let session = ws.restore(
+            "/work".into(),
+            Record {
+                meta: naive_core::SessionMeta {
+                    conversation: Some(ConversationRef {
+                        provider: "codex".into(),
+                        native_id: "child".into(),
+                    }),
+                    ..Default::default()
+                },
+                ..Record::new()
+            },
+        );
+        let mut action = ws.load_history(session).unwrap();
+        let Action::LoadHistory { follow, .. } = &mut action else {
+            panic!()
+        };
+        *follow = true;
+        let out = p.command(action);
+        let [Output::Send(req)] = &out[..] else {
+            panic!("{out:?}")
+        };
+        let out = p.receive(json!({"id":req["id"],"result":{"thread":{
+        "id":"child","status":{"type":"idle"},"turns":[
+            {"id":"a","status":"completed","items":[
+                {"type":"commandExecution","id":"serve","status":"inProgress"},
+                {"type":"subAgentActivity","id":"nested","agentThreadId":"nested","kind":"started"}
+            ]},
+            {"id":"b","status":"completed","items":[]}
+        ]
+    }}}));
+        apply(&mut ws, out);
+        assert!(p.1.pending.is_empty());
+        let update = |item: Value| {
+            json!({"method":"item/completed","params":{
+                "threadId":"child","turnId":"a","item":item
+            }})
+        };
+        let command = update(json!({"type":"commandExecution","id":"serve","status":"completed"}));
+        let agent = update(json!({
+            "type":"subAgentActivity","id":"nested","agentThreadId":"nested","kind":"completed"
+        }));
+        let (first, last) = if command_first {
+            (command, agent)
+        } else {
+            (agent, command)
+        };
+        assert!(p.receive(first).is_empty());
+        assert!(p.1.pending.is_empty());
+        assert!(p.receive(last).is_empty());
+        let timer = p.1.only();
+        let wait = update(json!({
+            "type":"collabAgentToolCall","id":"wait","tool":"wait","status":"failed",
+            "receiverThreadIds":["nested"],"agentsStates":{}
+        }));
+        assert!(p.receive(wait).is_empty());
+        assert_eq!(p.1.only(), timer);
+        let out = p.0.fire_timer(timer).unwrap();
+        assert!(
+            matches!(&out[..],[Output::Send(req)] if req["method"]=="thread/unsubscribe" && req["params"]["threadId"]=="child")
+        );
+    }
 }

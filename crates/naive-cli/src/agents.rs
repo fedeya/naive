@@ -49,6 +49,20 @@ struct Local {
 
 type Opened = (Agents, mpsc::Receiver<Event>, mpsc::Receiver<Call>);
 
+#[cfg(unix)]
+fn raise_file_limit() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    let mut limit = getrlimit(Resource::Nofile);
+    let target = limit.maximum.unwrap_or(4096).min(4096);
+    if limit.current.is_some_and(|current| current < target) {
+        limit.current = Some(target);
+        if let Err(error) = setrlimit(Resource::Nofile, limit) {
+            eprintln!("Could not raise the agent file limit to {target}: {error}");
+        }
+    }
+}
+
 impl Agents {
     /// `dir` is private to this workspace.
     #[cfg_attr(
@@ -59,6 +73,8 @@ impl Agents {
         )
     )]
     pub fn local(registry: Registry, dir: &Path) -> io::Result<Opened> {
+        #[cfg(unix)]
+        raise_file_limit();
         let (host, events) = Host::new(registry);
         #[cfg(unix)]
         let (mcp, calls) = naive_mcp::Server::start(dir)?;

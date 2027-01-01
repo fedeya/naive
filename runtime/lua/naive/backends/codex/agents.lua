@@ -23,8 +23,8 @@ return function(item, emit, known)
       if title then title = title:sub(1, (utf8.offset(title, 161) or #title + 1) - 1) end
       local agent = { provider = "codex", id = id, title = title,
         spawn = spawn or activity or previous and previous.spawn or false, status = status or "running" }
-      known[id] = agent
       if status or spawn then
+        known[id] = agent
         emit({
           id = "agent:" .. id, kind = "agent", status = status or "running",
           title = "Agent   " .. (title or id):gsub("%s+", " "),

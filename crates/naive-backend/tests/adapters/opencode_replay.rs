@@ -26,6 +26,7 @@ fn provider_with_flags(name: &str, flags: std::collections::BTreeMap<String, boo
 struct Agent {
     program: &'static str,
     protocol: Protocol,
+    timers: super::IdleTimers,
     process: u64,
 }
 
@@ -34,6 +35,7 @@ impl Agent {
         Self {
             program: "opencode",
             protocol: connect(),
+            timers: Default::default(),
             process: 0,
         }
     }
@@ -49,6 +51,7 @@ impl Agent {
                 "antigravity",
                 [("prompt_suggestions".into(), enabled)].into(),
             ),
+            timers: Default::default(),
             process: 0,
         }
     }
@@ -58,7 +61,7 @@ impl Agent {
         let skip = self.program == "agy"
             && matches!(&action,
             Action::Submit(s) if s.options.get("permissions").is_some_and(|v| v == "full"));
-        let mut output = self.protocol.command(action).unwrap().into_iter();
+        let mut output = self.command(action).unwrap().into_iter();
         let Some(Output::Event(event)) = output.next() else {
             panic!("expected connection progress")
         };
@@ -111,12 +114,14 @@ impl Agent {
     }
 
     fn command(&mut self, action: Action) -> mlua::Result<Vec<Output>> {
-        self.protocol.command(action)
+        Ok(self.timers.collect(self.protocol.command(action)?))
     }
 
     fn receive(&mut self, message: Value) -> mlua::Result<Vec<Output>> {
-        self.protocol
-            .process(self.process, process::Event::Message(message))
+        let output = self
+            .protocol
+            .process(self.process, process::Event::Message(message))?;
+        Ok(self.timers.collect(output))
     }
 }
 
@@ -1642,12 +1647,15 @@ fn acp_reuses_live_process_across_turns_without_resuming() {
             ) if *pid == first_process
         )));
         apply(&mut ws, end1);
+        let first_timer = p.timers.only();
 
         ws.set_option(id, "reasoning".into(), "high".into());
         ws.set_draft(id, "second".into());
         let mut second_sub = ws.submit(id).unwrap();
         second_sub.integration = Some(Box::new(json!({"instructions":"Rules"})));
         let out2 = p.command(Action::Submit(second_sub)).unwrap();
+        assert!(p.timers.pending.is_empty());
+        assert!(p.protocol.fire_timer(first_timer).unwrap().is_empty());
         assert!(!out2.iter().any(|o| matches!(
             o,
             Output::Process(process::Request::Start(..))
@@ -1681,6 +1689,15 @@ fn acp_reuses_live_process_across_turns_without_resuming() {
             ws.get(id).unwrap().latest().unwrap().status,
             Status::Finished(Outcome::Completed)
         );
+        let out = p.protocol.fire_timer(p.timers.only()).unwrap();
+        assert!(
+            matches!(&out[..], [Output::Process(process::Request::Close(pid))] if *pid == first_process)
+        );
+        ws.set_draft(id, "third".into());
+        let resume = p.begin(Action::Submit(ws.submit(id).unwrap()), true, &mut ws);
+        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["params"]["sessionId"], "s");
+        assert_ne!(p.process, first_process);
     }
 }
 
@@ -1741,7 +1758,8 @@ fn acp_restarts_process_on_cwd_change_refresh_or_idle_exit() {
             }),
         )
         .unwrap();
-    assert!(idle_exit.is_empty());
+    assert!(p.timers.collect(idle_exit).is_empty());
+    assert!(p.timers.pending.is_empty());
 
     ws.set_draft(id, "after exit".into());
     let resume2 = p.begin(Action::Submit(ws.submit(id).unwrap()), false, &mut ws);
@@ -1814,7 +1832,9 @@ fn acp_evicts_idle_processes_beyond_limit_and_on_retire() {
         apply(&mut ws, end);
     }
 
-    let retired = p.protocol.retire().unwrap();
+    assert_eq!(p.timers.pending.len(), 4);
+    let retired = p.timers.collect(p.protocol.retire().unwrap());
+    assert!(p.timers.pending.is_empty());
     let mut closed: Vec<u64> = retired
         .iter()
         .filter_map(|o| match o {
