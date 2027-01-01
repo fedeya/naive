@@ -136,6 +136,10 @@ end
 
 local function validate(field, value, name)
   local invalid = "Invalid " .. name
+  if type(field) == "boolean" then
+    assert(field, invalid)
+    return
+  end
   if field.enum then
     local found = false
     for _, choice in ipairs(field.enum) do
@@ -158,9 +162,11 @@ local function validate(field, value, name)
     for key, item in pairs(value) do
       assert(type(key) == "string", invalid)
       local child = field.properties and field.properties[key]
-      if child == nil then child = field.additionalProperties end
-      assert(child ~= false, "Unknown argument: " .. key)
-      if type(child) == "table" then validate(child, item, key) end
+      if child == nil then
+        child = field.additionalProperties
+        assert(child ~= false, "Unknown argument: " .. key)
+      end
+      if child ~= nil then validate(child, item, key) end
     end
     for _, key in ipairs(field.required or {}) do
       assert(value[key] ~= nil, "Expected " .. key)
@@ -171,7 +177,7 @@ local function validate(field, value, name)
     for key, item in pairs(value) do
       assert(math.type(key) == "integer" and between(key, 1, #value), invalid)
       count = count + 1
-      if field.items then validate(field.items, item, name) end
+      if field.items ~= nil then validate(field.items, item, name) end
     end
     assert(count == #value, invalid)
   elseif kind == "string" then

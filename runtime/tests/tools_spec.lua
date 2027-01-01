@@ -178,3 +178,45 @@ t.it("accepts each declared tool argument type with its own constraints", functi
   reject("malformed", false)
   t.eq(2, calls)
 end)
+
+local function boolean_probe(app)
+  app:open("/one")
+  naive.tools.register("boolean_probe", {
+    description = "Check boolean schemas",
+    input_schema = {
+      type = "object", additionalProperties = false,
+      properties = {
+        any = { type = "array", items = true },
+        empty = { type = "array", items = false },
+        allowed = true, forbidden = false,
+        open = { type = "object", additionalProperties = true },
+      },
+    },
+    run = function(_, args) return args end,
+  })
+  return function(args) return naive.tools.call(app:current(), nil, "boolean_probe", args) end
+end
+
+t.it("accepts arbitrary array items when items is true", function(app)
+  local call = boolean_probe(app)
+  local values = { 1, false, "text", naive.json.null, { id = 1 } }
+  t.eq(values, call({ any = values }).any)
+end)
+
+t.it("accepts only empty arrays when items is false", function(app)
+  local call = boolean_probe(app)
+  local empty = naive.json.decode("[]")
+  t.eq(empty, call({ empty = empty }).empty)
+  local ok, err = pcall(call, { empty = { false } })
+  assert(not ok and err:find("Invalid empty", 1, true), tostring(err))
+end)
+
+t.it("distinguishes forbidden properties from unknown arguments", function(app)
+  local call = boolean_probe(app)
+  local args = { allowed = false, open = { extra = 1 } }
+  t.eq(args, call(args))
+  for key, reason in pairs({ forbidden = "Invalid forbidden", extra = "Unknown argument: extra" }) do
+    local ok, err = pcall(call, { [key] = false })
+    assert(not ok and err:find(reason, 1, true), tostring(err))
+  end
+end)
