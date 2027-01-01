@@ -2,6 +2,8 @@
 
 Read [the design notes](idea.md#where-a-feature-belongs) before adding a feature. Try sketching it as a Lua plugin first. The [development guide](docs/guide.md#development) covers the Rust workspace, Lua tests and headless previews.
 
+The [Lua API findings](docs/api-findings/README.md) collect plugin workflows that are hard to compose, with examples and checks for proposed changes.
+
 ## Set up a checkout
 
 Install [mise](https://mise.jdx.dev/), Python 3 and the native build tools for your platform (Xcode Command Line Tools on macOS or a C/C++ compiler, CMake and pkg-config on Linux). Review `mise.toml`, then run these commands from the repository root.
