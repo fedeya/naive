@@ -1,4 +1,5 @@
 local M = {}
+local scope
 
 local function clean(answer)
   if not answer then
@@ -15,8 +16,12 @@ local function clean(answer)
   return text
 end
 
+function M.is_enabled()
+  return scope ~= nil and not scope.closed
+end
+
 function M.setup()
-  local scope = naive.scope("recap.bridge", { clear = true, role = "daemon" })
+  scope = naive.scope("recap.bridge", { clear = true, role = "daemon" })
   scope:defer(naive.bridge.handle("recap.generate", function(args)
     local session = naive.sessions.list({ uuid = args.session })[1]
     local id = session and session.id

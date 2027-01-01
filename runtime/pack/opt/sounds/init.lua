@@ -77,6 +77,7 @@ local function render(name)
 end
 
 local playing = {}
+local scope
 
 ---@param kind string
 local function play(kind, sound)
@@ -127,12 +128,16 @@ function M.command(name)
   naive.notify("Completion sound: " .. name)
 end
 
+function M.is_enabled()
+  return scope ~= nil and not scope.closed
+end
+
 function M.setup()
   if naive.role == "daemon" then
     return
   end
   mac = exists("/usr/bin/afplay")
-  local scope = naive.scope("sounds", { clear = true, role = "client" })
+  scope = naive.scope("sounds", { clear = true, role = "client" })
   scope:on(naive.sessions.events.request, function()
     play("request", M.request)
   end, { desc = "Play input alert" })

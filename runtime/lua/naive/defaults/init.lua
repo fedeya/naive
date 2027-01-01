@@ -46,6 +46,15 @@ function M.clear()
   cleared = true
 end
 
+---@return string[]
+function M.list()
+  local names = {}
+  for _, entry in ipairs(manifest) do
+    names[#names + 1] = entry.module
+  end
+  return names
+end
+
 ---@param opts? Naive.Components
 local function configure(opts)
   local ui = require("naive.ui")

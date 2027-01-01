@@ -33,7 +33,7 @@ naive.defaults.disable("naive.sounds")
 naive.pack.add("my.alerts")
 ```
 
-`naive.defaults.disable(module)` rejects unknown names. It skips the manifest entry in each role. It does not block explicit loads or dependencies of other modules. Sounds and recap are independent plugins. Disabling `naive.recap` skips its client and daemon halves. Both plugins remain available through `:plugins` and `naive.pack.add`. To keep their commands and mute automatic behavior, set `naive.g.sounds = false` or `naive.g.recap = false`.
+`naive.defaults.disable(module)` rejects unknown names. Call `naive.defaults.list()` to inspect the manifest module names. It skips the manifest entry in each role. It does not block explicit loads or dependencies of other modules. Sounds and recap are independent plugins. Disabling `naive.recap` skips its client and daemon halves. Both plugins remain available through `:plugins` and `naive.pack.add`. To keep their commands and mute automatic behavior, set `naive.g.sounds = false` or `naive.g.recap = false`.
 
 Call `naive.defaults.clear()` to build a workspace from core APIs and your own plugins. This skips the whole distribution, including the layout, even if you later call `setup()`. You can install your own root with `naive.ui.root` and bind your own keys.
 

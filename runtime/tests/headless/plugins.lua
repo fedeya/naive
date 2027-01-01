@@ -79,3 +79,15 @@ shows("Todo")
 assert(app:inspect().clipboard == 'naive.pack.add("naive.tasks")')
 app:feed("gg<CR>")
 shows('naive.pack.add("naive.board")')
+
+app:lua([[
+  naive.pack.list = function()
+    return {
+      { name = "sounds", module = "naive.sounds", desc = "Play alerts", readme = "# Sounds", enabled = true },
+    }
+  end
+]])
+app:feed("<Esc>:plugins<CR>")
+shows('naive.defaults.disable("naive.sounds")')
+app:feed("y")
+assert(app:inspect().clipboard == 'naive.defaults.disable("naive.sounds")')

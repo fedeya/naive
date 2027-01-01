@@ -1135,6 +1135,7 @@
 ---@class Naive.Defaults
 ---@field disable fun(module: string) Skip a manifest entry before setup.
 ---@field clear fun() Skip the whole distribution, including automatic setup.
+---@field list fun(): string[] Module names in the default manifest.
 ---@field setup fun(opts?: Naive.Components) Boot once. Later calls reconfigure only the client layout and leader mappings.
 
 ---@class Naive.Host

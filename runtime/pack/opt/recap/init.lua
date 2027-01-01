@@ -9,4 +9,19 @@ naive.on_client(function()
   M.command, M.render = client.command, client.render
 end)
 
+function M.is_enabled()
+  local client = package.loaded["naive.recap.client"]
+  local daemon = package.loaded["naive.recap.daemon"]
+  if naive.role == "client" then
+    return type(client) == "table" and client.is_enabled() == true
+  end
+  if naive.role == "daemon" then
+    return type(daemon) == "table" and daemon.is_enabled() == true
+  end
+  return type(client) == "table"
+    and client.is_enabled() == true
+    and type(daemon) == "table"
+    and daemon.is_enabled() == true
+end
+
 return M

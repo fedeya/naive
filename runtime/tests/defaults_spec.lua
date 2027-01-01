@@ -19,3 +19,13 @@ t.it("applies automatic defaults before user maps, groups and command labels", f
   app:feed("H")
   assert(ran)
 end)
+
+t.it("lists default manifest modules and tracks plugin activation", function()
+  local names, has = naive.defaults.list(), {}
+  for _, name in ipairs(names) do
+    has[name] = true
+  end
+  assert(has["naive.sounds"] and has["naive.recap"])
+  assert(require("naive.sounds").is_enabled())
+  assert(require("naive.recap").is_enabled())
+end)

@@ -24,7 +24,7 @@ local function track(session, requested)
     notes[id].scope:close()
   end
   local scope = naive.resources.scope(resource):child()
-  local remove = group:defer(function()
+  local remove = group and group:defer(function()
     scope:close()
   end)
   local live = naive.sessions.state(session)
@@ -33,7 +33,9 @@ local function track(session, requested)
     { scope = scope, manual = state.atom(requested == true), ready = state.atom(false), text = state.atom(nil) }
   notes[id] = note
   scope:defer(function()
-    remove()
+    if remove then
+      remove()
+    end
     if notes[id] == note then
       notes[id] = nil
       display(id, nil)
@@ -153,6 +155,10 @@ function R.render(ctx)
     label = ui.span("         ")
   end
   return ui.text(lines, { height = #lines })
+end
+
+function R.is_enabled()
+  return group ~= nil and not group.closed
 end
 
 function R.setup()
