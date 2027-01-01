@@ -1,25 +1,25 @@
+local common = require("naive.backends.options")
 local worker = naive --[[@as Naive.Worker]]
 local M = {}
 
 ---@class Naive.ClaudePermission
 ---@field id string
 ---@field mode string The CLI's own name.
----@field label string
 ---@field detail string
 ---@field disallowed? string
 
 ---@type Naive.ClaudePermission[]
 local permissions = {
   {
-    id = "read-only", mode = "dontAsk", label = "Read only",
+    id = "read-only", mode = "dontAsk",
     detail = "Reads files and safe commands without asking",
     disallowed = "Edit,Write,NotebookEdit",
   },
-  { id = "default", mode = "manual", label = "Agent rules", detail = "Asks before edits and commands" },
-  { id = "workspace", mode = "acceptEdits", label = "Edit project", detail = "Edits files, asks for other commands" },
-  { id = "plan", mode = "plan", label = "Plan", detail = "Proposes a plan before changing anything" },
-  { id = "auto", mode = "auto", label = "Auto", detail = "Claude Code checks each action by itself" },
-  { id = "full", mode = "bypassPermissions", label = "Full access", detail = "No questions" },
+  { id = "default", mode = "manual", detail = "Asks before edits and commands" },
+  { id = "workspace", mode = "acceptEdits", detail = "Edits files, asks for other commands" },
+  { id = "plan", mode = "plan", detail = "Proposes a plan before changing anything" },
+  { id = "auto", mode = "auto", detail = "Claude Code checks each action by itself" },
+  { id = "full", mode = "bypassPermissions", detail = "No questions" },
 }
 M.default_permission = "default"
 
@@ -29,34 +29,18 @@ function M.mode(value)
   return value == "default" and "manual" or value
 end
 
----@param key "id"|"mode"
----@param value unknown
----@return Naive.ClaudePermission?
-local function find(key, value)
-  for _, permission in ipairs(permissions) do
-    if permission[key] == value then return permission end
-  end
-end
+local by_id = common.index(permissions)
 
----@param value unknown
----@return string?
-local function str(value)
-  return type(value) == "string" and value ~= "" and value or nil
-end
+local str = common.str
 
 ---@param configured unknown The mode from the user's settings.
 ---@return Naive.OptionSpec
 local function permission_spec(configured)
-  local default = find("mode", M.mode(configured))
-  ---@type Naive.OptionChoice[]
-  local choices = {}
+  local mode, default = M.mode(configured), M.default_permission
   for _, permission in ipairs(permissions) do
-    choices[#choices + 1] = { id = permission.id, label = permission.label, detail = permission.detail }
+    if permission.mode == mode then default = permission.id end
   end
-  return {
-    id = "permissions", name = "Permissions",
-    default = default and default.id or M.default_permission, choices = choices,
-  }
+  return common.permissions(permissions, default)
 end
 
 ---@param levels unknown
@@ -64,15 +48,14 @@ end
 ---@return Naive.OptionSpec[]?
 local function reasoning(levels, wanted)
   if not worker.json.is_array(levels) or #levels == 0 then return nil end
-  ---@type Naive.OptionChoice[], string
-  local choices, default = {
+  ---@type Naive.OptionChoice[]
+  local choices = {
     { id = "default", label = "Default effort", detail = "Claude Code decides" },
-  }, "default"
+  }
   for _, level in ipairs(levels --[=[@as string[]]=]) do
     choices[#choices + 1] = { id = level }
-    if level == wanted then default = level end
   end
-  return { { id = "reasoning", name = "Reasoning", default = default, choices = choices } }
+  return common.reasoning(choices, wanted, "default")
 end
 
 ---@param reply table
@@ -101,11 +84,7 @@ local function specs(reply, settings)
     table.insert(models, 1, { id = wanted, detail = "From your Claude Code settings" })
     listed = true
   end
-  local permission = permission_spec(reply.current_permission_mode)
-  if #models == 0 then return { permission } end
-  return {
-    { id = "model", name = "Model", default = listed and wanted or current, choices = models }, permission,
-  }
+  return common.models(models, listed and wanted or current, permission_spec(reply.current_permission_mode))
 end
 
 ---Read the models and the user's settings. This starts no conversation and uses no tokens.
@@ -141,9 +120,7 @@ end
 ---@param options table<string, string>
 ---@return string? problem
 function M.problem(options)
-  if options.permissions and not find("id", options.permissions) then
-    return "Unknown Claude Code permissions · " .. options.permissions
-  end
+  return common.problem(by_id, options.permissions, "Unknown Claude Code permissions · ")
 end
 
 ---@class Naive.ClaudeLaunch
@@ -156,7 +133,7 @@ end
 ---@param suggest boolean
 ---@return Naive.ClaudeLaunch
 function M.launch(options, suggest)
-  local permission = assert(find("id", options.permissions or M.default_permission))
+  local permission = assert(by_id[options.permissions or M.default_permission])
   local mode = permission.mode
   local args = { "--permission-mode", mode }
   if permission.disallowed then

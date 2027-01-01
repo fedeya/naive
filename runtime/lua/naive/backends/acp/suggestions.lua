@@ -1,5 +1,5 @@
 local options = require("naive.backends.acp.options")
-local suggestion_prompt = require("naive.backends.suggestions").prompt
+local turns = require("naive.backends.turn")
 
 local M = {}
 
@@ -85,7 +85,7 @@ function M.start(conv, run, agent, empty, cleanup, retire)
     end
     conv.suggestion = nil
     if not conv.turn and type(text) == "string" and text:find("%S") then
-      suggestion.run:signal { kind = "prompt_suggestion", text = text }
+      turns.suggest(suggestion.run, text)
     end
     local fork_id = suggestion.fork_id
     suggestion.fork_id = nil
@@ -109,7 +109,7 @@ function M.start(conv, run, agent, empty, cleanup, retire)
     local function ask()
       conv.rpc:request("session/prompt", {
         sessionId = fork_id,
-        prompt = { { type = "text", text = suggestion_prompt } },
+        prompt = { { type = "text", text = turns.prompt } },
       }, function(result, failure)
         if conv.suggestion ~= suggestion then
           return

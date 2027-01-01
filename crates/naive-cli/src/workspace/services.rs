@@ -1,47 +1,5 @@
 use super::*;
-use serde_json::Value;
-
-pub(crate) fn collect_graphics(value: &Value, keys: &mut Vec<String>) {
-    match value {
-        Value::Object(map) => {
-            if let Some(Value::String(key)) = map.get("graphic")
-                && !keys.contains(key)
-                && naive_media::graphic(key).is_some()
-            {
-                keys.push(key.clone());
-            }
-            for v in map.values() {
-                collect_graphics(v, keys);
-            }
-        }
-        Value::Array(values) => {
-            for v in values {
-                collect_graphics(v, keys);
-            }
-        }
-        _ => {}
-    }
-}
-
-pub(crate) fn collect_agent_event_graphics(event: &AgentEvent, images: &mut Vec<String>) {
-    use naive_client::Change;
-    match event {
-        AgentEvent::Turn { change, .. } => match change {
-            Change::Item(item) => collect_graphics(&item.info.data, images),
-            Change::Requested(request) => collect_graphics(&request.data, images),
-            _ => {}
-        },
-        AgentEvent::History {
-            result: Ok(turns), ..
-        } => {
-            for item in turns.iter().flat_map(|turn| &turn.items) {
-                collect_graphics(&item.info.data, images);
-            }
-        }
-        AgentEvent::Signal { data, .. } => collect_graphics(data, images),
-        _ => {}
-    }
-}
+use crate::transport::{collect_agent_event_graphics, collect_graphics};
 
 pub fn images(event: &E) -> Vec<String> {
     let mut keys = vec![];
@@ -75,20 +33,17 @@ pub fn images(event: &E) -> Vec<String> {
     keys
 }
 pub(super) fn cached(peer: &mut Peer, keys: Vec<String>) -> Result<(), String> {
-    let offered = peer.checks.pop_front().ok_or("Unexpected cache response")?;
-    for key in offered {
-        if !keys.contains(&key)
-            && let Some(image) = naive_media::export_image(&key)
-        {
-            let mut bytes = Vec::with_capacity(
-                image.png.len() + image.source.as_ref().map_or(0, |source| source.len()),
-            );
-            bytes.extend_from_slice(image.png.as_bytes());
-            if let Some(source) = image.source {
-                bytes.extend_from_slice(&source);
-            }
-            peer.send_image(&E::Image(image.header), &bytes);
+    let mut offered = peer.checks.pop_front().ok_or("Unexpected cache response")?;
+    crate::transport::remove_cached(&mut offered, &keys);
+    for image in crate::transport::images(offered) {
+        let mut bytes = Vec::with_capacity(
+            image.png.len() + image.source.as_ref().map_or(0, |source| source.len()),
+        );
+        bytes.extend_from_slice(image.png.as_bytes());
+        if let Some(source) = image.source {
+            bytes.extend_from_slice(&source);
         }
+        peer.send_image(&E::Image(image.header), &bytes);
     }
     Ok(())
 }

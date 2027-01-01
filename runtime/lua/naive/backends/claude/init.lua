@@ -63,9 +63,7 @@
 ---@field permission_suggestions? table[]
 ---@field suppress_always_allow_rule? boolean
 
----@class Naive.ClaudePending
----@field id string The control request to answer.
----@field decide fun(action: string, text?: string): table?
+
 
 ---@class Naive.ClaudeTurn
 ---@field run Naive.Run
@@ -85,7 +83,7 @@
 ---@field thoughts table<string, Naive.Thought>
 ---@field counts table<string, {streamed: integer, final: integer}> Text and thinking blocks counted separately per message.
 ---@field items table<string, Naive.ItemSnapshot> Tools without a result.
----@field requests table<string, Naive.ClaudePending>
+---@field requests table<string, Naive.PendingRequest>
 ---@field moves table<string, true> Calls that enter or leave a worktree.
 
 ---@class Naive.ClaudeConversation
@@ -110,11 +108,9 @@
 ---@field window? integer Tokens that fit in the model of this process.
 ---@field controls table<string, fun(reply: table?, err: string?)>
 
+local turns = require("naive.backends.turn")
 local worker = naive --[[@as Naive.Worker]]
-local activity = require("naive.backends.activity")
-local compaction = require("naive.backends.compaction")
 local idle = require("naive.backends.idle")
-local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
 local options = require("naive.backends.claude.options")
@@ -204,7 +200,7 @@ local function connect(_, flags)
       end
     end
     conversation.suggest = conversation.suggest and status == "completed"
-    if turn.tokens then turn.run:signal { kind = "token_usage", tokens = turn.tokens } end
+    turns.usage(turn.run, turn.tokens)
     turn.run:finish(status, reason, duration_ms)
     retire()
   end
@@ -397,31 +393,19 @@ local function connect(_, flags)
     end
   end
 
-  ---@param turn Naive.ClaudeTurn
-  ---@param key string
-  ---@param pending Naive.ClaudePending
-  ---@param spec Naive.RequestSpec
-  local function offer(turn, key, pending, spec)
-    turn.requests[key] = pending
-    spec.id = key
-    turn.run:request(spec)
-  end
-
   ---@param conversation Naive.ClaudeConversation
   ---@param id string
   ---@param input table
   local function questions(conversation, id, input)
     local turn = assert(conversation.turn)
-    local spec = survey.build(input.questions, "question", id)
-    if not spec then
-      return reply(conversation, id, { behavior = "deny", message = "Unsupported question format." })
-    end
-    offer(turn, id, { id = id, decide = function(action, text)
-      local answers = survey.answers(input.questions, "question", action, text)
+    local offered = turns.questions(turn, id, id, input.questions, "question", function(answers)
       if not answers then return { behavior = "deny", message = "The user cancelled the questions." } end
       input.answers = answers
       return { behavior = "allow", updatedInput = input }
-    end }, spec)
+    end)
+    if not offered then
+      return reply(conversation, id, { behavior = "deny", message = "Unsupported question format." })
+    end
   end
 
   ---@param conversation Naive.ClaudeConversation
@@ -434,7 +418,7 @@ local function connect(_, flags)
       turn.run:final(request.tool_use_id or id, request.input.plan)
     end
     local modes = { approve = "default", approve_session = "acceptEdits" }
-    offer(turn, id, { id = id, decide = function(action)
+    turns.add(turn, id, function(action)
       if not modes[action] then
         return { behavior = "deny", message = "The user wants to keep planning." }
       end
@@ -442,7 +426,7 @@ local function connect(_, flags)
       return { behavior = "allow", updatedInput = request.input, updatedPermissions = {
         { type = "setMode", mode = modes[action], destination = "session" },
       } }
-    end }, {
+    end, {
       id = id, kind = "approval", title = "Approve this plan", actions = {
         { id = "approve", label = "Approve" },
         { id = "approve_session", label = "Approve and accept edits" },
@@ -465,13 +449,13 @@ local function connect(_, flags)
     local actions = { { id = "approve", label = "Approve" } }
     if rules then actions[2] = { id = "approve_session", label = "Approve for this session" } end
     actions[#actions + 1] = { id = "decline", label = "Decline" }
-    offer(turn, id, { id = id, decide = function(action)
+    turns.add(turn, id, function(action)
       if action == "decline" then return { behavior = "deny", message = tools.declined } end
       return {
         behavior = "allow", updatedInput = request.input,
         updatedPermissions = action == "approve_session" and rules or nil,
       }
-    end }, {
+    end, {
       id = id, kind = "approval", title = "Approval", description = description, actions = actions,
       data = turn.items[request.tool_use_id] and { item = item.id } or nil,
     })
@@ -518,17 +502,11 @@ local function connect(_, flags)
       return ask(conversation, message.request_id, message.request)
     elseif kind == "control_cancel_request" then
       if not turn then return end
-      for key, pending in pairs(turn.requests) do
-        if pending.id == message.request_id then
-          turn.requests[key] = nil
-          turn.run:resolved(key)
-        end
-      end
-      return
+      return turns.resolved(turn, message.request_id)
     elseif kind == "prompt_suggestion" then
       if not turn and conversation.suggest and message.session_id == conversation.id and str(message.suggestion) then
         conversation.suggest = false
-        conversation.run:signal { kind = "prompt_suggestion", text = message.suggestion }
+        turns.suggest(conversation.run, message.suggestion)
       end
       return
     elseif kind == "result" then
@@ -569,10 +547,10 @@ local function connect(_, flags)
     elseif not turn.begun or str(message.parent_tool_use_id) then
       return
     elseif kind == "stream_event" then
-      if message.event.type ~= "ping" then activity(turn, nil) end
+      if message.event.type ~= "ping" then turns.activity(turn, nil) end
       stream(conversation, message.event)
     elseif kind == "assistant" then
-      activity(turn, nil)
+      turns.activity(turn, nil)
       assistant(turn, message)
     elseif kind == "user" then
       results(conversation, turn, message)
@@ -583,16 +561,16 @@ local function connect(_, flags)
         turn.run:notice("Claude Code is using other permissions · " .. tostring(message.permissionMode))
       end
     elseif kind == "system" and message.subtype == "api_retry" then
-      activity(turn, "retrying")
+      turns.activity(turn, "retrying")
     elseif kind == "system" and message.subtype == "status" then
       if message.status == "compacting" then
-        activity(turn, "compacting")
+        turns.activity(turn, "compacting")
       elseif turn.activity == "compacting" then
-        activity(turn, nil)
+        turns.activity(turn, nil)
       end
     elseif kind == "system" and message.subtype == "compact_boundary" then
-      activity(turn, nil)
-      turn.run:item(compaction(str(message.uuid) or worker.uuid()))
+      turns.activity(turn, nil)
+      turn.run:item(turns.compaction(str(message.uuid) or worker.uuid()))
       local tokens = type(message.compact_metadata) == "table" and message.compact_metadata.post_tokens
       if type(tokens) == "number" then context(conversation, tokens) end
     end
@@ -685,13 +663,9 @@ local function connect(_, flags)
   function api.respond(run, key, action, text)
     local conversation = conversations[run.session]
     local turn = conversation and conversation.turn
-    if not turn or turn.run ~= run then return end
-    local pending = turn.requests[key]
-    if not pending then return end
-    turn.requests[key] = nil
-    local decision = pending.decide(action, text)
-    if decision then reply(conversation, pending.id, decision) end
-    run:resolved(key)
+    turns.respond(turn, run, key, action, text, function(id, result)
+      reply(conversation, id, result)
+    end)
   end
 
   ---@param run Naive.Run

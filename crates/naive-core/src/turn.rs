@@ -65,7 +65,6 @@ impl HistoricalTurn {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submission {
-    #[serde(default = "crate::Uuid::now_v7")]
     pub turn_uuid: crate::Uuid,
     /// Durable count before the turn, for replay after a lost acknowledgement.
     pub(crate) activity: usize,
@@ -129,8 +128,7 @@ fn unframe<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
 }
 
 /// What a plugin says about a prompt that it wrote. Naive gives it no meaning.
-/// The store keeps it. Agents never receive it, but older provider histories
-/// and snapshots for viewers carry it in a frame before the prompt.
+/// The store keeps it. Older provider histories carry it in a frame before the prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin(pub serde_json::Value);
 
@@ -361,7 +359,6 @@ pub enum Status {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(try_from = "WireTurn")]
 pub struct Turn {
-    #[serde(default = "crate::Uuid::now_v7")]
     pub uuid: crate::Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_turn_id: Option<String>,
@@ -410,8 +407,7 @@ pub struct Turn {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct WireTurn {
-    #[serde(default = "crate::Uuid::now_v7")]
+struct WireTurn {
     uuid: crate::Uuid,
     #[serde(default)]
     native_turn_id: Option<String>,
@@ -432,81 +428,53 @@ pub(crate) struct WireTurn {
     notice: Option<String>,
     progress: Option<String>,
     activity: Option<String>,
-    #[serde(default)]
-    draft_revision: Option<u64>,
-    #[serde(default)]
     steering_item: Option<String>,
-    #[serde(default)]
-    steering: Option<(Option<u64>, usize)>,
-}
-
-impl WireTurn {
-    pub(crate) fn into_turn_with_legacy(self) -> Result<(Turn, bool, bool), &'static str> {
-        let legacy_from_draft = self.draft_revision.is_some();
-        let legacy_steer_from_draft = self
-            .steering
-            .as_ref()
-            .is_some_and(|(revision, _)| revision.is_some());
-        let item_index: HashMap<String, usize> = if matches!(self.status, Status::Finished(_)) {
-            HashMap::new()
-        } else {
-            self.items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| (item.id.clone(), index))
-                .collect()
-        };
-        let steering_item = match (self.steering_item, self.steering) {
-            (Some(id), _) => {
-                if !self.items.iter().any(|item| item.id == id) {
-                    return Err("invalid steering item");
-                }
-                Some(id)
-            }
-            (None, Some((_, index))) => {
-                let item = self.items.get(index).ok_or("invalid steering index")?;
-                Some(item.id.clone())
-            }
-            (None, None) => None,
-        };
-        Ok((
-            Turn {
-                uuid: self.uuid,
-                native_turn_id: self.native_turn_id,
-                id: self.id,
-                prompt: self.prompt,
-                provider_change: self.provider_change,
-                origin: self.origin,
-                handoff_context: self.handoff_context,
-                prompt_status: self.prompt_status,
-                status: self.status,
-                duration_ms: self.duration_ms,
-                started_at: self.started_at,
-                started: None,
-                items: self.items,
-                item_index,
-                requests: self.requests,
-                notice: self.notice,
-                progress: self.progress,
-                activity: self.activity,
-                key: 0,
-                structure_revision: 0,
-                observed: false,
-                draft_revision: None,
-                steering_item,
-                steer_draft_revision: None,
-            },
-            legacy_from_draft,
-            legacy_steer_from_draft,
-        ))
-    }
 }
 
 impl TryFrom<WireTurn> for Turn {
     type Error = &'static str;
 
     fn try_from(wire: WireTurn) -> Result<Self, Self::Error> {
-        wire.into_turn_with_legacy().map(|(turn, _, _)| turn)
+        let item_index: HashMap<String, usize> = if matches!(wire.status, Status::Finished(_)) {
+            HashMap::new()
+        } else {
+            wire.items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (item.id.clone(), index))
+                .collect()
+        };
+        if let Some(id) = &wire.steering_item
+            && !wire.items.iter().any(|item| item.id == *id)
+        {
+            return Err("invalid steering item");
+        }
+        Ok(Turn {
+            uuid: wire.uuid,
+            native_turn_id: wire.native_turn_id,
+            id: wire.id,
+            prompt: wire.prompt,
+            provider_change: wire.provider_change,
+            origin: wire.origin,
+            handoff_context: wire.handoff_context,
+            prompt_status: wire.prompt_status,
+            status: wire.status,
+            duration_ms: wire.duration_ms,
+            started_at: wire.started_at,
+            started: None,
+            items: wire.items,
+            item_index,
+            requests: wire.requests,
+            notice: wire.notice,
+            progress: wire.progress,
+            activity: wire.activity,
+            key: 0,
+            structure_revision: 0,
+            observed: false,
+            draft_revision: None,
+            steering_item: wire.steering_item,
+            steer_draft_revision: None,
+        })
     }
 }
 

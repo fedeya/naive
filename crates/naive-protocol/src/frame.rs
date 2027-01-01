@@ -10,7 +10,11 @@ use std::io::{self, ErrorKind};
 pub const LIMIT: u32 = 64 << 20;
 
 pub fn checked_len(len: u32) -> io::Result<usize> {
-    if len > LIMIT {
+    checked_len_with_limit(len, LIMIT)
+}
+
+pub fn checked_len_with_limit(len: u32, limit: u32) -> io::Result<usize> {
+    if len > limit {
         return Err(io::Error::new(ErrorKind::InvalidData, "oversized frame"));
     }
     Ok(len as usize)
@@ -21,10 +25,14 @@ pub fn decode_body<T: DeserializeOwned>(json: &[u8]) -> io::Result<T> {
 }
 
 pub fn encode(message: &impl Serialize) -> io::Result<Vec<u8>> {
+    encode_with_limit(message, LIMIT)
+}
+
+pub fn encode_with_limit(message: &impl Serialize, limit: u32) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0; 4];
     serde_json::to_writer(&mut bytes, message)?;
     let len = u32::try_from(bytes.len() - 4).map_err(io::Error::other)?;
-    checked_len(len)?;
+    checked_len_with_limit(len, limit)?;
     bytes[..4].copy_from_slice(&len.to_be_bytes());
     Ok(bytes)
 }

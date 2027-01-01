@@ -654,52 +654,6 @@ fn clearing_a_group_of_the_other_role_keeps_the_listeners_of_this_one() {
     }
 }
 
-#[test]
-fn a_client_reads_files_and_runs_programs_where_the_sessions_are() {
-    let mut pair = Pair::new("");
-    pair.daemon.lua(
-        r#"
-        naive.system = function(command, opts)
-          eq({ "git", "status" }, command)
-          eq("/far/project", opts.cwd)
-          return { code = 0, stdout = opts.binary and "\0\255é" or "clean", stderr = "" }
-        end
-        naive.fs.read = function(path)
-          if path == "/far/image" then return "\137PNG\0\200" end
-          return nil, "Not found"
-        end
-        naive.fs.index = function(path)
-          eq("/far/project", path)
-          return function(query, limit) return { query .. limit } end
-        end
-        "#,
-    );
-    pair.client.lua(
-        r#"
-        naive.system = function() error("ran on the wrong computer") end
-        naive.fs.read = naive.system
-        naive.defer(0, function()
-          local host = naive.host
-          text = host.system({ "git", "status" }, { cwd = "/far/project" })
-          bytes = host.system({ "git", "status" }, { cwd = "/far/project", binary = true })
-          image = host.read("/far/image")
-          _, missing = host.read("/far/nothing")
-          found = host.index("/far/project")("main", 5)
-        end)
-        "#,
-    );
-    pair.wait("return found ~= nil");
-    pair.client.lua(
-        r#"
-        eq("clean", text.stdout)
-        assert(bytes.stdout == "\0\255é")
-        assert(image == "\137PNG\0\200")
-        eq("Not found", missing)
-        eq({ "main5" }, found)
-        "#,
-    );
-}
-
 /// The same session on both sides, which number it differently.
 const SESSIONS: &str = r#"
     sessions = { {

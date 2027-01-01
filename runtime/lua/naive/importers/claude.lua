@@ -1,9 +1,10 @@
+local locate = require("naive.backends.locate")
 local json = naive.json
 local timestamp = require("naive.timestamp")
 
 local script = [[
 export LC_ALL=C
-for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/*.jsonl; do
+for f in "$1"/*/*.jsonl; do
   [ -f "$f" ] || continue
   id=${f##*/}
   printf 'session\t%s\n' "${id%.jsonl}"
@@ -34,7 +35,7 @@ return {
   name = "Claude Code",
   list = function(done)
     local items, item = {}, nil
-    naive.system({ "sh", "-c", script }, {
+    naive.system({ "sh", "-c", script, "sh", locate.projects() }, {
       cwd = os.getenv("HOME"), timeout = 20000,
       on_stdout = function(lines)
         for _, line in ipairs(lines) do

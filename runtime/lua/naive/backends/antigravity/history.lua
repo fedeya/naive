@@ -1,5 +1,5 @@
 local worker = naive --[[@as Naive.Worker]]
-local compaction = require("naive.backends.compaction")
+local compaction = require("naive.backends.turn").compaction
 local diffs = require("naive.backends.diff")
 local jsonl = require("naive.backends.jsonl")
 local session = require("naive.backends.session")

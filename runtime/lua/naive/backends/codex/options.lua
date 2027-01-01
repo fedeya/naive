@@ -1,44 +1,34 @@
+local common = require("naive.backends.options")
 local worker = naive --[[@as Naive.Worker]]
 local M = {}
 
 ---@class Naive.CodexPermission
----@field label string
+---@field id string
 ---@field detail string
 ---@field sandbox string For thread/start and thread/resume.
 ---@field policy string The same sandbox for turn/start.
 ---@field approval string
 
----@type table<string, Naive.CodexPermission>
+---@type Naive.CodexPermission[]
 local permissions = {
-  ["read-only"] = {
-    label = "Read only", detail = "Asks before changing anything",
+  {
+    id = "read-only", detail = "Asks before changing anything",
     sandbox = "read-only", policy = "readOnly", approval = "on-request",
   },
-  workspace = {
-    label = "Edit project", detail = "Asks for network and other folders",
+  {
+    id = "workspace", detail = "Asks for network and other folders",
     sandbox = "workspace-write", policy = "workspaceWrite", approval = "on-request",
   },
-  full = {
-    label = "Full access", detail = "No sandbox and no questions",
+  {
+    id = "full", detail = "No sandbox and no questions",
     sandbox = "danger-full-access", policy = "dangerFullAccess", approval = "never",
   },
 }
 M.default_permission = "workspace"
 
----@return Naive.OptionSpec
-local function permission_spec()
-  local choices = {}
-  for _, id in ipairs({ "read-only", "workspace", "full" }) do
-    choices[#choices + 1] = { id = id, label = permissions[id].label, detail = permissions[id].detail }
-  end
-  return { id = "permissions", name = "Permissions", default = M.default_permission, choices = choices }
-end
+local by_id = common.index(permissions)
 
----@param value unknown
----@return string?
-local function str(value)
-  return type(value) == "string" and value ~= "" and value or nil
-end
+local str = common.str
 
 ---@param model table
 ---@param configured? string
@@ -49,11 +39,9 @@ local function reasoning(model, configured)
     local id = str(level.reasoningEffort)
     if id then
       choices[#choices + 1] = { id = id, detail = str(level.description) }
-      if id == configured then default = id end
     end
   end
-  if #choices == 0 then return nil end
-  return { { id = "reasoning", name = "Reasoning", default = default, choices = choices } }
+  return common.reasoning(choices, configured, default)
 end
 
 ---Read the user's Codex settings, then the model catalog. Neither uses tokens.
@@ -77,11 +65,7 @@ function M.describe(rpc, state, publish)
           options = effort and reasoning({ supportedReasoningEfforts = { { reasoningEffort = effort } } }, effort),
         })
       end
-      if #models == 0 then return publish({ permission_spec() }) end
-      publish({
-        { id = "model", name = "Model", default = wanted or default, choices = models },
-        permission_spec(),
-      })
+      publish(common.models(models, wanted or default, common.permissions(permissions, M.default_permission)))
     end
     ---@param cursor? string
     local function page(cursor)
@@ -109,16 +93,14 @@ end
 ---@param options table<string, string>
 ---@return Naive.CodexPermission?
 local function permission(options)
-  return permissions[options.permissions or M.default_permission]
+  return by_id[options.permissions or M.default_permission]
 end
 
 ---Whether every option can be applied. Never start with other permissions than requested.
 ---@param options table<string, string>
 ---@return string? problem
 function M.problem(options)
-  if not permission(options) then
-    return "Unknown Codex permissions · " .. tostring(options.permissions)
-  end
+  return common.problem(by_id, options.permissions, "Unknown Codex permissions · ")
 end
 
 ---@param options table<string, string>

@@ -130,7 +130,7 @@ Code that both halves need goes in `init.lua`, which they `require`. The halves 
 
 ### Bridge
 
-`naive.bridge` carries text, finite numbers, booleans and tables of them. It copies every payload and refuses anything else, also in a single process. Prefix names with the name of your plugin. Name a session by its `uuid`, because `id` only means something on one side. `naive.sessions.list({ uuid = uuid })[1]` finds it again.
+`naive.bridge` carries text, finite numbers, booleans and tables of them. A handler can also return arbitrary bytes in a Lua string, either directly or inside a result table. For example, `naive.bridge.handle("builds.logo", function() return naive.fs.read("logo.png") end)` preserves every byte. Event values, call arguments and table keys still require UTF-8 for strings. The bridge copies every payload, including in a single process. Prefix names with the name of your plugin. Name a session by its `uuid`, because `id` only means something on one side. `naive.sessions.list({ uuid = uuid })[1]` finds it again.
 
 | Function | Use |
 |---|---|

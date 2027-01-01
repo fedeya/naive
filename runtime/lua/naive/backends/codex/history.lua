@@ -1,6 +1,6 @@
 local worker = naive --[[@as Naive.Worker]]
 local agents = require("naive.backends.codex.agents")
-local compaction = require("naive.backends.compaction")
+local compaction = require("naive.backends.turn").compaction
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
 local image = require("naive.backends.codex.image")
@@ -104,4 +104,64 @@ local function load(rpc, thread, done, before, limit, cwd)
   page(before)
 end
 
-return { load = load, decode = decode }
+local function normalize(item)
+  local kind = item.type
+  item.type = kind:sub(1, 1):lower() .. kind:sub(2)
+  if kind == "AgentMessage" then
+    local parts = {}
+    for _, part in ipairs(item.content) do
+      if type(part.text) == "string" then parts[#parts + 1] = part.text end
+    end
+    item.text = table.concat(parts, "\n")
+  elseif kind == "Reasoning" then
+    item.summary = item.summary_text
+    item.raw_content = nil
+  elseif kind == "ImageView" then
+    item.path = require("naive.link_target")(item.path, true) or item.path
+  elseif kind == "CommandExecution" then
+    if type(item.command) == "table" then item.command = table.concat(item.command, " ") end
+    item.aggregatedOutput, item.exitCode, item.commandActions = item.aggregated_output, item.exit_code, item.parsed_cmd
+  elseif kind == "FileChange" then
+    local changes = {}
+    for path, change in pairs(item.changes) do
+      changes[#changes + 1] = { path = path, kind = change, diff = change.unified_diff or change.content }
+    end
+    item.changes = changes
+  end
+  if type(item.duration) == "table" then
+    item.durationMs = item.duration.secs * 1000 + item.duration.nanos // 1000000
+  end
+  return item
+end
+
+local function rollout(id)
+  local path = assert(require("naive.backends.locate").codex(id), "Local Codex rollout not found")
+  local file <close> = assert(io.open(path, "rb"))
+  local turns, turn, completed = {}, nil, false
+  for line in file:lines() do
+    local row = worker.json.decode(line)
+    local p = type(row) == "table" and row.type == "event_msg" and row.payload
+    if p and p.type == "task_started" then
+      turn = { items = worker.json.decode("[]"), status = "interrupted" }
+      turns[#turns + 1] = turn
+    elseif turn and p and p.type == "item_completed" and type(p.item) == "table" then
+      completed = true
+      turn.items[#turn.items + 1] = normalize(p.item)
+    elseif turn and p and p.type == "task_complete" then
+      turn.status = "completed"
+      turn.durationMs = p.duration_ms
+    end
+  end
+  assert(completed, "No completed Codex items in this rollout")
+  return turns
+end
+
+local function offline(log, done, cursor, limit, cwd)
+  local page = {}
+  local stop = tonumber(cursor) or #log
+  local first = limit == 0 and 1 or math.max(1, stop - limit + 1)
+  for i = first, stop do page[#page + 1] = assert(decode(log[i], cwd)) end
+  done(page, nil, first > 1 and tostring(first - 1) or nil)
+end
+
+return { load = load, decode = decode, rollout = rollout, offline = offline }

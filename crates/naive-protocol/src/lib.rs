@@ -23,7 +23,7 @@ use std::{
     path::PathBuf,
 };
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 pub const fn compatible(version: u32) -> bool {
     version == VERSION
@@ -202,8 +202,19 @@ fn present_payload<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Val
 #[derive(Debug, Serialize, Deserialize)]
 pub enum PluginResult {
     Ok(Value),
+    /// Binary strings replace null placeholders at the given Lua key paths.
+    Binary {
+        payload: Value,
+        bytes: Vec<PluginBytes>,
+    },
     Empty,
     Err(String),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PluginBytes {
+    pub path: Vec<Value>,
+    pub base64: String,
 }
 
 /// Either side can initiate an RPC. IDs are scoped to the initiating peer.

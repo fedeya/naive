@@ -84,6 +84,85 @@ fn connect(daemon: &mut Side, peer: u64, client: &mut Side) {
 }
 
 #[test]
+fn a_client_reads_files_and_runs_programs_where_the_sessions_are() {
+    let mut daemon = Side::new("", Role::Daemon);
+    daemon.runtime.attach_bridge().unwrap();
+    let mut client = Side::new("", Role::Client);
+    connect(&mut daemon, 1, &mut client);
+    daemon.lua(
+        r#"
+        naive.system = function(command, opts)
+          eq({ "git", "status" }, command)
+          eq("/far/project", opts.cwd)
+          return { code = 0, stdout = opts.binary and "\0\255é" or "clean", stderr = "" }
+        end
+        naive.fs.read = function(path)
+          if path == "/far/image" then return "\137PNG\0\200" end
+          return nil, "Not found"
+        end
+        naive.fs.index = function(path)
+          eq("/far/project", path)
+          return function(query, limit) return { query .. limit } end
+        end
+        "#,
+    );
+    client.lua(
+        r#"
+        naive.system = function() error("ran on the wrong computer") end
+        naive.fs.read = naive.system
+        naive.defer(0, function()
+          local host = naive.host
+          text = host.system({ "git", "status" }, { cwd = "/far/project" })
+          bytes = host.system({ "git", "status" }, { cwd = "/far/project", binary = true })
+          image = host.read("/far/image")
+          _, missing = host.read("/far/nothing")
+          found = host.index("/far/project")("main", 5)
+        end)
+        "#,
+    );
+    pump(&mut daemon, &mut [(1, &mut client)]);
+    client.lua(
+        r#"
+        eq("clean", text.stdout)
+        assert(bytes.stdout == "\0\255é")
+        assert(image == "\137PNG\0\200")
+        eq("Not found", missing)
+        eq({ "main5" }, found)
+        "#,
+    );
+}
+
+#[test]
+fn binary_replies_survive_both_directions_and_nested_arrays() {
+    let handlers = r#"
+        local bytes = {}
+        for i = 0, 255 do bytes[i+1] = string.char(i) end
+        binary = table.concat(bytes)
+        naive.bridge.handle("demo.bytes", function(raw)
+          if raw then return binary end
+          return { data = { binary, naive.json.null, { [""] = binary } }, label = "Café" }
+        end)
+    "#;
+    let calls = r#"
+        naive.bridge.call("demo.bytes", true, function(value) raw = value end)
+        naive.bridge.call("demo.bytes", false, function(value) nested = value end)
+    "#;
+    let check = r#"
+        assert(binary == raw and nested.data[1] == binary and nested.data[3][""] == binary)
+        assert(nested.data[2] == naive.json.null and nested.label == "Café")
+    "#;
+    let mut daemon = Side::new(handlers, Role::Daemon);
+    daemon.runtime.attach_bridge().unwrap();
+    let mut client = Side::new(handlers, Role::Client);
+    connect(&mut daemon, 1, &mut client);
+    client.lua(calls);
+    daemon.lua(calls);
+    pump(&mut daemon, &mut [(1, &mut client)]);
+    client.lua(check);
+    daemon.lua(check);
+}
+
+#[test]
 fn bridge_distinguishes_null_from_nil_in_events_arguments_and_replies() {
     let handlers = r#"
         events, arguments = {}, {}

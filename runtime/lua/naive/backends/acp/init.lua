@@ -1,4 +1,6 @@
+local common = require("naive.backends.options")
 local dispatcher = require("naive.rpc")
+local turns = require("naive.backends.turn")
 local worker = naive --[[@as Naive.Worker]]
 local idle = require("naive.backends.idle")
 local options = require("naive.backends.acp.options")
@@ -72,9 +74,8 @@ local function connect(agent, flags)
   local cleanup = agent.cleanup
   local perm_by_id, perm_by_mode
   if agent.permissions then
-    perm_by_id, perm_by_mode = {}, {}
+    perm_by_id, perm_by_mode = common.index(agent.permissions), {}
     for _, entry in ipairs(agent.permissions) do
-      perm_by_id[entry.id] = entry
       if entry.mode then
         perm_by_mode[entry.mode] = entry.id
       end
@@ -179,16 +180,17 @@ local function connect(agent, flags)
     if #actions == 0 then
       return cancel_request(conv.rpc, id)
     end
-    turn.requests[request] = { id = id, values = values }
     local tool = params.toolCall
-    turn.run:request {
+    turns.add(turn, id, function(action)
+      return { outcome = { outcome = "selected", optionId = values[action] } }
+    end, {
       id = request,
       kind = "approval",
       title = type(tool.title) == "string" and tool.title:find("%S") and tool.title or name .. " permission",
       description = type(tool.rawInput) == "table" and worker.json.encode(tool.rawInput) or nil,
       actions = actions,
       data = type(tool.toolCallId) == "string" and { item = "tool-" .. tool.toolCallId } or nil,
-    }
+    })
   end
 
   function api.options(callback)
@@ -366,13 +368,7 @@ local function connect(agent, flags)
 
   function api.respond(run, request, action)
     local turn = runs[run]
-    local pending = turn and turn.requests[request]
-    if not pending then
-      return
-    end
-    turn.requests[request] = nil
-    turn.conv.rpc:reply(pending.id, { outcome = { outcome = "selected", optionId = pending.values[action] } })
-    run:resolved(request)
+    turns.respond(turn, run, request, action, nil, function(id, result) turn.conv.rpc:reply(id, result) end)
   end
 
   local function replay(id, done, cwd)
@@ -449,11 +445,7 @@ local function connect(agent, flags)
     local conv = turn.conv
     if turn.sent and not turn.ended then
       conv.rpc:notify("session/cancel", { sessionId = conv.id })
-      for request, pending in pairs(turn.requests) do
-        cancel_request(conv.rpc, pending.id)
-        turn.requests[request] = nil
-        run:resolved(request)
-      end
+      turns.cancel_all(turn, function(id) cancel_request(conv.rpc, id) end)
     else
       close_conv(conv, cleanup, true)
       turn.finish("interrupted")
@@ -463,22 +455,14 @@ local function connect(agent, flags)
   function api.submit(run, text, cwd, native_id, chosen, integration)
     chosen = chosen or {}
     local level = chosen.permissions or "default"
-    local perm, full
-    if perm_by_id then
-      if level == "default" and type(chosen.mode) == "string" and perm_by_mode[chosen.mode] then
-        level = perm_by_mode[chosen.mode]
-      end
-      perm = perm_by_id[level]
-      if not perm then
-        return run:finish("failed", name .. " cannot enforce this permissions setting · " .. level)
-      end
-      full = perm.full == true
-    else
-      if level ~= "default" and level ~= "full" then
-        return run:finish("failed", name .. " cannot enforce this permissions setting · " .. level)
-      end
-      full = level == "full"
+    if perm_by_mode and level == "default" and perm_by_mode[chosen.mode] then
+      level = perm_by_mode[chosen.mode]
     end
+    local reason = common.problem(perm_by_id or { default = true, full = true }, level,
+      name .. " cannot enforce this permissions setting · ")
+    if reason then return run:finish("failed", reason) end
+    local perm = perm_by_id and perm_by_id[level]
+    local full = perm and perm.full == true or not perm and level == "full"
     local instructions = integration and integration.instructions or nil
     local server = integration and integration.server or nil
     local server_key = worker.json.encode(servers(server))
@@ -534,15 +518,10 @@ local function connect(agent, flags)
         conv.turn = nil
       end
       runs[run] = nil
-      for _, pending in pairs(turn.requests) do
-        cancel_request(conv.rpc, pending.id)
-      end
-      turn.requests = {}
+      turns.cancel_all(turn, function(id) cancel_request(conv.rpc, id) end)
       transcript.flush(turn)
       local total_tokens = (turn.tokens or 0) + (turn.last_usage or 0)
-      if total_tokens > 0 then
-        run:signal { kind = "token_usage", tokens = total_tokens }
-      end
+      if total_tokens > 0 then turns.usage(run, total_tokens) end
       run:finish(status, reason)
       if status == "failed" or turn.inflight > 0 or (turn.pending and turn.pending.waiting) then
         close_conv(conv, cleanup)

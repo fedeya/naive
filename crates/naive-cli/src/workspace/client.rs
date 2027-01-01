@@ -1027,9 +1027,8 @@ impl Client {
                 self.viewing.remove(&id);
                 tui.feed_terminal(app, id, vec![]);
             }
-            E::CheckImages(mut keys) => {
-                keys.retain(|k| naive_media::reuse_image(k));
-                self.request(C::CachedImages(keys), None)?;
+            E::CheckImages(keys) => {
+                self.request(C::CachedImages(crate::transport::cached(keys)), None)?;
             }
             _ => {}
         }
