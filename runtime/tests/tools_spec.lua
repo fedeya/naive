@@ -129,13 +129,8 @@ t.it("checks the advertised schema before running a plugin tool", function(app)
   end
 end)
 
-t.it("reuses named registries and their registrations across module reloads", function(app)
+t.it("keeps tool and schedule registrations across module reloads", function(app)
   app:open("/one")
-  local ok, err = pcall(naive.registry, "test.plugin")
-  assert(not ok and err:find("expected a registry initializer", 1, true), tostring(err))
-  local state = naive.registry("test.plugin", function() return {} end)
-  assert(naive.registry("test.plugin", error) == state)
-  assert(naive.registry("test.other", function() return {} end) ~= state)
   naive.tools.register("reload_probe", { description = "Probe", run = function() return "kept" end })
   local schedules = require("naive.schedules")
   local added = schedules.added

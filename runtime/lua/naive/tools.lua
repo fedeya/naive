@@ -1,8 +1,6 @@
 ---@class Naive.Tools
 local M = {}
-local tools = naive.registry("naive.tools", function()
-  return { specs = {}, names = naive.bridge.shared("naive.tools") }
-end)
+local tools = require("naive.tools.registry")
 local registry, names = tools.specs, tools.names
 
 local annotation_fields = {

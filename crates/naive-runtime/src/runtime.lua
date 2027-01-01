@@ -229,19 +229,6 @@ function lent.track(root, render, ...)
   return lent.state.render(lent.load, root, render, ...)
 end
 naive.ui.highlight = boot("naive.ui.theme")
-
-local registries = {}
-function naive.registry(name, init)
-  assert(type(name) == "string" and name ~= "", "expected a registry name")
-  if not registries[name] then
-    assert(type(init) == "function", "expected a registry initializer")
-    local value = init()
-    assert(type(value) == "table", "expected a registry table")
-    registries[name] = value
-  end
-  return registries[name]
-end
-
 naive.scope = require("naive.scope")
 naive.hook = require("naive.hook")
 naive.stream = require("naive.stream")

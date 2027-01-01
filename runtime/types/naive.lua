@@ -1146,7 +1146,6 @@
 ---@field traceback fun(message: string): string
 ---@field task Naive.Tasks
 ---@field state Naive.State
----@field registry fun(name: string, init: fun(): table): table Initialize a named table once per Lua VM. Module reloads reuse it. Use a plugin-qualified name.
 ---@field scope fun(name?: string, opts?: {clear?: boolean, role?: "client"|"daemon"}): Naive.Lifetime
 ---@field hook Naive.Hooks
 ---@field stream Naive.Streams

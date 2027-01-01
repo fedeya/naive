@@ -26,9 +26,7 @@
 ---@field session? Naive.Session Whose it is, in `waiting`.
 
 local group = naive.scope("schedules", { clear = true, role = "daemon" })
-local registry = naive.registry("naive.schedules", function()
-  return { api = { added = naive.stream.new() }, actions = {}, running = {} }
-end)
+local registry = require("naive.schedules.registry")
 local M = registry.api
 local prefix = "naive:schedule:"
 ---@type table<string, Naive.ScheduleAction>

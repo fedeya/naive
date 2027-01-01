@@ -866,8 +866,6 @@ end, { desc = "Show background requests" })
 
 Pass `{ clear = true }` to replace earlier scopes of that name on reload. A [role](#daemon-and-client) narrows replacement to that role. Calling `alerts:close()` closes just that instance. Each subscription returns a stop function. Removing a listener cancels queued calls and leaves running actions alone. To list a watch in `:events`, pass `{ name = "Source", desc = "Description" }` to `scope:watch`.
 
-Use `naive.registry("my_plugin.actions", function() return {} end)` to keep a table across module reloads. Each Lua VM initializes its own table once per name. Choose a plugin-specific name. Restarting the VM discards the table.
-
 | Scope | What clearing it removes |
 |---|---|
 | `handoff` | [Agent handoffs](backends.md#switching-agents), including context, thread resumption and option recall. |
