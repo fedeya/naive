@@ -342,6 +342,7 @@ fn registrations_for_the_other_side_do_nothing() {
         eq(0, #naive.commands.complete("hello"))
         eq(0, #naive.slash.list())
         naive.slash.add("ignored_on_daemon", function() end)
+        naive.slash.provider("codex", function(_, done) done {} end)
         eq(0, #naive.slash.list())
         local ok = pcall(naive.slash.submit, 1, "/side")
         eq(false, ok)

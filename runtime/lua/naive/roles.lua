@@ -130,6 +130,8 @@ local function without_client()
   naive.commands.exec = wrong("naive.commands.exec")
   naive.slash.add = ignored
   naive.slash.remove = nothing
+  naive.slash.provider = ignored
+  naive.slash.warm = nothing
   naive.slash.submit = wrong("naive.slash.submit")
   naive.colorscheme = nothing
   naive.markdown.blocks = {}

@@ -451,11 +451,11 @@ fn backend_verbosity_remains_independent_of_the_transcript() {
 fn slash_menu_completes_agent_commands_and_passes_them_through_on_submit() {
     let mut rt = parse(
         r#"
-        naive.slash.providers.codex = function(_, done)
+        naive.slash.provider("codex", function(_, done)
           done {
             { name = "compact", desc = "Summarize history" },
           }
-        end
+        end)
         "#,
     )
     .unwrap()

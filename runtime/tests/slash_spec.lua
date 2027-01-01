@@ -203,6 +203,43 @@ t.describe("naive.slash", function()
     t.eq(nil, other_dir.goal)
   end)
 
+  t.it("invalidates cached discovery when a provider is replaced, disabled or removed", function(app)
+    app:open("/work/swap")
+    local session = assert(app:current())
+    session.provider = "custom_agent"
+    local engine = require("naive.completion").new { sources = { naive.slash.source } }
+
+    local remove_first = naive.slash.provider("custom_agent", function(_, done)
+      done { { name = "alpha", desc = "First version" } }
+    end)
+    engine:complete { text = "/al", session = session, cwd = "/work/swap" }
+    for _ = 1, 5 do
+      app:timers()
+    end
+    t.eq("/alpha", engine:complete({ text = "/al", session = session, cwd = "/work/swap" }).items[1].label)
+
+    local remove_second = naive.slash.provider("custom_agent", function(_, done)
+      done { { name = "beta", desc = "Second version" } }
+    end)
+    t.eq({}, engine:complete({ text = "/al", session = session, cwd = "/work/swap" }).items)
+    engine:complete { text = "/be", session = session, cwd = "/work/swap" }
+    for _ = 1, 5 do
+      app:timers()
+    end
+    t.eq("/beta", engine:complete({ text = "/be", session = session, cwd = "/work/swap" }).items[1].label)
+
+    remove_second()
+    t.eq({}, engine:complete({ text = "/be", session = session, cwd = "/work/swap" }).items)
+    engine:complete { text = "/al", session = session, cwd = "/work/swap" }
+    for _ = 1, 5 do
+      app:timers()
+    end
+    t.eq("/alpha", engine:complete({ text = "/al", session = session, cwd = "/work/swap" }).items[1].label)
+
+    remove_first()
+    t.eq({}, engine:complete({ text = "/al", session = session, cwd = "/work/swap" }).items)
+  end)
+
   t.it("never leaks : commands into / completion or intercepts them on submit", function(app)
     local ran = false
     local remove <close> = setmetatable({}, {

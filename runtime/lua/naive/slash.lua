@@ -170,15 +170,41 @@ return function()
     end)
   end
 
-  ---Background slash-command discovery providers keyed by backend ID.
   ---@type table<string, Naive.SlashProvider>
-  M.providers = {
+  local providers = {
     claude = discover_claude,
   }
 
   ---@type table<string, {id: integer, key: string, ctx: Naive.SlashDiscoveryContext, commands?: table[], started: boolean, pending: boolean, waiting: fun()[], expire: fun()}>
   local discovered = {}
   local next_discovery = 0
+
+  ---@param backend string
+  local function clear_discovered(backend)
+    for key, entry in pairs(discovered) do
+      if entry.ctx.provider == backend then
+        discovered[key] = nil
+      end
+    end
+  end
+
+  ---Register, replace or disable (`fn == nil`) background slash-command discovery for a backend.
+  ---@param backend string
+  ---@param fn? Naive.SlashProvider
+  ---@return fun() remove
+  function M.provider(backend, fn)
+    assert(type(backend) == "string" and backend ~= "", "expected a backend name")
+    assert(fn == nil or type(fn) == "function", "expected a slash provider callback or nil")
+    local previous = providers[backend]
+    providers[backend] = fn
+    clear_discovered(backend)
+    return function()
+      if providers[backend] == fn then
+        providers[backend] = previous
+        clear_discovered(backend)
+      end
+    end
+  end
 
   local function finish_discovery(entry, raw)
     entry.pending = false
@@ -204,7 +230,7 @@ return function()
           return
         end
         entry.started = true
-        local provider = M.providers[entry.ctx.provider]
+        local provider = providers[entry.ctx.provider]
         if not provider then
           return finish_discovery(entry, nil)
         end
@@ -231,7 +257,7 @@ return function()
     if not request_discovery or type(session) ~= "table" or type(session.provider) ~= "string" then
       return false
     end
-    if not M.providers[session.provider] then
+    if not providers[session.provider] then
       return false
     end
     local cwd = session_cwd(session, fallback_cwd)

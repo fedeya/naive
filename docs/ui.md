@@ -79,7 +79,7 @@ The separate roles are ready for a daemon that serves local and remote clients. 
 
 Most of `init.lua` needs no changes. Registering something for the other side does nothing, and what would undo it is a harmless function.
 
-- A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.slash.add`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.highlight`, `naive.statusline.setup`, `naive.resources.register` and `naive.defaults.setup`.
+- A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.slash.add`, `naive.slash.provider`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.highlight`, `naive.statusline.setup`, `naive.resources.register` and `naive.defaults.setup`.
 - A client ignores `naive.backends.register`, `naive.backends.setup`, `naive.tools.register` and `naive.instructions.add`. It never runs schedules or [checkout sources and hooks](projects.md#where-new-sessions-run). It keeps the `describe` function of a schedule action, because `:schedules` shows it.
 - `naive.g`, `naive.o`, `naive.runtimepath.add` and `naive.pack.add` work on both. Changes to `naive.transcript` load on both too, and only a client uses them.
 
@@ -425,7 +425,7 @@ For custom `:` suggestions, pass `complete = function(tail, ctx) ... end` to `na
 - `naive.slash.add(name, run, opts)` registers a local slash command and returns a remove function. `run(ctx)` receives `{ session, args, text }`. Return `false` to keep or manage the draft yourself; otherwise the composer clears the draft on success. Pass `desc`, `hint`, `args` (`true` or `"optional"`), and an optional `complete` callback for argument completion.
 - `naive.slash.remove(name)` removes a registered local slash command.
 - `naive.slash.list(session?)` returns local slash commands followed by any slash commands known for the session's agent (from live `run:signal` updates cached per `(provider, cwd)` or on-demand background discovery). Local commands take precedence on name collisions.
-- `naive.slash.providers` maps backend IDs to background discovery callbacks `fun(ctx, done)` that run on demand via `naive.ui.loader` (the bundled `claude` provider queries Claude Code's `initialize` control response in the session's `cwd`). Call `naive.slash.warm(session)` to pre-warm the cache outside rendering.
+- `naive.slash.provider(backend, fn)` registers, replaces or disables (`fn == nil`) a background discovery callback `fun(ctx, done)` that runs on demand via `naive.ui.loader`, invalidates cached entries for `backend`, and returns a remove function (the bundled `"claude"` provider queries Claude Code's `initialize` control response in the session's `cwd`). Call `naive.slash.warm(session)` to pre-warm the cache outside rendering.
 - `naive.slash.submit(session_id, text)` runs a matching local slash command (returning `"consume"` to clear the draft or `true` when the handler owns the draft) and returns `false` for unrecognized names and agent slash commands so they pass through to the agent as normal prompts.
 - `naive.slash.source` is a `Naive.CompletionSource` ready to plug into any custom composer's completion engine.
 
