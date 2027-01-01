@@ -146,3 +146,40 @@ t.it("reuses named registries and their registrations across module reloads", fu
   t.eq("kept", reloaded.describe({ action = "probe", next = 1 }).what)
   t.eq("kept", require("naive.tools").call(app:current(), nil, "reload_probe", {}))
 end)
+
+t.it("accepts each declared tool argument type with its own constraints", function(app)
+  app:open("/one")
+  local calls = 0
+  naive.tools.register("union_probe", {
+    description = "Check union types",
+    input_schema = {
+      type = "object",
+      properties = {
+        label = { type = { "string", "null" } },
+        mode = { type = { "string", "null" }, enum = { "left", naive.json.null } },
+        choice = { type = { "integer", "string" }, minimum = 1, maximum = 3, minLength = 2, maxLength = 4 },
+        items = { type = { "object", "array" }, items = { type = "boolean" }, required = { "id" } },
+        empty = { type = {} },
+        malformed = { type = false },
+      },
+    },
+    run = function(_, args)
+      calls = calls + 1
+      return args
+    end,
+  })
+  local function call(args) return naive.tools.call(app:current(), nil, "union_probe", args) end
+  t.eq("left", call({ label = "left", choice = 1, items = { id = 1 } }).label)
+  assert(call({ label = naive.json.null, mode = naive.json.null, choice = "é界", items = { false } }).label == naive.json.null)
+  local function reject(name, value)
+    local ok, err = pcall(call, { [name] = value })
+    assert(not ok and err:find("Invalid " .. name, 1, true), tostring(err))
+  end
+  reject("label", 1)
+  reject("mode", "right")
+  for _, value in ipairs({ 0, 4, 1.5, "a", "abcde", false }) do reject("choice", value) end
+  reject("items", { 1 })
+  reject("empty", "x")
+  reject("malformed", false)
+  t.eq(2, calls)
+end)

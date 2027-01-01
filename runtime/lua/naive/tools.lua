@@ -125,8 +125,18 @@ local function between(value, minimum, maximum)
   return (not minimum or value >= minimum) and (not maximum or value <= maximum)
 end
 
+local function matches_type(kind, value)
+  if kind == "null" then return value == naive.json.null end
+  if kind == "integer" then return math.type(value) == "integer" end
+  if kind == "array" or kind == "object" then
+    if type(value) ~= "table" then return false end
+    local array = naive.json.is_array(value) or type(next(value)) == "number"
+    return array == (kind == "array")
+  end
+  return (kind == "string" or kind == "boolean" or kind == "number") and type(value) == kind
+end
+
 local function validate(field, value, name)
-  local kind = field.type
   local invalid = "Invalid " .. name
   if field.enum then
     local found = false
@@ -135,8 +145,18 @@ local function validate(field, value, name)
     end
     assert(found, invalid)
   end
+  local kind = field.type
+  if kind == nil then return end
+  if type(kind) == "table" then
+    local match
+    for _, candidate in ipairs(kind) do
+      if matches_type(candidate, value) then match = candidate break end
+    end
+    kind = assert(match, invalid)
+  else
+    assert(matches_type(kind, value), invalid)
+  end
   if kind == "object" then
-    assert(type(value) == "table" and not naive.json.is_array(value), invalid)
     for key, item in pairs(value) do
       assert(type(key) == "string", invalid)
       local child = field.properties and field.properties[key]
@@ -148,8 +168,7 @@ local function validate(field, value, name)
       assert(value[key] ~= nil, "Expected " .. key)
     end
   elseif kind == "array" then
-    assert(type(value) == "table" and between(#value, field.minItems, field.maxItems), invalid)
-    assert(next(value) ~= nil or naive.json.is_array(value), invalid)
+    assert(between(#value, field.minItems, field.maxItems), invalid)
     local count = 0
     for key, item in pairs(value) do
       assert(math.type(key) == "integer" and between(key, 1, #value), invalid)
@@ -158,19 +177,13 @@ local function validate(field, value, name)
     end
     assert(count == #value, invalid)
   elseif kind == "string" then
-    assert(type(value) == "string", invalid)
     if field.pattern == "\\S" then assert(value:find("%S"), invalid) end
     if field.minLength or field.maxLength then
       local len = utf8.len(value)
       assert(len and between(len, field.minLength, field.maxLength), invalid)
     end
   elseif kind == "number" or kind == "integer" then
-    assert(type(value) == "number" and (kind == "number" or math.type(value) == "integer")
-      and between(value, field.minimum, field.maximum), invalid)
-  elseif kind == "null" then
-    assert(value == naive.json.null, invalid)
-  elseif kind then
-    assert(type(value) == kind, invalid)
+    assert(between(value, field.minimum, field.maximum), invalid)
   end
 end
 
