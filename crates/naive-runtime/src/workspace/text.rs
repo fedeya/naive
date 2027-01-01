@@ -17,7 +17,6 @@ pub(super) struct Draw<'a> {
 pub(super) struct Rendered {
     pub text: StyledText,
     pub actions: Vec<Option<Function>>,
-    pub published: Option<Table>,
 }
 
 pub(super) struct TextSpec {
@@ -110,7 +109,6 @@ impl TextSpec {
             |error| Rendered {
                 text: super::scene::error_text(&format!("Lua · {error}")),
                 actions: vec![],
-                published: None,
             },
         )
     }
@@ -127,16 +125,14 @@ impl TextSpec {
         } else {
             bounds.height
         };
-        let mut published = None;
         let mut text = if let Value::Function(render) = &self.content {
             let (lua, lent) = (draw.lua, draw.lent);
-            let token = lua.create_table()?;
             let (rows, delay): (Option<Table>, Option<u32>) = lua.scope(|scope| {
                 let lookup = scope.create_function_mut(|_, handle: AnyUserData| {
                     Ok(draw.title.borrow_mut()(handle.borrow::<Resource>()?.id))
                 })?;
                 lent.set("title", lookup)?;
-                let result = super::transcript::with_latest(lua, lent, app, &token, || {
+                let result = super::lend(lua, lent, app, || {
                     render.call((bounds.width, bounds.height, draw.vim))
                 });
                 lent.set("title", Value::Nil)?;
@@ -147,7 +143,6 @@ impl TextSpec {
                 None => StyledText::default(),
             };
             if !text.lines.is_empty() {
-                published = Some(token);
                 text.redraw_after =
                     delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
             }
@@ -168,11 +163,7 @@ impl TextSpec {
             text
         };
         text.layout = self.layout;
-        Ok(Rendered {
-            text,
-            actions,
-            published,
-        })
+        Ok(Rendered { text, actions })
     }
 }
 

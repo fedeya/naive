@@ -458,12 +458,6 @@ impl Workspace for Runtime {
                     Some(prepared) => prepared,
                     None => spec.render(&draw, app, source.bounds),
                 };
-                if let Some(token) = rendered.published
-                    && source.bounds.height > 0
-                    && let Err(error) = token.raw_set("published", true)
-                {
-                    app.notify(format!("Lua · {error}"));
-                }
                 rendered.text.dim_with.clone_from(&source.dim_with);
                 scene.span_actions.insert(source.id, rendered.actions);
                 pane.content = naive_ui::PaneContent::Text(rendered.text);

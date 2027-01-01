@@ -698,8 +698,8 @@ function ui.select(items, opts, choose) end
 
 ---@alias Naive.TranscriptProjection (fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[])|Naive.TranscriptGroupProjection
 
----@class Naive.LiveTurn
----@field index integer
+---@class Naive.TranscriptFooterContext
+---@field index integer Stable turn identifier within the session.
 ---@field duration_ms? integer Elapsed milliseconds for a finished turn, when known.
 ---@field sessions? Naive.Session[] Workspace snapshot when rendered via ctx.history or ctx.activity.
 ---@field window integer
@@ -711,10 +711,8 @@ function ui.select(items, opts, choose) end
 ---@field error? string
 ---@field waiting boolean The turn has pending requests.
 ---@field follow? fun() Return this window to live output. Absent while the latest row is visible.
----@field latest_item fun(kind: string): integer, string?, integer? During draw, get the latest turn token, last matching item ID and text byte count.
+---@field latest_item fun(kind: string): integer, string?, integer? Get the displayed turn identifier, last matching item ID and text byte count.
 ---@field interrupt? fun() Interrupt the displayed turn if it is still active.
-
----@class Naive.TranscriptFooterContext: Naive.LiveTurn
 ---@field width integer
 ---@field height integer Available rows in the history footer or live text area.
 ---@field mode "normal"|"insert"|"visual"|"visual_line"|"visual_block"|"replace"|"terminal"

@@ -48,7 +48,7 @@ return function(ctx, components, win, visible, status, split)
     local render = opts.render or naive.transcript.footer
     if not render then return end
     if not opts.render and not session.busy then return end
-    return require("naive.history.live")(win, ctx.sessions, render, opts.height or 1, win:key("naive.history"))
+    return require("naive.history.live")(area, render, opts.height or 1, win:key("naive.history"))
   end
 
   if components.conversation then return components.conversation(area, parts) end

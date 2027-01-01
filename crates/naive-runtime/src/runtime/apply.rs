@@ -10,7 +10,7 @@ use mlua::IntoLuaMulti;
 use mlua::LuaSerdeExt;
 use mlua::{Function, Table, Value};
 use naive_client::{
-    App, Command, Effect, Msg, OpenIntent, ProcessRequest, Response, SessionId, TerminalPlacement,
+    App, Command, Effect, Msg, OpenIntent, ProcessRequest, Response, TerminalPlacement,
     TerminalScroll, TerminalSplit, WindowAction,
 };
 
@@ -654,18 +654,6 @@ impl Runtime {
             app.focus_window(spec.get("id")?)
                 .map_err(mlua::Error::runtime)?;
             Effect::None
-        } else if action == "follow" {
-            let target = spec.get::<mlua::AnyUserData>("target")?;
-            let (window, session) = *target.borrow::<(naive_client::PanelId, SessionId)>()?;
-            if self.scene.visible_panels().any(|id| id == window) {
-                app.dispatch(Command::Read {
-                    window,
-                    session,
-                    anchor: None,
-                })
-            } else {
-                Effect::None
-            }
         } else {
             app.dispatch(Command::Window(match action.as_str() {
                 "resize" => WindowAction::Resize(spec.get("amount")?),

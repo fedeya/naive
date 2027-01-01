@@ -55,6 +55,34 @@ t.it("reads the active session while measuring dialog text", function(app)
   t.eq({ "/work" }, app:dialog(60, 18).preview)
 end)
 
+t.it("reads session summaries in measured and fixed workspace text", function(app)
+  app:open("/first")
+  app:turn("Question", "sí")
+  app:open("/second")
+  ui.root(function()
+    return ui.column {
+      ui.text(function()
+        local latest = naive.sessions.list({ id = 1 })[1].latest_turn
+        local message = latest.items.message
+        assert(not latest.requests and not latest.interruptible and not message.text)
+        assert(message.id == "reply-" .. latest.index)
+        return { latest.status, tostring(message.bytes) }
+      end, { height = "content" }),
+      ui.text(function()
+        local session = naive.sessions.list({ active = true })[1]
+        return { session.latest_turn and session.latest_turn.status or session.root }
+      end, { height = 1 }),
+      ui.text("below"),
+    }
+  end)
+  local panes = app:panes(40, 8)
+  t.eq(2, panes[1].bounds.height)
+  t.eq({ "completed", "3" }, panes[1].lines)
+  t.eq({ "/second" }, panes[2].lines)
+  app:turn("Next", "Done")
+  t.eq({ "completed" }, app:panes(40, 8)[2].lines)
+end)
+
 t.it("leaves the rows hidden by text offsets to the flexible sibling", function(app)
   ui.root(function()
     return ui.column {

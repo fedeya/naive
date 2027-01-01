@@ -103,7 +103,7 @@ lent.session_status = require("naive.activity").of
 ---@field releases? {key: string, split: boolean}[]
 ---@field focus_group? string
 ---@field panel? Naive.Direction
----@field window? {action: string, amount?: integer, direction?: Naive.Direction, cursor?: integer, selection?: integer, target?: userdata}
+---@field window? {action: string, amount?: integer, direction?: Naive.Direction, cursor?: integer, selection?: integer}
 ---@field interrupt? {id: integer, index: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -128,28 +128,6 @@ local function request(key, value)
   assert(pending, "call this function from an action callback")
   assert(not pending[key], "duplicate request: " .. key)
   pending[key] = value
-end
-
-function naive.windows.latest_turn(window)
-  local turn = assert(lent.latest_turn, "latest_turn requires a workspace text renderer")(window)
-  if not turn then return end
-  local item = lent.latest_item
-  function turn.latest_item(kind)
-    return turn.index, item(turn.session, kind)
-  end
-  return turn
-end
-
-function lent.interrupt(id, index, draw)
-  return function()
-    if draw.published then request("interrupt", { id = id, index = index }) end
-  end
-end
-
-function lent.follow(target, draw)
-  return function()
-    if draw.published then request("window", { action = "follow", target = target }) end
-  end
 end
 
 function naive.ui.set_cursor(list, id, anchor)

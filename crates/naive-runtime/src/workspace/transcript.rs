@@ -1,5 +1,5 @@
-use super::*;
-use naive_client::Turn;
+use mlua::{Lua, LuaSerdeExt, Result, Table};
+use naive_client::{Outcome, Status, Turn};
 
 pub(super) fn prompt(lua: &Lua, turn: &Turn) -> Result<Table> {
     let prompt = lua.create_table()?;
@@ -36,64 +36,4 @@ pub(super) fn status(spec: &Table, turn: &Turn) -> Result<()> {
     spec.set("progress", turn.progress.as_deref())?;
     spec.set("activity", turn.activity.as_deref())?;
     spec.set("error", error)
-}
-
-pub(super) fn with_latest<T>(
-    lua: &Lua,
-    lent: &Table,
-    app: &App,
-    published: &Table,
-    call: impl FnOnce() -> Result<T>,
-) -> Result<T> {
-    lua.scope(|scope| {
-        let latest = scope.create_function(|lua, id: u64| {
-            let Some((window, turn)) = app
-                .panels
-                .iter()
-                .find(|(w, _)| w.get() == id)
-                .and_then(|(w, _)| Some((w, app.window_session(w)?.latest()?)))
-            else {
-                return Ok(None);
-            };
-            let ctx = lua.create_table()?;
-            status(&ctx, turn)?;
-            ctx.set("window", id)?;
-            ctx.set("session", turn.id.session.index() + 1)?;
-            ctx.set("waiting", !turn.requests.is_empty())?;
-            ctx.set("index", turn.id.index)?;
-            if app.reading(window, turn.id.session) {
-                let target = lua.create_any_userdata((window, turn.id.session))?;
-                ctx.set(
-                    "follow",
-                    lent.get::<Function>("follow")?
-                        .call::<Function>((target, published))?,
-                )?;
-            }
-            if let Some(run) = app.interruptible(turn.id.session) {
-                ctx.set(
-                    "interrupt",
-                    lent.get::<Function>("interrupt")?.call::<Function>((
-                        run.session.index() + 1,
-                        run.index,
-                        published,
-                    ))?,
-                )?;
-            }
-            Ok(Some(ctx))
-        })?;
-        let item = scope.create_function(|_, (id, kind): (usize, String)| {
-            let turn = id
-                .checked_sub(1)
-                .and_then(|i| app.sessions().get(i))
-                .and_then(Session::latest);
-            let item = turn.and_then(|t| t.items.iter().rev().find(|item| item.info.kind == kind));
-            Ok((item.map(|i| i.id.clone()), item.map(|i| i.text.len())))
-        })?;
-        lent.set("latest_turn", latest)?;
-        lent.set("latest_item", item)?;
-        let result = call();
-        lent.set("latest_turn", mlua::Value::Nil)?;
-        lent.set("latest_item", mlua::Value::Nil)?;
-        result
-    })
 }

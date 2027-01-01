@@ -1,8 +1,5 @@
 //! Lua owns layout and content. Only visible rows and stable action keys reach the frontend.
 
-use mlua::{Function, Lua, LuaSerdeExt, Result, Table};
-use naive_client::{App, Outcome, Session, Status};
-
 mod input;
 pub(crate) mod lines;
 mod resource;

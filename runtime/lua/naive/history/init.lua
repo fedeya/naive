@@ -233,23 +233,5 @@ return function(area, opts)
   if not opts.footer or area.session.loaded_turns == 0 then
     return doc
   end
-  local function footer(turn)
-    local published = false
-    turn.follow = nil
-    local reading = ui.document_state(win:key("naive.history"))
-    if reading and not reading.follow and reading.rows > reading.height then
-      turn.follow = function()
-        if not published then
-          return
-        end
-        ui.document_action(win:key("naive.history"), function(ctx)
-          ctx.reader:follow(true)
-        end)
-      end
-    end
-    local lines, delay = opts.footer(turn)
-    published = lines and #lines > 0
-    return lines, delay
-  end
-  return ui.column { doc, require("naive.history.live")(win, area.sessions, footer, "content", key) }
+  return ui.column { doc, require("naive.history.live")(area, opts.footer, "content", key) }
 end
