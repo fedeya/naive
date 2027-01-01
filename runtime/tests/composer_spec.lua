@@ -1,8 +1,8 @@
 local t = require("test")
 
-naive.commands.add("greet", function() naive.notify("hello") end)
-naive.commands.add("broken", function() error("command failed") end)
-naive.commands.add("s", function() end)
+naive.slash.add("greet", function() naive.notify("hello") end)
+naive.slash.add("broken", function() error("command failed") end)
+naive.slash.add("s", function() end)
 
 local function completions(app, text)
   local original = text
@@ -65,16 +65,11 @@ t.describe("Slash commands", function()
     t.eq("/broken", app:current().preview)
   end)
 
-  t.it("completes settings and applies verbosity without an agent catalog", function(app)
+  t.it("keeps : commands and settings out of /", function(app)
     app:open("/work")
-    t.eq("/set ", completions(app, "/set")[1])
-    app:submit()
-    t.eq({ "/set verbosity=", "/set conceallevel=", "/set concealcursor=" }, completions(app))
-    t.eq({ "/set verbosity=compact" }, completions(app, "/set verbosity=c"))
-    app:draft("/set verbosity=compact")
-    app:submit()
-    t.eq(naive.transcript.views.compact, naive.transcript.render)
-    t.eq(false, app:current().has_draft)
+    t.eq({}, completions(app, "/set"))
+    t.eq({}, completions(app, "/quit"))
+    t.eq(false, naive.slash.submit(1, "/set verbosity=compact"))
   end)
 end)
 
@@ -211,9 +206,8 @@ t.describe("Agent mentions", function()
   end)
 
   t.it("leaves ordinary mentions and email addresses in the main chat", function()
-    local side = require("naive.side")
     for _, text in ipairs { "@codex", "@claude Review", "Ask @codex", "me@claude", "@somebody review", "@codex-ish test" } do
-      t.eq(false, side.submit(1, text))
+      t.eq(false, naive.slash.submit(1, text))
     end
   end)
 end)
@@ -227,7 +221,7 @@ t.describe("Background tasks", function()
     t.eq({}, completions(app, "/spawn codex Review"))
     t.eq({ "/spawn codex Ask @claude " }, completions(app, "/spawn codex Ask @cl"))
     t.eq({ "/spawn codex Read #pr:" }, completions(app, "/spawn codex Read #p"))
-    t.eq(false, require("naive.side").submit(1, "/spawned test"))
+    t.eq(false, naive.slash.submit(1, "/spawned test"))
     local options = naive.sessions.options
     naive.sessions.options = function()
       return {

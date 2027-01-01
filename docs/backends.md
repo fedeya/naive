@@ -174,6 +174,8 @@ naive.sessions.events.signal:on(function(event)
 end)
 ```
 
+To populate the prompt's `/` menu with the underlying agent's slash commands, emit `run:signal { kind = "slash_commands", commands = { { name = "compact", desc = "Summarize history", hint = "<focus>" }, ... } }`. `naive.slash` caches live reports per `(provider, cwd)` for subsequent sessions, and plugins can register or override on-demand background discovery with `naive.slash.provider(backend, fn)`. The bundled Claude Code adapter publishes `system/init` commands alongside a bundled `"claude"` provider, and the ACP adapter (OpenCode and Antigravity) publishes `available_commands_update`.
+
 To report usage to plugins such as [Epic](projects.md#coordinate-an-epic), emit `run:signal { kind = "token_usage", tokens = count }` once before finishing a turn with known usage. Count input (including cache writes) and output across the turn, excluding cache reads. The context window shown by `run:context` measures a separate quantity.
 
 The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "prompt_suggestion", text = "Check the error path" }`. The bundled Codex, Claude and Antigravity adapters request predictions only when configured with `prompt_suggestions = true`. Claude Code sets this flag at process startup. While background commands are running, Naive keeps the existing process and its flag. Claude may still generate a prediction for an automated follow-up in that process. Naive discards it. Antigravity forks the session over ACP with the lowest available thinking level, discards any tool attempt, and deletes the temporary fork with `agy conversations clean`.

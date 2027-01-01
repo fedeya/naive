@@ -316,6 +316,7 @@ naive.pack = require("naive.pack")(lent.optional)
 local options = require("naive.options")
 naive.o, naive.bo = options.global, options.buffer
 naive.commands = boot("naive.commands")
+naive.slash = boot("naive.slash")
 naive.agent = require("naive.agent")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")

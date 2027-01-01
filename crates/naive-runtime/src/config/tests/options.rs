@@ -448,20 +448,33 @@ fn backend_verbosity_remains_independent_of_the_transcript() {
 }
 
 #[test]
-fn slash_set_completes_and_applies_an_option_without_sending() {
-    let mut rt = parse("").unwrap().runtime;
+fn slash_menu_completes_agent_commands_and_passes_them_through_on_submit() {
+    let mut rt = parse(
+        r#"
+        naive.slash.provider("codex", function(_, done)
+          done {
+            { name = "compact", desc = "Summarize history" },
+          }
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
     let mut app = App::default();
     app.default_backend = "codex".into();
     app.open("/a".into());
     let session = app.current().unwrap().id;
-    rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
     rt.compose(&mut app, 100, 24);
     run(&mut rt, &mut app, Command::Insert);
     let set = |text: &str| Command::SetDraft {
         session,
         text: text.into(),
     };
-    run(&mut rt, &mut app, set("/set model=s"));
+    run(&mut rt, &mut app, set("/comp"));
+    rt.compose(&mut app, 100, 24);
+    for _ in 0..5 {
+        rt.update(&mut app, Msg::Timer);
+    }
     rt.compose(&mut app, 100, 24);
     let panel = app.panel();
     assert_eq!(
@@ -472,10 +485,11 @@ fn slash_set_completes_and_applies_an_option_without_sending() {
         ),
         Effect::None
     );
-    assert_eq!(app.current().unwrap().draft, "/set model=small");
-    assert_eq!(run(&mut rt, &mut app, Command::Submit), Effect::None);
-    assert_eq!(selected_options(&app)[0], "small");
-    assert!(app.current().unwrap().draft.is_empty());
+    assert_eq!(app.current().unwrap().draft, "/compact");
+    let Effect::Agent(Action::Submit(submission)) = run(&mut rt, &mut app, Command::Submit) else {
+        panic!("expected agent slash command to pass through to the agent");
+    };
+    assert_eq!(submission.text, "/compact");
 }
 
 #[test]

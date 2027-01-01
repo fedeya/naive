@@ -79,7 +79,7 @@ The separate roles are ready for a daemon that serves local and remote clients. 
 
 Most of `init.lua` needs no changes. Registering something for the other side does nothing, and what would undo it is a harmless function.
 
-- A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.highlight`, `naive.statusline.setup`, `naive.resources.register` and `naive.defaults.setup`.
+- A daemon ignores `naive.keymap`, `naive.commands.add`, `naive.slash.add`, `naive.slash.provider`, `naive.colorscheme`, `naive.ui.root`, `naive.ui.float`, `naive.ui.highlight`, `naive.statusline.setup`, `naive.resources.register` and `naive.defaults.setup`.
 - A client ignores `naive.backends.register`, `naive.backends.setup`, `naive.tools.register` and `naive.instructions.add`. It never runs schedules or [checkout sources and hooks](projects.md#where-new-sessions-run). It keeps the `describe` function of a schedule action, because `:schedules` shows it.
 - `naive.g`, `naive.o`, `naive.runtimepath.add` and `naive.pack.add` work on both. Changes to `naive.transcript` load on both too, and only a client uses them.
 
@@ -407,16 +407,33 @@ naive.keymap.set("n", "<leader>fc", edit_config) -- Optional
 
 Use the same function for both registrations so the command line can show the current shortcut. The key preview uses the first command description for that function as a fallback. Give the mapping its own `desc` to override it. You can still use `require("naive.commands")` and pass the description as a string.
 
-Set `args = true` in the options to require an argument or `args = "optional"` to accept a command with or without one. The callback receives the remaining text as one string, including internal spaces, or no arguments when omitted. Set `prompt = false` for commands that should only run from `:`. Custom composers can use `naive.commands.complete(text, options, true)` to honor this setting.
+Set `args = true` in the options to require an argument or `args = "optional"` to accept a command with or without one. The callback receives the remaining text as one string, including internal spaces, or no arguments when omitted. Commands registered with `naive.commands.add` run from `:` and `<Cmd>…<CR>` and stay out of the prompt composer's `/` menu. Use `naive.slash.add` for local prompt slash commands.
 
 ```lua
 naive.commands.add("echo", function(text) naive.notify(text) end,
-  { desc = "Show a message", args = true, prompt = false })
+  { desc = "Show a message", args = true })
 ```
 
-`naive.commands.add(name, run, opts)` returns a function that removes that registration. For reloadable commands use `scope:defer(naive.commands.add("config", edit_config))`. Duplicate names still raise an error. Call `naive.commands.exec(line)` from an action to execute any registered command or `:set` line directly, including arguments (for example `naive.commands.exec("set verbosity=compact")` or `naive.commands.exec("new agent=claude")`). Mapping a key to `"<Cmd>…<CR>"` runs `naive.commands.exec(…)` and automatically links the command's description and shortcut hint.
+`naive.commands.add(name, run, opts)` returns a function that removes that registration. For reloadable commands use `scope:defer(naive.commands.add("config", edit_config))`. Duplicate names still raise an error. Call `naive.commands.exec(line)` from an action to execute any registered command line directly, including arguments (for example `naive.commands.exec("set verbosity=compact")` or `naive.commands.exec("new agent=claude")`). Mapping a key to `"<Cmd>…<CR>"` runs `naive.commands.exec(…)` and automatically links the command's description and shortcut hint.
 
-For custom `:` suggestions, pass `complete = function(tail, ctx) ... end` to `naive.commands.add`. Return completions and an optional empty message. Each item's `text` replaces the whole line without the colon. Include `run` to execute on confirmation. Pass candidate arrays through `naive.commands.filter(items, query, opts?)` to reuse the built-in fuzzy ranking (keeping an exact label match first) and match highlights (`positions`). The callback receives the text after the command name and a per-command `ctx.cache` for this dialog. After asynchronous results arrive, call `ctx.refresh()` to recompute the latest query if the dialog is still open. Slash commands retain their own argument behavior.
+For custom `:` suggestions, pass `complete = function(tail, ctx) ... end` to `naive.commands.add`. Return completions and an optional empty message. Each item's `text` replaces the whole line without the colon. Include `run` to execute on confirmation. Pass candidate arrays through `naive.commands.filter(items, query, opts?)` to reuse the built-in fuzzy ranking (keeping an exact label match first) and match highlights (`positions`). The callback receives the text after the command name and a per-command `ctx.cache` for this dialog. After asynchronous results arrive, call `ctx.refresh()` to recompute the latest query if the dialog is still open.
+
+### Slash commands
+
+`naive.slash` manages `/` commands in the prompt composer separately from `:` commands:
+
+- `naive.slash.add(name, run, opts)` registers a local slash command and returns a remove function. `run(ctx)` receives `{ session, args, text }`. Return `false` to keep or manage the draft yourself; otherwise the composer clears the draft on success. Pass `desc`, `hint`, `args` (`true` or `"optional"`), and an optional `complete` callback for argument completion.
+- `naive.slash.remove(name)` removes a registered local slash command.
+- `naive.slash.list(session?)` returns local slash commands followed by any slash commands known for the session's agent (from live `run:signal` updates cached per `(provider, cwd)` or on-demand background discovery). Local commands take precedence on name collisions.
+- `naive.slash.provider(backend, fn)` registers, replaces or disables (`fn == nil`) a background discovery callback `fun(ctx, done)` that runs on demand via `naive.ui.loader`, invalidates cached entries for `backend`, and returns a remove function (the bundled `"claude"` provider is registered in `naive.defaults.slash` and queries Claude Code's `initialize` control response in the session's `cwd`).
+- `naive.slash.submit(session_id, text)` runs a matching local slash command and returns `true, true` (clear draft), `true, false` (handler keeps or manages the draft), or `false` for unrecognized names and agent slash commands so they pass through to the agent as normal prompts.
+- `naive.slash.source` is a `Naive.CompletionSource` ready to plug into any custom composer's completion engine.
+
+```lua
+naive.slash.add("deploy", function(ctx)
+  naive.notify("Deploying " .. (ctx.args ~= "" and ctx.args or "default"))
+end, { desc = "Deploy current branch", args = "optional" })
+```
 
 For plugins that run other actions, `naive.try_action(callback)` returns success, the first result or error, and whether the callback requested a view or operation that conflicts with another float. Call it before staging any requests except closing the current dialog. It refreshes the layout and discards requests on callback failure. Host validation still runs after the outer action returns. Use `naive.traceback(message)` inside an `xpcall` error handler to capture the Lua stack.
 
@@ -2492,9 +2509,9 @@ Press `yif` to copy the report or `mif` to display it. For an ordinary document,
 
 The [bundled composer](../runtime/lua/naive/components/composer.lua) is a separate `ui.input` bound to the active session. Press `Esc` to edit the draft in normal mode. Use `Ctrl-k` to move up toward the conversation and `Ctrl-j` to move down toward the draft. Both work while typing. A pending request can occupy a panel in between. Returning to the draft enters normal mode with the cursor preserved.
 
-Type `/` at the start of a draft to see the [registered commands](#command-line), including those added with `naive.commands.add` unless they set `prompt = false`. Type more letters to narrow the list. Move down with `Ctrl-n` or `↓` and up with `Ctrl-p` or `↑`. The mouse wheel also works. Click a row or press `Tab` to complete without sending. `Enter` completes a partial match or runs a fully typed command. `Esc` returns to normal mode and preserves the draft. Unrecognized names and paths like `/tmp/file` pass through to the agent.
+Type `/` at the start of a draft to see [slash commands](#slash-commands): local Naive prompt commands (`/side`, `/spawn`, and any registered with `naive.slash.add`) followed by slash commands advertised by the active agent (such as `/compact` or `/review` from Claude Code, OpenCode or Antigravity). Type more letters to narrow the list. Move down with `Ctrl-n` or `↓` and up with `Ctrl-p` or `↑`. The mouse wheel also works. Click a row or press `Tab` to complete without sending. `Enter` completes a partial match, runs a local slash command, or sends an agent slash command straight through to the agent. `Esc` returns to normal mode and preserves the draft. Unrecognized names and paths like `/tmp/file` pass through to the agent.
 
-Try `/si` followed by `Tab` to start a side question or `/set model=` to browse the active agent's models.
+Try `/si` followed by `Tab` to start a side question or `/spawn ` to start a background task. Use `:set model=` from normal mode to change session and draft options.
 
 To suggest the next message after a reply, add this to `init.lua` and restart the workspace.
 

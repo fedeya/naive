@@ -16,8 +16,10 @@ t.it("completes arguments without evaluating code or exposing Lua to drafts", fu
   t.eq(nil, naive.g.test_value)
   app:feed("<CR>")
   t.eq(17, naive.g.test_value)
-  for _, text in ipairs({ "lua", "lua error()", "luafile demo.lua", "luascratch" }) do
-    t.eq(0, #naive.commands.complete(text, nil, true))
+  local engine = require("naive.completion").new { sources = { naive.slash.source } }
+  for _, text in ipairs({ "/lua", "/lua error()", "/luafile demo.lua", "/luascratch" }) do
+    t.eq(0, #engine:complete({ text = text }).items)
+    t.eq(false, naive.slash.submit(1, text))
   end
 end)
 

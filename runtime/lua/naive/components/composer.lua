@@ -1,7 +1,6 @@
 local conversation = require("naive.conversation")
 local engine = require("naive.defaults.completion")
 local pickers = require("naive.pickers")
-local side = require("naive.side")
 local suggestions = require("naive.suggestions")
 local ui = require("naive.ui")
 
@@ -56,20 +55,8 @@ return function(ctx)
   local margin = ctx.height >= 9 and #session.requests == 0 and 1 or 0
   local key = "composer-" .. id
   local function submit(text)
-    if side.submit(id, text) then return end
-    if text:sub(1, 1) == "/" then
-      local items, reason = naive.commands.complete(text:sub(2), nil, true)
-      local first = items[1]
-      if first and first.run and "/" .. first.text == text then
-        first.run()
-        return "consume"
-      end
-      if naive.commands.is_setting(text) then
-        if first then naive.sessions.set_draft(id, "/" .. first.text, { undo = true })
-        else naive.notify(reason or "Unknown session option") end
-        return
-      end
-    end
+    local handled, clear = naive.slash.submit(id, text)
+    if handled then return clear and "consume" or nil end
     if session.queued and text:find("%S") then
       naive.notify("Message already queued · draft preserved")
       return

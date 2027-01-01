@@ -1131,3 +1131,30 @@ fn read_keeps_image_positions_and_text() {
     assert_eq!(data["images"][1]["thumbnail"], data["thumbnail"]);
     assert_eq!(item.text, "[Image]\n[Image]\ncaption\n[Image]\n[Image]");
 }
+
+#[test]
+fn claude_publishes_slash_commands_from_session_init() {
+    let mut agent = Agent::new();
+    let run = agent.submit("hello");
+    agent.begin();
+    let msg = json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": CONVERSATION,
+        "cwd": "/app",
+        "permissionMode": "default",
+        "slash_commands": ["compact", "project-skill"]
+    });
+    let out = agent
+        .protocol
+        .process(agent.process, Event::Message(msg))
+        .unwrap();
+    assert!(matches!(
+        &out[..],
+        [Output::Event(AgentEvent::Signal { run: target, data })]
+        if *target == run && data == &json!({
+            "kind": "slash_commands",
+            "commands": ["compact", "project-skill"]
+        })
+    ));
+}

@@ -1157,6 +1157,7 @@
 ---@field motions table<string, function>
 ---@field registers Naive.Registers Shared by drafts, documents, conversations and lists.
 ---@field commands Naive.Commands
+---@field slash Naive.Slash
 ---@field tools Naive.Tools
 ---@field instructions Naive.Instructions
 ---@field skills Naive.Skills

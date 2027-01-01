@@ -2242,6 +2242,17 @@ async fn slash_menu_completes_the_draft_before_running_a_command() {
     use futures_util::FutureExt;
 
     let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
+    runtime
+        .run_action(
+            &mut app,
+            "naive.eval",
+            "run",
+            r#"
+            naive.slash.add("settle", require("naive.sessions").settle, "Settle session")
+            naive.slash.add("sessions", require("naive.pickers").sessions, "Find session")
+            "#,
+        )
+        .unwrap();
     let panel = app.panels.prompt();
     runtime.update(&mut app, Msg::Command(Command::EditField(panel)));
     tui.draw(&mut app, &mut runtime);
@@ -2325,7 +2336,7 @@ async fn slash_menu_mouse_scroll_and_click_route_through_tui() {
     assert!(step(&mut app, mouse(MouseEventKind::ScrollDown, area.y)).is_some());
     assert_eq!(app.current().unwrap().draft, "/");
     assert!(step(&mut app, Event::Key(KeyEvent::from(KeyCode::Tab))).is_some());
-    assert_eq!(app.current().unwrap().draft, "/set ");
+    assert_eq!(app.current().unwrap().draft, "/spawn ");
 
     assert!(step(&mut app, Event::Key(KeyEvent::from(KeyCode::Esc))).is_none());
     assert!(step(&mut app, Event::Key(KeyEvent::from(KeyCode::Char('u')))).is_none());

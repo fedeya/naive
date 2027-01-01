@@ -532,6 +532,7 @@ impl Runtime {
         }
         if role.has_client() {
             lua.load("require('naive.defaults.commands')").exec()?;
+            lua.load("require('naive.defaults.slash')").exec()?;
             lua.load("require('naive.defaults.keymaps')").exec()?;
             lua.load("require('naive.defaults').setup()").exec()?;
         } else {

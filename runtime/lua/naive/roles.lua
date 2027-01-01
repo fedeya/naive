@@ -128,6 +128,10 @@ local function without_client()
   naive.commands.add = ignored
   naive.commands.open = wrong("naive.commands.open")
   naive.commands.exec = wrong("naive.commands.exec")
+  naive.slash.add = ignored
+  naive.slash.remove = nothing
+  naive.slash.provider = ignored
+  naive.slash.submit = wrong("naive.slash.submit")
   naive.colorscheme = nothing
   naive.markdown.blocks = {}
   naive.markdown.register, naive.markdown.clear = nothing, nothing
@@ -236,6 +240,7 @@ function M.install_backends()
     end
     changed:emit(backend)
   end
+  naive.slash._bind()
   if client then require("naive.defaults.arguments").install() end
   if daemon then
     return
