@@ -956,7 +956,7 @@ async fn custom_provider_runs_outside_ui_and_owns_its_history_after_default_chan
     }
     loop {
         match recv(&mut events).await {
-            Event::Options(..) | Event::Signal(..) => {}
+            Event::Options(..) => {}
             Event::Capabilities(name, caps) => {
                 assert!(caps.history && !caps.interrupt);
                 app.update(Msg::BackendCapabilities(name, caps));

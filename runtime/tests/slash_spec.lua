@@ -62,25 +62,57 @@ t.describe("naive.slash", function()
     t.eq("prod", kept)
   end)
 
-  t.it("merges provider and session agent commands and lets them pass through on submit", function(app)
-    app:open("/work")
-    local session = assert(app:current())
-    local provider = session.provider
-
-    t.host.route("backend.signal", {
-      backend = provider,
-      data = {
-        kind = "slash_commands",
-        commands = {
-          { name = "/compact", description = "Summarize\n  the conversation", argumentHint = "<focus>" },
-          { name = "side", description = "Agent side should be shadowed by local /side" },
-          { name = "review", description = "Review uncommitted changes" },
-        },
-      },
+  t.it("warms Claude commands on demand per cwd and merges with session signals", function(app)
+    local calls = 0
+    local system_stub <close> = t.stub(naive.host, {
+      system = function(argv, opts, done)
+        calls = calls + 1
+        t.eq("claude", argv[1])
+        t.eq("/work/repo", opts.cwd)
+        assert(opts.stdin:find('"initialize"', 1, true))
+        done {
+          code = 0,
+          stdout = naive.json.encode {
+            type = "control_response",
+            response = {
+              subtype = "success",
+              request_id = "init",
+              response = {
+                commands = {
+                  { name = "/compact", description = "Summarize\n  the conversation", argumentHint = "<focus>" },
+                  { name = "side", description = "Agent side should be shadowed by local /side" },
+                  { name = "review", description = "Review uncommitted changes" },
+                },
+              },
+            },
+          } .. "\n",
+        }
+      end,
     })
-    app:timers()
 
-    local list = naive.slash.list(session)
+    app:open("/work/repo")
+    local session = assert(app:current())
+    session.provider = "claude"
+
+    local engine = require("naive.completion").new { sources = { naive.slash.source } }
+    local refreshed
+    local initial = engine:complete({ text = "/comp", session = session, cwd = "/work/repo" }, function(r)
+      refreshed = r
+    end)
+    t.eq(true, initial.pending)
+    for _ = 1, 5 do
+      app:timers()
+    end
+    t.eq(1, calls)
+    assert(refreshed and not refreshed.pending)
+    t.eq({
+      label = "/compact",
+      insert = "/compact ",
+      detail = "Summarize the conversation",
+      source = "slash",
+    }, refreshed.items[1])
+
+    local list = naive.slash.list(session, "/work/repo")
     local by_name = {}
     for _, entry in ipairs(list) do
       by_name[entry.name] = entry
@@ -91,25 +123,18 @@ t.describe("naive.slash", function()
       desc = "Summarize the conversation",
       hint = "<focus>",
       kind = "agent",
-      source = provider,
+      source = "claude",
     }, by_name.compact)
     t.eq("agent", by_name.review.kind)
 
-    local engine = require("naive.completion").new { sources = { naive.slash.source } }
-    local compact = engine:complete { text = "/comp", session = session }
-    t.eq({
-      label = "/compact",
-      insert = "/compact ",
-      detail = "Summarize the conversation",
-      source = "slash",
-    }, compact.items[1])
-    local review = engine:complete { text = "/rev", session = session }
+    local review = engine:complete { text = "/rev", session = session, cwd = "/work/repo" }
     t.eq({
       label = "/review",
       insert = "/review",
       detail = "Review uncommitted changes",
       source = "slash",
     }, review.items[1])
+    t.eq(1, calls)
 
     t.eq(false, naive.slash.submit(session.id, "/compact"))
     t.eq(false, naive.slash.submit(session.id, "/review"))
@@ -124,7 +149,7 @@ t.describe("naive.slash", function()
     for _ = 1, 10 do
       app:timers()
     end
-    local updated = naive.slash.list(session)
+    local updated = naive.slash.list(session, "/work/repo")
     local after = {}
     for _, entry in ipairs(updated) do
       after[entry.name] = entry
@@ -134,13 +159,48 @@ t.describe("naive.slash", function()
     t.eq("Run local checks", after["project-check"].desc)
     t.eq(nil, after.review)
 
-    local other = { id = session.id, uuid = session.uuid, provider = "other-agent" }
+    local other = { id = session.id, uuid = session.uuid, provider = "other-agent", cwd = "/work/repo", ready = true }
     local switched = {}
     for _, entry in ipairs(naive.slash.list(other)) do
       switched[entry.name] = entry
     end
     t.eq(nil, switched["project-check"])
     t.eq("local", switched.side.kind)
+  end)
+
+  t.it("caches live session commands by provider and cwd for new sessions in the same project", function(app)
+    app:open("/work/acp")
+    local first = assert(app:current())
+    first.provider = "opencode"
+    naive.sessions.events.signal:emit {
+      session = first,
+      data = {
+        kind = "slash_commands",
+        commands = {
+          { name = "goal", description = "Track a long-running goal" },
+          { name = "review", description = "Review branch changes", input = { hint = "[branch]" } },
+        },
+      },
+    }
+    for _ = 1, 10 do
+      app:timers()
+    end
+
+    local fresh = { id = 99, uuid = "fresh-uuid", provider = "opencode", cwd = "/work/acp", ready = true }
+    local by_name = {}
+    for _, entry in ipairs(naive.slash.list(fresh)) do
+      by_name[entry.name] = entry
+    end
+    t.eq("Track a long-running goal", by_name.goal.desc)
+    t.eq("[branch]", by_name.review.hint)
+    t.eq("opencode", by_name.review.source)
+
+    local different_dir = { id = 100, uuid = "other-uuid", provider = "opencode", cwd = "/work/other", ready = true }
+    local other_dir = {}
+    for _, entry in ipairs(naive.slash.list(different_dir)) do
+      other_dir[entry.name] = entry
+    end
+    t.eq(nil, other_dir.goal)
   end)
 
   t.it("never leaks : commands into / completion or intercepts them on submit", function(app)

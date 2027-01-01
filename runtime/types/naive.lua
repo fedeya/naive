@@ -750,14 +750,9 @@
 ---@field select_turn fun()
 ---@field set_turn fun(cursor: integer, selection?: integer)
 
----@class Naive.BackendSignalEvent
----@field backend string Registered backend ID.
----@field data table JSON-compatible payload emitted by `naive.signal(data)`.
-
 ---@class Naive.Backends
 ---@field options_ready Naive.Observable<table<string, boolean>>
 ---@field options_changed Naive.Stream<string> Backend name on every catalog publication, including the first.
----@field signal Naive.Stream<Naive.BackendSignalEvent> Provider-level signals emitted by backends outside a turn.
 ---@field register fun(id: string, module: string)
 ---@field list fun(host?: string): string[] Registered IDs in alphabetical order.
 ---@field setup fun(id: string, options: table<string, string|boolean>) Session choice defaults and boolean connection flags. The ID "*" covers every backend.
@@ -1360,7 +1355,6 @@
 ---@field message_data? fun(text: string, cwd?: string, restored?: boolean): table? Metadata for final and restored assistant messages.
 ---@field version string
 ---@field json Naive.Json
----@field signal fun(data: table) Emit a provider-level signal to the daemon without an active turn.
 ---@field spawn fun(command: string[], opts: Naive.WorkerProcessOptions): Naive.WorkerProcess Start a program that speaks one JSON object per line.
 
 ---@type Naive.Host

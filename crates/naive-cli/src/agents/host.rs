@@ -100,7 +100,6 @@ struct Agents {
     live: HashMap<RunId, LiveTurn>,
     capabilities: HashMap<String, Capabilities>,
     options: HashMap<String, Vec<OptionSpec>>,
-    signals: HashMap<(String, String), Value>,
     client: Option<Client>,
     role: Role,
     executable: Option<Executable>,
@@ -125,7 +124,6 @@ impl Agents {
             live: HashMap::new(),
             capabilities: HashMap::new(),
             options: HashMap::new(),
-            signals: HashMap::new(),
             client: None,
             role: Role::Starting,
             executable: Executable::current().await,
@@ -210,9 +208,6 @@ impl Agents {
         }
         for (name, options) in self.options.clone() {
             self.send(Reply::Options(name, options)).await;
-        }
-        for ((name, _), data) in self.signals.clone() {
-            self.send(Reply::Signal(name, data)).await;
         }
         let mut sent = HashSet::new();
         for (run, turn) in std::mem::take(&mut self.live) {
@@ -348,16 +343,8 @@ impl Agents {
                 self.options.insert(name.clone(), options.clone());
                 self.send(Reply::Options(name, options)).await;
             }
-            Event::Signal(name, data) => {
-                if let Some(kind) = data.get("kind").and_then(Value::as_str) {
-                    self.signals
-                        .insert((name.clone(), kind.to_owned()), data.clone());
-                }
-                self.send(Reply::Signal(name, data)).await;
-            }
             Event::Agent(event) => self.agent(event).await,
             Event::Disconnected(name, reason) => {
-                self.signals.retain(|(provider, _), _| provider != &name);
                 let lost: Vec<_> = self
                     .live
                     .iter()

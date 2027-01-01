@@ -108,24 +108,6 @@ local function specs(reply, settings)
   }
 end
 
----@param reply table
----@return {name: string, desc?: string, hint?: string}[]
-local function slash_commands(reply)
-  local list = {}
-  for _, cmd in ipairs(worker.json.is_array(reply.commands) and reply.commands or {}) do
-    local name = type(cmd) == "table" and str(cmd.name)
-    if name then
-      local entry = { name = name }
-      local desc = str(cmd.description)
-      local hint = str(cmd.argumentHint)
-      if desc then entry.desc = desc end
-      if hint then entry.hint = hint end
-      list[#list + 1] = entry
-    end
-  end
-  return list
-end
-
 ---Read the models and the user's settings. This starts no conversation and uses no tokens.
 ---@param program string
 ---@param publish fun(options: Naive.OptionSpec[])
@@ -147,8 +129,6 @@ function M.describe(program, publish)
     on_exit = function()
       if done then return end
       done = true
-      local commands = slash_commands(replies.models or {})
-      if #commands > 0 then worker.signal { kind = "slash_commands", commands = commands } end
       publish(specs(replies.models or {}, replies.settings or {}))
     end,
   })

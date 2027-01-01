@@ -159,7 +159,7 @@ async fn agent(stream: &mut mpsc::Receiver<Event>) -> AgentEvent {
     loop {
         match stream.recv().await.expect("agent disconnected") {
             Event::Agent(event) => return event,
-            Event::Capabilities(..) | Event::Options(..) | Event::Signal(..) => continue,
+            Event::Capabilities(..) | Event::Options(..) => continue,
             Event::Disconnected(_, reason) => panic!("{reason}"),
         }
     }

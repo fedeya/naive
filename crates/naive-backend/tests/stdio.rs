@@ -75,7 +75,6 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
                     assert_eq!(name, "localtest");
                     assert!(caps.interrupt && caps.steer && caps.respond && caps.history);
                 }
-                Event::Signal(..) => {}
             }
         }
         drop(events);

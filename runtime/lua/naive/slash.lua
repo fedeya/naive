@@ -17,6 +17,13 @@ return function()
   ---@field args? boolean|"optional" Whether the command accepts arguments.
   ---@field complete? fun(ctx: Naive.CompletionQuery, refresh?: fun()): Naive.Suggestion[], string?, boolean?
 
+  ---@class Naive.SlashDiscoveryContext
+  ---@field provider string Backend ID.
+  ---@field cwd string Working directory of the session.
+  ---@field host? string Remote host name, or nil for the local machine.
+
+  ---@alias Naive.SlashProvider fun(ctx: Naive.SlashDiscoveryContext, done: fun(commands?: table[]))
+
   ---@class Naive.Slash
   local M = {}
 
@@ -24,7 +31,7 @@ return function()
   local entries = {}
 
   local session_commands = naive.bridge.shared("slash.session")
-  local provider_commands = naive.bridge.shared("slash.provider")
+  local cwd_commands = naive.bridge.shared("slash.cwd")
   ---@type table<integer, string>
   local session_uuids = {}
 
@@ -72,6 +79,197 @@ return function()
       end
     end
     return list
+  end
+
+  ---@param list {name: string, desc: string, hint?: string}[]
+  ---@return boolean
+  local function has_descriptions(list)
+    for _, item in ipairs(list) do
+      if item.desc ~= "" or item.hint ~= nil then
+        return true
+      end
+    end
+    return false
+  end
+
+  ---@param provider string
+  ---@param cwd? string
+  ---@return string?
+  local function cwd_key(provider, cwd)
+    if type(cwd) ~= "string" or cwd == "" then
+      return nil
+    end
+    return provider .. "\n" .. cwd
+  end
+
+  ---@param session? Naive.Session
+  ---@param fallback_cwd? string
+  ---@return string?
+  local function session_cwd(session, fallback_cwd)
+    if type(fallback_cwd) == "string" and fallback_cwd ~= "" then
+      return fallback_cwd
+    end
+    if type(session) ~= "table" then
+      return nil
+    end
+    local cwd = session.ready and session.cwd or session.root or session.cwd
+    if type(cwd) == "string" and cwd ~= "" then
+      return cwd
+    end
+  end
+
+  ---@param host? string
+  ---@param provider string
+  ---@param cwd string
+  ---@return string
+  local function discovery_key(host, provider, cwd)
+    return (host or "") .. "\0" .. provider .. "\0" .. cwd
+  end
+
+  ---@param ctx Naive.SlashDiscoveryContext
+  ---@param done fun(commands?: table[])
+  local function discover_claude(ctx, done)
+    local init = naive.json.encode {
+      type = "control_request",
+      request_id = "init",
+      request = { subtype = "initialize" },
+    } .. "\n"
+    naive.host.system({
+      "claude",
+      "-p",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--no-session-persistence",
+      "--strict-mcp-config",
+      "--setting-sources",
+      "user,project,local",
+      "--settings",
+      '{"disableAllHooks":true}',
+    }, {
+      cwd = ctx.cwd,
+      host = ctx.host,
+      stdin = init,
+      timeout = 10000,
+    }, function(result)
+      if result.error or type(result.stdout) ~= "string" or result.stdout == "" then
+        return done(nil)
+      end
+      for line in result.stdout:gmatch("[^\r\n]+") do
+        local ok, msg = pcall(naive.json.decode, line)
+        if ok and type(msg) == "table" and msg.type == "control_response" and type(msg.response) == "table" then
+          local payload = msg.response.response
+          if type(payload) == "table" and type(payload.commands) == "table" then
+            return done(payload.commands)
+          end
+        end
+      end
+      done(nil)
+    end)
+  end
+
+  ---Background slash-command discovery providers keyed by backend ID.
+  ---@type table<string, Naive.SlashProvider>
+  M.providers = {
+    claude = discover_claude,
+  }
+
+  ---@type table<string, {id: integer, key: string, ctx: Naive.SlashDiscoveryContext, commands?: table[], started: boolean, pending: boolean, waiting: fun()[], expire: fun()}>
+  local discovered = {}
+  local next_discovery = 0
+
+  local function finish_discovery(entry, raw)
+    entry.pending = false
+    if raw ~= nil then
+      entry.commands = normalize(raw)
+    end
+    local waiting = entry.waiting
+    entry.waiting = {}
+    naive.defer(raw ~= nil and 300000 or 15000, entry.expire)
+    for _, update in ipairs(waiting) do
+      update()
+    end
+    if naive.role ~= "daemon" and naive.ui and naive.ui.redraw then
+      naive.ui.redraw()
+    end
+  end
+
+  local request_discovery = naive.role ~= "daemon"
+      and naive.ui
+      and naive.ui.loader
+      and naive.ui.loader(function(_, entry)
+        if entry.started then
+          return
+        end
+        entry.started = true
+        local provider = M.providers[entry.ctx.provider]
+        if not provider then
+          return finish_discovery(entry, nil)
+        end
+        local settled = false
+        local ok = pcall(provider, entry.ctx, function(raw)
+          if settled then
+            return
+          end
+          settled = true
+          finish_discovery(entry, raw)
+        end)
+        if not ok and not settled then
+          settled = true
+          finish_discovery(entry, nil)
+        end
+      end)
+    or nil
+
+  ---@param session? Naive.Session
+  ---@param fallback_cwd? string
+  ---@param refresh? fun()
+  ---@return boolean pending
+  local function ensure_discovered(session, fallback_cwd, refresh)
+    if not request_discovery or type(session) ~= "table" or type(session.provider) ~= "string" then
+      return false
+    end
+    if not M.providers[session.provider] then
+      return false
+    end
+    local cwd = session_cwd(session, fallback_cwd)
+    if not cwd then
+      return false
+    end
+    local key = discovery_key(session.host, session.provider, cwd)
+    local entry = discovered[key]
+    if not entry then
+      next_discovery = next_discovery + 1
+      entry = {
+        id = next_discovery,
+        key = key,
+        ctx = { provider = session.provider, cwd = cwd, host = session.host },
+        started = false,
+        pending = true,
+        waiting = {},
+        expire = function()
+          if discovered[key] == entry then
+            discovered[key] = nil
+          end
+        end,
+      }
+      discovered[key] = entry
+    end
+    if entry.pending and refresh then
+      entry.waiting[#entry.waiting + 1] = refresh
+    end
+    if not entry.started then
+      request_discovery(entry.id, entry)
+    end
+    return entry.pending
+  end
+
+  ---Warm the background slash-command cache for a session outside rendering.
+  ---@param session Naive.Session
+  function M.warm(session)
+    ensure_discovered(session)
   end
 
   ---@param name string
@@ -136,10 +334,11 @@ return function()
     return false
   end
 
-  ---List local slash commands and any commands published by the session's agent.
+  ---List local slash commands and any commands known for the session's agent.
   ---@param session? Naive.Session
+  ---@param fallback_cwd? string
   ---@return Naive.SlashEntry[]
-  function M.list(session)
+  function M.list(session, fallback_cwd)
     ---@type Naive.SlashEntry[], table<string, true>
     local items, seen = {}, {}
     for _, entry in ipairs(entries) do
@@ -154,19 +353,39 @@ return function()
     if type(session) == "table" and type(session.provider) == "string" then
       local provider = session.provider
       local host = session.host
-      local provider_list = provider_commands.get(provider, host)
+      local cwd = session_cwd(session, fallback_cwd)
+      local ckey = cwd_key(provider, cwd)
+      local cached_cwd = ckey and cwd_commands.get(ckey, host)
+      local warm = cwd and discovered[discovery_key(host, provider, cwd)]
+      local warm_list = warm and warm.commands or nil
+
       local by_name = {}
-      if type(provider_list) == "table" then
-        for _, cmd in ipairs(provider_list) do
-          by_name[cmd.name] = cmd
+      local function merge_meta(source_list)
+        if type(source_list) ~= "table" then
+          return
+        end
+        for _, cmd in ipairs(source_list) do
+          local prev = by_name[cmd.name]
+          if not prev or (prev.desc == "" and cmd.desc ~= "") or (not prev.hint and cmd.hint) then
+            by_name[cmd.name] = {
+              name = cmd.name,
+              desc = cmd.desc ~= "" and cmd.desc or (prev and prev.desc or ""),
+              hint = cmd.hint or (prev and prev.hint),
+            }
+          end
         end
       end
+      merge_meta(cached_cwd)
+      merge_meta(warm_list)
+
       local scoped = session.uuid and session_commands.get(session.uuid, host)
       local agent_list
       if type(scoped) == "table" and scoped.provider == provider and type(scoped.commands) == "table" then
         agent_list = scoped.commands
-      elseif type(provider_list) == "table" then
-        agent_list = provider_list
+      elseif type(warm_list) == "table" and #warm_list > 0 then
+        agent_list = warm_list
+      elseif type(cached_cwd) == "table" then
+        agent_list = cached_cwd
       end
       if agent_list then
         for _, cmd in ipairs(agent_list) do
@@ -239,10 +458,11 @@ return function()
       if ctx.query:find("/", 1, true) then
         return {}
       end
+      local pending = ensure_discovered(ctx.session, ctx.cwd, refresh)
       local needle = naive.str.lower(ctx.query)
       ---@type Naive.Suggestion[], Naive.Suggestion?
       local items, exact = {}, nil
-      for _, entry in ipairs(M.list(ctx.session)) do
+      for _, entry in ipairs(M.list(ctx.session, ctx.cwd)) do
         local lower = naive.str.lower(entry.name)
         if lower:sub(1, #needle) == needle then
           local local_cmd = entry.kind == "local" and find_local(entry.name) or nil
@@ -268,7 +488,7 @@ return function()
       if exact then
         table.insert(items, 1, exact)
       end
-      return items
+      return items, nil, pending
     end,
   }
 
@@ -282,8 +502,16 @@ return function()
       if not s.busy and s.conversation_provider ~= nil and s.provider ~= s.conversation_provider then
         return
       end
+      local list = normalize(data.commands)
       session_uuids[s.id] = s.uuid
-      session_commands.set(s.uuid, { provider = s.provider, commands = normalize(data.commands) })
+      session_commands.set(s.uuid, { provider = s.provider, commands = list })
+      local ckey = cwd_key(s.provider, session_cwd(s))
+      if ckey and #list > 0 then
+        local existing = cwd_commands.get(ckey)
+        if type(existing) ~= "table" or #existing == 0 or has_descriptions(list) or not has_descriptions(existing) then
+          cwd_commands.set(ckey, list)
+        end
+      end
     end)
     scope:on(naive.sessions.events.deleted, function(event)
       local uuid = session_uuids[event.session_id]
@@ -292,15 +520,6 @@ return function()
         session_commands.set(uuid, nil)
       end
     end)
-    if naive.backends and naive.backends.signal then
-      scope:on(naive.backends.signal, function(event)
-        local data = event.data
-        if type(data) ~= "table" or data.kind ~= "slash_commands" or type(data.commands) ~= "table" then
-          return
-        end
-        provider_commands.set(event.backend, normalize(data.commands))
-      end)
-    end
   end
 
   return M

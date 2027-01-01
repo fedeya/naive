@@ -28,7 +28,6 @@ pub enum Output {
     Timer(TimerRequest),
     Event(AgentEvent),
     Options(Vec<OptionSpec>),
-    Signal(Value),
 }
 
 #[derive(Default)]
@@ -626,7 +625,6 @@ impl InMemory {
         for item in self.protocol.describe()? {
             match item {
                 Output::Options(specs) => published.push(specs),
-                Output::Signal(_) => {}
                 Output::Timer(request) => self.apply_timer(request),
                 _ => {
                     return Err(mlua::Error::runtime(
@@ -740,14 +738,6 @@ impl Protocol {
         let naive = lua.globals().get::<Table>("naive")?;
         naive.set("spawn", lua.create_function(spawn)?)?;
         naive.set("after", lua.create_function(after)?)?;
-        naive.set(
-            "signal",
-            lua.create_function(|lua, data: Table| {
-                let data = lua.from_value(mlua::Value::Table(data))?;
-                push(lua, Output::Signal(data));
-                Ok(())
-            })?,
-        )?;
         let send = lua.create_function(|lua, message: Table| {
             push(
                 lua,

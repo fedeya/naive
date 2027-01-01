@@ -259,7 +259,6 @@ fn replay_interleaved_projects_interrupt_and_followup() {
             match out {
                 Output::Send(req) => assert_eq!(req["method"], "turn/start"),
                 Output::Options(_) => panic!("options belong to describe"),
-                Output::Signal(_) => panic!("unexpected provider signal"),
                 Output::Process(_) => panic!("this backend has one process"),
                 Output::Timer(_) => panic!("unexpected timer"),
                 Output::Event(ev) => {

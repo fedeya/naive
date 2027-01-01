@@ -1133,51 +1133,8 @@ fn read_keeps_image_positions_and_text() {
 }
 
 #[test]
-fn claude_publishes_slash_commands_from_initialize_and_session_init() {
+fn claude_publishes_slash_commands_from_session_init() {
     let mut agent = Agent::new();
-    let started = agent.protocol.describe().unwrap();
-    let Output::Process(Request::Start(id, _)) = &started[0] else {
-        panic!("{started:?}");
-    };
-    let init_reply = json!({
-        "type": "control_response",
-        "response": {
-            "subtype": "success",
-            "request_id": "models",
-            "response": {
-                "models": [],
-                "commands": [
-                    { "name": "compact", "description": "Free up context", "argumentHint": "<focus>" },
-                    { "name": "review", "description": "Review changes", "argumentHint": "" }
-                ]
-            }
-        }
-    });
-    assert!(
-        agent
-            .protocol
-            .process(*id, Event::Message(init_reply))
-            .unwrap()
-            .is_empty()
-    );
-    let output = agent
-        .protocol
-        .process(*id, Event::Exited(Exit::default()))
-        .unwrap();
-    let [Output::Signal(signal), Output::Options(_)] = &output[..] else {
-        panic!("{output:?}");
-    };
-    assert_eq!(
-        signal,
-        &json!({
-            "kind": "slash_commands",
-            "commands": [
-                { "name": "compact", "desc": "Free up context", "hint": "<focus>" },
-                { "name": "review", "desc": "Review changes" }
-            ]
-        })
-    );
-
     let run = agent.submit("hello");
     agent.begin();
     let msg = json!({

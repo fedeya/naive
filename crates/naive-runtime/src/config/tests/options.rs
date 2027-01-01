@@ -449,24 +449,21 @@ fn backend_verbosity_remains_independent_of_the_transcript() {
 
 #[test]
 fn slash_menu_completes_agent_commands_and_passes_them_through_on_submit() {
-    let mut rt = parse("").unwrap().runtime;
+    let mut rt = parse(
+        r#"
+        naive.slash.providers.codex = function(_, done)
+          done {
+            { name = "compact", desc = "Summarize history" },
+          }
+        end
+        "#,
+    )
+    .unwrap()
+    .runtime;
     let mut app = App::default();
     app.default_backend = "codex".into();
     app.open("/a".into());
     let session = app.current().unwrap().id;
-    rt.update(
-        &mut app,
-        Msg::BackendSignal(
-            "codex".into(),
-            serde_json::json!({
-                "kind": "slash_commands",
-                "commands": [
-                    { "name": "compact", "desc": "Summarize history" }
-                ]
-            }),
-        ),
-    );
-    rt.update(&mut app, Msg::Timer);
     rt.compose(&mut app, 100, 24);
     run(&mut rt, &mut app, Command::Insert);
     let set = |text: &str| Command::SetDraft {
@@ -474,6 +471,10 @@ fn slash_menu_completes_agent_commands_and_passes_them_through_on_submit() {
         text: text.into(),
     };
     run(&mut rt, &mut app, set("/comp"));
+    rt.compose(&mut app, 100, 24);
+    for _ in 0..5 {
+        rt.update(&mut app, Msg::Timer);
+    }
     rt.compose(&mut app, 100, 24);
     let panel = app.panel();
     assert_eq!(

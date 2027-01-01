@@ -109,7 +109,6 @@ impl Agents {
         match event {
             Event::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),
             Event::Options(name, options) => Msg::BackendOptions(name, options),
-            Event::Signal(name, data) => Msg::BackendSignal(name, data),
             Event::Agent(mut event) => {
                 if let AgentEvent::Turn { run, .. }
                 | AgentEvent::Background { run, .. }

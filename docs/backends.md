@@ -174,9 +174,7 @@ naive.sessions.events.signal:on(function(event)
 end)
 ```
 
-For provider-wide metadata discovered outside a turn (such as slash commands or account status read during `options`), call `naive.signal(data)` from the worker. The daemon receives `{ backend, data }` on `naive.backends.signal`, and a shared agent host replays the latest signal per `data.kind` on reattach.
-
-To populate the prompt's `/` menu with the underlying agent's slash commands, emit `{ kind = "slash_commands", commands = { { name = "compact", desc = "Summarize history", hint = "<focus>" }, ... } }` via `naive.signal` (provider-wide) or `run:signal` (per session). The bundled Claude Code adapter publishes commands from `initialize` and `system/init`, and the ACP adapter (OpenCode and Antigravity) publishes `available_commands_update`.
+To populate the prompt's `/` menu with the underlying agent's slash commands, emit `run:signal { kind = "slash_commands", commands = { { name = "compact", desc = "Summarize history", hint = "<focus>" }, ... } }`. `naive.slash` caches live reports per `(provider, cwd)` for subsequent sessions, and plugins can register on-demand background discovery functions on `naive.slash.providers[backend]`. The bundled Claude Code adapter publishes `system/init` commands alongside a `naive.slash.providers.claude` initializer, and the ACP adapter (OpenCode and Antigravity) publishes `available_commands_update`.
 
 To report usage to plugins such as [Epic](projects.md#coordinate-an-epic), emit `run:signal { kind = "token_usage", tokens = count }` once before finishing a turn with known usage. Count input (including cache writes) and output across the turn, excluding cache reads. The context window shown by `run:context` measures a separate quantity.
 

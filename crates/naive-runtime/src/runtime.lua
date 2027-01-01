@@ -1517,8 +1517,6 @@ local function route(name, event)
       end)
     elseif name == "backend.options" then
       roles.options_received(event.backend)
-    elseif name == "backend.signal" then
-      roles.signal_received(event.backend, event.data)
     else
       lent.workspace.update(name:sub(9), event)
     end
