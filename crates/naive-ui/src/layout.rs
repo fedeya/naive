@@ -1,5 +1,5 @@
-use taffy::TaffyError;
 use taffy::prelude::*;
+use taffy::{TaffyError, TraversePartialTree};
 
 pub use naive_client::Bounds;
 
@@ -42,6 +42,39 @@ pub struct Node<T> {
     pub view: View<T>,
 }
 
+fn row_budget(
+    tree: &TaffyTree<()>,
+    mut child: NodeId,
+    content_depth: usize,
+    viewport: u16,
+) -> Result<u16, TaffyError> {
+    let mut reserved = 0u16;
+    for level in 0..=content_depth {
+        let Some(parent) = tree.parent(child) else {
+            break;
+        };
+        let layout = tree.layout(parent)?;
+        if tree.style(parent)?.flex_direction == FlexDirection::Column {
+            for sibling in tree.child_ids(parent).filter(|id| *id != child) {
+                let occupied = if tree.style(sibling)?.flex_grow > 0. {
+                    1
+                } else {
+                    tree.layout(sibling)?.size.height as u16
+                };
+                reserved = reserved.saturating_add(occupied);
+            }
+        }
+        if level == content_depth {
+            let available = viewport.min(layout.content_box_height() as u16);
+            return Ok(available.saturating_sub(reserved));
+        }
+        let insets = layout.size.height - layout.content_box_height();
+        reserved = reserved.saturating_add(insets as u16);
+        child = parent;
+    }
+    Ok(0)
+}
+
 impl<T> Node<T> {
     /// Resolve the complete tree before handing any rectangles to a frontend.
     pub fn layout(self, width: u16, height: u16) -> Result<Vec<(T, Bounds)>, TaffyError> {
@@ -63,7 +96,7 @@ impl<T> Node<T> {
             height: Some(Extent::Cells(height)),
             ..self
         }
-        .build(&mut tree, &mut leaves, true)?;
+        .build(&mut tree, &mut leaves, true, 0)?;
         let space = Size {
             width: AvailableSpace::Definite(width.into()),
             height: AvailableSpace::Definite(height.into()),
@@ -71,8 +104,8 @@ impl<T> Node<T> {
         tree.compute_layout(root, space)?;
         for constrained in [false, true] {
             let mut resized = false;
-            for (leaf, id, content) in &mut leaves {
-                if *content != constrained {
+            for (leaf, id, depth) in &mut leaves {
+                if depth.is_some() != constrained {
                     continue;
                 }
                 if constrained && resized {
@@ -86,22 +119,9 @@ impl<T> Node<T> {
                     continue;
                 }
                 let size = tree.layout(*id)?.size;
-                let limit = if constrained {
-                    let mut room = tree.layout(parent)?.content_box_height() as u16;
-                    for sibling in tree.children(parent)? {
-                        if sibling != *id {
-                            let occupied = if tree.style(sibling)?.flex_grow > 0. {
-                                1
-                            } else {
-                                tree.layout(sibling)?.size.height as u16
-                            };
-                            room = room.saturating_sub(occupied);
-                        }
-                    }
-                    Some(room)
-                } else {
-                    None
-                };
+                let limit = depth
+                    .map(|d| row_budget(&tree, *id, d, height))
+                    .transpose()?;
                 if let Some(rows) = measure(leaf, size.width as u16, limit) {
                     let mut style = tree.style(*id)?.clone();
                     style.size.height = length(f32::from(rows));
@@ -142,8 +162,9 @@ impl<T> Node<T> {
     fn build(
         self,
         tree: &mut TaffyTree<()>,
-        leaves: &mut Vec<(T, NodeId, bool)>,
+        leaves: &mut Vec<(T, NodeId, Option<usize>)>,
         horizontal: bool,
+        content_depth: usize,
     ) -> Result<NodeId, TaffyError> {
         let fixed = if horizontal { self.width } else { self.height };
         let dim = |value: Option<Extent>| value.map_or(Dimension::AUTO, Extent::dimension);
@@ -176,23 +197,29 @@ impl<T> Node<T> {
             flex_basis: fixed.map_or(length(0.), Extent::dimension),
             ..Default::default()
         };
+        let content = matches!(self.height, Some(Extent::Content));
+        let child_depth = if content || (self.height.is_none() && content_depth > 0) {
+            content_depth + 1
+        } else {
+            0
+        };
         match self.view {
             View::Leaf(value) => {
                 let id = tree.new_leaf(style)?;
-                leaves.push((value, id, matches!(self.height, Some(Extent::Content))));
+                leaves.push((value, id, content.then_some(content_depth)));
                 Ok(id)
             }
             View::Frame(value, _, child) => {
                 let position = leaves.len();
-                let child = child.build(tree, leaves, false)?;
+                let child = child.build(tree, leaves, false, child_depth)?;
                 let id = tree.new_with_children(style, &[child])?;
-                leaves.insert(position, (value, id, false));
+                leaves.insert(position, (value, id, None));
                 Ok(id)
             }
             View::Row(children) | View::Column(children) => {
                 let nodes = children
                     .into_iter()
-                    .map(|child| child.build(tree, leaves, row))
+                    .map(|child| child.build(tree, leaves, row, child_depth))
                     .collect::<Result<Vec<_>, _>>()?;
                 tree.new_with_children(style, &nodes)
             }
@@ -258,6 +285,98 @@ mod tests {
         );
     }
 
+    fn node(height: Option<Extent>, view: View<&'static str>) -> Node<&'static str> {
+        Node {
+            width: None,
+            height,
+            view,
+        }
+    }
+
+    #[test]
+    fn content_frame_grows_with_its_measured_child() {
+        let content = Some(Extent::Content);
+        let footer = node(content, View::Leaf("footer"));
+        let column = node(
+            None,
+            View::Column(vec![
+                node(None, View::Leaf("body")),
+                node(content, View::Frame("frame", [1; 3], Box::new(footer))),
+            ]),
+        );
+        let areas = column
+            .layout_measured(20, 8, |_, width, room| {
+                room.map(|rows| {
+                    assert_eq!((width, rows), (18, 5));
+                    1
+                })
+            })
+            .unwrap();
+        assert_eq!(areas[0].1.height, 5);
+        assert_eq!(areas[1].1.height, 3);
+        assert_eq!((areas[2].1.y, areas[2].1.height), (6, 1));
+    }
+
+    #[test]
+    fn nested_columns_budget_for_insets_and_siblings_at_each_level() {
+        let content = Some(Extent::Content);
+        for height in [None, content] {
+            for rows in [0, 3, 6, 10] {
+                let inner = node(
+                    height,
+                    View::Column(vec![
+                        node(Some(Extent::Cells(1)), View::Leaf("label")),
+                        node(content, View::Leaf("text")),
+                    ]),
+                );
+                let column = node(
+                    None,
+                    View::Column(vec![
+                        node(Some(Extent::Cells(2)), View::Leaf("header")),
+                        node(None, View::Leaf("body")),
+                        node(content, View::Frame("frame", [1, 1, 2], Box::new(inner))),
+                    ]),
+                );
+                let areas = column
+                    .layout_measured(20, rows, |leaf, _, room| {
+                        if *leaf == "text" {
+                            assert_eq!(room, Some(rows.saturating_sub(7)));
+                        }
+                        room
+                    })
+                    .unwrap();
+                assert_eq!(areas[4].1.height, rows.saturating_sub(7));
+                if rows == 10 {
+                    assert_eq!(areas[1].1.height, 1);
+                    assert_eq!(areas[2].1.height, 7);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn content_frames_stop_at_the_nearest_constrained_column() {
+        let content = Some(Extent::Content);
+        let text = node(content, View::Leaf("text"));
+        let inner = node(content, View::Frame("inner", [1; 3], Box::new(text)));
+        let outer = node(content, View::Frame("outer", [1; 3], Box::new(inner)));
+        let column = node(Some(Extent::Cells(6)), View::Column(vec![outer]));
+        let root = node(
+            None,
+            View::Column(vec![column, node(None, View::Leaf("body"))]),
+        );
+        let areas = root
+            .layout_measured(20, 12, |leaf, _, room| {
+                if *leaf == "text" {
+                    assert_eq!(room, Some(2));
+                }
+                room
+            })
+            .unwrap();
+        assert_eq!(areas[2].1.height, 2);
+        assert_eq!(areas[3].1.height, 6);
+    }
+
     #[test]
     fn fractions_use_the_parent_content_area() {
         let part = Node {
@@ -284,11 +403,6 @@ mod tests {
 
     #[test]
     fn frames_come_before_their_contents_and_reserve_the_border() {
-        let node = |height, view| Node {
-            width: None,
-            height,
-            view,
-        };
         let body = View::Column(vec![
             node(Some(Extent::Cells(1)), View::Leaf("filter")),
             node(None, View::Leaf("results")),
