@@ -18,7 +18,8 @@ t.describe("naive.slash", function()
     t.eq(false, pcall(naive.slash.add, "deploy", function() end))
     t.eq(false, pcall(naive.slash.add, "bad name", function() end))
 
-    t.eq("consume", naive.slash.submit(7, "/deploy prod"))
+    local handled, clear = naive.slash.submit(7, "/deploy prod")
+    t.eq({ true, true }, { handled, clear })
     t.eq({ session = 7, args = "prod", text = "/deploy prod" }, ran)
 
     remove()
@@ -56,9 +57,9 @@ t.describe("naive.slash", function()
     local args = engine:complete { text = "/env st" }
     t.eq({ label = "staging", insert = "/env staging ", source = "slash" }, args.items[1])
 
-    t.eq(true, naive.slash.submit(1, "/env"))
+    t.eq({ true, false }, { naive.slash.submit(1, "/env") })
     t.eq("", kept)
-    t.eq("consume", naive.slash.submit(1, "/env prod"))
+    t.eq({ true, true }, { naive.slash.submit(1, "/env prod") })
     t.eq("prod", kept)
   end)
 
@@ -112,7 +113,7 @@ t.describe("naive.slash", function()
       source = "slash",
     }, refreshed.items[1])
 
-    local list = naive.slash.list(session, "/work/repo")
+    local list = naive.slash.list(session)
     local by_name = {}
     for _, entry in ipairs(list) do
       by_name[entry.name] = entry
@@ -149,7 +150,7 @@ t.describe("naive.slash", function()
     for _ = 1, 10 do
       app:timers()
     end
-    local updated = naive.slash.list(session, "/work/repo")
+    local updated = naive.slash.list(session)
     local after = {}
     for _, entry in ipairs(updated) do
       after[entry.name] = entry
@@ -238,6 +239,32 @@ t.describe("naive.slash", function()
 
     remove_first()
     t.eq({}, engine:complete({ text = "/al", session = session, cwd = "/work/swap" }).items)
+
+    local stale_done
+    local stale_refreshes = 0
+    local stop_slow = naive.slash.provider("custom_agent", function(_, done)
+      stale_done = done
+    end)
+    engine:complete({ text = "/st", session = session, cwd = "/work/swap" }, function()
+      stale_refreshes = stale_refreshes + 1
+    end)
+    for _ = 1, 5 do
+      app:timers()
+    end
+    assert(stale_done)
+    local stop_fast = naive.slash.provider("custom_agent", function(_, done)
+      done { { name = "steady", desc = "Current provider" } }
+    end)
+    stale_done { { name = "stale", desc = "Outdated result" } }
+    t.eq(0, stale_refreshes)
+    t.eq({}, engine:complete({ text = "/stale", session = session, cwd = "/work/swap" }).items)
+    engine:complete { text = "/st", session = session, cwd = "/work/swap" }
+    for _ = 1, 5 do
+      app:timers()
+    end
+    t.eq("/steady", engine:complete({ text = "/st", session = session, cwd = "/work/swap" }).items[1].label)
+    stop_fast()
+    stop_slow()
   end)
 
   t.it("never leaks : commands into / completion or intercepts them on submit", function(app)
@@ -267,9 +294,9 @@ t.describe("naive.slash", function()
     })
     t.eq(false, naive.slash.submit(1, "/ping extra"))
     t.eq(0, calls)
-    t.eq("consume", naive.slash.submit(1, "/ping"))
+    t.eq({ true, true }, { naive.slash.submit(1, "/ping") })
     t.eq(1, calls)
-    t.eq("consume", naive.slash.submit(1, "/ping   "))
+    t.eq({ true, true }, { naive.slash.submit(1, "/ping   ") })
     t.eq(2, calls)
   end)
 end)

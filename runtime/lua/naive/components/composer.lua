@@ -55,8 +55,8 @@ return function(ctx)
   local margin = ctx.height >= 9 and #session.requests == 0 and 1 or 0
   local key = "composer-" .. id
   local function submit(text)
-    local handled = naive.slash.submit(id, text)
-    if handled then return handled == "consume" and "consume" or nil end
+    local handled, clear = naive.slash.submit(id, text)
+    if handled then return clear and "consume" or nil end
     if session.queued and text:find("%S") then
       naive.notify("Message already queued · draft preserved")
       return

@@ -126,54 +126,8 @@ return function()
     return (host or "") .. "\0" .. provider .. "\0" .. cwd
   end
 
-  ---@param ctx Naive.SlashDiscoveryContext
-  ---@param done fun(commands?: table[])
-  local function discover_claude(ctx, done)
-    local init = naive.json.encode {
-      type = "control_request",
-      request_id = "init",
-      request = { subtype = "initialize" },
-    } .. "\n"
-    naive.host.system({
-      "claude",
-      "-p",
-      "--input-format",
-      "stream-json",
-      "--output-format",
-      "stream-json",
-      "--verbose",
-      "--no-session-persistence",
-      "--strict-mcp-config",
-      "--setting-sources",
-      "user,project,local",
-      "--settings",
-      '{"disableAllHooks":true}',
-    }, {
-      cwd = ctx.cwd,
-      host = ctx.host,
-      stdin = init,
-      timeout = 10000,
-    }, function(result)
-      if result.error or type(result.stdout) ~= "string" or result.stdout == "" then
-        return done(nil)
-      end
-      for line in result.stdout:gmatch("[^\r\n]+") do
-        local ok, msg = pcall(naive.json.decode, line)
-        if ok and type(msg) == "table" and msg.type == "control_response" and type(msg.response) == "table" then
-          local payload = msg.response.response
-          if type(payload) == "table" and type(payload.commands) == "table" then
-            return done(payload.commands)
-          end
-        end
-      end
-      done(nil)
-    end)
-  end
-
   ---@type table<string, Naive.SlashProvider>
-  local providers = {
-    claude = discover_claude,
-  }
+  local providers = {}
 
   ---@type table<string, {id: integer, key: string, ctx: Naive.SlashDiscoveryContext, commands?: table[], started: boolean, pending: boolean, waiting: fun()[], expire: fun()}>
   local discovered = {}
@@ -207,6 +161,9 @@ return function()
   end
 
   local function finish_discovery(entry, raw)
+    if discovered[entry.key] ~= entry then
+      return
+    end
     entry.pending = false
     if raw ~= nil then
       entry.commands = normalize(raw)
@@ -226,7 +183,7 @@ return function()
       and naive.ui
       and naive.ui.loader
       and naive.ui.loader(function(_, entry)
-        if entry.started then
+        if entry.started or discovered[entry.key] ~= entry then
           return
         end
         entry.started = true
@@ -292,12 +249,6 @@ return function()
     return entry.pending
   end
 
-  ---Warm the background slash-command cache for a session outside rendering.
-  ---@param session Naive.Session
-  function M.warm(session)
-    ensure_discovered(session)
-  end
-
   ---@param name string
   local function find_local(name)
     for _, entry in ipairs(entries) do
@@ -360,11 +311,10 @@ return function()
     return false
   end
 
-  ---List local slash commands and any commands known for the session's agent.
   ---@param session? Naive.Session
   ---@param fallback_cwd? string
   ---@return Naive.SlashEntry[]
-  function M.list(session, fallback_cwd)
+  local function list_for(session, fallback_cwd)
     ---@type Naive.SlashEntry[], table<string, true>
     local items, seen = {}, {}
     for _, entry in ipairs(entries) do
@@ -434,12 +384,20 @@ return function()
     return items
   end
 
+  ---List local slash commands and any commands known for the session's agent.
+  ---@param session? Naive.Session
+  ---@return Naive.SlashEntry[]
+  function M.list(session)
+    return list_for(session)
+  end
+
   ---Handle a submitted prompt if it invokes a local slash command.
-  ---Returns `"consume"` when the composer should clear the draft, `true` when
-  ---handled while keeping/managing the draft, or `false` to send to the agent.
+  ---Returns `true, true` to clear the draft, `true, false` when the handler
+  ---manages or keeps the draft, or `false` to send the prompt to the agent.
   ---@param session_id Naive.SessionId
   ---@param text string
-  ---@return "consume"|boolean
+  ---@return boolean handled
+  ---@return boolean? clear
   function M.submit(session_id, text)
     if type(text) ~= "string" or text:sub(1, 1) ~= "/" then
       return false
@@ -457,10 +415,7 @@ return function()
       return false
     end
     local handled = entry.run { session = session_id, args = args, text = text }
-    if handled == false then
-      return true
-    end
-    return "consume"
+    return true, handled ~= false
   end
 
   ---@type Naive.CompletionSource
@@ -488,7 +443,7 @@ return function()
       local needle = naive.str.lower(ctx.query)
       ---@type Naive.Suggestion[], Naive.Suggestion?
       local items, exact = {}, nil
-      for _, entry in ipairs(M.list(ctx.session, ctx.cwd)) do
+      for _, entry in ipairs(list_for(ctx.session, ctx.cwd)) do
         local lower = naive.str.lower(entry.name)
         if lower:sub(1, #needle) == needle then
           local local_cmd = entry.kind == "local" and find_local(entry.name) or nil

@@ -129,10 +129,9 @@ function M.filter(items, query, opts)
 end
 
 ---@param text string
----@param options? Naive.SessionOption[]
 ---@param ctx? Naive.CommandContext
 ---@return Naive.Completion[], string? empty
-function M.complete(text, options, ctx)
+function M.complete(text, ctx)
   ---@type Naive.Completion[]
   local items = {}
   local name, tail = text:match("^(%S+)%s+(.*)$")
@@ -143,7 +142,7 @@ function M.complete(text, options, ctx)
       return command.complete(tail, {
         cache = cache[name],
         refresh = ctx and ctx.refresh or function() end,
-        options = options or (ctx and ctx.options),
+        options = ctx and ctx.options,
         draft = ctx and ctx.draft,
       })
     end
@@ -166,7 +165,7 @@ end
 function M.open()
   local cache = {}
   naive.ui.command_line(function(text, refresh)
-    return M.complete(text, nil, { cache = cache, refresh = refresh })
+    return M.complete(text, { cache = cache, refresh = refresh })
   end)
 end
 

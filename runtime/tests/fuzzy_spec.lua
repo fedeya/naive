@@ -91,21 +91,21 @@ t.describe("naive.fuzzy", function()
       },
     }
 
-    local cmds = naive.commands.complete("stloc", options)
+    local cmds = naive.commands.complete("stloc", { options = options })
     t.eq("setlocal", cmds[1].label)
     assert(cmds[1].positions and #cmds[1].positions == 5)
 
-    local exact = naive.commands.complete("set", options)
+    local exact = naive.commands.complete("set", { options = options })
     t.eq("set", exact[1].label)
 
-    local keys = naive.commands.complete("set rsn", options)
+    local keys = naive.commands.complete("set rsn", { options = options })
     t.eq("reasoning", keys[1].label)
 
-    local values = naive.commands.complete("set model=opus", options)
+    local values = naive.commands.complete("set model=opus", { options = options })
     t.eq("claude-opus-4-6", values[1].label)
     t.eq({ 8, 9, 10, 11 }, values[1].positions)
 
-    local verb = naive.commands.complete("set verbosity=cmp", options)
+    local verb = naive.commands.complete("set verbosity=cmp", { options = options })
     t.eq("compact", verb[1].label)
 
     local static =
