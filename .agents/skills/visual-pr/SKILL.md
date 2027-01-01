@@ -15,7 +15,7 @@ Use it for every pull request you create or update, without waiting to be asked 
 1. Read [the description template](references/pr_description_template.md) and [the visual conventions](references/show-me.md) in full.
 2. Identify the exact change. For an existing PR, run `gh pr view --json number,url,title,state,baseRefName,headRefName,headRefOid`. Resolve the actual base and head to SHAs and read `git diff --stat BASE_SHA...HEAD_SHA` and `git diff BASE_SHA...HEAD_SHA`, along with the surrounding code. Confirm that the inspected head is the published one and leave uncommitted changes out. For a stacked PR, describe only the delta from its base and name the dependency.
 3. Write one sentence for the reason, one to three reviewer notes or `None.`, and the smallest outline that explains the change. Keep names, order and ownership as they are in the source. Avoid a file-by-file changelog and diagrams that add nothing.
-4. Show the plugin boundary when the change crosses it. Sketch the public Lua call and say which decisions stay in Lua and which mechanics are in Rust. For new Rust surface, name the missing capability and its consumers in the reviewer notes. Put breaking changes there too.
+4. Show the plugin boundary when the change crosses it. Sketch the public Lua call and explain who owns the behavior. For a new primitive, show the concrete problem it solves for a caller. Put breaking changes in the reviewer notes.
 5. Put check results and unverified behavior in the collapsed Verification block. Report only commands that ran, such as `cargo test --locked --workspace`. Say which behavior was simulated in the preview.
 
 ## Publish and read back

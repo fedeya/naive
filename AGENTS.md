@@ -1,14 +1,13 @@
 # Naive
 
-## Build features as Lua plugins
+## Architecture
 
-Start by sketching how a third-party plugin would use the public Lua API. Bundled features in `runtime/lua/naive/` should be replaceable by a user plugin with the same access. See [where a feature belongs](idea.md#where-a-feature-belongs), [design references](idea.md#design-references) and [resources and views](docs/resources.md#lua-composition-and-actions).
+Naive is a programmable workspace. Its public Lua API is part of the product. A third-party plugin should be able to replace a bundled feature with the same access. See [where a feature belongs](idea.md#where-a-feature-belongs), [design references](idea.md#design-references) and [resources and views](docs/resources.md#lua-composition-and-actions).
 
-- Keep product decisions and feature state in Lua. This includes what to show, grouping, order, labels, styling, shortcuts, navigation history, and what happens when a user opens or closes something.
-- Keep shared mechanics in Rust. Examples include resource identity and lifetime, process I/O, storage, input routing, focus, split trees, layout measurement, and drawing generic widgets.
-- Before adding a core primitive for a feature, identify what Lua cannot do and name two distinct features that need it. Expose the smallest general capability to plugins, document it, and implement the feature in Lua. When nearby Rust code already embeds feature policy, check whether the change belongs in Lua before extending it.
-- For example, Lua can decide which window groups appear as tabs, remember the previous tab, and format each label. Rust can keep the groups alive and map clicks on styled text to Lua actions. A Lua wrapper around a hardcoded Rust tab bar still leaves the feature in Rust.
-- Prefer composition over feature-specific flags. Extend existing primitives when several plugins need the same capability. Keep shared engines and invariants consistent across callers.
+- Choose the simplest design for the requested behavior. Consider the total complexity across Rust, Lua and the code each caller must write.
+- Keep product decisions such as grouping, styling, shortcuts and navigation customizable through Lua. Use Rust where it simplifies ownership, enforces invariants or improves performance. Avoid making plugins reconstruct information the host already owns.
+- Sketch the public Lua call from the plugin author's perspective. Check how callers discover the API, combine operations and release resources. Verify existing calls against source or tests and label proposed APIs clearly.
+- Prefer composition and extend an existing primitive when the behavior fits its contract. One real use case can justify a new primitive. Keep it small, document it and avoid inventing future consumers to justify a more general API.
 - During pre-release, simplify obsolete APIs and migrate bundled callers, docs and tests together. Preserve user data and call out breaking changes.
 
 ## Review and delivery
@@ -18,9 +17,9 @@ Read the linked skills when they apply, even if your client does not discover th
 - **Implementation.** Use [naive-ship](.agents/skills/naive-ship/SKILL.md) to check upstream changes at the start and before publishing. An explicit implementation request includes verification, commit, push and opening or updating a PR unless the user limits delivery. Questions, exploration and review alone do not authorize publication. Merge only on explicit request.
 - **Visible changes.** Use [naive-preview](.agents/skills/naive-preview/SKILL.md) to exercise real input with synthetic data. Include rendered screenshots in the first implementation report and identify simulated behavior.
 - **UI design.** Use [naive-ui](.agents/skills/naive-ui/SKILL.md) to choose the surface, container and picker preset before adding or changing anything visible.
-- **Before delivery.** Use [naive-review](.agents/skills/naive-review/SKILL.md) to review the diff and fix in-scope problems. Test feature behavior in `runtime/tests/` and shared mechanics in Rust. When a change needs Rust, explain the missing capability and how a plugin can use it.
+- **Before delivery.** Use [naive-review](.agents/skills/naive-review/SKILL.md) to review the diff and fix in-scope problems. Test feature behavior in `runtime/tests/` and shared mechanics in Rust.
 - **Pull requests.** Use [visual-pr](.agents/skills/visual-pr/SKILL.md) to write the description whenever you create or update a PR.
-- **Design questions.** Evaluate the underlying API separately from implementation correctness. Compare concrete alternatives and explain which evidence supports keeping or revising the design.
+- **Design questions.** Treat a question as a request for analysis unless the user asks for a change. Evaluate API quality separately from correctness. Compare concrete alternatives, defend sound decisions and revise your judgment when the evidence warrants it.
 
 ## Implementation integrity
 

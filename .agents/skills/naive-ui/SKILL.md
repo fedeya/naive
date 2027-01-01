@@ -5,7 +5,7 @@ description: Design or change visible Naive UI so it matches the bundled dialogs
 
 # Keep Naive visually consistent
 
-Aim for the calm, modern feel of `:plugins`, `:` and `<leader>s`: generous breathing room, clear hierarchy, quiet structure and zero redundant chrome. Look at the closest bundled example first and reuse its container. The API is in [the UI guide](../../../docs/ui.md). Bundled code uses the same public Lua calls as plugins, so a missing option belongs in the shared helper.
+Aim for the calm, modern feel of `:plugins`, `:` and `<leader>s`: generous breathing room, clear hierarchy, quiet structure and zero redundant chrome. Look at the closest bundled example first and reuse its container. The API is in [the UI guide](../../../docs/ui.md). Prefer composing public widgets. Extend a shared helper when the behavior fits its contract.
 
 ## Quality bar
 
