@@ -507,6 +507,7 @@ mod tests {
     fn input_handles_zero_and_tiny_heights_without_panicking() {
         let mut app = App::default();
         app.open("/tiny".into());
+        crate::editor::mount_draft(&mut app);
         app.dispatch(Command::Insert);
         app.dispatch(Command::SetDraft {
             session: app.current().unwrap().id,
@@ -522,7 +523,7 @@ mod tests {
             frame: None,
             id,
             bounds: naive_ui::Bounds::default(),
-            content: PaneContent::Input(view.clone()),
+            content: PaneContent::Input(view),
         };
         for area in [
             Rect::new(0, 0, 12, 0),
@@ -555,6 +556,9 @@ mod tests {
                 "unexpected footer hit for {area:?}"
             );
             let buf = terminal.backend().buffer();
+            if !area.is_empty() {
+                assert_eq!(buf[(0, 0)].symbol(), "/", "missing draft in {area:?}");
+            }
             for y in area.bottom()..8 {
                 for x in 0..12 {
                     assert_eq!(
