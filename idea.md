@@ -59,7 +59,7 @@ When a design choice affects how people use or extend Naive, compare the relevan
 
 ### Core
 
-Keep the core small and stable. A primitive belongs here when several features need it and plugins cannot build it on their own.
+Keep the core small and stable. It owns the facts and guarantees that plugins rely on. For example, the host tracks which views of a resource are visible. A plugin can use that information to stop polling when the last view disappears.
 
 - Projects, sessions, and resources with distinct identities. Each event identifies its resource even when the project is hidden.
 - A conversation model that represents turns and items as a normalized event stream. Items include messages, tool calls, diffs, approval requests, and artifacts.
@@ -99,8 +99,8 @@ These ship with Naive. You can replace each one independently.
 
 Ask these three questions in order.
 
-1. **Can you build it from existing primitives?** Make it a plugin.
-2. **Is a primitive missing?** Add the primitive to the core if at least two distinct features would need it. Keep the feature in a plugin.
+1. **What should a plugin be able to change?** Sketch how it would implement that behavior with the public Lua API.
+2. **Who owns the information or enforces the rule?** Use existing primitives when they fit. If a plugin would have to guess host state or duplicate checks the host already makes, consider extending the core. A single real use case can justify a focused primitive.
 3. **Would Naive have to operate a remote service?** That falls outside the project's scope. A plugin or client can use infrastructure the user already has.
 
 Here is how those rules apply to the features we've discussed.
