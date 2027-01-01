@@ -1,40 +1,13 @@
+local common = require("naive.backends.options")
 local M = {}
 
 ---@param agent table
 ---@return Naive.OptionSpec
 function M.permission_spec(agent)
-  if agent.permissions then
-    local choices = {}
-    for _, entry in ipairs(agent.permissions) do
-      choices[#choices + 1] = { id = entry.id, label = entry.label, detail = entry.detail }
-    end
-    return { id = "permissions", name = "Permissions", default = "default", strict = true, choices = choices }
-  end
-  return {
-    id = "permissions",
-    name = "Permissions",
-    default = "default",
-    strict = true,
-    choices = {
-      { id = "default", label = "Agent rules", detail = "Show approval requests from " .. agent.name },
-      { id = "full", label = "Full access", detail = agent.full_detail },
-    },
-  }
-end
-
----@param choices Naive.OptionChoice[]
----@param id unknown
----@return boolean
-function M.has_choice(choices, id)
-  if type(id) ~= "string" then
-    return false
-  end
-  for _, choice in ipairs(choices) do
-    if choice.id == id then
-      return true
-    end
-  end
-  return false
+  return common.permissions(agent.permissions or {
+    { id = "default", detail = "Show approval requests from " .. agent.name },
+    { id = "full", detail = agent.full_detail },
+  }, "default", true)
 end
 
 ---@param option table
@@ -82,7 +55,7 @@ function M.merge_discovered(catalog, discovered, keys, agent)
     elseif id and option.type == "select" then
       local choices = M.choices(option, true)
       if #choices > 0 then
-        catalog[id] = { id = id, name = option.name, default = "current", choices = choices }
+        catalog[id] = common.spec(id, choices, "current", option.name)
       end
     end
   end
@@ -93,10 +66,10 @@ local function spec(id, option, previous)
   local choices = M.choices(option, false)
   if #choices == 0 then return previous end
   local default = previous and previous.default
-  if not M.has_choice(choices, default) then
-    default = M.has_choice(choices, option.currentValue) and option.currentValue or choices[1].id
+  if not common.has_choice(choices, default) then
+    default = common.has_choice(choices, option.currentValue) and option.currentValue or choices[1].id
   end
-  return { id = id, name = option.name, default = default, choices = choices }
+  return common.spec(id, choices, default, option.name)
 end
 
 local function merge_models(catalog, incoming, per_model, settings)
@@ -160,7 +133,7 @@ function M.merge_config(catalog, config, keys, agent, settings)
       local option = incoming[id]
       if option then
         local choices = M.choices(option, true)
-        catalog[id] = #choices > 0 and { id = id, name = option.name, default = "current", choices = choices } or nil
+        catalog[id] = #choices > 0 and common.spec(id, choices, "current", option.name) or nil
       else
         catalog[id] = nil
       end

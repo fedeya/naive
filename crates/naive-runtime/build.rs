@@ -21,10 +21,11 @@ fn modules(dir: &Path, prefix: &str, sources: &mut String) {
             format!("{prefix}.{stem}")
         };
         if file.is_dir() {
-            if name != "naive.backends" {
+            if prefix != "naive.backends" {
                 modules(&file, &name, sources);
             }
         } else if file.extension().is_some_and(|ext| ext == "lua")
+            && (prefix != "naive.backends" || matches!(stem, "options" | "locate"))
             && !matches!(name.as_str(), "naive.rpc" | "naive.defaults.backends")
         {
             let path = file.to_str().unwrap();

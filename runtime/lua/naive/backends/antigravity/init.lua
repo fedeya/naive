@@ -92,31 +92,26 @@ local permissions = {
   {
     id = "default",
     mode = "default",
-    label = "Agent rules",
     detail = "Follow your Antigravity permission rules",
   },
   {
     id = "workspace",
     mode = "accept-edits",
-    label = "Edit project",
     detail = "Edits files, asks for other commands",
   },
   {
     id = "plan",
     mode = "plan",
-    label = "Plan",
     detail = "Plan carefully before making changes",
   },
   {
     id = "auto",
     mode = "auto",
-    label = "Auto",
     detail = "Approves safe edits and commands",
   },
   {
     id = "full",
     full = true,
-    label = "Full access",
     detail = "Skip tool permission prompts",
   },
 }

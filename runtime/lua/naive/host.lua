@@ -7,17 +7,6 @@ local M = { remote = lent.remote_host == true }
 
 local options = { cwd = true, env = true, stdin = true, timeout = true, binary = true }
 
-local function pack(bytes)
-  return (bytes:gsub("[\128-\255]", function(byte)
-    return utf8.char(byte:byte())
-  end))
-end
-local function unpack(text)
-  return (text:gsub("[\194-\195][\128-\191]", function(char)
-    return string.char(utf8.codepoint(char))
-  end))
-end
-
 if naive.role ~= "client" then
   ---Run a program where the sessions run. Without a callback, wait for its exit.
   ---@param command string[]
@@ -53,19 +42,10 @@ end
 if naive.role == "daemon" then
   local scope = naive.scope("host.bridge", { clear = true, role = "daemon" })
   scope:defer(bridge.handle("naive.host.system", function(args)
-    local opts = args.opts or {}
-    local result = naive.system(args.command, opts)
-    if opts.binary then
-      result.stdout, result.stderr = pack(result.stdout or ""), pack(result.stderr or "")
-    end
-    return result
+    return naive.system(args.command, args.opts or {})
   end))
   scope:defer(bridge.handle("naive.host.read", function(path)
-    local data, reason = naive.fs.read(path)
-    if not data then
-      return nil, reason
-    end
-    return pack(data)
+    return naive.fs.read(path)
   end))
   local indexes = {}
   scope:defer(function()
@@ -95,9 +75,6 @@ elseif naive.role == "client" then
       if not result then
         return { error = reason, stdout = "", stderr = "" }
       end
-      if opts.binary then
-        result.stdout, result.stderr = unpack(result.stdout), unpack(result.stderr)
-      end
       return result
     end
     local request = { command = command, opts = forwarded }
@@ -110,11 +87,7 @@ elseif naive.role == "client" then
   end
 
   function M.read(path, opts)
-    local data, reason = bridge.call("naive.host.read", path, nil, opts)
-    if not data then
-      return nil, reason
-    end
-    return unpack(data)
+    return bridge.call("naive.host.read", path, nil, opts)
   end
 
   function M.index(path, opts)

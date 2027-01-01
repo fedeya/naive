@@ -434,7 +434,7 @@ async fn hello(listener: &UnixListener) -> io::Result<(UnixStream, Request)> {
 }
 
 struct Encoded {
-    json: Vec<u8>,
+    frame: io::Result<Vec<u8>>,
     images: Vec<String>,
     check_cache: bool,
 }
@@ -444,17 +444,17 @@ fn encode(reply: &Reply) -> Encoded {
     match reply {
         Reply::Turn(_, turn) => {
             for data in turn.data() {
-                crate::workspace::services::collect_graphics(data, &mut images);
+                crate::transport::collect_graphics(data, &mut images);
             }
         }
         Reply::Agent(_, event) => {
-            crate::workspace::services::collect_agent_event_graphics(event, &mut images)
+            crate::transport::collect_agent_event_graphics(event, &mut images)
         }
         _ => {}
     }
     Encoded {
         check_cache: matches!(reply, Reply::Agent(..)) && !images.is_empty(),
-        json: serde_json::to_vec(reply).expect("replies only have string keys"),
+        frame: wire::encode(reply),
         images,
     }
 }
@@ -477,7 +477,7 @@ impl CacheChecks {
         self.pending = true;
         if let Ok(Some(keys)) = timeout(Duration::from_millis(250), self.answers.recv()).await {
             self.pending = false;
-            images.retain(|key| !keys.contains(key));
+            crate::transport::remove_cached(images, &keys);
         }
         Ok(())
     }
@@ -488,19 +488,19 @@ async fn send_reply(
     mut reply: Encoded,
     checks: &mut CacheChecks,
 ) -> io::Result<()> {
+    let frame = reply.frame?;
     if reply.check_cache {
         checks.check(out, &mut reply.images).await?;
     }
-    for key in reply.images {
-        if let Some(image) = naive_media::export_image(&key) {
-            wire::send(out, &Reply::Image(Box::new(image.header))).await?;
-            out.write_all(image.png.as_bytes()).await?;
-            if let Some(source) = image.source {
-                out.write_all(&source).await?;
-            }
+    for image in crate::transport::images(reply.images) {
+        wire::send(out, &Reply::Image(Box::new(image.header))).await?;
+        out.write_all(image.png.as_bytes()).await?;
+        if let Some(source) = image.source {
+            out.write_all(&source).await?;
         }
     }
-    wire::send_encoded(out, &reply.json).await
+    out.write_all(&frame).await?;
+    out.flush().await
 }
 
 async fn write(

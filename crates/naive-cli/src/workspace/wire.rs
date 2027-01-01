@@ -1,25 +1,10 @@
 use super::*;
+pub use crate::transport::{payload, read};
 use naive_client::Change;
 use naive_protocol::{TerminalSnapshot, frame};
-use serde::de::DeserializeOwned;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
-pub async fn read<T: DeserializeOwned>(input: &mut (impl AsyncRead + Unpin)) -> io::Result<T> {
-    let len = input.read_u32().await?;
-    let bytes = payload(input, len).await?;
-    frame::decode_body(&bytes)
-}
-
-pub async fn payload(input: &mut (impl AsyncRead + Unpin), len: u32) -> io::Result<Vec<u8>> {
-    let len = frame::checked_len(len)?;
-    let mut data = Vec::with_capacity(len.min(64 * 1024));
-    input.take(len as u64).read_to_end(&mut data).await?;
-    if data.len() != len {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(data)
-}
 pub fn encode(value: &impl serde::Serialize, data: &[u8]) -> io::Result<Vec<u8>> {
     let mut buf = frame::encode(value)?;
     buf.extend(data);

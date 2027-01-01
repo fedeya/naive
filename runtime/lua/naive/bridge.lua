@@ -12,6 +12,7 @@ local M = {}
 ---@field method? string Of a request.
 ---@field id? integer|string Joins a reply to its request.
 ---@field payload? unknown
+---@field bytes? table[] Binary strings in a reply.
 ---@field error? string Why a request failed.
 ---@field unhandled? boolean No handler was registered on this peer.
 
@@ -44,13 +45,20 @@ local array = getmetatable(naive.json.decode("[]"))
 ---Copy plain data and refuse what could not reach another process.
 ---@param value unknown
 ---@param parents table<table, true>
-local function copy(value, parents)
+---@param bytes? table[]
+---@param path? (string|integer)[]
+local function copy(value, parents, bytes, path)
   local kind = type(value)
   if kind == "nil" or kind == "boolean" or value == naive.json.null then
     return value
   end
   if kind == "string" then
-    assert(utf8.len(value), "bridge payloads take UTF-8 text")
+    if not bytes then
+      assert(utf8.len(value), "bridge payloads take UTF-8 text")
+    elseif not combined and (value:find("\0", 1, true) or not utf8.len(value)) then
+      bytes[#bytes + 1] = { path = { table.unpack(path) }, data = value }
+      return naive.json.null
+    end
     return value
   end
   if kind == "number" then
@@ -72,7 +80,9 @@ local function copy(value, parents)
       type(key) == "string" and utf8.len(key) or math.type(key) == "integer",
       "bridge payloads take text keys or a list"
     )
-    result[key] = copy(item, parents)
+    if path then path[#path + 1] = key end
+    result[key] = copy(item, parents, bytes, path)
+    if path then path[#path] = nil end
   end
   assert(items == 0 or fields == 0 and items == #value, "bridge payloads take text keys or a list")
   parents[value] = nil
@@ -130,19 +140,21 @@ end
 ---@return unknown result
 ---@return string? reason
 ---@return boolean? unhandled
+---@return table[]? bytes
 local function run(method, payload, peer)
   local handler = handlers[scope(method, peer)] or client and handlers[scope(method, true)]
   if not handler then
     return nil, "Nothing answers " .. method, true
   end
   local ok, result, reason = pcall(handler, payload, peer)
+  local bytes = {}
   if ok then
-    ok, result = pcall(plain, result)
+    ok, result = pcall(copy, result, {}, bytes, {})
   end
   if not ok then
     return nil, tostring(result)
   end
-  return result, result == nil and reason and tostring(reason) or nil
+  return result, result == nil and reason and tostring(reason) or nil, nil, #bytes > 0 and bytes or nil
 end
 
 ---Tell the other side that something happened. A daemon tells every client, and
@@ -186,7 +198,8 @@ function M.on(topic, fn, opts)
 end
 
 ---Answer the calls of the other side. The function can wait. Return a value, or
----nil and a reason. An error also reaches the caller as a reason.
+---nil and a reason. Result strings can contain arbitrary bytes, including inside tables.
+---An error also reaches the caller as a reason.
 ---@param method string
 ---@param fn fun(payload: any, peer?: string): unknown, string?
 ---@param opts? {host?: string|true} On a client, a mounted host, or true for the primary and every mounted one.
@@ -511,9 +524,9 @@ local function attach(to)
       if message.type == "event" then
         deliver(message.topic, message.payload, peer)
       elseif message.type == "request" then
-        local result, reason, unhandled = run(message.method, message.payload, peer)
+        local result, reason, unhandled, bytes = run(message.method, message.payload, peer)
         if live() then
-          post({ type = "reply", id = message.id, payload = result, error = reason, unhandled = unhandled }, peer)
+          post({ type = "reply", id = message.id, payload = result, bytes = bytes, error = reason, unhandled = unhandled }, peer)
         end
       else
         local call = waiting[message.id]

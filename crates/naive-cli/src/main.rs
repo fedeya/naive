@@ -12,6 +12,7 @@ mod projects;
 mod remote;
 mod storage;
 mod terminal;
+mod transport;
 mod workspace;
 
 use std::{

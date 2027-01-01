@@ -61,6 +61,25 @@ t.it("refuses payloads that could not reach another process", function()
   end
 end)
 
+t.it("copies binary replies while keeping call arguments and keys textual", function()
+  local bytes = "\0\255é\128"
+  local source = { list = { bytes, naive.json.null }, nested = { data = bytes } }
+  local stop = bridge.handle("demo.binary", function(single)
+    return single and bytes or source
+  end)
+  assert(bridge.call("demo.binary", true) == bytes)
+  local result = bridge.call("demo.binary")
+  assert(result.list[1] == bytes and result.list[2] == naive.json.null and result.nested.data == bytes)
+  result.list[1] = "changed"
+  assert(source.list[1] == bytes)
+  assert(not pcall(bridge.call, "demo.binary", bytes))
+  stop()
+  local remove = bridge.handle("demo.key", function() return { [bytes] = "invalid" } end)
+  local value, reason = bridge.call("demo.key")
+  assert(value == nil and reason:find("text keys"))
+  remove()
+end)
+
 t.it("answers calls with a value or a reason", function()
   local stop = bridge.handle("demo.half", function(n)
     if n % 2 == 1 then

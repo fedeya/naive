@@ -74,11 +74,6 @@
 ---@field cancelled? boolean
 ---@field cancel_retry? fun()
 
----@class Naive.CodexRequest
----@field id Naive.RpcId
----@field method string
----@field params Naive.CodexEvent
-
 ---@class Naive.CodexTurnState: Naive.CodexOpening
 ---@field turn? string
 ---@field last_total? integer
@@ -86,16 +81,13 @@
 ---@field activity? string
 ---@field cwd string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
----@field requests table<string, Naive.CodexRequest>
+---@field requests table<string, Naive.PendingRequest>
 ---@field agents? table
 ---@field thoughts table<string, Naive.Thought>
 ---@field edits table<string, string> Titles of patches by item ID.
 
+local turns = require("naive.backends.turn")
 local worker = naive --[[@as Naive.Worker]]
-local activity = require("naive.backends.activity")
-local compaction = require("naive.backends.compaction")
-local suggestions = require("naive.backends.suggestions")
-local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
 local image = require("naive.backends.codex.image")
@@ -148,20 +140,21 @@ local function actions(method, params)
   return { approve, { id = "approve_session", label = "Approve for this session" }, decline }
 end
 
----@param request {method: string, params: Naive.CodexEvent}
+---@param method string
+---@param params Naive.CodexEvent
 ---@param action string
 ---@return table?
-local function decision(request, action)
+local function decision(method, params, action)
   local approved = action == "approve" or action == "approve_session"
   if not approved and action ~= "decline" then return nil end
-  if request.method == "mcpServer/elicitation/request" then
+  if method == "mcpServer/elicitation/request" then
     return {
       action = approved and "accept" or "decline",
       content = approved and {} or worker.json.null, _meta = worker.json.null,
     }
-  elseif request.method == "item/permissions/requestApproval" then
+  elseif method == "item/permissions/requestApproval" then
     return {
-      permissions = approved and request.params.permissions or {},
+      permissions = approved and params.permissions or {},
       scope = action == "approve_session" and "session" or "turn",
     }
   end
@@ -276,14 +269,7 @@ local function connect(rpc, flags)
     end
     local run = a.run
     if method == "serverRequest/resolved" then
-      for key, request in pairs(a.requests) do
-        if request.id == p.requestId then
-          a.requests[key] = nil
-          run:resolved(key)
-          break
-        end
-      end
-      return
+      return turns.resolved(a, p.requestId)
     end
     local turn = type(p.turn) == "table" and p.turn or {}
     local incoming = type(p.turnId) == "string" and p.turnId or turn.id
@@ -302,21 +288,18 @@ local function connect(rpc, flags)
       local key = worker.json.encode(id)
       if a.requests[key] then return end
       if method == "item/tool/requestUserInput" then
-        local spec = survey.build(p.questions, "id", key)
-        if not spec then
-          unsupported()
-          return run:notice("Unsupported Codex question format")
-        end
-        a.requests[key] = { id = id, method = method, params = p }
-        return run:request(spec)
+        if turns.questions(a, id, key, p.questions, "id", function(answers)
+          return function() rpc:reply(id, { answers = answers or {} }) end
+        end) then return end
+        unsupported()
+        return run:notice("Unsupported Codex question format")
       end
       local label = description(method, p, type(p.itemId) == "string" and a.edits[p.itemId] or nil)
       if not label then
         unsupported()
         return run:notice("Unsupported request · " .. method)
       end
-      a.requests[key] = { id = id, method = method, params = p }
-      run:request({
+      turns.add(a, id, function(action) return decision(method, p, action) end, {
         id = key,
         kind = "approval",
         title = "Approval",
@@ -325,7 +308,7 @@ local function connect(rpc, flags)
         data = type(p.itemId) == "string" and { item = p.itemId } or nil,
       })
     elseif method == "item/reasoning/summaryTextDelta" then
-      activity(a, nil)
+      turns.activity(a, nil)
       local key = p.itemId
       if type(key) == "string" and key:find("%S") and type(p.delta) == "string" then
         a.thoughts[key] = a.thoughts[key] or thinking.start(run, key)
@@ -333,22 +316,22 @@ local function connect(rpc, flags)
       end
     elseif method == "item/reasoning/textDelta" or method == "item/reasoning/summaryPartAdded"
         or method == "item/plan/delta" or method == "thread/compacted" then
-      activity(a, nil)
+      turns.activity(a, nil)
     elseif method == "item/agentMessage/delta" or method == "item/commandExecution/outputDelta" then
-      if method == "item/agentMessage/delta" then activity(a, nil) end
+      if method == "item/agentMessage/delta" then turns.activity(a, nil) end
       if type(p.itemId) == "string" and type(p.delta) == "string" then run:delta(p.itemId, p.delta) end
     elseif method == "item/started" or method == "item/completed" then
       local item = p.item
       if type(item) ~= "table" then return end
       if item.type == "contextCompaction" then
-        if method == "item/started" then return activity(a, "compacting") end
-        activity(a, nil)
-        if type(item.id) == "string" and item.id:find("%S") then run:item(compaction(item.id)) end
+        if method == "item/started" then return turns.activity(a, "compacting") end
+        turns.activity(a, nil)
+        if type(item.id) == "string" and item.id:find("%S") then run:item(turns.compaction(item.id)) end
         return
       end
       if (method == "item/started" and item.type ~= "userMessage")
           or item.type == "agentMessage" or item.type == "reasoning" then
-        activity(a, nil)
+        turns.activity(a, nil)
       end
       if item.type == "reasoning" and type(item.id) == "string" and item.id:find("%S") then
         if method == "item/started" then
@@ -392,22 +375,22 @@ local function connect(rpc, flags)
       end
       if type(used) == "number" and type(limit) == "number" and limit > 0 then run:context(used, limit) end
     elseif method == "error" then
-      if p.willRetry == true then return activity(a, "reconnecting") end
-      activity(a, nil)
+      if p.willRetry == true then return turns.activity(a, "reconnecting") end
+      turns.activity(a, nil)
       run:notice(error_message(p.error, "Codex error"))
     elseif method == "turn/completed" then
       active[thread] = nil
       release(thread)
-      if a.tokens then run:signal { kind = "token_usage", tokens = a.tokens } end
+      turns.usage(run, a.tokens)
       if turn.status == "completed" or turn.status == "interrupted" then
         run:finish(turn.status, nil, turn.durationMs)
         if not retiring and flags.prompt_suggestions and run.from_draft and turn.status == "completed" then
           rpc:request("thread/sample", {
             threadId = thread, expectedTurnId = a.turn, turnTrigger = "automation", effort = "low",
-            prompt = suggestions.prompt,
+            prompt = turns.prompt,
           }, function(result)
             if type(result) == "table" and result.sourceTurnId == a.turn and type(result.text) == "string" then
-              run:signal { kind = "prompt_suggestion", text = result.text }
+              turns.suggest(run, result.text)
             end
           end)
         end
@@ -464,19 +447,7 @@ local function connect(rpc, flags)
   ---@param text? string
   function api.respond(run, key, action, text)
     local a = active[threads[run.session]]
-    local request = a and a.run == run and a.requests[key]
-    if not request then return end
-    if request.method == "item/tool/requestUserInput" then
-      local answers = survey.answers(request.params.questions, "id", action, text)
-      a.requests[key] = nil
-      run:resolved(key)
-      return rpc:reply(request.id, { answers = answers or {} })
-    end
-    local result = decision(request, action)
-    if not result then return end
-    a.requests[key] = nil
-    rpc:reply(request.id, result)
-    run:resolved(key)
+    turns.respond(a, run, key, action, text, function(id, result) rpc:reply(id, result) end)
   end
 
   ---@param run Naive.Run

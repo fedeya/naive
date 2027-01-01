@@ -1,6 +1,7 @@
 use super::{Role, Runtime};
+use base64::prelude::{BASE64_STANDARD, Engine};
 use mlua::{Error, Function, Lua, LuaSerdeExt, Result, Table, Value};
-use naive_protocol::{PluginMessage, PluginResult, Uuid};
+use naive_protocol::{PluginBytes, PluginMessage, PluginResult, Uuid};
 use std::{cell::RefCell, rc::Rc};
 
 pub struct OutboundPlugin {
@@ -40,11 +41,50 @@ fn outbound(lua: &Lua, message: Table) -> Result<PluginMessage> {
             unhandled: message.get("unhandled")?,
             result: match message.get("error")? {
                 Some(reason) => PluginResult::Err(reason),
-                None => payload()?.map_or(PluginResult::Empty, PluginResult::Ok),
+                None => match message.get::<Option<Vec<Table>>>("bytes")? {
+                    Some(entries) => {
+                        let mut bytes = Vec::with_capacity(entries.len());
+                        for entry in entries {
+                            let data: mlua::LuaString = entry.get("data")?;
+                            bytes.push(PluginBytes {
+                                path: lua.from_value(entry.get("path")?)?,
+                                base64: BASE64_STANDARD.encode(data.as_bytes()),
+                            });
+                        }
+                        PluginResult::Binary {
+                            payload: payload()?.unwrap_or_default(),
+                            bytes,
+                        }
+                    }
+                    None => payload()?.map_or(PluginResult::Empty, PluginResult::Ok),
+                },
             },
         },
         _ => return Err(Error::runtime("unknown bridge message")),
     })
+}
+
+fn binary_reply(lua: &Lua, payload: &serde_json::Value, bytes: &[PluginBytes]) -> Result<Value> {
+    let mut result = lua.to_value(payload)?;
+    for entry in bytes {
+        let data = BASE64_STANDARD
+            .decode(&entry.base64)
+            .map_err(Error::external)?;
+        let value = Value::String(lua.create_string(data)?);
+        if let Some((last, path)) = entry.path.split_last() {
+            let mut target = result
+                .as_table()
+                .ok_or_else(|| Error::runtime("invalid binary path"))?
+                .clone();
+            for key in path {
+                target = target.raw_get(lua.to_value(key)?)?;
+            }
+            target.raw_set(lua.to_value(last)?, value)?;
+        } else {
+            result = value;
+        }
+    }
+    Ok(result)
 }
 
 fn inbound(lua: &Lua, message: &PluginMessage) -> Result<Table> {
@@ -75,6 +115,11 @@ fn inbound(lua: &Lua, message: &PluginMessage) -> Result<Table> {
             table.set("id", i64::try_from(*id).map_err(Error::external)?)?;
             match result {
                 PluginResult::Ok(payload) => Some(payload),
+                PluginResult::Binary { payload, bytes } => {
+                    let result = binary_reply(lua, payload, bytes)?;
+                    table.set("payload", result)?;
+                    return Ok(table);
+                }
                 PluginResult::Empty => None,
                 PluginResult::Err(reason) => {
                     table.set("error", reason.as_str())?;

@@ -17,7 +17,7 @@ local subagent, report, report_turn, isolation = "naive:subagent", "naive:report
 ---@return Naive.CheckoutSource
 function M.checkout(base) return checkouts.git({ base = base }) end
 
-M.levels = { plan = 1, ["read-only"] = 1, workspace = 2, auto = 3, full = 4 }
+M.levels = require("naive.backends.options").levels
 
 local function find(sessions, key, value)
   for _, session in ipairs(sessions) do

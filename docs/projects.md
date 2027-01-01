@@ -534,7 +534,7 @@ Some agents can leave for another directory, for example with Claude Code's `Ent
 
 Run `:move` (or `:move <project>`) to move the active session to another project yourself, including from a "No project" session to a real repository.
 
-The next turn, new shells and the editor use the new directory. Open terminals stay where they are. Worktree moves keep the session in its project in the sidebar; project moves also update its project. When a Claude Code session changes projects, the [`moves.claude` listeners](../runtime/lua/naive/backends/claude/moves.lua) start a fresh Claude thread in the new directory with the conversation context from earlier turns.
+The next turn, new shells and the editor use the new directory. Open terminals stay where they are. Worktree moves keep the session in its project in the sidebar; project moves also update its project. When a Claude Code session changes projects, the [`moves.claude` listeners](../runtime/lua/naive/moves/claude.lua) start a fresh Claude thread in the new directory with the conversation context from earlier turns.
 
 To keep sessions in place, clear the listeners. The agent can then work in a different directory from the one that Naive shows.
 

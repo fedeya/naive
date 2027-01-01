@@ -1,39 +1,10 @@
 local worker = naive --[[@as Naive.Worker]]
 local thinking = require("naive.backends.thinking")
-local compaction = require("naive.backends.compaction")
+local compaction = require("naive.backends.turn").compaction
 local jsonl = require("naive.backends.jsonl")
 local tools = require("naive.backends.claude.tools")
 
-local path_cache = {}
-local path_cache_count = 0
-
 local locate = require("naive.backends.locate")
-
----@param id string
----@return string?
-local function find(id)
-  if not id:match("^[%w-]+$") then return end
-  local root = os.getenv("CLAUDE_CONFIG_DIR")
-  if not root or root == "" then root = (os.getenv("HOME") or "") .. "/.claude" end
-  local cache_key = root .. "\0" .. id
-  local cached = path_cache[cache_key]
-  if cached then
-    local stat = worker.fs.stat(cached)
-    if stat and stat.type == "file" then return cached end
-    path_cache[cache_key] = nil
-    path_cache_count = path_cache_count - 1
-  end
-  local path = locate(root .. "/projects", 1, id .. ".jsonl")
-  if path then
-    if path_cache_count >= 256 then
-      path_cache = {}
-      path_cache_count = 0
-    end
-    path_cache[cache_key] = path
-    path_cache_count = path_cache_count + 1
-  end
-  return path
-end
 
 ---@param text string
 ---@return string
@@ -223,7 +194,7 @@ end
 ---@param cursor? string
 ---@param limit integer
 local function load(id, done, cursor, limit)
-  local ok, turns, reason, older = pcall(read, find(id), cursor, limit)
+  local ok, turns, reason, older = pcall(read, locate.claude(id), cursor, limit)
   if not ok then return done(nil, tostring(turns)) end
   done(turns, reason, older)
 end

@@ -53,7 +53,6 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct Link {
     out: mpsc::UnboundedSender<Request>,
-    version: u32,
     retained: Mutex<Option<Vec<Uuid>>>,
     /// Ends once everything was sent and the other side closed.
     task: JoinHandle<()>,
@@ -93,7 +92,6 @@ struct Reader {
 /// The state of a process that an earlier workspace started.
 struct Found {
     stream: UnixStream,
-    version: u32,
     turns: Vec<(Uuid, LiveTurn)>,
     described: Vec<Msg>,
     handoff: Option<Handoff>,
@@ -174,7 +172,6 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
     }
     Ok(Some(Found {
         stream,
-        version,
         turns,
         described,
         handoff,
@@ -299,7 +296,6 @@ impl Links {
             let task = tokio::spawn(pump(found.stream, requests, reader));
             links.links.push(Link {
                 out,
-                version: found.version,
                 retained: Mutex::new(None),
                 task,
             });
@@ -414,7 +410,6 @@ impl Links {
         });
         self.links.push(Link {
             out,
-            version: VERSION,
             retained: Mutex::new(Some(live)),
             task,
         });
@@ -546,9 +541,6 @@ impl Links {
     pub fn retain(&self, app: &App) {
         let live = live_sessions(app);
         for link in &self.links {
-            if link.version < 11 {
-                continue;
-            }
             let mut last = lock(&link.retained);
             if last.as_deref() == Some(live.as_slice()) {
                 continue;
@@ -684,10 +676,9 @@ impl Reader {
                 }
                 Event::Disconnected(name, reason)
             }
-            Reply::CheckImages(mut keys) => {
+            Reply::CheckImages(keys) => {
                 if let Some(out) = self.out.upgrade() {
-                    keys.retain(|key| naive_media::reuse_image(key));
-                    let _ = out.send(Request::CachedImages(keys));
+                    let _ = out.send(Request::CachedImages(crate::transport::cached(keys)));
                 }
                 return;
             }
@@ -900,7 +891,6 @@ mod tests {
                 let task = tokio::spawn(pump(here, requests, reader));
                 links.links.push(Link {
                     out,
-                    version: VERSION,
                     retained: Mutex::new(None),
                     task,
                 });
@@ -996,11 +986,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_older_host_receives_only_the_text_of_a_plugin_steer() {
-        #[derive(serde::Deserialize)]
-        enum Before {
-            Steer { run: RunId, text: String },
-        }
+    async fn a_reconnected_host_receives_the_origin_of_a_plugin_steer() {
         let mut f = Fixture::new();
         let steer = Action::Steer {
             run: f.run,
@@ -1011,8 +997,10 @@ mod tests {
         let Request::Action { action, .. } = request(&mut f.old).await else {
             panic!("expected a steer")
         };
-        let wire = serde_json::to_value(action).unwrap();
-        let Before::Steer { run, text } = serde_json::from_value(wire).unwrap();
+        let Action::Steer { run, text, origin } = *action else {
+            panic!("expected steer")
+        };
+        assert_eq!(origin.unwrap().0, serde_json::json!({"kind":"report"}));
         assert_eq!((run.index, text.as_str()), (2, "Also this"));
     }
 
@@ -1042,8 +1030,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn older_hosts_can_finish_their_turns_during_the_upgrade() {
-        for version in 3..VERSION {
+    async fn incompatible_hosts_are_never_attached() {
+        for version in [VERSION - 1, VERSION + 1] {
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("a-1.agents");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -1052,10 +1040,9 @@ mod tests {
                 wire::send(&mut stream, &Reply::Welcome(version))
                     .await
                     .unwrap();
-                assert!(matches!(request(&mut stream).await, Request::Attach));
-                wire::send(&mut stream, &Reply::Ready).await.unwrap();
+                assert!(matches!(request(&mut stream).await, Request::Stop));
             });
-            assert!(find(&path).await.unwrap().unwrap().handoff.is_none());
+            assert!(find(&path).await.unwrap().is_none());
             server.await.unwrap();
         }
     }
@@ -1133,9 +1120,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retain_sends_live_uuids_only_to_hosts_that_support_it() {
+    async fn retain_sends_live_uuids_to_all_attached_hosts() {
         let mut f = Fixture::new();
-        f.links.links[0].version = 10;
         f.app.open("/extra".into());
         let extra = f.app.current().unwrap().id;
         assert!(f.app.delete(extra));
@@ -1151,17 +1137,10 @@ mod tests {
         };
         agents.retain(&f.app);
         let Request::Retain(live) = request(&mut f.new).await else {
-            panic!("expected Request::Retain on v11 host")
+            panic!("expected Request::Retain on current host")
         };
         assert_eq!(live, expected);
-        assert!(
-            timeout(
-                Duration::from_millis(50),
-                wire::receive::<Request>(&mut f.old),
-            )
-            .await
-            .is_err()
-        );
+        assert!(matches!(request(&mut f.old).await, Request::Retain(live) if live == expected));
         agents.retain(&f.app);
         assert!(
             timeout(

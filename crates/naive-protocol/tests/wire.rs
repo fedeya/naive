@@ -14,11 +14,12 @@ fn golden<T: DeserializeOwned + Serialize>(expected: Value) -> T {
 }
 
 #[test]
-fn version_three_handshake_and_summary_exclude_private_state() {
-    assert_eq!(VERSION, 3);
-    assert!(compatible(3));
+fn version_four_handshake_and_summary_exclude_private_state() {
+    assert_eq!(VERSION, 4);
+    assert!(compatible(4));
+    assert!(!compatible(3));
     assert!(!compatible(0) && !compatible(1) && !compatible(2));
-    golden::<ClientFrame>(json!({"Request":{"id":1,"request":{"Hello":3}}}));
+    golden::<ClientFrame>(json!({"Request":{"id":1,"request":{"Hello":4}}}));
     let mut ws = Workspace::default();
     let id = ws.restore_on_host(
         Some("lab".into()),
@@ -40,7 +41,7 @@ fn version_three_handshake_and_summary_exclude_private_state() {
     assert_eq!(serde_json::to_value(summary).unwrap(), expected);
     golden::<DaemonEvent>(json!({"SessionUpdated":expected}));
     golden::<DaemonEvent>(json!({"Reply":{"id":1,"result":{"Ok":{"Welcome":{
-        "version":3,"daemon_id":ID,"storage_failed":false,"host_label":"lab","capabilities":{"remote":false,"control":null,"turn_relations":true,"search_turns":true,"sync_history":true},
+        "version":4,"daemon_id":ID,"storage_failed":false,"host_label":"lab","capabilities":{"remote":false,"control":null,"turn_relations":true,"search_turns":true,"sync_history":true},
         "providers":[{"name":"p","offline":"missing executable","capabilities":{"history":true,"interrupt":true,
             "respond":true,"steer":true},"options":[]}],
         "sessions":[expected],"terminals":[]
@@ -189,8 +190,7 @@ fn snapshots_and_live_events_do_not_transfer_draft_recovery() {
     });
     let mut legacy = expected.clone();
     legacy["turn"].as_object_mut().unwrap().remove("uuid");
-    let restored: SharedLiveTurn = serde_json::from_value(legacy).unwrap();
-    assert_eq!(restored.live().uuid().get_version_num(), 7);
+    assert!(serde_json::from_value::<SharedLiveTurn>(legacy).is_err());
     let shared = SharedLiveTurn::from(LiveTurn::submitted("p".into(), &submission));
     assert_eq!(serde_json::to_value(&shared).unwrap(), expected);
     golden::<DaemonReply>(
@@ -346,6 +346,7 @@ fn plugins_use_the_same_messages_both_ways() {
         json!({"PluginRequest":{"id":2,"method":"example.list","payload":null}}),
         json!({"PluginRequest":{"id":2,"method":"example.list","payload":{}}}),
         json!({"PluginReply":{"id":2,"result":"Empty"}}),
+        json!({"PluginReply":{"id":2,"result":{"Binary":{"payload":{"image":null},"bytes":[{"path":["image"],"base64":"AP8="}]}}}}),
         json!({"PluginReply":{"id":2,"result":{"Ok":null}}}),
         json!({"PluginReply":{"id":2,"result":{"Err":"failed"}}}),
         json!({"PluginReply":{"id":2,"result":{"Err":"Nothing answers demo"},"unhandled":true}}),
