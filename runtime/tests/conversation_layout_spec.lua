@@ -29,8 +29,8 @@ t.it("lets a window choose a different layout while keeping the configured compo
   }
   app:open("/work")
   local panes = app:panes(80, 18)
-  assert(panes[1].prompt and panes[2].transcript)
-  t.eq({ "Review" }, panes[3].lines)
+  assert(panes[2].prompt and panes[4].transcript)
+  t.eq({ "Review" }, panes[5].lines)
 end)
 
 t.it("composes a window from scratch even when optional rows are absent", function(app)
@@ -50,7 +50,7 @@ t.it("composes a window from scratch even when optional rows are absent", functi
   app:open("/work")
   local panes = app:panes(80, 18)
   t.eq({ "Header" }, panes[1].lines)
-  assert(panes[2].transcript and panes[3].prompt)
+  assert(panes[2].transcript and panes[4].prompt)
   t.eq(1, panes[2].bounds.y)
 end)
 

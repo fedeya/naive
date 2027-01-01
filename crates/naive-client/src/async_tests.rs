@@ -35,8 +35,23 @@ fn subscribers_keep_independent_drafts_undo_anchors_and_focus() {
         item: 0,
         offset: 1,
     };
+    let window = viewer
+        .mount_group(
+            ResourceId::Conversation(id),
+            "viewer".into(),
+            String::new(),
+            None,
+            Bounds {
+                width: 80,
+                height: 20,
+                ..Default::default()
+            },
+            LayoutSlot::default(),
+        )
+        .unwrap();
+    viewer.reconcile_focus([window].into_iter());
     viewer.dispatch(Command::Read {
-        window: viewer.panels.native_transcript(),
+        window,
         session: id,
         anchor: Some(anchor),
     });

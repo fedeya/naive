@@ -16,51 +16,19 @@ struct Patch {
 }
 
 fn line(id: String, row: TextRow) -> SourceLine {
-    let (inset, rest) = row
-        .logical_prefix()
-        .map(|(s, rest)| (s.len(), Some(rest)))
-        .unwrap_or_default();
-    let mut prefix = Vec::new();
-    let mut spans = Vec::new();
-    let mut replacements = Vec::new();
-    let mut marker = String::new();
-    let mut tone = String::new();
-    let mut skip = inset;
-    for (text, style) in row.spans() {
-        let cut = skip.min(text.len());
-        skip -= cut;
-        let span = |s: &str| Span {
-            text: s.into(),
-            style: style.tone.into(),
-            background: None,
-            bold: style.bold,
-            italic: style.italic,
-        };
-        if cut > 0 {
-            let part = &text[..cut];
-            if part.contains('▎') {
-                tone = style.tone.into()
-            }
-            if row.decorative_prefix() || row.media.is_some() {
-                prefix.push(span(part));
-            } else {
-                for (source, display) in row.markers(part) {
-                    let start = marker.len();
-                    marker.push_str(source);
-                    if let Some(shown) = display {
-                        replacements.push((start..marker.len(), shown.into()));
-                    }
-                    spans.push(span(source));
-                }
-            }
-        }
-        if cut < text.len() {
-            spans.push(span(&text[cut..]));
-        }
-    }
-    let continuation = rest.map(|text| Span {
+    let logical = row.logical_line();
+    let inset = logical.inset.len();
+    let span = |(text, style): (&str, naive_ui::TextStyle)| Span {
+        text: text.into(),
+        style: style.tone.into(),
+        bold: style.bold,
+        italic: style.italic,
+        background: None,
+    };
+    let prefix = logical.prefix.into_iter().map(span).collect();
+    let continuation = logical.continuation.map(|(text, style)| Span {
         text,
-        style: tone,
+        style: style.into(),
         ..Default::default()
     });
     if let Some(spec) = row.media {
@@ -80,29 +48,23 @@ fn line(id: String, row: TextRow) -> SourceLine {
             ..Default::default()
         };
     }
-    let mut byte = marker.len();
-    let mut column = row.inset;
-    let mut text = row.text;
-    if inset > 0 {
-        text.replace_range(..inset, &marker);
-    }
-    let mut glyphs = text[byte..].graphemes(true);
-    let mut offset = |target| {
-        while column < target {
-            let Some(g) = glyphs.next() else { break };
-            column += if g == "\t" { 4 } else { g.width() };
-            byte += g.len();
+    let mut text = String::new();
+    let mut replacements = Vec::new();
+    let mut spans = Vec::with_capacity(logical.spans.len());
+    for part in logical.spans {
+        let start = text.len();
+        if inset > 0 {
+            text.push_str(part.text);
         }
-        byte
-    };
-    let actions = row
-        .actions
-        .into_iter()
-        .map(|mut a| {
-            a.range = offset(a.range.start)..offset(a.range.end);
-            a
-        })
-        .collect();
+        if let Some(display) = part.display {
+            replacements.push((start..text.len(), display.to_owned()));
+        }
+        spans.push(span((part.text, part.style)));
+    }
+    let actions = logical.actions;
+    if inset == 0 {
+        text = row.text;
+    }
     SourceLine {
         id,
         text,

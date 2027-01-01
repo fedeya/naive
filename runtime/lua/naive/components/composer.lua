@@ -16,7 +16,7 @@ return function(ctx)
   ---@cast session Naive.ActiveSession
   local suggestion, keys = suggestions.for_draft(session)
   ---@param width integer
-  ---@return Naive.InputFooter
+  ---@return Naive.Line[]
   local function footer(width)
     local fields = {}
     local function add(text, open)
@@ -31,8 +31,9 @@ return function(ctx)
     local first = #fields
     width = width - naive.str.width(fields[first].text)
     while first > 1 do
-      width = width - naive.str.width(fields[first - 1].text) - 3
-      if width < 0 then break end
+      local next_width = width - naive.str.width(fields[first - 1].text) - 3
+      if next_width < 0 then break end
+      width = next_width
       first = first - 1
     end
     fields[first].style = first == 1 and "agent." .. session.provider or "special"
@@ -41,7 +42,8 @@ return function(ctx)
       right[#right + 1] = ui.span(" · ", "muted")
       right[#right + 1] = fields[i]
     end
-    return { right = right }
+    if width > 0 then table.insert(right, 1, ui.span(string.rep(" ", width))) end
+    return { right }
   end
 
   local suggest = engine:provider({
@@ -86,21 +88,21 @@ return function(ctx)
     insert_keys = keys,
     on_submit = submit,
   }
-  return ui.input {
+  local input = ui.input {
     key = key,
     buffer = ctx.draft,
     title = "Prompt",
     placeholder = suggestion or "Write a message…",
     insert_keys = attached.insert_keys,
     vim = true,
-    height = margin + top + 2,
-    padding = 2,
-    top = top,
-    margin_top = margin,
-    background = "composer",
-    footer = footer,
+    height = 1,
     conceal = require("naive.mentions").conceal,
     max_rows = math.max(1, math.min(6, ctx.height // 4)),
     on_submit = attached.on_submit,
+  }
+  return ui.frame {
+    target = key, height = "content", padding = 2, top = top, bottom = 0, margin_top = margin,
+    background = "composer",
+    ui.column { input, ui.text(footer, { height = 1 }) },
   }
 end

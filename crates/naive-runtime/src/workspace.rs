@@ -1,18 +1,15 @@
 //! Lua owns layout and content. Only visible rows and stable action keys reach the frontend.
-use std::collections::HashMap;
 
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table};
-use naive_client::{App, Outcome, PanelId, RunId, Session, Status};
-
-use crate::runtime::rendering;
+use naive_client::{App, Outcome, Session, Status};
 
 mod input;
-mod lines;
+pub(crate) mod lines;
 mod resource;
 mod text;
 mod transcript;
 
-pub(crate) use lines::{display, item_key, line, lines};
+pub(crate) use lines::{display, item_key, lines};
 pub(super) use resource::Resource;
 
 mod layout;

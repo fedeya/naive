@@ -1,12 +1,11 @@
 use crate::palette::Palette;
 use naive_ui::vim::buffer::Vim;
-use naive_ui::{InputView, PaneContent, Workspace};
+use naive_ui::{PaneContent, Workspace};
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Margin, Position, Rect},
+    layout::{Position, Rect},
     style::{Color, Stylize},
-    text::Line,
     widgets::{Block, Paragraph},
 };
 
@@ -15,7 +14,7 @@ use crate::{
     editor::Editors,
     input::{Hits, Scroll, WHEEL, wheel_steps},
 };
-use naive_client::{App, Command, Mode, Panel, PanelId, Panels, Setup};
+use naive_client::{App, Command, Mode, PanelId, Panels};
 
 #[derive(Default)]
 pub struct Options {
@@ -204,46 +203,13 @@ pub fn dim_inactive(
     }
 }
 
-fn text_panel(
-    palette: &Palette,
-    frame: &mut Frame,
-    id: PanelId,
-    panel: &Panel,
-    focused: PanelId,
-    area: Rect,
-) -> Scroll {
-    let inner = if panel.key.is_some() {
-        area
-    } else {
-        let border = if id == focused {
-            palette.fg("normal")
-        } else {
-            palette.fg("line")
-        };
-        let block = Block::bordered()
-            .border_style(border)
-            .title(format!(" {} ", panel.title).fg(if id == focused {
-                palette.fg("normal")
-            } else {
-                palette.fg("text")
-            }));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        inner
-    };
-    let lines = panel.lines().unwrap_or_default();
-    let offset = panel
-        .offset
-        .min(lines.len().saturating_sub(usize::from(inner.height)));
-    for (line, row) in lines[offset..].iter().zip(inner.rows()) {
-        frame.render_widget(line.as_str(), row);
-    }
+fn scroll_target(id: PanelId, area: Rect) -> Scroll {
     let scroll = |step| Command::ScrollPanel {
         panel: id,
         step,
-        height: usize::from(inner.height),
+        height: usize::from(area.height),
     };
-    let steps = || wheel_steps(inner.height);
+    let steps = || wheel_steps(area.height);
     let rows = |steps: usize| (steps * WHEEL) as isize;
     Scroll {
         area,
@@ -270,32 +236,22 @@ fn styled_text(
     if let Some(key) = &text.dim_with {
         hits.captions.push((key.clone(), area));
     }
-    let mut index = 0;
-    for (line, row) in text.lines.iter().zip(area.rows()) {
-        if let Some(bg) = &line.background {
-            frame.render_widget(Block::new().bg(palette.bg(bg)), row);
-        }
-        let mut x = row.x;
-        for span in &line.spans {
-            let action = index;
-            index += 1;
-            if x >= row.right() {
-                continue;
-            }
-            let span = palette.span(span);
-            let width = span.width().min(usize::from(row.right() - x)) as u16;
-            let target = Rect::new(x, row.y, width, 1);
-            frame.render_widget(span, target);
-            if text.clickable[action] {
+    crate::widgets::text(
+        frame,
+        palette,
+        area,
+        &text.lines,
+        text.layout,
+        &mut hits.graphics,
+        |action, target| {
+            if text.clickable.get(action) == Some(&true) {
                 hits.targets.push((
                     target,
                     Command::Activate(id, Some(naive_client::ItemId::Integer(action as i64))),
                 ));
             }
-            x += width;
-        }
-        crate::graphics::draw_line(frame, &mut hits.graphics, row, line, palette);
-    }
+        },
+    );
 }
 
 fn workspace(
@@ -415,6 +371,7 @@ fn draw_layer<'a>(
 ) -> Option<Position> {
     let mut cursor = None;
     let body = frame.area();
+    let mut frames = Vec::new();
     for pane in panes {
         let id = pane.id;
         let bounds = pane.bounds;
@@ -424,11 +381,35 @@ fn draw_layer<'a>(
             bounds.width,
             bounds.height,
         );
-        if let PaneContent::Text(text) = &pane.content {
-            styled_text(frame, palette, hits, id, area, text);
-            continue;
+        match &pane.content {
+            PaneContent::Frame(view) => {
+                crate::widgets::draw_frame(frame, area, palette, view);
+                continue;
+            }
+            PaneContent::Rule => {
+                crate::widgets::rule(frame, area, palette);
+                continue;
+            }
+            PaneContent::Text(text) => {
+                styled_text(frame, palette, hits, id, area, text);
+                if app.panels.focusable(id) {
+                    hits.panels.push((id, area));
+                    if app.panels.get(id).is_some_and(|p| p.scrollable) {
+                        hits.scrolls.push((id, scroll_target(id, area)));
+                    }
+                }
+                continue;
+            }
+            _ => {}
         }
-        hits.panels.push((id, area));
+        let outer = pane.frame.map_or(area, |(b, _)| {
+            Rect::new(body.x + b.x, body.y + b.y, b.width, b.height)
+        });
+        hits.panels.push((id, outer));
+        if outer != area {
+            frames.push((outer, Command::EditField(id)));
+        }
+
         if app.window_terminal(id).is_some() {
             hits.targets.push((area, Command::EnterTerminal(id)));
             hits.enter.push((id, Command::EnterTerminal(id)));
@@ -443,95 +424,12 @@ fn draw_layer<'a>(
                 hits.redraw_after(delay);
             }
             crate::document::draw(frame, id, doc, area, hits, palette);
-        } else if id == app.panels.native_transcript() {
-            hits.interrupt = app.interrupt_target().map(Command::Interrupt);
-            emergency_history(frame, palette, app, hits, area);
-        } else if id == app.panels.native_prompt() {
-            let view = InputView {
-                border: true,
-                label: "Prompt".into(),
-                placeholder: "Write a message…".into(),
-                ..Default::default()
-            };
-            if let Some(draft) = editors.draft(app) {
-                let (inner, _) = input_area(palette, frame, app, id, area, &view, false);
-                cursor = field(
-                    palette,
-                    frame,
-                    draft,
-                    inner,
-                    &view.placeholder,
-                    editing(app, id),
-                )
-                .or(cursor);
-            }
-            hits.targets.push((area, Command::Insert));
-            hits.enter.push((id, Command::Insert));
         } else {
             cursor = widget(palette, frame, app, editors, hits, (pane, area)).or(cursor);
         }
     }
+    hits.targets.extend(frames);
     cursor
-}
-
-fn emergency_history(frame: &mut Frame, palette: &Palette, app: &App, hits: &mut Hits, area: Rect) {
-    let Some(session) = app.current() else { return };
-    if let Some(setup) = &session.setup
-        && session.turns.is_empty()
-    {
-        let text = match setup {
-            Setup::Deferred => "No working directory".into(),
-            Setup::Running { .. } => "Preparing…".into(),
-            Setup::Failed(reason) => {
-                format!("Setup failed: {}", reason.replace(char::is_control, " "))
-            }
-        };
-        frame.render_widget(
-            Paragraph::new(text.fg(palette.fg("muted")))
-                .wrap(ratatui::widgets::Wrap { trim: false }),
-            area.inner(Margin::new(2, 0)),
-        );
-        return;
-    }
-    let mut rows = area.rows().rev();
-    if let Some(turn) = session.active_turn()
-        && let Some(row) = rows.next()
-    {
-        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-        let state = if turn.status == naive_client::Status::Sending {
-            "Sending"
-        } else {
-            "Running"
-        };
-        let label = match (&hits.interrupt, app.keymap.prefix) {
-            (Some(_), Some(prefix)) if area.width < 30 => format!("Ctrl-{prefix} x interrupt"),
-            (Some(_), Some(prefix)) => format!("{state} · Ctrl-{prefix} x interrupt"),
-            _ => state.into(),
-        };
-        let status = Line::from(vec![
-            spinner[frame.count() % spinner.len()].fg(palette.fg("accent")),
-            " ".into(),
-            label.into(),
-        ]);
-        frame.render_widget(status, row);
-        hits.redraw_after(std::time::Duration::from_millis(120));
-    }
-    let lines = session.turns.iter().rev().flat_map(|turn| {
-        let items = turn
-            .items
-            .iter()
-            .rev()
-            .flat_map(|item| item.text.lines().rev().chain(item.info.title.lines().rev()));
-        items.map(Line::from).chain(
-            turn.prompt
-                .lines()
-                .rev()
-                .map(|line| Line::from(line).fg(palette.fg("accent"))),
-        )
-    });
-    for (row, line) in rows.zip(lines) {
-        frame.render_widget(line, row);
-    }
 }
 
 fn widget(
@@ -544,154 +442,40 @@ fn widget(
 ) -> Option<Position> {
     let id = pane.id;
     let mut cursor = None;
-    if let Some(panel) = app.panels.get(id) {
-        if let PaneContent::Input(view) = &pane.content {
-            let visual = view.vim
-                && id == app.panel()
-                && editors.vim_for(app, id).is_some_and(|e| e.visual());
-            let (inner, footer_row) = input_area(palette, frame, app, id, area, view, visual);
-            if let (Some(footer), Some(row)) = (&view.footer, footer_row) {
-                input_footer(palette, frame, id, row, footer, hits);
-            }
-            if view.vim {
-                hits.vim.push(id);
-                if let Some(editor) = editors.vim_for(app, id) {
-                    cursor = editor.draw(
-                        frame,
-                        inner,
-                        &view.placeholder,
-                        (app.panel() == id && app.float().is_none()).then_some(app.mode()),
-                        &view.conceal,
-                        palette,
-                    );
-                }
-            } else if let Some(input) = editors.vim_for(app, id) {
-                cursor = field(
-                    palette,
+    if let PaneContent::Input(view) = &pane.content {
+        let inner = area;
+        if view.vim {
+            hits.vim.push(id);
+            if let Some(editor) = editors.vim_for(app, id) {
+                cursor = editor.draw(
                     frame,
-                    input,
                     inner,
                     &view.placeholder,
-                    editing(app, id),
+                    (app.panel() == id && app.float().is_none()).then_some(app.mode()),
+                    &view.conceal,
+                    palette,
                 );
             }
-            hits.controls
-                .extend(view.controls.iter().map(|&action| (id, action)));
-            hits.targets.push((area, Command::EditField(id)));
-            hits.enter.push((id, Command::EditField(id)));
-        } else {
-            let scroll = text_panel(palette, frame, id, panel, app.panel(), area);
-            if panel.scrollable {
-                hits.scrolls.push((id, scroll));
-            }
+        } else if let Some(input) = editors.vim_for(app, id) {
+            cursor = field(
+                palette,
+                frame,
+                input,
+                inner,
+                &view.placeholder,
+                editing(app, id),
+            );
         }
+        hits.controls
+            .extend(view.controls.iter().map(|&action| (id, action)));
+        hits.targets.push((area, Command::EditField(id)));
+        hits.enter.push((id, Command::EditField(id)));
     }
     cursor
 }
 
 fn editing(app: &App, id: PanelId) -> bool {
     app.panel() == id && app.mode() == Mode::Insert && app.float().is_none()
-}
-
-fn input_area(
-    palette: &Palette,
-    frame: &mut Frame,
-    app: &App,
-    id: PanelId,
-    area: Rect,
-    view: &InputView,
-    visual: bool,
-) -> (Rect, Option<Rect>) {
-    let focused = app.panel() == id;
-    let mut area = area;
-    let margin_top = u16::from(view.margin_top).min(area.height);
-    area.y = area.y.saturating_add(margin_top);
-    area.height = area.height.saturating_sub(margin_top);
-    if let Some(name) = &view.background {
-        frame.render_widget(Block::new().bg(palette.bg(name)), area);
-    }
-    let area = if view.border {
-        let border = if focused && app.float().is_none() {
-            palette.fg(match app.mode() {
-                Mode::Insert => "insert",
-                Mode::Terminal => "terminal",
-                Mode::Normal if visual => "visual",
-                Mode::Normal => "normal",
-            })
-        } else {
-            palette.fg("muted")
-        };
-        let mut block = Block::bordered().border_style(border);
-        let mut title = Line::default();
-        if !view.label.is_empty() {
-            title.push_span(format!(" {} ", view.label).fg(border));
-        }
-        if let Some(badge) = &view.badge {
-            title.push_span(format!("{} ", badge.text).fg(palette.fg(&badge.style)));
-        }
-        block = block.title(title);
-        if !view.hint.is_empty() {
-            block = block.title(
-                Line::from(format!(" {} ", view.hint))
-                    .right_aligned()
-                    .fg(palette.fg("info")),
-            );
-        }
-        let inner = block.inner(area).inner(Margin::new(1, 0));
-        frame.render_widget(block, area);
-        inner
-    } else {
-        area
-    };
-    let mut inner = area.inner(Margin::new(view.padding.into(), 0));
-    let top = u16::from(view.top).min(inner.height);
-    inner.y = inner.y.saturating_add(top);
-    inner.height = inner.height.saturating_sub(top);
-    let bottom = u16::from(view.bottom).min(inner.height);
-    inner.height = inner.height.saturating_sub(bottom);
-    let footer = if view.footer.is_some() && inner.height > 0 && inner.width > 0 {
-        inner.height -= 1;
-        Some(Rect::new(inner.x, inner.bottom(), inner.width, 1))
-    } else {
-        None
-    };
-    (inner, footer)
-}
-
-/// Draw both sides of the row and register its clickable spans.
-fn input_footer(
-    palette: &Palette,
-    frame: &mut Frame,
-    id: PanelId,
-    row: Rect,
-    footer: &naive_ui::Footer,
-    hits: &mut Hits,
-) {
-    let left = palette.line(&footer.left);
-    let used = left.width().min(row.width.into()) as u16;
-    let right = Rect::new(row.x + used, row.y, row.width - used, 1);
-    let line = palette.line(&footer.right);
-    let start = i32::from(right.right()) - line.width() as i32;
-    let sides = [(i32::from(row.x), row, &left), (start, right, &line)];
-    let mut index = 0;
-    for (mut x, area, line) in sides {
-        for span in &line.spans {
-            let end = x + span.width() as i32;
-            let from = x.clamp(area.left().into(), area.right().into()) as u16;
-            let to = end.clamp(area.left().into(), area.right().into()) as u16;
-            if footer.clickable[index] && from < to {
-                let key = naive_client::ItemId::Integer(index as i64);
-                hits.targets.push((
-                    Rect::new(from, area.y, to - from, 1),
-                    Command::Activate(id, Some(key)),
-                ));
-            }
-            x = end;
-            index += 1;
-        }
-    }
-    frame.render_widget(left, row);
-    frame.render_widget(line.right_aligned(), right);
 }
 
 fn field(
@@ -720,7 +504,7 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
     #[test]
-    fn input_area_handles_zero_and_tiny_heights_without_panicking() {
+    fn input_handles_zero_and_tiny_heights_without_panicking() {
         let mut app = App::default();
         app.open("/tiny".into());
         app.dispatch(Command::Insert);
@@ -730,24 +514,12 @@ mod tests {
         });
         let palette = Palette(Default::default());
         let id = app.panels.prompt();
-        let view = InputView {
+        let view = naive_ui::InputView {
             vim: true,
-            margin_top: 2,
-            top: 1,
-            bottom: 1,
-            padding: 1,
-            border: true,
-            footer: Some(naive_ui::Footer {
-                left: vec![naive_ui::Span {
-                    text: "CLICK".into(),
-                    ..Default::default()
-                }],
-                right: vec![],
-                clickable: vec![true],
-            }),
             ..Default::default()
         };
         let pane = naive_ui::Pane {
+            frame: None,
             id,
             bounds: naive_ui::Bounds::default(),
             content: PaneContent::Input(view.clone()),
@@ -765,10 +537,6 @@ mod tests {
             let mut hits = Hits::default();
             terminal
                 .draw(|frame| {
-                    let (inner, footer) = input_area(&palette, frame, &app, id, area, &view, false);
-                    assert_eq!(inner.height, 0);
-                    assert_eq!(footer, None);
-                    frame.buffer_mut().reset();
                     widget(
                         &palette,
                         frame,

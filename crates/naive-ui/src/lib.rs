@@ -11,10 +11,11 @@ pub use conceal::{Conceal, DraftCursor, DraftLayout};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
     BlockDelta, BlockKind, CellPosition, CellText, Cells, CodeBlock, DiffLine, Graphic, HtmlRows,
-    MarkdownBlock, MarkdownBlocks, MarkdownMedia, MatchedMedia, MediaId, MediaSlot, PixelRow,
-    Pixels, ResolvedBlock, Section, TAB, TextAction, TextRow, TextStyle, Thumbnail, Viewport,
-    ansi_rows, highlight_rows, html_lines, html_rows, markdown_lines, markdown_lines_with_actions,
-    markdown_rows, markdown_table_header, markdown_tail, parse_diff, wrap_spans,
+    LogicalLine, LogicalSpan, MarkdownBlock, MarkdownBlocks, MarkdownMedia, MatchedMedia, MediaId,
+    MediaSlot, PixelRow, Pixels, ResolvedBlock, Section, TAB, TextAction, TextRow, TextStyle,
+    Thumbnail, Viewport, ansi_rows, highlight_rows, html_lines, html_rows, markdown_lines,
+    markdown_lines_with_actions, markdown_rows, markdown_table_header, markdown_tail, parse_diff,
+    wrap_spans,
 };
 pub use theme::{Paint, Theme};
 
@@ -145,6 +146,54 @@ pub enum Border {
     Double,
 }
 
+#[derive(Clone, Default)]
+pub struct FrameView {
+    pub title: Vec<Span>,
+    pub status: Vec<Span>,
+    pub footer: Vec<Span>,
+    pub style: String,
+    pub border: Border,
+    pub background: Option<String>,
+    pub padding: u16,
+    pub top: u16,
+    pub bottom: u16,
+    pub margin_top: u8,
+    pub target: Option<String>,
+}
+
+impl FrameView {
+    pub fn insets(&self) -> [u16; 3] {
+        [
+            self.padding,
+            self.top.saturating_add(self.margin_top.into()),
+            self.bottom,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct TextLayout {
+    pub wrap: bool,
+    pub offset: u16,
+    pub from_end: bool,
+}
+
+impl TextLayout {
+    pub fn height(self, lines: &[Line], width: u16, limit: u16) -> u16 {
+        if !self.wrap {
+            return lines.len().min(limit.into()) as u16;
+        }
+        let mut count = 0;
+        for line in lines {
+            count += wrap_spans(&line.spans, width.into()).len();
+            if count >= usize::from(limit) {
+                return limit;
+            }
+        }
+        count as u16
+    }
+}
+
 pub enum FloatNode {
     Image {
         thumbnail: std::sync::Arc<Thumbnail>,
@@ -154,27 +203,19 @@ pub enum FloatNode {
         scrollable: bool,
         draggable: bool,
     },
-    Frame {
-        title: Vec<Span>,
-        /// Aligned to the right end of the title row.
-        status: Vec<Span>,
-        footer: Vec<Span>,
-        style: String,
-        border: Border,
-    },
+    Frame(FrameView),
     /// A horizontal line that joins the borders around it.
     Rule,
     Text {
         lines: Vec<Line>,
-        wrap: bool,
-        /// Rows hidden above the view, or below it with `from_end`.
-        offset: u16,
-        from_end: bool,
+        layout: TextLayout,
         clickable: bool,
         scrollable: bool,
     },
     /// The dialog's only text field.
-    Field { placeholder: String },
+    Field {
+        placeholder: String,
+    },
 }
 
 #[derive(Clone)]
@@ -187,6 +228,7 @@ pub struct Line {
 
 #[derive(Clone, Default)]
 pub struct StyledText {
+    pub layout: TextLayout,
     pub lines: Vec<Line>,
     pub clickable: Vec<bool>,
     pub redraw_after: Option<std::time::Duration>,
@@ -196,6 +238,7 @@ pub struct StyledText {
 
 #[derive(Clone)]
 pub struct Pane {
+    pub frame: Option<(Bounds, u8)>,
     pub id: PanelId,
     pub bounds: Bounds,
     pub content: PaneContent,
@@ -206,7 +249,9 @@ pub enum PaneContent {
     Text(StyledText),
     Document(DocumentView),
     Input(InputView),
-    Panel,
+    Surface,
+    Frame(FrameView),
+    Rule,
 }
 
 impl Pane {
@@ -236,40 +281,8 @@ impl Pane {
 pub struct InputView {
     pub vim: bool,
     pub placeholder: String,
-    pub border: bool,
-    pub background: Option<String>,
-    pub margin_top: u8,
-    pub padding: u8,
-    pub top: u8,
-    pub bottom: u8,
-    pub footer: Option<Footer>,
-    pub label: String,
-    pub badge: Option<Span>,
-    pub hint: String,
     pub controls: Vec<naive_client::InputAction>,
     pub conceal: std::rc::Rc<[Conceal]>,
-}
-
-#[derive(Clone, Default)]
-pub struct Footer {
-    pub left: Vec<Span>,
-    pub right: Vec<Span>,
-    /// One entry per span, the left side first.
-    pub clickable: Vec<bool>,
-}
-
-impl InputView {
-    pub fn inset(&self) -> u16 {
-        u16::from(self.border) * 2 + u16::from(self.padding)
-    }
-
-    pub fn extra_rows(&self) -> u16 {
-        u16::from(self.margin_top)
-            + u16::from(self.border) * 2
-            + u16::from(self.top)
-            + u16::from(self.bottom)
-            + u16::from(self.footer.is_some())
-    }
 }
 
 #[derive(Clone)]

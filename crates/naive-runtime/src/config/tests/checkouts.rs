@@ -147,7 +147,13 @@ fn the_composer_queues_the_draft_but_lua_decides_when_to_prepare() {
         "#,
     );
     runtime.compose(&mut app, 100, 16);
-    assert_ne!(app.panel(), app.panels.native_prompt());
+    assert!(
+        app.panels
+            .get(app.panels.prompt())
+            .unwrap()
+            .input()
+            .is_some()
+    );
     submit(&mut runtime, &mut app);
     assert_eq!(notification(&runtime).as_deref(), Some("Queued for 1"));
     assert_eq!(step(&app), "deferred");

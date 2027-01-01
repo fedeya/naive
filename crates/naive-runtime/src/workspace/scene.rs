@@ -5,12 +5,12 @@ use super::{
 use crate::document::Mount;
 use crate::runtime::{Terminals, rendering};
 use crate::workspace::input::InputActions;
-use crate::workspace::text::TextSpec;
-use crate::workspace::{Resource, lend, transcript};
+use crate::workspace::text::{Draw, TextSpec};
+use crate::workspace::{Resource, lend};
 use mlua::{AnyUserData, Error, Function, Lua, Result, Table, Value};
 use naive_client::{
     AgentEvent, App, Change, Command, InputAction, ItemId, LayoutSlot, Msg, PanelId, PanelKey,
-    ResourceId, RunId, SplitSize,
+    ResourceId, SplitSize,
 };
 use naive_ui::{Bounds, DraftCursor, Extent, InputView, Pane, Span};
 use std::collections::{HashMap, HashSet};
@@ -45,10 +45,8 @@ pub(crate) struct Scene {
     pub(crate) requests: Option<Table>,
     sources: Vec<Source>,
     span_actions: HashMap<PanelId, Vec<Option<Function>>>,
-    /// When the latest turn of each conversation on screen first appeared.
-    visible_runs: HashMap<RunId, std::time::Instant>,
     panes: Vec<Pane>,
-    footers: HashMap<PanelId, naive_ui::StyledText>,
+
     rows_dirty: bool,
     redraw_only: bool,
     reader_dirty: Option<PanelId>,
@@ -62,13 +60,10 @@ pub(crate) struct Scene {
     labeled: (usize, usize, u64),
 }
 
-enum TextSource {
-    Content(TextSpec),
-    Turn(PanelId, Function, bool),
-}
-
 struct Source {
-    text: Option<TextSource>,
+    text: Option<Box<TextSpec>>,
+    decoration: Option<naive_ui::PaneContent>,
+    frame: Option<(Bounds, u8)>,
     dim_with: Option<PanelKey>,
     id: PanelId,
     bounds: Bounds,
@@ -190,24 +185,18 @@ impl Scene {
             return Some((actions.get(*index as usize)?.clone()?, None));
         }
         let source = self.sources.iter().find(|s| s.id == panel)?;
-        if let Some(input) = &source.actions {
-            let ItemId::Integer(index) = key? else {
-                return None;
-            };
-            return Some((input.footer.get(*index as usize)?.clone()?, None));
-        }
         source.document.as_ref()?.action(key?, None)
     }
 
     fn rebuild(
         &mut self,
-        lua: &Lua,
-        lent: &Table,
+        draw: &Draw,
         app: &mut App,
         width: u16,
         height: u16,
         cell: Option<(u16, u16)>,
     ) -> Result<Table> {
+        let (lua, lent) = (draw.lua, draw.lent);
         app.remember_capture();
         self.split_focus = None;
         app.clear_layout_splits();
@@ -243,22 +232,11 @@ impl Scene {
         let root = ui.get::<Function>("compose")?.call::<Table>(&ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(app, root, &mut seen, 0)?;
-        let mut layout: Vec<_> = layout_nodes(app, tree, width, height, self.cursor)?
+        let mut layout: Vec<_> = layout_nodes(app, tree, width, height, draw)?
             .into_iter()
             .map(|(node, bounds)| (node, bounds, LayoutSlot::default()))
             .collect();
         layout.reverse();
-        let mut surfaces: HashMap<_, _> = app
-            .panels
-            .iter()
-            .filter(|(id, p)| {
-                *id != app.panels.native_transcript()
-                    && p.key.is_none()
-                    && p.view().is_none()
-                    && (*id != app.panels.native_prompt() || app.current().is_some())
-            })
-            .map(|(id, _)| (id.get(), id))
-            .collect();
         let mut sources = Vec::new();
         let mut drafts = HashSet::new();
         let mut terminals = HashSet::new();
@@ -278,7 +256,9 @@ impl Scene {
         let mut ready = Vec::with_capacity(layout.len());
         let scopes = lua.create_table()?;
         while let Some((leaf, bounds, slot)) = layout.pop() {
-            check_bounds(bounds)?;
+            if !matches!(&leaf,Leaf::Text{..} if bounds.height == 0) {
+                check_bounds(bounds)?;
+            }
             match leaf {
                 Leaf::Responsive(render, depth) => {
                     let child = lent.get::<Function>("track")?.call::<Table>((
@@ -288,26 +268,21 @@ impl Scene {
                         bounds.height,
                     ))?;
                     let tree = parse_node(app, child, &mut seen, depth + 1)?;
-                    for (node, rect) in layout_in(app, tree, bounds, self.cursor)?.into_iter().rev()
-                    {
+                    for (node, rect) in layout_in(app, tree, bounds, draw)?.into_iter().rev() {
                         layout.push((node, rect, slot));
                     }
                 }
                 Leaf::Overlay(children) => {
                     let [base, front] = *children;
                     layout.push((Leaf::Raised(Box::new(front)), bounds, slot));
-                    for (child, rect) in
-                        layout_in(app, base, bounds, self.cursor)?.into_iter().rev()
-                    {
+                    for (child, rect) in layout_in(app, base, bounds, draw)?.into_iter().rev() {
                         layout.push((child, rect, slot));
                     }
                 }
                 Leaf::Raised(front) => {
                     let area = bounds.overlay();
                     let slot = app.layout_overlay(slot, area, bounds);
-                    for (child, rect) in
-                        layout_in(app, *front, area, self.cursor)?.into_iter().rev()
-                    {
+                    for (child, rect) in layout_in(app, *front, area, draw)?.into_iter().rev() {
                         layout.push((child, rect, slot));
                     }
                 }
@@ -330,7 +305,7 @@ impl Scene {
                         (true, Extent::Cells(n)) => {
                             SplitSize::Percent(100.0 * f64::from(n) / f64::from(available.max(1)))
                         }
-                        (false, size) => SplitSize::Cells(size.resolve(available)),
+                        (_, size) => SplitSize::Cells(size.resolve(available)),
                     };
                     let key = format!("@divider:{key}");
                     if !seen.insert(PanelKey::global(key.clone())) {
@@ -342,9 +317,7 @@ impl Scene {
                     separators.push((id, divider, slot));
                     for (node, area) in (*children).into_iter().zip([first, second]).rev() {
                         let child_slot = slot.child(id, area == second);
-                        for (child, rect) in
-                            layout_in(app, node, area, self.cursor)?.into_iter().rev()
-                        {
+                        for (child, rect) in layout_in(app, node, area, draw)?.into_iter().rev() {
                             layout.push((child, rect, child_slot));
                         }
                     }
@@ -398,11 +371,12 @@ impl Scene {
         drop(terminal_context);
         ready.reverse();
         while let Some((leaf, bounds, owner, slot)) = ready.pop() {
-            if owner.is_some() {
+            if owner.is_some() && !matches!(&leaf,Leaf::Text{..} if bounds.height == 0) {
                 check_bounds(bounds)?;
             }
             let mut document = None;
             let mut styled = None;
+            let mut decoration = None;
             let mut dims = None;
             let mut input = None;
             let (id, actions) = match leaf {
@@ -421,7 +395,7 @@ impl Scene {
                     {
                         return Err(Error::runtime("A terminal can only be visible once"));
                     }
-                    let children = layout_window(app, node, &mut seen, id, bounds, self.cursor)?;
+                    let children = layout_window(app, node, &mut seen, id, bounds, draw)?;
                     ready.extend(
                         children
                             .into_iter()
@@ -434,6 +408,8 @@ impl Scene {
                     app.layout_panel(id, slot);
                     app.panels.window_document(id, None);
                     sources.push(Source {
+                        frame: None,
+                        decoration: None,
                         text: None,
                         dim_with: None,
                         id,
@@ -444,16 +420,17 @@ impl Scene {
                     });
                     continue;
                 }
-                Leaf::Surface(handle) => {
-                    let id = surfaces
-                        .remove(&handle)
-                        .ok_or_else(|| Error::runtime("Unknown or repeated workspace surface"))?;
-                    if id == app.panels.native_prompt() && (bounds.height < 3 || bounds.width < 5) {
-                        return Err(Error::runtime(
-                            "The prompt needs at least five columns and three rows",
-                        ));
-                    }
-                    (id, None)
+                Leaf::Frame(key, frame) => {
+                    decoration = Some(naive_ui::PaneContent::Frame(frame));
+                    let key =
+                        owner.map_or_else(|| PanelKey::global(&key), |w| PanelKey::window(w, &key));
+                    (app.panels.text(key, String::new(), None, false), None)
+                }
+                Leaf::Rule(key) => {
+                    decoration = Some(naive_ui::PaneContent::Rule);
+                    let key =
+                        owner.map_or_else(|| PanelKey::global(&key), |w| PanelKey::window(w, &key));
+                    (app.panels.text(key, String::new(), None, false), None)
                 }
                 Leaf::Document(key, title, node) => {
                     let panel_key =
@@ -480,58 +457,25 @@ impl Scene {
                 Leaf::Text {
                     key,
                     title,
-                    text,
+                    spec,
                     scroll,
-                    context,
                     dim_with,
                 } => {
-                    let plain = match (&text, context.as_deref()) {
-                        (Value::String(s), None) => Some(s.to_str()?),
-                        (Value::Function(render), Some("turn" | "turn_footer")) if !scroll => {
-                            let window = owner
-                                .filter(|id| app.window_session(*id).is_some())
-                                .ok_or_else(|| {
-                                    Error::runtime("Turn text needs a conversation window")
-                                })?;
-                            styled = Some(TextSource::Turn(
-                                window,
-                                render.clone(),
-                                context.as_deref() == Some("turn_footer"),
-                            ));
-                            None
-                        }
-                        (_, Some(_)) => {
-                            return Err(Error::runtime(
-                                "Expected a text renderer with context 'turn'",
-                            ));
-                        }
-                        (Value::Table(_) | Value::Function(_), None) if !scroll => {
-                            styled = Some(TextSource::Content(TextSpec::new(text)));
-                            None
-                        }
-                        _ => {
-                            return Err(Error::runtime(
-                                "Expected text or styled lines. Scrolling requires a string.",
-                            ));
-                        }
-                    };
                     dims = dim_with;
                     let panel_key = match owner {
                         Some(w) => PanelKey::window(w, key),
                         None => PanelKey::global(key),
                     };
-                    (
-                        app.panels.text(panel_key, title, plain.as_deref(), scroll),
-                        None,
-                    )
+                    let count = spec.line_count();
+                    if scroll && count.is_none() {
+                        return Err(Error::runtime("Scrolling requires a string"));
+                    }
+                    styled = Some(spec);
+                    (app.panels.text(panel_key, title, count, scroll), None)
                 }
-                Leaf::Input(mut spec) => {
-                    spec.layout(bounds)?;
+                Leaf::Input(spec) => {
                     let id = if let Some(session) = spec.draft {
-                        if !drafts.insert(session)
-                            || (app.current().is_some_and(|s| s.id == session)
-                                && surfaces.remove(&app.panels.native_prompt().get()).is_none())
-                        {
+                        if !drafts.insert(session) {
                             return Err(Error::runtime("Only one draft view can be mounted"));
                         }
                         app.panels
@@ -554,6 +498,8 @@ impl Scene {
             }
             sources.push(Source {
                 text: styled,
+                frame: None,
+                decoration,
                 dim_with: dims,
                 id,
                 bounds,
@@ -589,9 +535,9 @@ impl Scene {
                     app.layout_panel(id, slot);
                     sources.push(Source {
                         id,
-                        text: Some(TextSource::Content(TextSpec::new(Value::Table(
-                            lines.raw_get(i + 1)?,
-                        )))),
+                        frame: None,
+                        decoration: None,
+                        text: Some(Box::new(TextSpec::new(Value::Table(lines.raw_get(i + 1)?)))),
                         dim_with: None,
                         bounds,
                         document: None,
@@ -599,6 +545,25 @@ impl Scene {
                         input: None,
                     });
                 }
+            }
+        }
+        for i in 0..sources.len() {
+            let frame = &sources[i];
+            if let Some(naive_ui::PaneContent::Frame(view)) = &frame.decoration
+                && let Some(key) = &view.target
+            {
+                let owner = app.panels.get(frame.id).and_then(|panel| panel.owner);
+                let target = sources
+                    .iter()
+                    .position(|s| {
+                        s.input.is_some()
+                            && app
+                                .panels
+                                .get(s.id)
+                                .is_some_and(|p| p.owner == owner && p.local_key() == Some(key))
+                    })
+                    .ok_or_else(|| Error::runtime("Missing frame target input"))?;
+                sources[target].frame = Some((frame.bounds, view.margin_top));
             }
         }
         if !sources.iter().any(|s| app.panels.focusable(s.id)) {
@@ -653,12 +618,6 @@ impl Scene {
             drawn.raw_set(app.panels.owner(id).get(), true)?;
             let bound = match app.panels.get(id).and_then(|p| p.input()) {
                 Some(naive_client::InputBuffer::Draft(s)) => Some(ResourceId::Draft(*s)),
-                _ if id == app.panels.native_prompt() => {
-                    app.current().map(|s| ResourceId::Draft(s.id))
-                }
-                _ if id == app.panels.native_transcript() => {
-                    app.current().map(|s| ResourceId::Conversation(s.id))
-                }
                 _ => None,
             };
             if let Some(resource) = bound {
@@ -683,51 +642,6 @@ impl Scene {
     }
 
     fn prepare(&mut self, lua: &Lua, lent: &Table, app: &App) -> Result<()> {
-        self.footers.clear();
-        let vim = self.modal_input(app.panel());
-        for i in 0..self.sources.len() {
-            let source = &self.sources[i];
-            let Some(TextSource::Turn(window, render, true)) = &source.text else {
-                continue;
-            };
-            let Some(j) = self.sources.iter().position(|s| {
-                s.id == *window
-                    && s.document.is_some()
-                    && s.bounds.x == source.bounds.x
-                    && s.bounds.width == source.bounds.width
-                    && s.bounds.y + s.bounds.height == source.bounds.y
-            }) else {
-                continue;
-            };
-            let height = self.sources[j].bounds.height + source.bounds.height;
-            let mut actions = vec![];
-            let text = transcript::TurnView {
-                lua,
-                lent,
-                app,
-                window: *window,
-                vim,
-                visible_runs: &mut self.visible_runs,
-            }
-            .draw(
-                render,
-                source.bounds.width,
-                height.saturating_sub(1),
-                &mut actions,
-            )
-            .unwrap_or_else(turn_error);
-            let used = text.lines.len().min(usize::from(height - 1)) as u16;
-            self.span_actions.insert(source.id, actions);
-            self.footers.insert(source.id, text);
-            if used != source.bounds.height {
-                self.reader_dirty = None;
-                self.rows_dirty = true;
-            }
-            self.sources[j].bounds.height = height - used;
-            self.sources[i].bounds.y = self.sources[j].bounds.y + height - used;
-            self.sources[i].bounds.height = used;
-        }
-
         let requested = if let Some(panel) = self.reader_dirty {
             let Some(doc) = self.document(panel) else {
                 return Ok(());
@@ -816,9 +730,13 @@ impl Scene {
             } else if let Some(input) = &source.input {
                 naive_ui::PaneContent::Input(input.clone())
             } else {
-                naive_ui::PaneContent::Panel
+                source
+                    .decoration
+                    .clone()
+                    .unwrap_or(naive_ui::PaneContent::Surface)
             };
             self.panes.push(Pane {
+                frame: source.frame,
                 id,
                 bounds,
                 content,
@@ -828,12 +746,12 @@ impl Scene {
     }
 }
 
-fn turn_error(error: Error) -> naive_ui::StyledText {
+pub(super) fn error_text(message: &str) -> naive_ui::StyledText {
     naive_ui::StyledText {
         lines: vec![naive_ui::Line {
             graphics: vec![],
             spans: vec![Span {
-                text: format!("Lua · {error}").replace(char::is_control, " "),
+                text: message.replace(char::is_control, " "),
                 style: "warning".into(),
                 ..Default::default()
             }],

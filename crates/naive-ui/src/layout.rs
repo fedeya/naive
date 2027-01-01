@@ -6,8 +6,8 @@ pub use naive_client::Bounds;
 pub enum View<T> {
     Row(Vec<Node<T>>),
     Column(Vec<Node<T>>),
-    /// A border of one cell around the child. It comes before the views inside.
-    Frame(T, Box<Node<T>>),
+    /// Painted before its child. Insets are horizontal, top and bottom in cells.
+    Frame(T, [u16; 3], Box<Node<T>>),
     Leaf(T),
 }
 
@@ -15,11 +15,13 @@ pub enum View<T> {
 pub enum Extent {
     Cells(u16),
     Fraction(f64),
+    Content,
 }
 
 impl Extent {
     fn dimension(self) -> Dimension {
         match self {
+            Self::Content => Dimension::AUTO,
             Self::Cells(n) => length(f32::from(n)),
             Self::Fraction(share) => percent(share as f32),
         }
@@ -27,6 +29,7 @@ impl Extent {
 
     pub fn resolve(self, available: u16) -> u16 {
         match self {
+            Self::Content => available,
             Self::Cells(n) => n,
             Self::Fraction(share) => (share * f64::from(available)).round() as u16,
         }
@@ -42,15 +45,16 @@ pub struct Node<T> {
 impl<T> Node<T> {
     /// Resolve the complete tree before handing any rectangles to a frontend.
     pub fn layout(self, width: u16, height: u16) -> Result<Vec<(T, Bounds)>, TaffyError> {
-        self.layout_measured(width, height, |_, _| None)
+        self.layout_measured(width, height, |_, _, _| None)
     }
 
-    /// A column child can request its content height once the actual width is known.
+    /// Resolve width-dependent heights before measuring content in the remaining
+    /// space. Explicit content leaves get a row budget, other leaves get None.
     pub fn layout_measured(
         self,
         width: u16,
         height: u16,
-        measure: impl Fn(&T, u16) -> Option<u16>,
+        mut measure: impl FnMut(&mut T, u16, Option<u16>) -> Option<u16>,
     ) -> Result<Vec<(T, Bounds)>, TaffyError> {
         let mut tree = TaffyTree::<()>::new();
         let mut leaves = Vec::new();
@@ -65,32 +69,55 @@ impl<T> Node<T> {
             height: AvailableSpace::Definite(height.into()),
         };
         tree.compute_layout(root, space)?;
-        let mut resized = false;
-        for (leaf, id) in &leaves {
-            let Some(parent) = tree.parent(*id) else {
-                continue;
-            };
-            if tree.style(parent)?.flex_direction != FlexDirection::Column {
-                continue;
+        for constrained in [false, true] {
+            let mut resized = false;
+            for (leaf, id, content) in &mut leaves {
+                if *content != constrained {
+                    continue;
+                }
+                if constrained && resized {
+                    tree.compute_layout(root, space)?;
+                    resized = false;
+                }
+                let Some(parent) = tree.parent(*id) else {
+                    continue;
+                };
+                if tree.style(parent)?.flex_direction != FlexDirection::Column {
+                    continue;
+                }
+                let size = tree.layout(*id)?.size;
+                let limit = if constrained {
+                    let mut room = tree.layout(parent)?.content_box_height() as u16;
+                    for sibling in tree.children(parent)? {
+                        if sibling != *id {
+                            let occupied = if tree.style(sibling)?.flex_grow > 0. {
+                                1
+                            } else {
+                                tree.layout(sibling)?.size.height as u16
+                            };
+                            room = room.saturating_sub(occupied);
+                        }
+                    }
+                    Some(room)
+                } else {
+                    None
+                };
+                if let Some(rows) = measure(leaf, size.width as u16, limit) {
+                    let mut style = tree.style(*id)?.clone();
+                    style.size.height = length(f32::from(rows));
+                    style.flex_basis = style.size.height;
+                    style.flex_grow = 0.;
+                    tree.set_style(*id, style)?;
+                    resized = true;
+                }
             }
-            let size = tree.layout(*id)?.size;
-            if let Some(rows) = measure(leaf, size.width as u16)
-                && rows != size.height as u16
-            {
-                let mut style = tree.style(*id)?.clone();
-                style.size.height = length(f32::from(rows));
-                style.flex_basis = style.size.height;
-                style.flex_grow = 0.;
-                tree.set_style(*id, style)?;
-                resized = true;
+            if resized {
+                tree.compute_layout(root, space)?;
             }
-        }
-        if resized {
-            tree.compute_layout(root, space)?;
         }
         leaves
             .into_iter()
-            .map(|(value, id)| {
+            .map(|(value, id, _)| {
                 let layout = tree.layout(id)?;
                 let mut location = layout.location;
                 let mut parent = tree.parent(id);
@@ -115,15 +142,23 @@ impl<T> Node<T> {
     fn build(
         self,
         tree: &mut TaffyTree<()>,
-        leaves: &mut Vec<(T, NodeId)>,
+        leaves: &mut Vec<(T, NodeId, bool)>,
         horizontal: bool,
     ) -> Result<NodeId, TaffyError> {
         let fixed = if horizontal { self.width } else { self.height };
         let dim = |value: Option<Extent>| value.map_or(Dimension::AUTO, Extent::dimension);
         let row = matches!(self.view, View::Row(_));
-        let border = f32::from(u8::from(matches!(self.view, View::Frame(..))));
+        let [side, top, bottom] = match &self.view {
+            View::Frame(_, insets, _) => *insets,
+            _ => [0; 3],
+        };
         let style = Style {
-            border: Rect::length(border),
+            border: Rect {
+                left: length(side as f32),
+                right: length(side as f32),
+                top: length(top as f32),
+                bottom: length(bottom as f32),
+            },
             size: Size {
                 width: dim(self.width),
                 height: dim(self.height),
@@ -144,14 +179,14 @@ impl<T> Node<T> {
         match self.view {
             View::Leaf(value) => {
                 let id = tree.new_leaf(style)?;
-                leaves.push((value, id));
+                leaves.push((value, id, matches!(self.height, Some(Extent::Content))));
                 Ok(id)
             }
-            View::Frame(value, child) => {
+            View::Frame(value, _, child) => {
                 let position = leaves.len();
                 let child = child.build(tree, leaves, false)?;
                 let id = tree.new_with_children(style, &[child])?;
-                leaves.insert(position, (value, id));
+                leaves.insert(position, (value, id, false));
                 Ok(id)
             }
             View::Row(children) | View::Column(children) => {
@@ -199,6 +234,31 @@ mod tests {
     }
 
     #[test]
+    fn measured_siblings_share_the_remaining_rows() {
+        let leaf = |height| Node {
+            width: None,
+            height,
+            view: View::Leaf(()),
+        };
+        let column = Node {
+            width: None,
+            height: None,
+            view: View::Column(vec![
+                leaf(None),
+                leaf(Some(Extent::Content)),
+                leaf(Some(Extent::Content)),
+            ]),
+        };
+        let areas = column
+            .layout_measured(30, 6, |_, _, room| room.map(|rows| rows.min(3)))
+            .unwrap();
+        assert_eq!(
+            areas.iter().map(|(_, b)| b.height).collect::<Vec<_>>(),
+            [1, 3, 2]
+        );
+    }
+
+    #[test]
     fn fractions_use_the_parent_content_area() {
         let part = Node {
             width: Some(Extent::Fraction(0.5)),
@@ -208,7 +268,7 @@ mod tests {
         let frame = Node {
             width: None,
             height: None,
-            view: View::Frame("frame", Box::new(part)),
+            view: View::Frame("frame", [1; 3], Box::new(part)),
         };
         let areas = frame.layout(82, 42).unwrap();
         assert_eq!(
@@ -233,9 +293,12 @@ mod tests {
             node(Some(Extent::Cells(1)), View::Leaf("filter")),
             node(None, View::Leaf("results")),
         ]);
-        let areas = node(None, View::Frame("frame", Box::new(node(None, body))))
-            .layout(30, 12)
-            .unwrap();
+        let areas = node(
+            None,
+            View::Frame("frame", [1; 3], Box::new(node(None, body))),
+        )
+        .layout(30, 12)
+        .unwrap();
         let area = |x, y, width, height| Bounds {
             x,
             y,

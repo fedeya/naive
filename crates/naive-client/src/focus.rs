@@ -254,7 +254,7 @@ impl App {
         self.view.windows.visible.clear();
         self.view.windows.pending_prompt = false;
         self.panels.set_transcript(None);
-        self.focus_panel(self.panels.native_transcript());
+        self.focus_panel(self.panels.transcript());
         self.view.mode = Mode::Normal;
         self.view.notice = self.reserved(id).then(|| state::IN_USE.into());
         let start = self

@@ -17,7 +17,7 @@ impl Target {
         match app.panels.get(id)?.input() {
             Some(InputBuffer::Draft(session)) => Some(Self::Draft(*session)),
             Some(InputBuffer::Local(_)) => Some(Self::Local(id)),
-            None if id == app.panels.native_prompt() => Some(Self::Draft(app.current()?.id)),
+
             None => None,
         }
     }
@@ -77,8 +77,9 @@ impl Editors {
         editor
     }
 
+    #[cfg(test)]
     pub fn draft(&mut self, app: &App) -> Option<&mut Vim> {
-        self.vim_for(app, app.panels.native_prompt())
+        self.vim_for(app, app.panels.prompt())
     }
 
     pub fn cancel_unfocused(&mut self, app: &App, vim: &[PanelId]) {
@@ -139,6 +140,17 @@ pub enum Edit {
 }
 
 #[cfg(test)]
+pub(crate) fn mount_draft(app: &mut App) {
+    let session = app.current().unwrap().id;
+    app.panels.draft(
+        format!("draft-{}", session.index()),
+        "Draft".into(),
+        session,
+    );
+    app.panels.select_draft(session);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent};
@@ -148,6 +160,7 @@ mod tests {
         let mut app = App::default();
         let mut editors = Editors::default();
         app.open("/a".into());
+        mount_draft(&mut app);
         app.dispatch(Command::Insert);
         let Some(Edit::Changed(cmd)) = editors.edit(&app, &Event::Paste("ñ\r\n🍊".into()))
         else {
@@ -157,6 +170,7 @@ mod tests {
         let left = Event::Key(KeyEvent::from(KeyCode::Left));
         assert!(matches!(editors.edit(&app, &left), Some(Edit::Cursor)));
         app.open("/b".into());
+        mount_draft(&mut app);
         assert_eq!(editors.draft(&app).unwrap().text(), "");
         app.dispatch(Command::Alternate);
         let restored = editors.draft(&app).unwrap();
@@ -169,6 +183,7 @@ mod tests {
         use crossterm::event::KeyModifiers as Mods;
         let mut app = App::default();
         app.open("/a".into());
+        mount_draft(&mut app);
         app.dispatch(Command::Insert);
         let mut editors = Editors::default();
         let key = |code, mods| Event::Key(KeyEvent::new(code, mods));
@@ -191,6 +206,7 @@ mod tests {
     fn editing_the_picker_preserves_the_draft_cursor() {
         let mut app = App::default();
         app.open("/a".into());
+        mount_draft(&mut app);
         app.dispatch(Command::Insert);
         let mut editors = Editors::default();
         let Some(Edit::Changed(cmd)) = editors.edit(&app, &Event::Paste("abc".into())) else {
@@ -232,6 +248,7 @@ mod tests {
         ));
         assert_eq!(editors.vim_for(&app, id).unwrap().cursor(), "界".len());
         app.open("/second".into());
+        mount_draft(&mut app);
         let second = app.current().unwrap().id;
         editors.draft(&app).unwrap();
 

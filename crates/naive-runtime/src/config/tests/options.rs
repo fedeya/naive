@@ -403,11 +403,21 @@ fn composer_shows_backend_options_without_session_status() {
     ] {
         let panes = rt.compose(&mut app, width, 24);
         let pane = panes.iter().find(|p| p.input().is_some()).unwrap();
-        assert_eq!(pane.bounds.width, composer_width);
-        let footer = pane.input().unwrap().footer.as_ref().unwrap();
-        let label: String = footer.right.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(label, expected);
-        assert!(footer.left.is_empty());
+        assert_eq!(pane.bounds.width + 4, composer_width);
+        let footer = panes
+            .iter()
+            .find(|p| {
+                p.bounds.x == pane.bounds.x && p.bounds.y == pane.bounds.y + pane.bounds.height
+            })
+            .unwrap()
+            .text()
+            .unwrap();
+        let label: String = footer.lines[0]
+            .spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(label.trim_start(), expected);
     }
 }
 

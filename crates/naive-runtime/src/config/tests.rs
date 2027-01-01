@@ -590,7 +590,9 @@ fn dialog_contents(view: &naive_ui::FloatView) -> Shown {
     };
     for (_, node) in &view.views {
         match node {
-            FloatNode::Frame { title, .. } if result.title.is_empty() => result.title = join(title),
+            FloatNode::Frame(naive_ui::FrameView { title, .. }) if result.title.is_empty() => {
+                result.title = join(title)
+            }
             FloatNode::Text {
                 lines,
                 clickable: true,

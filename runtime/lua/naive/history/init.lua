@@ -234,8 +234,6 @@ return function(area, opts)
     return doc
   end
   local function footer(turn)
-    turn.sessions = area.sessions
-    turn.window_state = win.state
     local published = false
     turn.follow = nil
     local reading = ui.document_state(win:key("naive.history"))
@@ -253,5 +251,5 @@ return function(area, opts)
     published = lines and #lines > 0
     return lines, delay
   end
-  return ui.column { doc, ui.text(footer, { context = "turn_footer", height = 1, dim_with = key }) }
+  return ui.column { doc, require("naive.history.live")(win, area.sessions, footer, "content", key) }
 end

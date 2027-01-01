@@ -130,6 +130,16 @@ local function request(key, value)
   pending[key] = value
 end
 
+function naive.windows.latest_turn(window)
+  local turn = assert(lent.latest_turn, "latest_turn requires a workspace text renderer")(window)
+  if not turn then return end
+  local item = lent.latest_item
+  function turn.latest_item(kind)
+    return turn.index, item(turn.session, kind)
+  end
+  return turn
+end
+
 function lent.interrupt(id, index, draw)
   return function()
     if draw.published then request("interrupt", { id = id, index = index }) end

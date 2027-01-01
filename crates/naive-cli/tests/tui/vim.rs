@@ -15,12 +15,11 @@ struct Editor {
 impl Editor {
     fn new() -> Self {
         let mut app = App::default();
-        let config = naive_runtime::config::Source::Bundled.load().unwrap();
+        let mut config = naive_runtime::config::Source::Bundled.load().unwrap();
         app.keymap = config.keymap;
         app.open("/work".into());
-        let session = app.current().unwrap().id;
-        let id = app.panels.draft("test", "Prompt".into(), session);
-        app.panels.retain_views(Some(session), |_| true);
+        naive_tui::test_support::Workspace::compose(&mut config.runtime, &mut app, 50, 14);
+        let id = app.panels.prompt();
         app.dispatch(Command::EditField(id));
         let mut hits = Hits::default();
         hits.vim.push(id);

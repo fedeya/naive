@@ -21,14 +21,14 @@ t.describe("Prompt suggestions", function()
     local s = session()
     s.requests, s.options = {}, { { id = "model", label = "Small" } }
     offer(s, "Try the empty case")
-    local input = require("naive.components.composer") {
+    local frame = require("naive.components.composer") {
       active = s.id, session = s, sessions = { s }, width = 80, height = 24,
     }
+    local input = frame[1][1]
     t.eq("Try the empty case", input.placeholder)
     for _, width in ipairs { 20, 80 } do
-      local footer = input.footer(width)
-      t.eq(nil, footer.left)
-      t.eq("Small", footer.right[#footer.right].text)
+      local footer = frame[1][2].text(width)[1]
+      t.eq("Small", footer[#footer].text)
     end
     t.eq("function", type(input.insert_keys["<Tab>"]))
     t.eq("function", type(input.insert_keys["<Esc>"]))

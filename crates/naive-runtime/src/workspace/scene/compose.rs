@@ -1,12 +1,11 @@
-use super::{TextSource, turn_error};
+use super::Draw;
 use crate::Runtime;
 use crate::runtime::{FrameState, rendering};
+use crate::workspace::lend;
 use crate::workspace::rows::png;
-use crate::workspace::{lend, transcript};
 use mlua::{Function, Result, Table, Value};
-use naive_client::{App, PanelKey, ResourceId, RunId, Setup};
-use naive_ui::{Bounds, DraftCursor, FloatView, Pane, Span, Workspace};
-use std::collections::HashSet;
+use naive_client::{App, PanelKey, ResourceId, Setup};
+use naive_ui::{Bounds, DraftCursor, FloatView, Pane, Workspace};
 
 fn key_context(runtime: &Runtime, app: &App, preview: naive_ui::KeyPreview) -> Result<Table> {
     let naive_ui::KeyPreview {
@@ -274,6 +273,23 @@ impl Workspace for Runtime {
             scene.terminal_revision = app.terminal_revision();
             scene.size = None;
         }
+        let draw = Draw {
+            lua: &self.lua,
+            lent: &self.lent,
+            cursor,
+            vim: scene.modal_input(app.panel()),
+            title: std::cell::RefCell::new(title),
+        };
+        if scene.size == size {
+            for source in &mut scene.sources {
+                if let Some(spec) = &mut source.text
+                    && spec.remeasure(&draw, app, source.bounds)
+                {
+                    scene.size = None;
+                    break;
+                }
+            }
+        }
         for &(id, revision, history, turns) in &scene.observed {
             if let Some(session) = app.window_session(id) {
                 if session.turns.len() != turns {
@@ -319,11 +335,7 @@ impl Workspace for Runtime {
                 }
                 scene.data_dirty &= scene.size == size;
                 let mut layout = (scene.size != size)
-                    .then(|| {
-                        rendering(lua, || {
-                            scene.rebuild(lua, &self.lent, app, width, height, self.cell)
-                        })
-                    })
+                    .then(|| rendering(lua, || scene.rebuild(&draw, app, width, height, self.cell)))
                     .transpose()?;
                 if !scene.redraw_only {
                     scene.prepare(lua, &self.lent, app)?;
@@ -347,9 +359,8 @@ impl Workspace for Runtime {
                     scene.reader_dirty = None;
                     self.lent.set("staged_readers", staged)?;
                     let next = (|| -> Result<Table> {
-                        let ctx = rendering(lua, || {
-                            scene.rebuild(lua, &self.lent, app, width, height, self.cell)
-                        })?;
+                        let ctx =
+                            rendering(lua, || scene.rebuild(&draw, app, width, height, self.cell))?;
                         scene.prepare(lua, &self.lent, app)?;
                         rendering(lua, || scene.render(lua, app))?;
                         Ok(ctx)
@@ -402,35 +413,21 @@ impl Workspace for Runtime {
                 app.panels.retain_views(None, |_| false);
                 app.clear_layout_splits();
                 scene.retire();
-                let pane = |id, y, height| Pane {
-                    content: naive_ui::PaneContent::Panel,
+                let id = app
+                    .panels
+                    .text(PanelKey::global("@error"), "Lua".into(), Some(1), false);
+                scene.panes = vec![Pane {
                     id,
+                    frame: None,
+                    content: naive_ui::PaneContent::Text(super::error_text(&format!(
+                        "Lua · {error}"
+                    ))),
                     bounds: Bounds {
-                        x: 0,
-                        y,
                         width,
                         height,
+                        ..Default::default()
                     },
-                };
-                let status = height.saturating_sub(1);
-                let prompt = if app.current().is_some() {
-                    status.saturating_sub(3)
-                } else {
-                    status
-                };
-                scene.panes = vec![pane(app.panels.native_transcript(), 0, prompt)];
-                if prompt < status {
-                    scene
-                        .panes
-                        .push(pane(app.panels.native_prompt(), prompt, status - prompt));
-                }
-                let status_id = app.panels.text(
-                    PanelKey::global("@emergency:status"),
-                    "Status".into(),
-                    None,
-                    false,
-                );
-                scene.panes.push(pane(status_id, status, height - status));
+                }];
                 let restore = app.focused_group().map(str::to_owned);
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
                 if let Some(key) = restore {
@@ -443,70 +440,35 @@ impl Workspace for Runtime {
             FrameState::sync(&self.lua, app, None);
         }
         if scene.sources.is_empty()
-            && let Some(status_pane) = scene.panes.last_mut().filter(|pane| {
-                app.panels
-                    .get(pane.id)
-                    .is_some_and(|panel| panel.local_key() == Some("@emergency:status"))
-            })
+            && let Some(pane) = scene.panes.first_mut()
+            && let Some(notice) = app.notice()
         {
-            status_pane.content = naive_ui::PaneContent::Text(emergency_status_text(app));
+            pane.content = naive_ui::PaneContent::Text(super::error_text(notice));
         }
-        let vim = scene.modal_input(app.panel());
-        for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
-            if let Some(text) = scene.footers.remove(&source.id) {
-                pane.content = naive_ui::PaneContent::Text(text);
-            } else if let Some(spec) = &source.text {
-                let mut actions = Vec::new();
-                let result = rendering(&self.lua, || match spec {
-                    TextSource::Content(spec) => {
-                        spec.draw(&self.lua, &self.lent, source.bounds, title, &mut actions)
-                    }
-                    TextSource::Turn(window, render, auto) => transcript::TurnView {
-                        lua: &self.lua,
-                        lent: &self.lent,
-                        app,
-                        window: *window,
-                        vim,
-                        visible_runs: &mut scene.visible_runs,
-                    }
-                    .draw(
-                        render,
-                        source.bounds.width,
-                        if *auto {
-                            scene
-                                .sources
-                                .iter()
-                                .find(|s| s.id == *window && s.document.is_some())
-                                .map_or(source.bounds.height, |doc| {
-                                    (doc.bounds.height + source.bounds.height).saturating_sub(1)
-                                })
-                        } else {
-                            source.bounds.height
-                        },
-                        &mut actions,
-                    ),
-                });
-                if result.is_ok() {
-                    scene.span_actions.insert(source.id, actions);
+        for (source, pane) in scene.sources.iter_mut().zip(&mut scene.panes) {
+            if let Some(spec) = &mut source.text {
+                if let Some(offset) = app
+                    .panels
+                    .get(source.id)
+                    .and_then(|p| p.scroll_offset(source.bounds.height))
+                {
+                    spec.scroll_to(offset);
                 }
-                pane.content = naive_ui::PaneContent::Text(result.unwrap_or_else(|error| {
-                    if matches!(spec, TextSource::Turn(..)) {
-                        return turn_error(error);
-                    }
+                let mut rendered = match spec.prepared.take() {
+                    Some(prepared) => prepared,
+                    None => spec.render(&draw, app, source.bounds),
+                };
+                if let Some(token) = rendered.published
+                    && source.bounds.height > 0
+                    && let Err(error) = token.raw_set("published", true)
+                {
                     app.notify(format!("Lua · {error}"));
-                    FrameState::sync(&self.lua, app, None);
-                    Default::default()
-                }));
-            }
-            if let naive_ui::PaneContent::Text(text) = &mut pane.content {
-                text.dim_with.clone_from(&source.dim_with);
+                }
+                rendered.text.dim_with.clone_from(&source.dim_with);
+                scene.span_actions.insert(source.id, rendered.actions);
+                pane.content = naive_ui::PaneContent::Text(rendered.text);
             }
         }
-        let shown: HashSet<RunId> = scene
-            .visible_panels()
-            .filter_map(|id| Some(app.window_session(id)?.latest()?.id))
-            .collect();
-        scene.visible_runs.retain(|run, _| shown.contains(run));
         if !scene.document_redraws.is_empty() {
             let now = std::time::Instant::now();
             for pane in &mut scene.panes {
@@ -522,23 +484,5 @@ impl Workspace for Runtime {
         }
         FrameState::sync_panes(&self.lua, app, &scene.panes);
         &scene.panes
-    }
-}
-fn emergency_status_text(app: &App) -> naive_ui::StyledText {
-    naive_ui::StyledText {
-        lines: vec![naive_ui::Line {
-            graphics: vec![],
-            spans: vec![Span {
-                text: app
-                    .notice()
-                    .unwrap_or_default()
-                    .replace(char::is_control, " "),
-                style: "text".into(),
-                ..Default::default()
-            }],
-            background: Some("panel".into()),
-        }],
-        clickable: vec![false],
-        ..Default::default()
     }
 }

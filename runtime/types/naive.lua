@@ -713,6 +713,7 @@
 ---@field restore? fun(session: Naive.Session, data: table, decode: Naive.DecodeView)
 
 ---@class Naive.Windows
+---@field latest_turn fun(window: integer): Naive.LiveTurn? During workspace text rendering.
 ---@field reading fun(win: Naive.Window, height?: integer)
 ---@field track fun(spec: Naive.LayoutView, validate?: fun(resource: Naive.WindowResource))
 ---@field untrack fun(spec: Naive.LayoutView)

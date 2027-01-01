@@ -379,7 +379,7 @@ pub(super) fn context(
         sessions.raw_push(item)?;
     }
     ctx.set("sessions", sessions)?;
-    let surfaces = lua.create_table()?;
+
     if let Some(session) = active {
         ctx.set(
             "draft",
@@ -387,21 +387,6 @@ pub(super) fn context(
         )?;
         ctx.set("draft_text", app.sessions()[session.index()].draft.as_str())?;
         ctx.set("following", app.anchor(session).is_none())?;
-        surfaces.set("prompt", app.panels.native_prompt().get())?;
     }
-    ctx.set("surfaces", surfaces)?;
-    let panels = lua.create_table()?;
-    for (id, p) in app
-        .panels
-        .iter()
-        .filter(|(_, p)| p.key.is_none() && p.lines().is_some())
-    {
-        let node = lua.create_table()?;
-        node.set("kind", "surface")?;
-        node.set("id", id.get())?;
-        node.set("title", p.title.as_str())?;
-        panels.raw_push(node)?;
-    }
-    ctx.set("panels", panels)?;
     Ok(ctx)
 }

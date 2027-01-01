@@ -158,8 +158,42 @@ fn composer_keeps_neutral_padding_and_aligns_the_cursor_across_modes() {
     }
 }
 
-fn panel_hits(app: &mut App, width: u16) -> Hits {
-    frame_hits(app, width, &mut bundled())
+fn notes(app: &mut App) -> (Runtime, [naive_client::PanelId; 2]) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("init.lua");
+    std::fs::write(
+        &file,
+        r#"
+        local ui = naive.ui
+        local root = ui.root()
+        local function note(key)
+          local resource = naive.resources.create {render = function()
+            return ui.frame { border = "single", title = "Notes",
+              ui.scroll {key = key, text = "Read\nb\nc\nd\ne\nf\ng\nh\ni\nj"} }
+          end }
+          return ui.windows { resource = resource, key = key .. "-window" }
+        end
+        local first, second = note("first"), note("second")
+        ui.root(function(ctx)
+          local body = root(ctx)
+          if ctx.width < 98 then return body end
+          return ui.row { body, ui.column {width = 0.26, first, second} }
+        end)
+    "#,
+    )
+    .unwrap();
+    let config = Source::Explicit(file).load().unwrap();
+    app.keymap = config.keymap;
+    let mut runtime = config.runtime;
+    runtime.compose(app, 110, 16);
+    let ids = ["first", "second"].map(|key| {
+        app.panels
+            .iter()
+            .find(|(_, p)| p.local_key() == Some(key))
+            .unwrap()
+            .0
+    });
+    (runtime, ids)
 }
 
 fn frame_hits(app: &mut App, width: u16, runtime: &mut Runtime) -> Hits {
@@ -189,21 +223,20 @@ fn dimming_follows_panel_identity_and_restores_the_original_colors() {
     let palette = &Palette(bundled().theme());
     let mut app = App::default();
     app.open("/work".into());
-    let first = app.panels.add_text("Notes", "Read");
-    let second = app.panels.add_text("Notes", "Read");
+    let (mut runtime, [first, second]) = notes(&mut app);
     let mut terminal = Terminal::new(TestBackend::new(110, 16)).unwrap();
     let mut draw = |focus, appearance| {
         app.dispatch(Command::FocusPanel(focus));
         let mut hits = Hits::default();
         terminal
             .draw(|frame| {
-                hits = draw(frame, &mut app, appearance, &mut bundled());
+                hits = draw(frame, &mut app, appearance, &mut runtime);
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
         let colors = |id| {
             let area = hits.panels.iter().find(|(p, _)| *p == id).unwrap().1;
-            let cell = &buffer[(area.x + 1, area.y + 1)];
+            let cell = &buffer[(area.x, area.y)];
             assert_eq!(cell.symbol(), "R");
             (cell.fg, cell.bg)
         };
@@ -282,7 +315,7 @@ fn prompt_and_transcript_share_their_background_only_while_either_has_focus() {
     app.open("/work".into());
     let prompt = app.panels.prompt();
     let transcript = app.panels.transcript();
-    let notes = app.panels.add_text("Notes", "Read");
+    let notes = app.panels.text("notes", "Notes".into(), Some(1), false);
     let panels = [
         (prompt, Rect::new(0, 0, 1, 1)),
         (transcript, Rect::new(1, 0, 1, 1)),
@@ -311,7 +344,7 @@ fn prompt_and_transcript_share_their_background_only_while_either_has_focus() {
 fn dimming_preserves_text_colors_and_the_current_session_highlight() {
     let palette = &Palette(bundled().theme());
     let mut app = App::default();
-    let notes = app.panels.add_text("Notes", "Read");
+    let notes = app.panels.text("notes", "Notes".into(), Some(1), false);
     app.dispatch(Command::FocusPanel(notes));
     let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
     let mut hits = Hits::default();
@@ -333,7 +366,7 @@ fn dimming_blends_every_surface_once_and_leaves_images_alone() {
     let palette = &Palette(bundled().theme());
     let mut app = App::default();
     app.open("/work".into());
-    let notes = app.panels.add_text("Notes", "Read");
+    let notes = app.panels.text("notes", "Notes".into(), Some(1), false);
     app.dispatch(Command::FocusPanel(notes));
     let surfaces = [
         "base",
@@ -388,14 +421,15 @@ fn dimming_blends_every_surface_once_and_leaves_images_alone() {
 fn text_panels_have_independent_focus_mouse_and_scroll_targets() {
     use crossterm::event::KeyCode::Char;
     let mut app = App::default();
-    let mut config = Source::Bundled.load().unwrap();
-    app.keymap = config.keymap;
     app.open("/work".into());
-    let text = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj";
-    let first = app.panels.add_text("Notes", text);
-    let second = app.panels.add_text("Notes", text);
-    let hits = panel_hits(&mut app, 110);
-    let mut send = |app: &mut App, hits: &Hits, code: KeyCode, modifiers: KeyModifiers| {
+    let (mut runtime, [first, second]) = notes(&mut app);
+    let hits = frame_hits(&mut app, 110, &mut runtime);
+    app.dispatch(Command::FocusPanel(app.panels.transcript()));
+    let send = |runtime: &mut Runtime,
+                app: &mut App,
+                hits: &Hits,
+                code: KeyCode,
+                modifiers: KeyModifiers| {
         let cmd = input::command(
             app,
             hits,
@@ -403,12 +437,24 @@ fn text_panels_have_independent_focus_mouse_and_scroll_targets() {
             &Event::Key(crossterm::event::KeyEvent::new(code, modifiers)),
         )
         .unwrap();
-        config.runtime.update(app, naive_client::Msg::Command(cmd));
+        runtime.update(app, naive_client::Msg::Command(cmd));
     };
-    send(&mut app, &hits, Char('l'), KeyModifiers::CONTROL);
+    send(
+        &mut runtime,
+        &mut app,
+        &hits,
+        Char('l'),
+        KeyModifiers::CONTROL,
+    );
     assert_eq!(app.panel(), first);
-    send(&mut app, &hits, Char('j'), KeyModifiers::NONE);
-    send(&mut app, &hits, Char('j'), KeyModifiers::CONTROL);
+    send(&mut runtime, &mut app, &hits, Char('j'), KeyModifiers::NONE);
+    send(
+        &mut runtime,
+        &mut app,
+        &hits,
+        Char('j'),
+        KeyModifiers::CONTROL,
+    );
     assert_eq!(app.panel(), second);
     assert_eq!(app.panels.get(first).unwrap().offset, 1);
     assert_eq!(app.panels.get(second).unwrap().offset, 0);
@@ -438,10 +484,16 @@ fn text_panels_have_independent_focus_mouse_and_scroll_targets() {
     assert_eq!(app.panel(), first);
     assert_eq!(app.panels.get(first).unwrap().offset, 4);
     assert_eq!(app.panels.get(second).unwrap().offset, 0);
-    panel_hits(&mut app, 80);
+    frame_hits(&mut app, 80, &mut runtime);
     assert_eq!(app.panel(), app.panels.transcript());
-    let wide = panel_hits(&mut app, 110);
-    send(&mut app, &wide, Char('l'), KeyModifiers::CONTROL);
+    let wide = frame_hits(&mut app, 110, &mut runtime);
+    send(
+        &mut runtime,
+        &mut app,
+        &wide,
+        Char('l'),
+        KeyModifiers::CONTROL,
+    );
     assert_eq!(app.panel(), first);
     assert_eq!(app.panels.get(first).unwrap().offset, 4);
 }

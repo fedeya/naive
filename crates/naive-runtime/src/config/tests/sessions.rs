@@ -103,8 +103,12 @@ fn preview(runtime: &mut Runtime, app: &mut App) -> String {
     let text = view.views.iter().find_map(|(_, node)| match node {
         FloatNode::Text {
             lines,
-            wrap: true,
-            from_end: true,
+            layout:
+                naive_ui::TextLayout {
+                    wrap: true,
+                    from_end: true,
+                    ..
+                },
             ..
         } => Some(lines),
         _ => None,

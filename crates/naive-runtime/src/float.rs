@@ -3,9 +3,9 @@ use std::collections::HashMap;
 
 use mlua::{Error, Function, IntoLuaMulti, Lua, MultiValue, Result, Table, Value};
 use naive_client::{App, Bounds, Float, FloatAction, Mode, parse_keys};
-use naive_ui::{Border, FloatNode, FloatView, Line, Node, Span, View, Viewport};
+use naive_ui::{FloatNode, FloatView, Node, View, Viewport};
 
-use crate::workspace::{extent, lend, line, lines, node_extent};
+use crate::workspace::{extent, lend, lines, node_extent};
 
 pub(crate) struct FloatSpec {
     /// Identifies the dialog in Lua.
@@ -119,7 +119,10 @@ impl FloatSpec {
         }
         let (spec, delay): (Table, Option<u32>) = lend(lua, lent, app, || self.render.call(ctx))?;
         let mut view = layout(spec, (width, height), cell, false, &mut self.targets)?;
-        view.redraw_after = delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
+        if let Some(ms) = delay {
+            let d = std::time::Duration::from_millis(ms.max(1).into());
+            view.redraw_after = Some(view.redraw_after.map_or(d, |old| old.min(d)));
+        }
         Ok(Some(view))
     }
 }
@@ -175,6 +178,10 @@ pub(crate) fn passive(
             Ok::<_, Error>((view, targets))
         })
         .transpose()?;
+    let delay = match view.as_ref().and_then(|(v, _)| v.redraw_after) {
+        Some(d) => Some(delay.unwrap_or(u32::MAX).min(d.as_millis() as u32)),
+        None => delay,
+    };
     Ok((view, delay))
 }
 
@@ -227,7 +234,45 @@ fn layout(
     }
     let mut views = Vec::new();
     handlers.clear();
-    for ((node, target), mut area) in tree.layout(columns, rows).map_err(Error::external)? {
+    let mut failure = None;
+    let mut delay = None;
+    let mut fill =
+        |node: &mut FloatNode, render: &mut Option<Function>, width, height| -> Result<u16> {
+            let FloatNode::Text {
+                lines: content,
+                layout,
+                ..
+            } = node
+            else {
+                return Ok(0);
+            };
+            if let Some(render) = render.take() {
+                let (value, ms): (Value, Option<u32>) = render.call((width, height, false))?;
+                if let Some(ms) = ms {
+                    delay = Some(delay.map_or(ms, |old: u32| old.min(ms)));
+                }
+                if !value.is_nil() {
+                    *content = lines(value, rows.max(1000))?;
+                }
+            }
+            Ok(layout.height(content, width, height))
+        };
+    let placed = tree
+        .layout_measured(columns, rows, |(node, _, render), width, limit| {
+            let height = limit?;
+            match fill(node, render, width, height) {
+                Ok(n) => Some(n),
+                Err(err) => {
+                    failure = Some(err);
+                    None
+                }
+            }
+        })
+        .map_err(Error::external)?;
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    for ((mut node, target, mut render), mut area) in placed {
         if area.x >= columns || area.y >= rows {
             area = Bounds::default();
         }
@@ -235,6 +280,9 @@ fn layout(
         area.height = area.height.min(rows - area.y);
         area.x += bounds.x;
         area.y += bounds.y;
+        if render.is_some() {
+            fill(&mut node, &mut render, area.width, area.height)?;
+        }
         handlers.push(target);
         views.push((area, node));
     }
@@ -253,11 +301,11 @@ fn layout(
         dim: dim && !passive,
         background,
         views,
-        redraw_after: None,
+        redraw_after: delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into())),
     })
 }
 
-type Leaf = (FloatNode, Target);
+type Leaf = (FloatNode, Target, Option<Function>);
 
 /// A frame needs a row for each end and one for its contents.
 fn framed(node: &Node<Leaf>) -> bool {
@@ -268,39 +316,7 @@ fn framed(node: &Node<Leaf>) -> bool {
     }
 }
 
-fn label(node: &Table, key: &str) -> Result<Vec<Span>> {
-    match node.get::<Value>(key)? {
-        Value::Nil => Ok(Vec::new()),
-        value => line(value),
-    }
-}
-
-fn expected(field: &str, kind: &str, value: &Value) -> Error {
-    Error::runtime(format!("{field} must be {kind}, got {}", value.type_name()))
-}
-
-fn border(value: Value) -> Result<Border> {
-    let name = match &value {
-        Value::Nil => return Ok(Border::default()),
-        Value::String(name) => name.to_string_lossy(),
-        other => {
-            return Err(expected(
-                "Frame border",
-                "\"none\", \"single\", \"rounded\" or \"double\"",
-                other,
-            ));
-        }
-    };
-    match name.as_str() {
-        "none" => Ok(Border::None),
-        "single" => Ok(Border::Single),
-        "rounded" => Ok(Border::Rounded),
-        "double" => Ok(Border::Double),
-        _ => Err(Error::runtime(format!(
-            "Unknown frame border: {name}. Use \"none\", \"single\", \"rounded\" or \"double\""
-        ))),
-    }
-}
+use crate::workspace::lines::expected;
 
 fn parse(
     node: Table,
@@ -336,14 +352,13 @@ fn parse(
         }
         "frame" => {
             let child = parse(node.get(1)?, rows, cell, passive, fields, depth + 1)?;
-            let frame = FloatNode::Frame {
-                title: label(&node, "title")?,
-                status: label(&node, "status")?,
-                footer: label(&node, "footer")?,
-                style: node.get::<Option<String>>("style")?.unwrap_or_default(),
-                border: border(node.get("border")?)?,
-            };
-            View::Frame((frame, Target::default()), Box::new(child))
+            let frame = crate::workspace::lines::frame(&node)?;
+            let inset = frame.insets();
+            View::Frame(
+                (FloatNode::Frame(frame), Target::default(), None),
+                inset,
+                Box::new(child),
+            )
         }
         "image" => {
             let target = Target {
@@ -363,16 +378,16 @@ fn parse(
                 scrollable: target.scroll.is_some(),
                 draggable: target.drag.is_some(),
             };
-            View::Leaf((image, target))
+            View::Leaf((image, target, None))
         }
-        "rule" => View::Leaf((FloatNode::Rule, Target::default())),
+        "rule" => View::Leaf((FloatNode::Rule, Target::default(), None)),
         "field" => {
             *fields += 1;
             let placeholder = node
                 .get::<Option<String>>("placeholder")?
                 .unwrap_or_default()
                 .replace(char::is_control, " ");
-            View::Leaf((FloatNode::Field { placeholder }, Target::default()))
+            View::Leaf((FloatNode::Field { placeholder }, Target::default(), None))
         }
         "text" => {
             let target = Target {
@@ -380,15 +395,17 @@ fn parse(
                 scroll: handler("on_scroll")?,
                 drag: None,
             };
+            let (content, render) = match node.get::<Value>("text")? {
+                Value::Function(f) => (Vec::new(), Some(f)),
+                value => (lines(value, rows.max(1000))?, None),
+            };
             let text = FloatNode::Text {
-                lines: text_lines(node.get("text")?, rows)?,
-                wrap: node.get("wrap")?,
-                offset: node.get::<Option<u16>>("offset")?.unwrap_or(0),
-                from_end: node.get("from_end")?,
+                lines: content,
+                layout: crate::workspace::lines::text_layout(&node)?,
                 clickable: target.click.is_some(),
                 scrollable: target.scroll.is_some(),
             };
-            View::Leaf((text, target))
+            View::Leaf((text, target, render))
         }
         _ => return Err(Error::runtime(format!("Unknown float view: {kind}"))),
     };
@@ -422,27 +439,4 @@ fn viewport(node: &Table, source: &Table, cell: Option<(u16, u16)>) -> Result<Op
         center: (center("x")?, center("y")?),
         cell,
     }))
-}
-
-fn text_lines(value: Value, rows: u16) -> Result<Vec<Line>> {
-    let limit = rows.max(1000);
-    let Value::Table(_) = &value else {
-        let Value::String(text) = &value else {
-            return Err(Error::runtime("Expected text or an array of lines"));
-        };
-        return Ok(text
-            .to_string_lossy()
-            .lines()
-            .take(limit.into())
-            .map(|text| Line {
-                graphics: vec![],
-                spans: vec![Span {
-                    text: text.replace(char::is_control, " "),
-                    ..Default::default()
-                }],
-                background: None,
-            })
-            .collect());
-    };
-    lines(value, limit)
 }

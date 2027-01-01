@@ -18,15 +18,13 @@ require("naive.defaults").setup {
   composer = function(ctx)
     local input = composer(ctx)
     if not input then return nil end
-    ---@cast input +Naive.Input
-    input.height = 2
     input.padding, input.top, input.margin_top = 1, 0, 0
-    local footer = input.footer
-    if footer then
-      input.footer = function(width)
-        return { left = footer(width).right }
-      end
-    end
+    local footer = input[1][2].text
+    input[1][2] = ui.text(function(width)
+      local lines = footer(width)
+      if not lines[1][1].text:find("%S") then table.remove(lines[1], 1) end
+      return lines
+    end, { height = 1 })
     return input
   end,
 }

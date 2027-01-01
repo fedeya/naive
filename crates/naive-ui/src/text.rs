@@ -207,7 +207,107 @@ impl CellSource {
     }
 }
 
+pub struct LogicalLine<'a> {
+    pub inset: &'a str,
+    pub prefix: Vec<(&'a str, TextStyle)>,
+    pub continuation: Option<(String, &'static str)>,
+    pub spans: Vec<LogicalSpan<'a>>,
+    pub actions: Vec<TextAction>,
+}
+
+pub struct LogicalSpan<'a> {
+    pub text: &'a str,
+    pub display: Option<&'a str>,
+    pub style: TextStyle,
+    pub action: Option<usize>,
+}
+
 impl TextRow {
+    pub fn logical_line(&self) -> LogicalLine<'_> {
+        let (inset, continuation) = self
+            .logical_prefix()
+            .map(|(s, rest)| (s, Some(rest)))
+            .unwrap_or_default();
+        let mut skip = inset.len();
+        let mut prefix = Vec::new();
+        let mut spans = Vec::new();
+        let mut tone = "muted";
+        let mut marker = 0;
+        let mut actions = Vec::new();
+        let mut column = self.inset;
+        let mut glyphs = self.text[inset.len()..].graphemes(true);
+        let mut byte = 0;
+        let mut offset = |target| {
+            while column < target {
+                let Some(g) = glyphs.next() else { break };
+                column += if g == "\t" { 4 } else { g.width() };
+                byte += g.len();
+            }
+            byte
+        };
+        for a in &self.actions {
+            actions.push(TextAction {
+                range: offset(a.range.start)..offset(a.range.end),
+                ..a.clone()
+            });
+        }
+        let mut pos = 0;
+        let mut index = 0;
+        for (text, style) in self.spans() {
+            let cut = skip.min(text.len());
+            skip -= cut;
+            let (part, mut body) = text.split_at(cut);
+            if !part.is_empty() {
+                if part.contains('▎') {
+                    tone = style.tone;
+                }
+                if self.decorative_prefix() || self.media.is_some() {
+                    prefix.push((part, style));
+                } else {
+                    for (text, display) in self.markers(part) {
+                        marker += text.len();
+                        spans.push(LogicalSpan {
+                            text,
+                            display,
+                            style,
+                            action: None,
+                        });
+                    }
+                }
+            }
+            while !body.is_empty() {
+                while actions.get(index).is_some_and(|a| a.range.end <= pos) {
+                    index += 1;
+                }
+                let (end, action) = match actions.get(index) {
+                    Some(a) if a.range.contains(&pos) => (a.range.end, Some(index)),
+                    Some(a) => (a.range.start, None),
+                    None => (pos + body.len(), None),
+                };
+                let (text, rest) = body.split_at((end - pos).min(body.len()));
+                spans.push(LogicalSpan {
+                    text,
+                    display: None,
+                    style,
+                    action,
+                });
+                pos += text.len();
+                body = rest;
+            }
+        }
+        for a in &mut actions {
+            a.range.start += marker;
+            a.range.end += marker;
+        }
+        LogicalLine {
+            inset,
+            prefix,
+            continuation: continuation.map(|s| (s, tone)),
+            spans,
+            actions,
+        }
+    }
+
     /// The characters of table cells on this row, from left to right. Read them
     /// all with this instead of asking for every column or byte.
     pub fn cell_positions(&self) -> impl Iterator<Item = CellPosition> + '_ {
@@ -339,7 +439,7 @@ impl TextRow {
     }
 
     /// The initial decoration of a logical line and its equal-width continuation.
-    pub fn logical_prefix(&self) -> Option<(&str, String)> {
+    fn logical_prefix(&self) -> Option<(&str, String)> {
         if self.inset == 0 {
             return None;
         }
@@ -360,12 +460,12 @@ impl TextRow {
         Some((&self.text[..skip], rest))
     }
 
-    pub fn decorative_prefix(&self) -> bool {
+    fn decorative_prefix(&self) -> bool {
         self.background.is_some() || self.rule
     }
 
     /// Split a styled piece of a Markdown inset into source and optional display.
-    pub fn markers<'a>(
+    fn markers<'a>(
         &'a self,
         mut part: &'a str,
     ) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
@@ -483,7 +583,7 @@ fn expand_tabs(glyphs: &mut [Glyph], width: usize) {
 }
 
 /// Wrapped rows with each fragment linked to its original style.
-pub fn wrap_spans(spans: &[crate::Span], width: usize) -> Vec<Vec<(&crate::Span, String)>> {
+pub fn wrap_spans(spans: &[crate::Span], width: usize) -> Vec<Vec<(usize, String)>> {
     let runs: Vec<_> = spans
         .iter()
         .enumerate()
@@ -502,12 +602,7 @@ pub fn wrap_spans(spans: &[crate::Span], width: usize) -> Vec<Vec<(&crate::Span,
         .map(|range| {
             glyphs[range]
                 .chunk_by(|a, b| a.source == b.source)
-                .map(|group| {
-                    (
-                        &spans[group[0].source],
-                        group.iter().map(|g| g.text).collect(),
-                    )
-                })
+                .map(|group| (group[0].source, group.iter().map(|g| g.text).collect()))
                 .collect()
         })
         .collect()
@@ -872,7 +967,7 @@ mod tests {
         });
         let rows = wrap_spans(&spans, 5);
         assert_eq!(rows[0][1].1, "   ");
-        assert!(std::ptr::eq(rows[1][0].0, &spans[1]));
+        assert_eq!(rows[1][0].0, 1);
         let mut doc = crate::vim::document::Document::default();
         let text = "a\t界b";
         let expected = doc.append(text.into(), 5);

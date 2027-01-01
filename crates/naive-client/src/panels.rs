@@ -94,10 +94,9 @@ impl std::fmt::Display for PanelKey {
 }
 
 enum PanelBody {
-    Native,
     Input(InputBuffer),
     Window(ViewState, Option<ListState>),
-    Text(Vec<String>),
+    Text(usize),
     Document(ListState),
 }
 
@@ -161,17 +160,18 @@ impl Panel {
         }
     }
 
-    pub fn lines(&self) -> Option<&[String]> {
-        if let PanelBody::Text(v) = &self.body {
-            Some(v)
-        } else {
-            None
-        }
-    }
-
     pub fn list(&self) -> Option<&ListState> {
         match &self.body {
             PanelBody::Document(l) | PanelBody::Window(_, Some(l)) => Some(l),
+            _ => None,
+        }
+    }
+
+    pub fn scroll_offset(&self, height: u16) -> Option<usize> {
+        match self.body {
+            PanelBody::Text(lines) if self.scrollable => {
+                Some(self.offset.min(lines.saturating_sub(height.into())))
+            }
             _ => None,
         }
     }
@@ -215,29 +215,27 @@ impl Registry {
     }
 }
 
-/// The client keeps handles to native surfaces. Additional instances
-/// share the same registry, regardless of their title or renderer.
+impl WindowId {
+    pub(crate) const PENDING_WINDOW: Self = Self(0);
+    pub(crate) const PENDING_DRAFT: Self = Self(u64::MAX);
+}
+
 pub struct Panels {
     registry: Registry,
-    transcript: PanelId,
+
     current_view: Option<WindowId>,
-    prompt: PanelId,
+
     draft_view: Option<PanelId>,
     focused: PanelId,
 }
 
 impl Default for Panels {
     fn default() -> Self {
-        let mut registry = Registry::default();
-        let transcript = registry.insert("Transcript".into(), PanelBody::Native);
-        let prompt = registry.insert("Prompt".into(), PanelBody::Native);
         Self {
-            registry,
-            transcript,
+            registry: Registry::default(),
             current_view: None,
-            prompt,
             draft_view: None,
-            focused: transcript,
+            focused: WindowId::PENDING_WINDOW,
         }
     }
 }
@@ -248,19 +246,11 @@ impl Panels {
     }
 
     pub fn transcript(&self) -> PanelId {
-        self.current_view.unwrap_or(self.transcript)
-    }
-
-    pub fn native_transcript(&self) -> PanelId {
-        self.transcript
+        self.current_view.unwrap_or(WindowId::PENDING_WINDOW)
     }
 
     pub fn prompt(&self) -> PanelId {
-        self.draft_view.unwrap_or(self.prompt)
-    }
-
-    pub fn native_prompt(&self) -> PanelId {
-        self.prompt
+        self.draft_view.unwrap_or(WindowId::PENDING_DRAFT)
     }
 
     pub fn focused(&self) -> PanelId {
@@ -334,8 +324,9 @@ impl Panels {
         self.current_view = window;
     }
 
+    #[cfg(test)]
     pub fn register(&mut self, title: impl Into<String>) -> PanelId {
-        self.registry.insert(title.into(), PanelBody::Native)
+        self.registry.insert(title.into(), PanelBody::Text(0))
     }
 
     fn view(&mut self, key: PanelKey, title: String, body: PanelBody) -> (PanelId, &mut Panel) {
@@ -358,14 +349,14 @@ impl Panels {
         &mut self,
         key: impl Into<PanelKey>,
         title: String,
-        text: Option<&str>,
+        text: Option<usize>,
         scrollable: bool,
     ) -> PanelId {
-        let (id, panel) = self.view(key.into(), title, PanelBody::Text(Vec::new()));
+        let (id, panel) = self.view(key.into(), title, PanelBody::Text(0));
         panel.passive = text.is_none();
-        let lines = text.map(text_lines).unwrap_or_default();
+        let lines = text.unwrap_or_default();
         panel.offset = if scrollable {
-            panel.offset.min(lines.len().saturating_sub(1))
+            panel.offset.min(lines.saturating_sub(1))
         } else {
             0
         };
@@ -521,15 +512,6 @@ impl Panels {
         }
     }
 
-    #[cfg(feature = "test-support")]
-    pub fn add_text(&mut self, title: impl Into<String>, text: &str) -> PanelId {
-        let id = self.registry.next_id();
-        let mut panel = Panel::new(title.into(), PanelBody::Text(text_lines(text)));
-        panel.scrollable = true;
-        self.registry.entries.insert(id, panel);
-        id
-    }
-
     pub fn remove(&mut self, id: PanelId) -> bool {
         if self.window(id).is_some() {
             return false;
@@ -548,9 +530,6 @@ impl Panels {
     }
 
     pub(crate) fn retire(&mut self, id: PanelId) -> bool {
-        if [self.transcript, self.prompt].contains(&id) {
-            return false;
-        }
         let Some(panel) = self.registry.entries.remove(&id) else {
             return false;
         };
@@ -564,13 +543,16 @@ impl Panels {
             self.draft_view = None;
         }
         if self.focused == id {
-            self.focused = self.transcript;
+            self.focused = WindowId::PENDING_WINDOW;
         }
         true
     }
 
     pub(crate) fn focus(&mut self, id: PanelId) -> bool {
-        if id == self.focused || !self.focusable(id) {
+        if id == self.focused
+            || (!matches!(id, WindowId::PENDING_WINDOW | WindowId::PENDING_DRAFT)
+                && !self.focusable(id))
+        {
             return false;
         }
         self.focused = id;
@@ -579,16 +561,11 @@ impl Panels {
 
     pub(crate) fn scroll(&mut self, id: PanelId, step: isize, height: usize) {
         if let Some(panel) = self.registry.entries.get_mut(&id)
-            && let Some(lines) = panel.lines()
+            && panel.scrollable
+            && let PanelBody::Text(lines) = panel.body
         {
-            let last = lines.len().saturating_sub(height);
+            let last = lines.saturating_sub(height);
             panel.offset = panel.offset.min(last).saturating_add_signed(step).min(last);
         }
     }
-}
-
-fn text_lines(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|line| line.replace(char::is_control, " "))
-        .collect()
 }

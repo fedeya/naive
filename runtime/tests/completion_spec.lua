@@ -319,9 +319,9 @@ t.describe("Lua completion popup", function()
       app:insert()
       local panes = app:panes(100, 24)
       local prompt
-      for _, pane in ipairs(panes) do
+      for i, pane in ipairs(panes) do
         if pane.prompt then
-          prompt = pane
+          prompt = panes[i - 1]
           break
         end
       end
@@ -436,14 +436,14 @@ t.describe("Lua completion popup", function()
       }
       return ui.column {
         ui.text("Body"),
-        ui.input {
+        ui.frame { target = key, height = 4, margin_top = 1,
+          ui.input {
           key = key,
           buffer = ctx.draft,
           vim = true,
-          height = 4,
-          margin_top = 1,
           insert_keys = attached.insert_keys,
           on_submit = attached.on_submit,
+          },
         },
       }
     end)

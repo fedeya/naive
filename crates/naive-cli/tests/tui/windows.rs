@@ -914,35 +914,29 @@ fn activity_has_one_blank_row_above_it_when_history_fills_the_window() {
 }
 
 #[test]
-fn broken_layout_keeps_the_latest_turn_visible_and_interruptible() {
-    let mut screen = Screen::new();
+fn broken_layout_shows_an_error_and_recovers_the_running_turn() {
+    let mut screen = projected_screen(r#"naive.g.prefix = "<C-z>""#);
     let run = screen.start("Inspect the workspace");
     screen.confirm(run);
     say(&mut screen, run, "Partial reply".into());
     screen.lua("saved = naive.ui.root(); naive.ui.root(function() error('boom') end)");
     let (hits, lines) = screen.render(80);
     let text = lines.join("\n");
-    assert!(text.contains("Inspect the workspace"), "{text}");
-    assert!(text.contains("Partial reply"), "{text}");
-    assert!(
-        text.contains("Running") && text.contains("Ctrl-a x interrupt"),
-        "{text}"
-    );
-    assert_eq!(hits.interrupt, Some(Command::Interrupt(run)));
-    assert!(hits.redraw_at.is_some());
-    screen.app.keymap.prefix = Some('z');
-    assert!(screen.render(80).1.join("").contains("Ctrl-z x interrupt"));
-    screen.app.keymap.prefix = Some('a');
+    assert!(text.contains("Lua ·") && text.contains("boom"), "{text}");
+    assert!(hits.panels.len() == 1 && hits.vim.is_empty());
+    assert_eq!(screen.app.interrupt_target(), Some(run));
     say(
         &mut screen,
         run,
         format!("\n{}Latest line", "more\n".repeat(40)),
     );
-    let text = screen.render(60).1.join("\n");
-    assert!(
-        text.contains("Latest line") && text.contains("interrupt"),
-        "{text}"
-    );
+    screen.lua("naive.ui.root(saved)");
+    let (hits, lines) = screen.render(60);
+    assert!(lines.join("").contains("Latest line"));
+    assert_eq!(hits.interrupt, Some(Command::Interrupt(run)));
+    assert!(hits.redraw_at.is_some());
+    let output = screen.render(100).1.join("\n");
+    assert!(output.contains("Ctrl-z x interrupt"), "{output}");
     screen.app.update(Msg::BackendCapabilities(
         "codex".into(),
         naive_client::Capabilities {
@@ -956,14 +950,14 @@ fn broken_layout_keeps_the_latest_turn_visible_and_interruptible() {
     assert_eq!(hits.interrupt, None);
     let text = lines.join("");
     assert!(
-        text.contains("Running") && !text.contains("Ctrl-a x interrupt"),
+        text.contains("Latest line") && !text.contains("Ctrl-z x interrupt"),
         "{text}"
     );
     screen.change(run, Change::Finished(Outcome::Completed));
     let (hits, lines) = screen.render(60);
     assert_eq!(hits.interrupt, None);
     assert!(hits.redraw_at.is_none());
-    assert!(!lines.join("").contains("Ctrl-a x interrupt"));
+    assert!(!lines.join("").contains("Ctrl-z x interrupt"));
     screen.lua("naive.ui.root(saved)");
     assert!(screen.render(80).1.join("").contains("Latest line"));
 }
@@ -1051,18 +1045,21 @@ fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
         r#"
         local ui = naive.ui
         ui.root(function(ctx)
-          return ui.column { require("naive.components.transcript")(ctx), ui.input {
-            key = "draft", buffer = ctx.draft, vim = true, height = 2, on_submit = function() end,
-            footer = function()
-              return {
-                left = { { text = "ab", on_click = function() naive.notify("left " .. ctx.width) end } },
-                right = {
-                  { text = "long long long ", on_click = function() naive.notify("long " .. ctx.width) end },
+          return ui.column { require("naive.components.transcript")(ctx), ui.frame {
+            height = 2, padding = 0, top = 0, bottom = 0, target = "draft",
+            ui.column {
+              ui.input { key = "draft", buffer = ctx.draft, vim = true, height = 1, on_submit = function() end },
+              ui.text(function(width)
+                return { {
+                  { text = "ab", on_click = function() naive.notify("left " .. ctx.width) end },
+                  ui.span((" "):rep(math.max(0, width - 25))),
+                  { text = naive.str.truncate("long long long ", width - 10, "start"),
+                    on_click = function() naive.notify("long " .. ctx.width) end },
                   { text = "plain " },
                   { text = "界", on_click = function() naive.notify("wide " .. ctx.width) end },
-                },
-              }
-            end,
+                } }
+              end, { height = 1 }),
+            },
           }, require("naive.components.statusline")(ctx) }
         end)
     "#,
@@ -3702,8 +3699,8 @@ fn check_overlay_input_cursor(vim: bool) {
         r#"
         local ui = naive.ui
         ui.root(function(ctx)
-          local base = ui.input { key = "draft", buffer = ctx.draft, vim = use_vim,
-            top = 4, on_submit = function() end }
+          local base = ui.frame { top = 4, padding = 0, bottom = 0,
+            ui.input { key = "draft", buffer = ctx.draft, vim = use_vim, on_submit = function() end } }
           return ui.overlay { base, ui.text("Front") }
         end)
     "#,
@@ -3761,12 +3758,12 @@ fn layout_overlay_hides_only_covered_vim_cursors() {
 fn failing_layout_renders_the_core_notice_in_the_emergency_row() {
     let mut screen = projected_screen(r#"naive.ui.root(function() error("broken layout") end)"#);
     let (_, lines) = screen.render(100);
-    let row = lines.last().unwrap();
+    let row = lines.first().unwrap();
     assert!(
         row.starts_with("Lua · ") && row.contains("broken layout"),
         "{row}"
     );
-    assert!(lines.join("").contains("Prompt"));
+    assert!(!lines.join("").contains("Prompt"));
 }
 
 #[test]
@@ -3795,8 +3792,8 @@ fn notes_editor(draft: &str) -> (Screen, Tui, PanelId) {
         naive.bo.concealcursor = "ni"
         ui.root(function(ctx)
           return ui.column {
-            ui.input { key = "notes", vim = true, height = 5, border = true,
-              label = "Notes-" .. naive.mode(), on_submit = function() end },
+            ui.frame { height = 5, border = "single", padding = 2, title = " Notes-" .. naive.mode() .. " ",
+              ui.input { key = "notes", vim = true, on_submit = function() end } },
             ui.input { key = "draft", buffer = ctx.draft, vim = true, max_rows = 3,
               conceal = function(text)
                 if #text > 0 then return {{start=0, finish=#text, text="mention"}} end
