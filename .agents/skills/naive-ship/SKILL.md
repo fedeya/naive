@@ -17,6 +17,8 @@ Follow the user's requested scope and the repository delivery rules. The skill i
 
 Review `git diff origin/main...HEAD` alongside staged and unstaged changes. Integrate relevant base changes or resolve conflicts on the task branch without rewriting shared history. Avoid merging unrelated upstream churn just to be current. If a conflict requires an unresolved product choice, explain that choice to the user.
 
+During final review, check [what the diff can leave out](../naive-review/references/evaluation-framework.md#what-can-the-diff-leave-out). Simplify only the task's own changes. Preserve independent checks and unrelated user edits. Recheck paths affected by cleanup.
+
 Run the applicable review and preview checks on the integrated result. Inspect `git diff --cached` and run `git diff --cached --check` before committing. Use the repository's Conventional Commit format. Verify that the branch contains only intended changes.
 
 For performance claims, compare the actual base and candidate with the same profile, workload and hardware. Verify the requested operation occurred. Report sample counts and distinguish single observations from repeated measurements. Separate gains introduced by upstream changes.
