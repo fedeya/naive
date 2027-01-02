@@ -41,6 +41,12 @@ Trace each candidate through the same first use, changed context and failure or 
 
 Preserve a sound design under challenge. Prefer a narrower solution when it meets the same constraints with fewer permanent obligations. One real caller can justify a shared primitive when the host can enforce a guarantee the caller cannot.
 
+### What can the diff leave out?
+
+Compare the new path with a nearby caller and the operations it already uses. Try removing a layer, duplicated check or unrelated edit. Keep code that protects an invariant or saves callers from repeating work.
+
+Trace a defensive check back to the producer. What has already been validated? Which operation can still fail, and how does the caller recover? For example, a plugin callback can fail independently of the host. Catching errors around the entire action can also hide a host bug. Keep protection at the boundary that needs it.
+
 ## 4. Weigh impact and remaining work
 
 Estimate who can encounter the original issue, under which normal actions, how often and how they recover. A rare loss of stored work may outweigh frequent cosmetic friction. Avoid guessing prevalence. Evaluate the patch's new failure modes independently.

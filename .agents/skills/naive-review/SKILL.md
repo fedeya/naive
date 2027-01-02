@@ -32,6 +32,8 @@ Use the [evaluation framework](references/evaluation-framework.md) in order. Kee
 
 Lead with the recommendation and decisive evidence. Mark it preliminary when a missing fact could reverse it. Explain the impact of the original problem separately from regressions the patch could introduce. For PRs, distinguish code quality from readiness to merge.
 
+For a PR, tie each finding to a change the patch introduces or exposes. Check the stated intent and migration notes before calling a behavior a regression. A deliberate tradeoff can still warrant a design objection. Explain which requirement or cost justifies revisiting it. Say what must change before merge and why. Omit preference-only edits and accept a sound patch without inventing work.
+
 For each actionable finding, give a location, reachable starting state, action, observed or predicted effect, and the smallest useful correction or check. Distinguish an actual run from a source trace. State what remains unverified or was deferred. If the implementation is sound, explain the strongest challenge it survived.
 
 For routine delivery, include material decisions and verification in the existing report. Avoid a second report or empty fields. A review verdict grants no permission to post, close, publish or merge.
